@@ -115,6 +115,7 @@ export async function readThread(args: any, client: ThreadClient): Promise<strin
       // the body of a message whose real body is the HTML that did not arrive.
       if (htmlValueMissing(emails[i])) {
         delete msg.bodyText;
+        delete msg.bodyTextFromHtml;
         if (stripQuoted) {
           delete msg.quotedBytesStripped;
           msg.quotedStripSkipped = NO_PLAIN_TEXT_BODY;

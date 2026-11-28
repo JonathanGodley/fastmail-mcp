@@ -205,7 +205,13 @@ export function projectListEmail(
   email: SimplifiedEmail,
   fields: ReadonlySet<string> | undefined,
 ): Partial<SimplifiedEmail> {
-  if (fields) return projectEmail(email, fields);
+  if (fields) {
+    const projected = projectEmail(email, fields);
+    // A list result carries bodyHtmlSize in place of bodyTextSize on a message with no plain
+    // text, so a bodyTextSize sweep must not come back {} for one (#59, #250).
+    if (fields.has('bodyTextSize') && email.bodyHtmlSize !== undefined) projected.bodyHtmlSize = email.bodyHtmlSize;
+    return projected;
+  }
   const projected: Partial<SimplifiedEmail> = { ...email };
   for (const key of LIST_OPT_IN_FIELDS) delete projected[key];
   return projected;

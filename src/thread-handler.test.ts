@@ -190,6 +190,24 @@ describe('readThread — stripQuoted composition', () => {
     );
   });
 
+  it('drops a partly converted bodyText and its flag when one HTML part never arrived', async () => {
+    // Two text/html parts, only one of which the thread read holds a value for.
+    const email = makeEmail('e1', '', {
+      textBody: [{ partId: 't-e1', type: 'text/plain', size: 0 }],
+      htmlBody: [{ partId: 'h1-e1', type: 'text/html', size: 300 }, { partId: 'h2-e1', type: 'text/html', size: 200 }],
+      bodyValues: { 't-e1': { value: '' }, 'h1-e1': { value: '<p>First half</p>' } },
+    });
+    const sentence = 'The HTML could not be fetched on this read; read this message with get_email.';
+    for (const args of [{}, { stripQuoted: true }, { fields: ['bodyText'] }]) {
+      const { client } = makeClient([email]);
+      const [msg] = parseMessages(await readThread({ threadId: 't1', includeBodies: true, ...args }, client));
+      const label = JSON.stringify(args);
+      assert.equal(msg.bodyText, undefined, label);
+      assert.equal(msg.bodyTextFromHtml, undefined, label);
+      assert.equal(msg.bodyTextUnavailable, sentence, label);
+    }
+  });
+
   it('drops a whitespace-only text/plain value and says the HTML could not be fetched', async () => {
     const email = makeEmail('e1', ' \n ', {
       textBody: [{ partId: 't-e1', type: 'text/plain', size: 3 }],

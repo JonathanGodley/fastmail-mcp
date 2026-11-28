@@ -885,6 +885,13 @@ describe('formatEmailQueryResult', () => {
   // The `fields` projection reaches list_emails and search_emails through this one
   // formatter, so these cover both tools' list shape (#79).
   describe('fields projection', () => {
+    it('brings bodyHtmlSize with a projected bodyTextSize, so an HTML-only message is not {} (#250)', () => {
+      const htmlOnly = { ...makeEmail('e1'), textBody: [{ partId: 'h', type: 'text/html', size: 7000 }], htmlBody: undefined, bodyValues: undefined };
+      const result = formatEmailQueryResult({ items: [htmlOnly], total: 1 }, { fields: new Set(['bodyTextSize']) });
+      const items = JSON.parse(result.slice(result.indexOf('\n') + 1));
+      assert.deepEqual(items, [{ bodyHtmlSize: 7000 }]);
+    });
+
     const threaded = () => ({
       ...makeEmail('e1'),
       threadId: 't1',
