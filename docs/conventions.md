@@ -1140,8 +1140,8 @@ of them:
   would be a second thing to keep in sync. The consequence is that a name can be valid on a
   tool that can never populate it: the list/search tools fetch `EMAIL_PROPERTIES_COMPACT`,
   so every simplified field derived from the `EMAIL_PROPERTIES_VERBOSE` additions (today
-  `bodyText`, `bodyTextFromHtml`, `bodyHtml`, `bodyHtmlSize`, `attachments`,
-  `forwardedMessageId`, `sourceEmailId`) comes back absent there. That is documented in `docs/reference/responses.md` rather than rejected — it is not a typo,
+  `bodyText`, `bodyTextFromHtml`, `bodyHtml`, `attachments`, `forwardedMessageId`,
+  `sourceEmailId`) comes back absent there. That is documented in `docs/reference/responses.md` rather than rejected — it is not a typo,
   and rejecting it would make the vocabulary tool-dependent. State the rule (a field needing
   the full-message fetch is never populated on a list result) rather than only the list, so
   a field added to the verbose tier later inherits the same status without a doc rewrite.
@@ -1580,8 +1580,8 @@ with the server-side `hasAttachment` search filter (below).
 
 **The residual accepted:** the value can change if Fastmail evolves the heuristic, and a
 sub-256px image that IS content (a small but meaningful figure) reads as false. Both are
-inherent to any heuristic; the mitigations are `bodyTextSize` (an agent can see there is
-body to read regardless) and `get_email`/`get_email_attachments` for ground truth.
+inherent to any heuristic; the mitigations are `bodyTextSize`, or `bodyHtmlSize` on a
+message with no plain-text part (an agent can see there is body to read regardless), and `get_email`/`get_email_attachments` for ground truth.
 
 **Ground truth includes embedded images, and the divergence is expected.** The part
 listing is the union of the JMAP `attachments` array and the media parts routed into the

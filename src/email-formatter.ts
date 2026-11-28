@@ -417,16 +417,21 @@ export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEm
   // bodyTextSize: compact (list/search) reads fetch the textBody part structure but no
   // bodyValues, so the total text/* size tells a ~256-char `preview` apart from a large
   // message (#59). An upper bound: quoted history is included. Emitted only when no body
-  // content is present.
+  // content is present. A message with no plain text holds its html parts in textBody, and
+  // get_email reads it as converted text, so it reports bodyHtmlSize instead (#250).
   if (!bodyText && !bodyHtml && Array.isArray(raw.textBody)) {
-    const textBytes = raw.textBody.reduce(
+    const bytesOf = (matches: (type: string) => boolean): number => raw.textBody.reduce(
       (sum: number, p: any) =>
-        typeof p?.type === 'string' && p.type.startsWith('text/') && typeof p.size === 'number'
-          ? sum + p.size
-          : sum,
+        typeof p?.type === 'string' && matches(p.type) && typeof p.size === 'number' ? sum + p.size : sum,
       0
     );
-    if (textBytes > 0) addIf(result, 'bodyTextSize', textBytes);
+    const htmlTextBodyBytes = bytesOf((t) => t === 'text/html');
+    if (bytesOf((t) => t === 'text/plain') === 0 && htmlTextBodyBytes > 0) {
+      result.bodyHtmlSize ??= htmlTextBodyBytes;
+    } else {
+      const textBytes = bytesOf((t) => t.startsWith('text/'));
+      if (textBytes > 0) addIf(result, 'bodyTextSize', textBytes);
+    }
   }
 
   // Quote stripping (#73) runs on the plain-text body only: HTML quoting has no reliable

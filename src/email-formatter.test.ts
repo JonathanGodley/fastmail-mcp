@@ -476,12 +476,39 @@ describe('simplifyEmail', () => {
     assert.equal(simplifyEmail(raw).bodyTextSize, 500);
   });
 
-  it('emits bodyTextSize for an HTML-only message in compact mode (textBody -> html part)', () => {
+  it('emits bodyHtmlSize, not bodyTextSize, for an HTML-only message in compact mode (#250)', () => {
+    // textBody holds the html parts when there is no text/plain alternative.
     const raw = {
       id: 'e43',
-      textBody: [{ partId: '1', type: 'text/html', size: 12000 }],
+      textBody: [
+        { partId: '1', type: 'text/html', size: 12000 },
+        { partId: '2', type: 'image/png', size: 90000 },
+        { partId: '3', type: 'text/html', size: 500 },
+      ],
     };
-    assert.equal(simplifyEmail(raw).bodyTextSize, 12000);
+    const result = simplifyEmail(raw);
+    assert.equal(result.bodyTextSize, undefined);
+    assert.equal(result.bodyHtmlSize, 12500);
+  });
+
+  it('keeps bodyTextSize when a non-empty text/plain part sits beside an html part in compact mode', () => {
+    const raw = {
+      id: 'e48',
+      textBody: [
+        { partId: '1', type: 'text/plain', size: 40 },
+        { partId: '2', type: 'text/html', size: 300 },
+      ],
+    };
+    const result = simplifyEmail(raw);
+    assert.equal(result.bodyTextSize, 340);
+    assert.equal(result.bodyHtmlSize, undefined);
+  });
+
+  it('shows neither size for an empty text/plain alternative in compact mode', () => {
+    // A multipart/alternative's textBody holds only its text/plain part.
+    const result = simplifyEmail({ id: 'e49', textBody: [{ partId: '1', type: 'text/plain', size: 0 }] });
+    assert.equal(result.bodyTextSize, undefined);
+    assert.equal(result.bodyHtmlSize, undefined);
   });
 
   it('omits bodyTextSize once a body is present (verbose/get_email mode)', () => {
