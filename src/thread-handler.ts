@@ -1,5 +1,5 @@
 import { coerceBool, InvalidInputError, toolJson } from './coerce.js';
-import { BODY_TEXT_UNAVAILABLE, bodyTextUnavailableReason, htmlValueMissing, simplifyEmail } from './email-formatter.js';
+import { BODY_TEXT_UNAVAILABLE, NO_PLAIN_TEXT_BODY, bodyTextUnavailableReason, htmlValueMissing, simplifyEmail } from './email-formatter.js';
 import type { SimplifiedEmail } from './email-formatter.js';
 import { parseEmailFields, projectEmail } from './field-projection.js';
 import { assertStripQuotedNotRaw } from './quote-strip.js';
@@ -111,10 +111,18 @@ export async function readThread(args: any, client: ThreadClient): Promise<strin
   if (includeBodies) {
     // Set before projection so the reason rides along with a projected bodyText.
     simplified.forEach((msg, i) => {
-      if (typeof msg.bodyText === 'string') return;
-      msg.bodyTextUnavailable = htmlValueMissing(emails[i])
-        ? BODY_TEXT_UNAVAILABLE.htmlNotFetched
-        : bodyTextUnavailableReason(emails[i], msg);
+      // Checked first: a whitespace-only text/plain value would otherwise be returned as
+      // the body of a message whose real body is the HTML that did not arrive.
+      if (htmlValueMissing(emails[i])) {
+        delete msg.bodyText;
+        if (stripQuoted) {
+          delete msg.quotedBytesStripped;
+          msg.quotedStripSkipped = NO_PLAIN_TEXT_BODY;
+        }
+        msg.bodyTextUnavailable = BODY_TEXT_UNAVAILABLE.htmlNotFetched;
+        return;
+      }
+      if (typeof msg.bodyText !== 'string') msg.bodyTextUnavailable = bodyTextUnavailableReason(emails[i], msg);
     });
   }
 

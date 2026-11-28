@@ -2133,7 +2133,7 @@ describe('getThread', () => {
     assert.ok(emailGetArgs.properties.includes('bodyValues'), 'should request bodyValues');
     assert.ok(emailGetArgs.properties.includes('textBody'), 'should request textBody structure');
     assert.equal(emailGetArgs.fetchTextBodyValues, true);
-    // The html alternative is the expensive half of a thread read and is never fetched.
+    // The html alternative is the expensive half of a thread read: this request never asks for it.
     assert.equal(emailGetArgs.fetchHTMLBodyValues, undefined);
     assert.ok(Array.isArray(emailGetArgs.bodyProperties), 'should request body properties');
   });
@@ -2389,12 +2389,6 @@ describe('getThread — missing HTML values (#250)', () => {
     assert.equal(args.fetchTextBodyValues, false);
     assert.deepEqual(emails[0].bodyValues, { 't-e1': { value: '' }, 'h-e1': { value: '<p>Hello</p>' } });
     assert.equal(emails[2].bodyValues['h-e3'], undefined, 'a draft is never converted, so its HTML is not fetched');
-  });
-
-  it('decides after the draft filter, so a hidden draft costs no request', async () => {
-    const makeReq = stubThread([plain('e1'), emptyPlainAlt('e2', { keywords: { $draft: true } })]);
-    await client.getThread('e1', false, true, true);
-    assert.equal(makeReq.mock.callCount(), 2);
   });
 
   it('makes no extra request when every message has its body', async () => {

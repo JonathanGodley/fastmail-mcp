@@ -190,6 +190,24 @@ describe('readThread — stripQuoted composition', () => {
     );
   });
 
+  it('drops a whitespace-only text/plain value and says the HTML could not be fetched', async () => {
+    const email = makeEmail('e1', ' \n ', {
+      textBody: [{ partId: 't-e1', type: 'text/plain', size: 3 }],
+      htmlBody: [{ partId: 'h-e1', type: 'text/html', size: 300 }],
+    });
+    const { client } = makeClient([email]);
+    const messages = parseMessages(
+      await readThread({ threadId: 't1', includeBodies: true, stripQuoted: true }, client),
+    );
+    assert.equal(messages[0].bodyText, undefined);
+    assert.equal(
+      messages[0].bodyTextUnavailable,
+      'The HTML could not be fetched on this read; read this message with get_email.',
+    );
+    assert.equal(messages[0].quotedBytesStripped, undefined);
+    assert.equal(messages[0].quotedStripSkipped, 'no non-empty plain-text body to strip');
+  });
+
   it('leaves an HTML-only draft unconverted and names the reason', async () => {
     const { client } = makeClient([makeHtmlOnlyEmail('e1', '<p>Hello</p>', { keywords: { $draft: true } })]);
     const messages = parseMessages(

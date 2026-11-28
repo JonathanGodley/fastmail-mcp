@@ -19,16 +19,27 @@
 //
 // Usage: node scripts/probes/html-only-read.probe.mjs [messagesToScan=300]
 
-import { getSession, jmap } from './jmaplib.mjs';
+import { getSession, AUTH } from './jmaplib.mjs';
 import { htmlToText, isBlank } from '../../dist/body-format.js';
 
 const SCAN = Math.max(1, Number.parseInt(process.argv[2] ?? '300', 10) || 300);
 const PAGE = 50;
 const bytes = (s) => Buffer.byteLength(s, 'utf8');
 
-function result(body, i, name) {
-  const entry = body.methodResponses[i];
-  if (!entry || entry[0] === 'error') throw new Error(`${name} failed: ${entry?.[1]?.type ?? 'no response'}`);
+// Not jmaplib's jmap(): that throws with the response body in the message. A failure here
+// reports the HTTP status or the JMAP error type only, never a body.
+async function call(s, methodCall, name) {
+  const res = await fetch(s.apiUrl, {
+    method: 'POST',
+    headers: { ...AUTH, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'], methodCalls: [methodCall] }),
+  });
+  if (res.status === 401) { console.error('AUTH FAILED: 401 from the JMAP API. Stopping.'); process.exit(3); }
+  let body = null;
+  try { body = await res.json(); } catch { /* reported as a status below */ }
+  if (!res.ok || !body) { console.error(`${name} failed: HTTP ${res.status}`); process.exit(1); }
+  const entry = body.methodResponses?.[0];
+  if (!entry || entry[0] === 'error') { console.error(`${name} failed: ${entry?.[1]?.type ?? 'no response'}`); process.exit(1); }
   return entry[1];
 }
 
@@ -44,11 +55,11 @@ function bodyOf(parts, values, type) {
 }
 
 const s = await getSession();
-const query = result(await jmap(s, [['Email/query', {
+const query = await call(s, ['Email/query', {
   accountId: s.accountId,
   sort: [{ property: 'receivedAt', isAscending: false }],
   limit: SCAN,
-}, 'q']]), 0, 'Email/query');
+}, 'q'], 'Email/query');
 const ids = query.ids ?? [];
 
 const totals = {
@@ -58,14 +69,14 @@ const totals = {
 };
 
 for (let at = 0; at < ids.length; at += PAGE) {
-  const got = result(await jmap(s, [['Email/get', {
+  const got = await call(s, ['Email/get', {
     accountId: s.accountId,
     ids: ids.slice(at, at + PAGE),
     properties: ['id', 'keywords', 'textBody', 'htmlBody', 'bodyValues'],
     bodyProperties: ['partId', 'type', 'size'],
     fetchTextBodyValues: true,
     fetchHTMLBodyValues: true,
-  }, 'g']]), 0, 'Email/get');
+  }, 'g'], 'Email/get');
 
   for (const e of got.list ?? []) {
     totals.scanned++;

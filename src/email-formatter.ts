@@ -100,8 +100,8 @@ export interface SimplifyOptions {
   // edit_draft's bodyHash and bodyEdits work on the stored HTML.
   convertHtmlOnly?: boolean;
   // Remove recognised quoted correspondence from `bodyText` and report how much went
-  // (#73). Opt-in per call; the default output is always verbatim. Applies to the plain
-  // text body ONLY — a `bodyHtml` returned alongside it (verbose) is untouched.
+  // (#73). Opt-in per call; the default output is always verbatim. Applies to `bodyText`
+  // ONLY — a `bodyHtml` returned alongside it (verbose) is untouched.
   stripQuoted?: boolean;
   // IANA timezone name (e.g. 'America/New_York') to render `date` and `sentAt` in. Takes
   // precedence over the module default set by setDefaultTimezone(); falls back
@@ -434,8 +434,8 @@ export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEm
     }
   }
 
-  // Quote stripping (#73) runs on the plain-text body only: HTML quoting has no reliable
-  // text-level boundary, so any `bodyHtml` above is left verbatim and not counted.
+  // Quote stripping (#73) runs on bodyText, converted or not. Any `bodyHtml` above is left
+  // verbatim and not counted: HTML quoting has no reliable text-level boundary.
   if (options?.stripQuoted) {
     if (typeof bodyText === 'string') {
       const { text, quotedBytesStripped } = stripQuotedText(bodyText);
