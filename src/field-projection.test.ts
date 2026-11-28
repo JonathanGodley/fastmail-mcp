@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { EMAIL_FIELD_NAMES, LIST_OPT_IN_FIELDS, parseEmailFields, projectEmail, projectListEmail, wantsHtmlBody } from './field-projection.js';
+import { EMAIL_FIELD_NAMES, LIST_OPT_IN_FIELDS, parseEmailFields, projectCompactEmail, projectEmail, projectListEmail, wantsHtmlBody } from './field-projection.js';
 import { bodyTextUnavailableReason, simplifyEmail } from './email-formatter.js';
 import { attachDraftBodyHash } from './body-hash.js';
 import { InvalidInputError } from './coerce.js';
@@ -63,6 +63,7 @@ describe('EMAIL_FIELD_NAMES', () => {
 
   it('includes the size hints, which are only emitted in some modes', () => {
     assert.ok(EMAIL_FIELD_NAMES.includes('bodyHtmlSize'));
+    assert.ok(EMAIL_FIELD_NAMES.includes('bodyTextFromHtml'));
     assert.ok(EMAIL_FIELD_NAMES.includes('bodyTextSize'));
   });
 });
@@ -541,5 +542,20 @@ describe('get_email field projection', () => {
   it('verbose and fields compose: verbose supplies the HTML, fields narrows the output', () => {
     const result = readEmail(rawEmail(), { verbose: true, fields: ['id', 'bodyHtml'] });
     assert.deepEqual(result, { id: 'e1', bodyHtml: '<p>Numbers</p>' });
+  });
+});
+
+describe('bodyHtmlSize ride-alongs (#250)', () => {
+  const email = (over: Record<string, any>) => ({ id: 'e1', subject: 's', from: 'unknown', ...over }) as any;
+
+  it('invents no bodyHtmlSize beside a missing bodyText when the message has none', () => {
+    const result = projectEmail(email({ bodyTextUnavailable: 'This message has no text or HTML body.' }), new Set(['bodyText']));
+    assert.deepEqual(result, { bodyTextUnavailable: 'This message has no text or HTML body.' });
+  });
+
+  it('a compact projection brings bodyHtmlSize only with bodyTextSize, and only when there is one', () => {
+    assert.deepEqual(projectCompactEmail(email({ bodyHtmlSize: 7000 }), new Set(['id'])), { id: 'e1' });
+    assert.deepEqual(projectCompactEmail(email({ bodyTextSize: 5 }), new Set(['bodyTextSize'])), { bodyTextSize: 5 });
+    assert.deepEqual(projectListEmail(email({ bodyHtmlSize: 7000 }), new Set(['bodyTextSize'])), { bodyHtmlSize: 7000 });
   });
 });

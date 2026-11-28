@@ -201,17 +201,25 @@ export function projectEmail(
 // response keeps its default size; each is still a valid `fields` name.
 export const LIST_OPT_IN_FIELDS: readonly (keyof SimplifiedEmail)[] = ['sentAt'];
 
+/**
+ * projectEmail for a bodiless (compact) result: list_emails, search_emails and a default
+ * get_thread. Such a result carries bodyHtmlSize in place of bodyTextSize on a message with
+ * no plain text, so a bodyTextSize sweep must not come back {} for one (#59, #250).
+ */
+export function projectCompactEmail(
+  email: SimplifiedEmail,
+  fields: ReadonlySet<string> | undefined,
+): Partial<SimplifiedEmail> {
+  const projected = projectEmail(email, fields);
+  if (fields?.has('bodyTextSize') && email.bodyHtmlSize !== undefined) projected.bodyHtmlSize = email.bodyHtmlSize;
+  return projected;
+}
+
 export function projectListEmail(
   email: SimplifiedEmail,
   fields: ReadonlySet<string> | undefined,
 ): Partial<SimplifiedEmail> {
-  if (fields) {
-    const projected = projectEmail(email, fields);
-    // A list result carries bodyHtmlSize in place of bodyTextSize on a message with no plain
-    // text, so a bodyTextSize sweep must not come back {} for one (#59, #250).
-    if (fields.has('bodyTextSize') && email.bodyHtmlSize !== undefined) projected.bodyHtmlSize = email.bodyHtmlSize;
-    return projected;
-  }
+  if (fields) return projectCompactEmail(email, fields);
   const projected: Partial<SimplifiedEmail> = { ...email };
   for (const key of LIST_OPT_IN_FIELDS) delete projected[key];
   return projected;

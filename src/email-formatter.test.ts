@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { simplifyEmail, formatAddress, toLocalIso, setDefaultTimezone, formatReplyDate, KEYWORD_FLAGS, bodyTextUnavailableReason } from './email-formatter.js';
+import { simplifyEmail, formatAddress, toLocalIso, setDefaultTimezone, formatReplyDate, KEYWORD_FLAGS, bodyTextUnavailableReason, htmlValueMissing } from './email-formatter.js';
 
 describe('formatAddress', () => {
   it('formats name and email', () => {
@@ -1122,6 +1122,92 @@ describe('simplifyEmail — HTML-only messages read as converted text (#250)', (
   });
 });
 
+describe('HTML sizes and the missing-HTML test (#250)', () => {
+  const CONVERT = { convertHtmlOnly: true };
+
+  it('counts only sized HTML parts toward bodyHtmlSize, not the images htmlBody also lists', () => {
+    const result = simplifyEmail({
+      id: 'e1', subject: 's', from: [],
+      textBody: [{ partId: 't', type: 'text/plain', size: 5 }],
+      htmlBody: [
+        { partId: 'h', type: 'text/html', size: 70 },
+        { partId: 'img', type: 'image/png', size: 9000 },
+        { partId: 'h2', type: 'text/html' },
+      ],
+      bodyValues: { t: { value: 'Plain' }, h: { value: '<p>x</p>' }, h2: { value: '<p>y</p>' } },
+    });
+    assert.equal(result.bodyHtmlSize, 70);
+  });
+
+  it('emits no bodyHtmlSize beside a returned HTML body that was not converted', () => {
+    const result = simplifyEmail({
+      id: 'e1', subject: 's', from: [],
+      textBody: [{ partId: 't', type: 'text/plain', size: 5 }],
+      htmlBody: [{ partId: 'h', type: 'text/html', size: 70 }],
+      bodyValues: { t: { value: 'Plain' }, h: { value: '<p>x</p>' } },
+    }, { ...CONVERT, includeHtml: true });
+    assert.equal(result.bodyHtml, '<p>x</p>');
+    assert.equal(result.bodyHtmlSize, undefined);
+  });
+
+  it('emits no bodyHtmlSize beside a converted text when the HTML size is unknown', () => {
+    const result = simplifyEmail({
+      id: 'e1', subject: 's', from: [],
+      htmlBody: [{ partId: 'h', type: 'text/html' }],
+      bodyValues: { h: { value: '<p>Hello</p>' } },
+    }, { ...CONVERT, includeHtml: true });
+    assert.equal(result.bodyTextFromHtml, true);
+    assert.equal('bodyHtmlSize' in result, false);
+  });
+
+  it('ignores sizeless and typeless textBody parts in the compact size hints', () => {
+    const result = simplifyEmail({
+      id: 'e1',
+      textBody: [{ partId: '1', type: 'text/html' }, { partId: '2', size: 900 }, { partId: '3', type: 'text/html', size: 500 }],
+    });
+    assert.equal(result.bodyHtmlSize, 500);
+    assert.equal(result.bodyTextSize, undefined);
+    const plain = simplifyEmail({
+      id: 'e2',
+      textBody: [{ partId: '1', type: 'text/plain', size: 40 }, { partId: '2', size: 900 }],
+    });
+    assert.equal(plain.bodyTextSize, 40);
+  });
+
+  const missing = (over: Record<string, any> = {}) => ({
+    id: 'e1',
+    textBody: [{ partId: 't', type: 'text/plain', size: 0 }],
+    htmlBody: [{ partId: 'h', type: 'text/html', size: 300 }],
+    bodyValues: { t: { value: '' } },
+    ...over,
+  });
+
+  it('htmlValueMissing: an HTML part without a value on a message with no plain text', () => {
+    assert.equal(htmlValueMissing(missing()), true);
+  });
+
+  it('htmlValueMissing: a message with no keywords at all still counts', () => {
+    assert.equal(htmlValueMissing(missing({ keywords: undefined })), true);
+  });
+
+  it('htmlValueMissing: an image part, which never has a value, does not count', () => {
+    const raw = missing({
+      htmlBody: [{ partId: 'h', type: 'text/html', size: 300 }, { partId: 'img', type: 'image/png', size: 9000 }],
+      bodyValues: { t: { value: '' }, h: { value: '<p>Hi</p>' } },
+    });
+    assert.equal(htmlValueMissing(raw), false);
+  });
+
+  it('htmlValueMissing: a part with no partId cannot be fetched, so it does not count', () => {
+    assert.equal(htmlValueMissing(missing({ htmlBody: [{ type: 'text/html', size: 300 }] })), false);
+  });
+
+  it('htmlValueMissing: false for a draft and for a message with plain text', () => {
+    assert.equal(htmlValueMissing(missing({ keywords: { $draft: true } })), false);
+    assert.equal(htmlValueMissing(missing({ bodyValues: { t: { value: 'Plain' } } })), false);
+  });
+});
+
 describe('bodyTextUnavailableReason (#250)', () => {
   const CONVERT = { convertHtmlOnly: true };
   const base = { id: 'e1', subject: 's', from: [] };
@@ -1161,6 +1247,16 @@ describe('bodyTextUnavailableReason (#250)', () => {
       htmlBody: [{ partId: 'h', type: 'text/html', size: 20 }],
       bodyValues: { h: { value: '<p>Draft</p>' } },
     };
+    assert.equal(reason(raw), 'This draft has no plain-text body; get_email returns its HTML.');
+  });
+
+  it('names a draft whose HTML this read did not fetch, by its HTML size alone', () => {
+    const raw = { ...base, keywords: { $draft: true }, htmlBody: [{ partId: 'h', type: 'text/html', size: 20 }], bodyValues: {} };
+    assert.equal(reason(raw), 'This draft has no plain-text body; get_email returns its HTML.');
+  });
+
+  it('names a draft with HTML of unknown size', () => {
+    const raw = { ...base, keywords: { $draft: true }, htmlBody: [{ partId: 'h', type: 'text/html' }], bodyValues: { h: { value: '<p>Draft</p>' } } };
     assert.equal(reason(raw), 'This draft has no plain-text body; get_email returns its HTML.');
   });
 

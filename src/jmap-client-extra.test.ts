@@ -2371,15 +2371,17 @@ describe('getThread — missing HTML values (#250)', () => {
 
   it('fetches the missing HTML once, for only the returned non-draft messages that lack it, and merges it in', async () => {
     const draft = emptyPlainAlt('e3', { keywords: { $draft: true } });
-    const makeReq = stubThread([emptyPlainAlt('e1'), plain('e2'), draft], async () => ({
+    // Answers under whatever call id the request used, as a server does.
+    const makeReq = stubThread([emptyPlainAlt('e1'), plain('e2'), draft], async (request) => ({
       methodResponses: [
-        ['Email/get', { list: [{ id: 'e1', bodyValues: { 'h-e1': { value: '<p>Hello</p>' } } }] }, 'missingHtml'],
+        ['Email/get', { list: [{ id: 'e1', bodyValues: { 'h-e1': { value: '<p>Hello</p>' } } }] }, request.methodCalls[0][2]],
       ],
     }));
 
     const { emails } = await client.getThread('e1', true, true, true);
 
     assert.equal(makeReq.mock.callCount(), 3);
+    assert.deepEqual(callArguments(makeReq, 2)[0].using, ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail']);
     const [method, args] = callArguments(makeReq, 2)[0].methodCalls[0];
     assert.equal(method, 'Email/get');
     assert.deepEqual(args.ids, ['e1']);
@@ -2404,11 +2406,73 @@ describe('getThread — missing HTML values (#250)', () => {
     assert.equal(emails[0].bodyValues['h-e1'], undefined);
   });
 
+  it('makes no extra request with drafts included unless the caller asks, or without bodies', async () => {
+    for (const [includeBodies, fetchMissingHtml] of [[true, false], [false, true]]) {
+      client = makeClient();
+      const makeReq = stubThread([emptyPlainAlt('e1')]);
+      await client.getThread('e1', true, includeBodies, fetchMissingHtml);
+      assert.equal(makeReq.mock.callCount(), 2, `includeBodies ${includeBodies}, fetchMissingHtml ${fetchMissingHtml}`);
+    }
+  });
+
+  it('makes no extra request without bodies when drafts are hidden', async () => {
+    const makeReq = stubThread([emptyPlainAlt('e1')]);
+    await client.getThread('e1', false, false, true);
+    assert.equal(makeReq.mock.callCount(), 2);
+  });
+
+  it('fetches and merges when drafts are hidden too', async () => {
+    stubThread([emptyPlainAlt('e1')], async (request) => ({
+      methodResponses: [
+        ['Email/get', { list: [{ id: 'e1', bodyValues: { 'h-e1': { value: '<p>Hello</p>' } } }] }, request.methodCalls[0][2]],
+      ],
+    }));
+    const { emails } = await client.getThread('e1', false, true, true);
+    assert.deepEqual(emails[0].bodyValues['h-e1'], { value: '<p>Hello</p>' });
+  });
+
+  it('never overwrites a value the thread read already holds', async () => {
+    stubThread([emptyPlainAlt('e1')], async () => ({
+      methodResponses: [
+        ['Email/get', { list: [{ id: 'e1', bodyValues: { 't-e1': { value: 'other' }, 'h-e1': { value: '<p>Hi</p>' } } }] }, 'missingHtml'],
+      ],
+    }));
+    const { emails } = await client.getThread('e1', false, true, true);
+    assert.deepEqual(emails[0].bodyValues, { 't-e1': { value: '' }, 'h-e1': { value: '<p>Hi</p>' } });
+  });
+
+  it('skips malformed entries in the extra result without failing the read', async () => {
+    stubThread([emptyPlainAlt('e1'), emptyPlainAlt('e2'), emptyPlainAlt('e3')], async () => ({
+      methodResponses: [
+        null,
+        ['Email/get', { list: [
+          null,
+          { id: 42, bodyValues: { 'h-e1': { value: 'numeric id' } } },
+          { id: 'e1', bodyValues: 'not a map' },
+          { id: 'e2' },
+          { id: 'e3', bodyValues: { 'h-e3': { value: '<p>Three</p>' } } },
+        ] }, 'missingHtml'],
+      ],
+    }));
+    const { emails } = await client.getThread('e1', false, true, true);
+    assert.deepEqual(emails[0].bodyValues, { 't-e1': { value: '' } });
+    assert.deepEqual(emails[1].bodyValues, { 't-e2': { value: '' } });
+    assert.deepEqual(emails[2].bodyValues['h-e3'], { value: '<p>Three</p>' });
+  });
+
+  it('leaves the value missing when the extra result has no list', async () => {
+    stubThread([emptyPlainAlt('e1')], async () => ({
+      methodResponses: [['Email/get', { notFound: ['e1'] }, 'missingHtml']],
+    }));
+    const { emails } = await client.getThread('e1', false, true, true);
+    assert.equal(emails[0].bodyValues['h-e1'], undefined);
+  });
+
   it('reads the extra result by call id, so a response without it leaves the value missing', async () => {
     stubThread([emptyPlainAlt('e1')], async () => ({
       methodResponses: [
-        ['Thread/get', { list: [] }, 'getThread'],
         ['Email/get', { list: [{ id: 'e1', bodyValues: { 'h-e1': { value: '<p>wrong batch</p>' } } }] }, 'emails'],
+        ['Thread/get', { list: [] }, 'getThread'],
       ],
     }));
     const { emails } = await client.getThread('e1', false, true, true);

@@ -1,7 +1,7 @@
 import { coerceBool, InvalidInputError, toolJson } from './coerce.js';
 import { BODY_TEXT_UNAVAILABLE, NO_PLAIN_TEXT_BODY, bodyTextUnavailableReason, htmlValueMissing, simplifyEmail } from './email-formatter.js';
 import type { SimplifiedEmail } from './email-formatter.js';
-import { parseEmailFields, projectEmail } from './field-projection.js';
+import { parseEmailFields, projectCompactEmail, projectEmail } from './field-projection.js';
 import { assertStripQuotedNotRaw } from './quote-strip.js';
 
 // The client surface get_thread needs. JmapClient satisfies it structurally.
@@ -130,7 +130,7 @@ export async function readThread(args: any, client: ThreadClient): Promise<strin
   // Projection runs BEFORE the cap so the cap measures what is actually returned:
   // a caller who projected bodyText away gets the small response they asked for, not
   // an error about bytes that never reach the output.
-  const projected = simplified.map((m) => projectEmail(m, fields));
+  const projected = simplified.map((m) => (includeBodies ? projectEmail(m, fields) : projectCompactEmail(m, fields)));
 
   if (includeBodies) {
     assertThreadBodiesWithinCap(

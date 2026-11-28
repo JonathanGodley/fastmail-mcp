@@ -205,6 +205,8 @@ describe('readThread — stripQuoted composition', () => {
       assert.equal(msg.bodyText, undefined, label);
       assert.equal(msg.bodyTextFromHtml, undefined, label);
       assert.equal(msg.bodyTextUnavailable, sentence, label);
+      // The skip signal belongs to a stripQuoted read only.
+      assert.equal(msg.quotedStripSkipped, 'stripQuoted' in args ? 'no non-empty plain-text body to strip' : undefined, label);
     }
   });
 
@@ -322,6 +324,22 @@ describe('readThread — total body size cap', () => {
 });
 
 describe('readThread — field projection', () => {
+  it('a default read brings bodyHtmlSize with a projected bodyTextSize, so an HTML-only message is not {} (#250)', async () => {
+    // The compact shape: textBody structure with sizes, no values.
+    const compact = { id: 'e1', subject: 's', textBody: [{ partId: 'h', type: 'text/html', size: 7000 }] };
+    const { client } = makeClient([compact]);
+    const messages = parseMessages(await readThread({ threadId: 't1', fields: ['bodyTextSize'] }, client));
+    assert.deepEqual(messages, [{ bodyHtmlSize: 7000 }]);
+  });
+
+  it('an includeBodies read does not bring bodyHtmlSize with a projected bodyTextSize', async () => {
+    const { client } = makeClient([makeHtmlOnlyEmail('e1')]);
+    const messages = parseMessages(
+      await readThread({ threadId: 't1', includeBodies: true, fields: ['bodyTextSize'] }, client),
+    );
+    assert.deepEqual(messages, [{}]);
+  });
+
   it('keeps only the projected fields per message', async () => {
     const { client } = makeClient([makeEmail('e1', 'hello'), makeEmail('e2', 'there')]);
     const messages = parseMessages(
