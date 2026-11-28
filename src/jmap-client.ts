@@ -1,7 +1,7 @@
 import { FastmailAuth } from './auth.js';
 import { validateFastmailUrl } from './url-validation.js';
 import { parseAddress, requireNonEmpty, validateClearFields, coerceUtcDate, describeUntrusted, echoPath, joinCapped, PathAccessError, InvalidInputError } from './coerce.js';
-import { getDefaultTimezone } from './email-formatter.js';
+import { getDefaultTimezone, htmlValueMissing } from './email-formatter.js';
 import type { AttachmentSpec } from './coerce.js';
 import { normalizeBodies, htmlHasVisibleContent, buildBodyParts, isBlank, assertBodyInputs } from './body-format.js';
 import { rejectSignatureEmbeddedImage, signatureBlock, signatureCidRefs } from './reply-quote.js';
@@ -4917,6 +4917,7 @@ export class JmapClient {
     threadId: string,
     includeDrafts: boolean = false,
     includeBodies: boolean = false,
+    fetchMissingHtml: boolean = false,
   ): Promise<{ emails: any[]; hiddenDraftCount: number }> {
     const session = await this.getSession();
 
@@ -4990,9 +4991,11 @@ export class JmapClient {
     // but COUNTED so the handler can announce them: an agent replying must not miss that
     // a draft reply already exists.
     if (includeDrafts) {
+      if (includeBodies && fetchMissingHtml) await this.fillMissingHtmlValues(session.accountId, emails);
       return { emails, hiddenDraftCount: 0 };
     }
     const filtered = emails.filter((e: any) => !e.keywords?.$draft);
+    if (includeBodies && fetchMissingHtml) await this.fillMissingHtmlValues(session.accountId, filtered);
     // A draft ONLY in Trash is not counted: a deleted draft keeps `$draft` there. With no
     // resolvable trash role every draft counts, failing toward over-warning.
     const trashMailboxId = this.findByExactRole(threadMailboxes, 'trash')?.id;
@@ -5003,6 +5006,52 @@ export class JmapClient {
     };
     const hiddenDraftCount = emails.filter((e: any) => e.keywords?.$draft && !isTrashedDraft(e)).length;
     return { emails: filtered, hiddenDraftCount };
+  }
+
+  /**
+   * Fetch, in one Email/get, the HTML values a textBody-only thread read left out (see
+   * htmlValueMissing), and merge them into `emails` in place.
+   *
+   * Best effort: a message whose value still does not arrive (not found, an error entry,
+   * a failed request) is left as it was, and the thread handler says so on that message.
+   * The result is matched by call id, not position, because test stubs answer every later
+   * request with a fixed batch.
+   */
+  private async fillMissingHtmlValues(accountId: string, emails: any[]): Promise<void> {
+    const targets = emails.filter(htmlValueMissing);
+    if (targets.length === 0) return;
+    let list: any[] = [];
+    try {
+      const response = await this.makeRequest({
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
+        methodCalls: [
+          ['Email/get', {
+            accountId,
+            ids: targets.map((e: any) => e.id),
+            properties: ['id', 'bodyValues'],
+            bodyProperties: [...EMAIL_BODY_PROPERTIES],
+            fetchTextBodyValues: false,
+            fetchHTMLBodyValues: true,
+          }, 'missingHtml'],
+        ],
+      });
+      const entry = response.methodResponses?.find(
+        (r: any) => Array.isArray(r) && r[0] === 'Email/get' && r[2] === 'missingHtml',
+      );
+      if (Array.isArray(entry?.[1]?.list)) list = entry[1].list;
+    } catch {
+      return;
+    }
+    const byId = new Map(list.filter((e: any) => typeof e?.id === 'string').map((e: any) => [e.id, e]));
+    for (const email of targets) {
+      const values = byId.get(email.id)?.bodyValues;
+      if (!values || typeof values !== 'object') continue;
+      const merged: Record<string, any> = { ...(email.bodyValues ?? {}) };
+      for (const [partId, value] of Object.entries(values)) {
+        if (!Object.prototype.hasOwnProperty.call(merged, partId)) merged[partId] = value;
+      }
+      email.bodyValues = merged;
+    }
   }
 
   async getMailboxStats(mailbox?: string): Promise<any> {

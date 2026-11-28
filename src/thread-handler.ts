@@ -1,5 +1,5 @@
 import { coerceBool, InvalidInputError, toolJson } from './coerce.js';
-import { simplifyEmail } from './email-formatter.js';
+import { BODY_TEXT_UNAVAILABLE, bodyTextUnavailableReason, htmlValueMissing, simplifyEmail } from './email-formatter.js';
 import type { SimplifiedEmail } from './email-formatter.js';
 import { parseEmailFields, projectEmail } from './field-projection.js';
 import { assertStripQuotedNotRaw } from './quote-strip.js';
@@ -10,6 +10,7 @@ export interface ThreadClient {
     threadId: string,
     includeDrafts?: boolean,
     includeBodies?: boolean,
+    fetchMissingHtml?: boolean,
   ): Promise<{ emails: any[]; hiddenDraftCount: number }>;
 }
 
@@ -93,7 +94,8 @@ export async function readThread(args: any, client: ThreadClient): Promise<strin
     );
   }
 
-  const { emails, hiddenDraftCount } = await client.getThread(threadId, includeDrafts, includeBodies);
+  // Not on raw: its output stays the unmodified JMAP response, and its byte cap with it.
+  const { emails, hiddenDraftCount } = await client.getThread(threadId, includeDrafts, includeBodies, includeBodies && !raw);
 
   if (raw) {
     // No draft note on raw, so the output stays parseable JSON; a raw consumer can pass
@@ -103,15 +105,17 @@ export async function readThread(args: any, client: ThreadClient): Promise<strin
     return toolJson(emails);
   }
 
-  const simplified: SimplifiedEmail[] = emails.map((e: any) => simplifyEmail(e, { stripQuoted, htmlFallback: false }));
+  const simplified: SimplifiedEmail[] = emails.map((e: any) =>
+    simplifyEmail(e, { stripQuoted, htmlFallback: false, convertHtmlOnly: true }));
 
   if (includeBodies) {
-    // An HTML-only message yields no bodyText (the simplified thread read returns no HTML), so flag it
-    // rather than let the field go missing. Set before projection so the flag rides along
-    // with a projected bodyText.
-    for (const msg of simplified) {
-      if (typeof msg.bodyText !== 'string') msg.bodyTextUnavailable = true;
-    }
+    // Set before projection so the reason rides along with a projected bodyText.
+    simplified.forEach((msg, i) => {
+      if (typeof msg.bodyText === 'string') return;
+      msg.bodyTextUnavailable = htmlValueMissing(emails[i])
+        ? BODY_TEXT_UNAVAILABLE.htmlNotFetched
+        : bodyTextUnavailableReason(emails[i], msg);
+    });
   }
 
   // Projection runs BEFORE the cap so the cap measures what is actually returned:

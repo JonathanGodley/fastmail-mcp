@@ -56,8 +56,7 @@ export interface SimplifiedEmail {
   quotedStripSkipped?: string;
   // Why no bodyText came back (bodyTextUnavailableReason). Set by get_email and by
   // get_thread's includeBodies path, not by simplifyEmail: list reads fetch no bodies.
-  // get_thread still sets `true` until it converts HTML-only messages.
-  bodyTextUnavailable?: string | true;
+  bodyTextUnavailable?: string;
   // The lost-update token edit_draft requires before it will write or clear this draft's
   // body. On a get_email read of a draft, exactly one of bodyHash / bodyHashWithheld is
   // present.
@@ -94,8 +93,8 @@ export interface SimplifiedEmail {
 
 export interface SimplifyOptions {
   includeHtml?: boolean;
-  // false: an HTML-only message returns no bodyHtml (only bodyHtmlSize). get_thread sets it,
-  // because its body cap and its description count plain text only.
+  // false: a message with no plain text that is not converted (a draft) returns no bodyHtml,
+  // only bodyHtmlSize. get_thread sets it: its simplified read never returns HTML.
   htmlFallback?: boolean;
   // Read a non-draft HTML-only message's HTML as text (#250). Drafts are never converted:
   // edit_draft's bodyHash and bodyEdits work on the stored HTML.
@@ -277,7 +276,22 @@ function htmlBodyBytes(raw: any): number {
 export const BODY_TEXT_UNAVAILABLE = {
   draftHtmlOnly: 'This draft has no plain-text body; get_email returns its HTML.',
   noBody: 'This message has no text or HTML body.',
+  htmlNotFetched: 'The HTML could not be fetched on this read; read this message with get_email.',
 } as const;
+
+/**
+ * A non-draft message with no non-blank text/plain value whose HTML part's value this read
+ * does not hold. get_thread fetches only textBody values, so a message with an empty
+ * text/plain alternative beside its text/html part arrives in this state.
+ */
+export function htmlValueMissing(raw: any): boolean {
+  if (raw?.keywords?.$draft) return false;
+  if (!isBlank(extractBody(raw?.textBody, raw?.bodyValues, 'text/plain'))) return false;
+  const values = raw?.bodyValues ?? {};
+  return Array.isArray(raw?.htmlBody) && raw.htmlBody.some(
+    (p: any) => isHtmlPart(p) && typeof p?.partId === 'string' && !Object.prototype.hasOwnProperty.call(values, p.partId),
+  );
+}
 
 export function blankHtmlSentence(bytes: number): string {
   const size = bytes > 0 ? ` (${bytes} bytes)` : '';

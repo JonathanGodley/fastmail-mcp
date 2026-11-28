@@ -476,10 +476,16 @@ that looks too large for a short message, and re-read that message without the f
 **Thread bodies (#74)** ride on the same function. `getThread`'s `includeBodies` switches
 the `Email/get` property set to the defined `EMAIL_PROPERTIES_VERBOSE` superset (not a third
 ad-hoc list) and fetches **`textBody` values only** — a thread multiplies body size by the message
-count and the HTML alternative is the expensive half, so a message with no plain-text part
-is flagged `bodyTextUnavailable` rather than served HTML. `textBody` can still hold HTML: on
+count and the HTML alternative is the expensive half. `textBody` can still hold HTML: on
 a message with no plain-text alternative it is the HTML part, so that HTML is fetched, and
-`raw: true` returns it (#249). The combined bodies are capped
+`raw: true` returns it (#249). The simplified read converts it to text as `get_email` does
+(#250), and the converted text counts toward the cap. A message whose `text/plain`
+alternative is empty has its HTML only in `htmlBody`, which that fetch leaves out, so the
+simplified read makes one extra `Email/get` with `fetchHTMLBodyValues` for just those
+messages, after the draft filter; a thread without one makes no extra request. A message
+whose HTML still does not arrive is flagged `bodyTextUnavailable` with a sentence pointing at
+`get_email`. `raw: true` never makes the extra request, so it stays the unmodified JMAP
+response and its byte cap measures the same thing as before. The combined bodies are capped
 (`THREAD_BODY_BYTE_CAP`, `src/thread-handler.ts`) and the cap **errors** rather than
 truncates, for the reason #59 exists: a silently shortened body is indistinguishable from a
 short message. The cap is measured on what would actually be returned, which is what makes

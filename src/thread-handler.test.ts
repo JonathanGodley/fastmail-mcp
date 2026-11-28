@@ -21,26 +21,27 @@ function makeEmail(id: string, text: string, over: any = {}) {
 
 // An HTML-only message: its only body part is text/html. RFC 8621 puts that part on
 // textBody too, so fetchTextBodyValues returns its value although html values are not asked for.
-function makeHtmlOnlyEmail(id: string, html = '<p>Hello</p>') {
+function makeHtmlOnlyEmail(id: string, html = '<p>Hello</p>', over: any = {}) {
   return {
     id,
     subject: `Message ${id}`,
     from: [{ email: 'alice@example.com' }],
     receivedAt: '2026-06-15T03:29:02Z',
-    textBody: [{ partId: `h-${id}`, type: 'text/html' }],
-    htmlBody: [{ partId: `h-${id}`, type: 'text/html' }],
+    textBody: [{ partId: `h-${id}`, type: 'text/html', size: 900 }],
+    htmlBody: [{ partId: `h-${id}`, type: 'text/html', size: 900 }],
     bodyValues: { [`h-${id}`]: { value: html } },
     keywords: { $seen: true },
+    ...over,
   };
 }
 
-interface Call { threadId: string; includeDrafts?: boolean; includeBodies?: boolean }
+interface Call { threadId: string; includeDrafts?: boolean; includeBodies?: boolean; fetchMissingHtml?: boolean }
 
 function makeClient(emails: any[], hiddenDraftCount = 0): { client: ThreadClient; calls: Call[] } {
   const calls: Call[] = [];
   const client: ThreadClient = {
-    async getThread(threadId, includeDrafts, includeBodies) {
-      calls.push({ threadId, includeDrafts, includeBodies });
+    async getThread(threadId, includeDrafts, includeBodies, fetchMissingHtml) {
+      calls.push({ threadId, includeDrafts, includeBodies, fetchMissingHtml });
       return { emails, hiddenDraftCount };
     },
   };
@@ -56,14 +57,20 @@ describe('readThread — flag wiring', () => {
   it('asks for no bodies by default', async () => {
     const { client, calls } = makeClient([makeEmail('e1', 'hello')]);
     const text = await readThread({ threadId: 't1' }, client);
-    assert.deepEqual(calls, [{ threadId: 't1', includeDrafts: false, includeBodies: false }]);
+    assert.deepEqual(calls, [{ threadId: 't1', includeDrafts: false, includeBodies: false, fetchMissingHtml: false }]);
     assert.equal(parseMessages(text)[0].bodyTextUnavailable, undefined);
   });
 
   it('passes includeBodies and includeDrafts through, coercing stringified booleans', async () => {
     const { client, calls } = makeClient([makeEmail('e1', 'hello')]);
     await readThread({ threadId: 't1', includeBodies: 'true', includeDrafts: 'true' }, client);
-    assert.deepEqual(calls, [{ threadId: 't1', includeDrafts: true, includeBodies: true }]);
+    assert.deepEqual(calls, [{ threadId: 't1', includeDrafts: true, includeBodies: true, fetchMissingHtml: true }]);
+  });
+
+  it('asks for missing HTML values only on the simplified read, so raw stays unmodified JMAP (#250)', async () => {
+    const { client, calls } = makeClient([makeEmail('e1', 'hello')]);
+    await readThread({ threadId: 't1', includeBodies: true, raw: true }, client);
+    assert.equal(calls[0].fetchMissingHtml, false);
   });
 
   it('returns each message body under includeBodies', async () => {
@@ -134,28 +141,77 @@ describe('readThread — stripQuoted composition', () => {
     assert.equal(messages[0].quotedBytesStripped, 0);
   });
 
-  it('flags an HTML-only message instead of silently returning it body-less', async () => {
+  it('reads an HTML-only message as converted text, flagged, without the HTML (#250)', async () => {
     const { client } = makeClient([makeEmail('e1', 'plain'), makeHtmlOnlyEmail('e2')]);
+    const messages = parseMessages(await readThread({ threadId: 't1', includeBodies: true }, client));
+    assert.equal(messages[1].bodyText, 'Hello');
+    assert.equal(messages[1].bodyTextFromHtml, true);
+    assert.equal(messages[1].bodyHtmlSize, 900);
+    assert.equal(messages[1].bodyHtml, undefined);
+    assert.equal(messages[1].bodyTextUnavailable, undefined);
+    assert.equal(messages[0].bodyTextFromHtml, undefined);
+  });
+
+  it('strips quoted history from the converted text', async () => {
+    const quoted = '<p>Yes.</p><div>On Tue, A wrote:</div><blockquote type="cite"><p>Thursday?</p></blockquote>';
+    const { client } = makeClient([makeHtmlOnlyEmail('e1', quoted)]);
     const messages = parseMessages(
       await readThread({ threadId: 't1', includeBodies: true, stripQuoted: true }, client),
     );
-    assert.equal(messages[1].bodyTextUnavailable, true);
-    assert.equal(messages[1].quotedStripSkipped, 'no non-empty plain-text body to strip');
-    assert.equal(messages[0].bodyTextUnavailable, undefined);
+    assert.equal(messages[0].bodyText, 'Yes.');
+    assert.ok(messages[0].quotedBytesStripped > 0);
   });
 
-  it('flags an HTML-only message under includeBodies even without stripQuoted', async () => {
-    const { client } = makeClient([makeHtmlOnlyEmail('e1')]);
-    const messages = parseMessages(await readThread({ threadId: 't1', includeBodies: true }, client));
-    assert.equal(messages[0].bodyTextUnavailable, true);
-    assert.equal(messages[0].quotedStripSkipped, undefined);
+  it('says why when the HTML converts to nothing, with its size', async () => {
+    const { client } = makeClient([makeHtmlOnlyEmail('e1', '<img src="https://img.example/banner.png">')]);
+    const messages = parseMessages(
+      await readThread({ threadId: 't1', includeBodies: true, stripQuoted: true }, client),
+    );
+    assert.equal(messages[0].bodyText, undefined);
+    assert.equal(
+      messages[0].bodyTextUnavailable,
+      'The HTML has no readable text (it may hold only images or layout); read it with get_email fields:["bodyHtml"] (900 bytes).',
+    );
+    assert.equal(messages[0].bodyHtmlSize, 900);
+    assert.equal(messages[0].quotedStripSkipped, 'no non-empty plain-text body to strip');
   });
 
-  it('never returns the HTML of an HTML-only message, which the body cap does not count', async () => {
-    const { client } = makeClient([makeHtmlOnlyEmail('e1', `<p>${'x'.repeat(THREAD_BODY_BYTE_CAP + 10)}</p>`)]);
+  it('says the HTML could not be fetched when its value is still missing', async () => {
+    // An empty text/plain alternative beside a text/html part whose value never arrived.
+    const email = makeEmail('e1', '', {
+      textBody: [{ partId: 't-e1', type: 'text/plain', size: 0 }],
+      htmlBody: [{ partId: 'h-e1', type: 'text/html', size: 300 }],
+    });
+    const { client } = makeClient([email]);
     const messages = parseMessages(await readThread({ threadId: 't1', includeBodies: true }, client));
+    assert.equal(
+      messages[0].bodyTextUnavailable,
+      'The HTML could not be fetched on this read; read this message with get_email.',
+    );
+  });
+
+  it('leaves an HTML-only draft unconverted and names the reason', async () => {
+    const { client } = makeClient([makeHtmlOnlyEmail('e1', '<p>Hello</p>', { keywords: { $draft: true } })]);
+    const messages = parseMessages(
+      await readThread({ threadId: 't1', includeBodies: true, includeDrafts: true }, client),
+    );
+    assert.equal(messages[0].bodyText, undefined);
     assert.equal(messages[0].bodyHtml, undefined);
-    assert.equal(messages[0].bodyTextUnavailable, true);
+    assert.equal(messages[0].bodyTextUnavailable, 'This draft has no plain-text body; get_email returns its HTML.');
+  });
+
+  it('names a message with no text and no HTML body', async () => {
+    const { client } = makeClient([makeEmail('e1', '', { textBody: [], htmlBody: [], bodyValues: {} })]);
+    const messages = parseMessages(await readThread({ threadId: 't1', includeBodies: true }, client));
+    assert.equal(messages[0].bodyTextUnavailable, 'This message has no text or HTML body.');
+  });
+
+  it('counts converted text toward the body cap', async () => {
+    const { client } = makeClient([makeHtmlOnlyEmail('e1', `<p>${'x'.repeat(THREAD_BODY_BYTE_CAP + 10)}</p>`)]);
+    await assert.rejects(
+      () => readThread({ threadId: 't1', includeBodies: true }, client),
+      (err: Error) => err instanceof InvalidInputError && /over the 100000-byte limit/.test(err.message),
+    );
   });
 });
 
@@ -252,12 +308,12 @@ describe('readThread — field projection', () => {
     assert.ok(messages[0].quotedBytesStripped > 0);
   });
 
-  it('a projected bodyText keeps bodyTextUnavailable on an HTML-only message', async () => {
+  it('a projected bodyText keeps bodyTextFromHtml and bodyHtmlSize on an HTML-only message', async () => {
     const { client } = makeClient([makeHtmlOnlyEmail('e1')]);
     const messages = parseMessages(
       await readThread({ threadId: 't1', includeBodies: true, fields: ['id', 'bodyText'] }, client),
     );
-    assert.deepEqual(messages[0], { id: 'e1', bodyTextUnavailable: true });
+    assert.deepEqual(messages[0], { id: 'e1', bodyText: 'Hello', bodyTextFromHtml: true, bodyHtmlSize: 900 });
   });
 
   it('rejects fields together with raw', async () => {
