@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EMAIL_FIELD_NAMES, LIST_OPT_IN_FIELDS, parseEmailFields, projectEmail, projectListEmail, wantsHtmlBody } from './field-projection.js';
-import { simplifyEmail } from './email-formatter.js';
+import { bodyTextUnavailableReason, simplifyEmail } from './email-formatter.js';
 import { attachDraftBodyHash } from './body-hash.js';
 import { InvalidInputError } from './coerce.js';
 
@@ -26,7 +26,7 @@ function rawEmail(overrides: Record<string, any> = {}): any {
     size: 4096,
     keywords: { $seen: true, $flagged: true, $important: true },
     textBody: [{ partId: 'text1', type: 'text/plain' }],
-    htmlBody: [{ partId: 'html1', type: 'text/html' }],
+    htmlBody: [{ partId: 'html1', type: 'text/html', size: 1180 }],
     bodyValues: { text1: { value: 'Numbers for the quarter' }, html1: { value: '<p>Numbers</p>' } },
     attachments: [{ partId: 'att1', name: 'q.pdf', type: 'application/pdf', size: 10, blobId: 'blob-2' }],
     ...overrides,
@@ -489,11 +489,14 @@ describe('get_email draft body hash through a projection', () => {
 // ---------- the get_email read path (#69) ----------
 
 describe('get_email field projection', () => {
-  // Mirrors the two lines the get_email handler runs: simplify (with the HTML body
-  // turned on when it was projected), then project.
+  // Mirrors the lines the get_email handler runs: simplify (with the HTML body turned on
+  // when it was projected), name why any bodyText is missing, then project.
   function readEmail(raw: any, options: { verbose?: boolean; fields?: unknown }): Record<string, any> {
     const fields = parseEmailFields(options.fields);
-    return projectEmail(simplifyEmail(raw, { includeHtml: !!options.verbose || wantsHtmlBody(fields) }), fields) as Record<string, any>;
+    const simplified = simplifyEmail(raw, { includeHtml: !!options.verbose || wantsHtmlBody(fields), convertHtmlOnly: true });
+    const unavailable = bodyTextUnavailableReason(raw, simplified);
+    if (unavailable) simplified.bodyTextUnavailable = unavailable;
+    return projectEmail(simplified, fields) as Record<string, any>;
   }
 
   it('returns the HTML body alone, with no verbose and no other field', () => {
@@ -511,15 +514,28 @@ describe('get_email field projection', () => {
     assert.equal(result.subject, 'Quarterly numbers');
     assert.equal(result.bodyText, 'Numbers for the quarter');
     assert.equal(result.bodyHtml, undefined);
-    assert.equal(result.bodyHtmlSize, '<p>Numbers</p>'.length);
+    assert.equal(result.bodyHtmlSize, 1180);
   });
 
-  it('an html-only message projected to bodyText comes back empty, not silently HTML', () => {
-    // simplifyEmail's html-as-fallback only fires for the whole shape; a caller that
-    // asked for bodyText specifically is told there is none rather than handed markup.
+  it('an html-only message projected to bodyText comes back as converted text, never markup (#250)', () => {
     const htmlOnly = rawEmail({ textBody: [], bodyValues: { html1: { value: '<p>Numbers</p>' } } });
-    assert.deepEqual(readEmail(htmlOnly, { fields: ['bodyText'] }), {});
+    assert.deepEqual(readEmail(htmlOnly, { fields: ['bodyText'] }), {
+      bodyText: 'Numbers', bodyTextFromHtml: true, bodyHtmlSize: 1180,
+    });
     assert.deepEqual(readEmail(htmlOnly, { fields: ['bodyHtml'] }), { bodyHtml: '<p>Numbers</p>' });
+  });
+
+  it('a bodyText the HTML could not supply carries its reason and the HTML size', () => {
+    const imagesOnly = rawEmail({ textBody: [], bodyValues: { html1: { value: '<img src="https://img.example/a.png">' } } });
+    assert.deepEqual(readEmail(imagesOnly, { fields: ['bodyText'] }), {
+      bodyTextUnavailable:
+        'The HTML has no readable text (it may hold only images or layout); read it with get_email fields:["bodyHtml"] (1180 bytes).',
+      bodyHtmlSize: 1180,
+    });
+  });
+
+  it('a plain-text bodyText does not bring the HTML size with it', () => {
+    assert.deepEqual(readEmail(rawEmail(), { fields: ['bodyText'] }), { bodyText: 'Numbers for the quarter' });
   });
 
   it('verbose and fields compose: verbose supplies the HTML, fields narrows the output', () => {

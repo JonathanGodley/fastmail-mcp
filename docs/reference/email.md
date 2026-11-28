@@ -134,7 +134,7 @@ Both are opt-in and neither changes any default.
 |-------|---------|
 | `quotedBytesStripped: N` | N bytes of quoted history were removed |
 | `quotedBytesStripped: 0` | Nothing matched — this body is **verbatim**, do not re-fetch |
-| `quotedStripSkipped` | Stripping did not run; the string says why (there was no plain-text body) |
+| `quotedStripSkipped` | Stripping did not run; the string says why (there was no text body to strip) |
 
 **Known limits, all by design.** They run in both directions, and `quotedBytesStripped` is the tell for both: a `0` where you expected a strip, or a number that looks too large for a short message. The remedy in every case is to re-read that message without the flag.
 

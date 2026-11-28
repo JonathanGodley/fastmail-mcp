@@ -14,11 +14,20 @@ HTML is the source of truth; `text/plain` is a derived fallback.
 - When a caller supplies only `htmlBody`, the `text/plain` part is auto-generated from
   the HTML (html to text). When a caller supplies `textBody` explicitly, it is stored
   verbatim.
-- We never fabricate HTML from plain text. The reverse direction (text to html) is not
-  done anywhere; a `text/plain`-only message is legitimate and ships untouched.
+- We never fabricate HTML from plain text: a message's own body never gets an invented
+  HTML version, and a `text/plain`-only message is legitimate and ships untouched. The one
+  text-to-HTML rendering is a reply's quote of a text-only original, written into the
+  reply's HTML as a simple block (`textToHtmlBlock` in `src/reply-quote.ts`).
 - Degrade gracefully. If the HTML yields no derivable text (a newsletter that is nothing
   but remote images), the message ships HTML-only rather than being rejected. Only a genuine no-body message
   (no readable text and no visible HTML content) is refused.
+- The read side derives too (#250). `get_email` reads a non-draft message with no
+  non-blank `text/plain` value as `htmlToText(html)` under the default `suppress` policy,
+  flagged `bodyTextFromHtml`, with the HTML's byte size beside it; the HTML itself is still
+  one `fields: ["bodyHtml"]` away. Drafts are never converted, because a draft read is for
+  editing and `edit_draft`'s `bodyHash` and `bodyEdits` work on the stored HTML
+  (`src/body-hash.ts`). The converted text is never stored or hashed. HTML that converts
+  to nothing returns no `bodyText`, and `bodyTextUnavailable` says so.
 
 The model is implemented in `src/body-format.ts`:
 
@@ -388,7 +397,7 @@ mean.
 
 **The signal is the safety net, and it is never silent.** A caller that asked to strip gets
 `quotedBytesStripped` (UTF-8 bytes removed; **`0` = nothing matched, this body is whole**)
-or `quotedStripSkipped` (there was no plain-text body). Emitting the `0` is a deliberate
+or `quotedStripSkipped` (there was no text to strip). Emitting the `0` is a deliberate
 exception to the omit-empty-fields rule: without it "nothing was quoted" and "the shape
 wasn't recognized" and "the flag did nothing" are indistinguishable, and a caller cannot
 know whether re-reading verbatim is worth a round trip.
@@ -409,13 +418,13 @@ that looks too large for a short message, and re-read that message without the f
   message and would delete a reply written below or between the quoted lines. Such a message
   is returned whole with `quotedBytesStripped` 0, or loses only what a deeper recognised
   marker such as `-----Original Message-----` removes.
-- **A message with no plain-text part is not stripped.** Deriving text from HTML in
-  order to strip it was rejected: `get_email` returns what
-  the message *is*, and swapping a verbatim `bodyHtml` for a lossy derived-then-cut plain
-  text would be a bigger change to the read contract than the token saving is worth.
-  Rejecting the combination outright was also rejected — a caller cannot know a message is
-  HTML-only before reading it, and on a thread read one such message would fail the whole
-  call. It reports `quotedStripSkipped` and returns unchanged.
+- **A message with no text at all is not stripped.** An HTML-only message is read as
+  its HTML converted to text (#250), and that text is stripped like any other; the
+  `blockquote` an HTML client wraps a quote in converts to `>` lines. What is left is a
+  draft with no plain-text body (never converted) and HTML with no readable text: those
+  report `quotedStripSkipped`. Rejecting the combination outright was rejected — a caller
+  cannot know a message has no text before reading it, and on a thread read one such
+  message would fail the whole call.
 - **A wrapped quoted line whose continuation lost its `>` prefix survives as a fragment when
   the continuation starts at the LEFT MARGIN.** An indented one is recognized and removed
   with the rest of the run (#181); a flush-left one is not, because it is the same text as a

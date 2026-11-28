@@ -1,5 +1,6 @@
 import { stripQuotedText } from './quote-strip.js';
 import { buildUnionParts } from './inline-images.js';
+import { htmlToText, isBlank } from './body-format.js';
 
 // Reason string for `quotedStripSkipped`. Fixed wording so a client can match on it.
 // "non-empty" is load-bearing: extractBody cannot tell a missing text/plain part from an
@@ -41,8 +42,11 @@ export interface SimplifiedEmail {
   hasAttachment?: boolean;
   bodyText?: string;
   bodyHtml?: string;
+  // The HTML's size in bytes: the summed JMAP `size` of the HTML body parts.
   bodyHtmlSize?: number;
   bodyTextSize?: number;
+  // bodyText is this server's text rendering of an HTML-only message's HTML (#250).
+  bodyTextFromHtml?: true;
   // Quote-stripping signals (#73), emitted ONLY when the caller asked for stripQuoted.
   // Exactly one of the two appears, and neither is ever omitted for being "empty":
   //   quotedBytesStripped: 0 -> the body is verbatim, no marker matched.
@@ -50,9 +54,10 @@ export interface SimplifiedEmail {
   //   quotedStripSkipped     -> stripping did not run; the string says why.
   quotedBytesStripped?: number;
   quotedStripSkipped?: string;
-  // The message has no plain-text body. Set by get_email and by get_thread's includeBodies
-  // path, not by simplifyEmail: list reads fetch no bodies.
-  bodyTextUnavailable?: true;
+  // Why no bodyText came back (bodyTextUnavailableReason). Set by get_email and by
+  // get_thread's includeBodies path, not by simplifyEmail: list reads fetch no bodies.
+  // get_thread still sets `true` until it converts HTML-only messages.
+  bodyTextUnavailable?: string | true;
   // The lost-update token edit_draft requires before it will write or clear this draft's
   // body. On a get_email read of a draft, exactly one of bodyHash / bodyHashWithheld is
   // present.
@@ -92,6 +97,9 @@ export interface SimplifyOptions {
   // false: an HTML-only message returns no bodyHtml (only bodyHtmlSize). get_thread sets it,
   // because its body cap and its description count plain text only.
   htmlFallback?: boolean;
+  // Read a non-draft HTML-only message's HTML as text (#250). Drafts are never converted:
+  // edit_draft's bodyHash and bodyEdits work on the stored HTML.
+  convertHtmlOnly?: boolean;
   // Remove recognised quoted correspondence from `bodyText` and report how much went
   // (#73). Opt-in per call; the default output is always verbatim. Applies to the plain
   // text body ONLY — a `bodyHtml` returned alongside it (verbose) is untouched.
@@ -250,6 +258,46 @@ function extractBody(
   return chunks.length > 0 ? chunks.join('\n') : null;
 }
 
+// Typeless parts count, as extractBody reads them.
+function isHtmlPart(part: any): boolean {
+  return !part?.type || part.type === 'text/html';
+}
+
+// The HTML's size in bytes, from the part sizes rather than the value, so it is the same
+// whether or not this read fetched the HTML. 0 when unknown.
+function htmlBodyBytes(raw: any): number {
+  if (!Array.isArray(raw?.htmlBody)) return 0;
+  return raw.htmlBody.reduce(
+    (sum: number, p: any) => (isHtmlPart(p) && typeof p.size === 'number' ? sum + p.size : sum),
+    0,
+  );
+}
+
+// bodyTextUnavailable values (#250). Fixed wording, one sentence per cause.
+export const BODY_TEXT_UNAVAILABLE = {
+  draftHtmlOnly: 'This draft has no plain-text body; get_email returns its HTML.',
+  noBody: 'This message has no text or HTML body.',
+} as const;
+
+export function blankHtmlSentence(bytes: number): string {
+  const size = bytes > 0 ? ` (${bytes} bytes)` : '';
+  return `The HTML has no readable text (it may hold only images or layout); read it with get_email fields:["bodyHtml"]${size}.`;
+}
+
+/**
+ * Why `simplified` (from simplifyEmail with convertHtmlOnly) has no bodyText, or undefined
+ * when it has one.
+ */
+export function bodyTextUnavailableReason(raw: any, simplified: SimplifiedEmail): string | undefined {
+  if (typeof simplified.bodyText === 'string') return undefined;
+  const html = extractBody(raw?.htmlBody, raw?.bodyValues, 'text/html');
+  const bytes = htmlBodyBytes(raw);
+  if (raw?.keywords?.$draft) {
+    return html || bytes > 0 ? BODY_TEXT_UNAVAILABLE.draftHtmlOnly : BODY_TEXT_UNAVAILABLE.noBody;
+  }
+  return html ? blankHtmlSentence(bytes) : BODY_TEXT_UNAVAILABLE.noBody;
+}
+
 function addIf<T>(obj: Record<string, any>, key: string, value: T): void {
   if (value === null || value === undefined) return;
   if (Array.isArray(value) && value.length === 0) return;
@@ -327,18 +375,29 @@ export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEm
     }
   }
 
-  const bodyText = extractBody(raw.textBody, raw.bodyValues, 'text/plain');
+  const plainText = extractBody(raw.textBody, raw.bodyValues, 'text/plain');
   const bodyHtml = extractBody(raw.htmlBody, raw.bodyValues, 'text/html');
+  // A whitespace-only text/plain placeholder counts as no plain text. A conversion that
+  // comes out blank leaves no bodyText; the handler says why (bodyTextUnavailableReason).
+  const convert = !!options?.convertHtmlOnly && !raw.keywords?.$draft && isBlank(plainText) && !!bodyHtml;
+  let bodyText = plainText;
+  if (convert) {
+    const converted = htmlToText(bodyHtml);
+    bodyText = isBlank(converted) ? null : converted;
+  }
+  const htmlBytes = htmlBodyBytes(raw);
 
   addIf(result, 'bodyText', bodyText);
+  if (convert && bodyText !== null) result.bodyTextFromHtml = true;
   if (options?.includeHtml) {
     addIf(result, 'bodyHtml', bodyHtml);
-  } else if (!bodyText && bodyHtml && options?.htmlFallback !== false) {
-    // HTML-only email — include HTML as fallback since there's no plain text
+    if (result.bodyTextFromHtml && htmlBytes > 0) result.bodyHtmlSize = htmlBytes;
+  } else if (!convert && !bodyText && bodyHtml && options?.htmlFallback !== false) {
+    // A draft (or an unconverted read) with no plain text: the HTML stands in for it.
     addIf(result, 'bodyHtml', bodyHtml);
-  } else if (bodyHtml) {
-    // Include size so agent knows HTML exists and can request it
-    addIf(result, 'bodyHtmlSize', bodyHtml.length);
+  } else if (htmlBytes > 0) {
+    // The HTML is not returned: its size tells the caller it exists and can be requested.
+    result.bodyHtmlSize = htmlBytes;
   }
 
   // bodyTextSize: compact (list/search) reads fetch the textBody part structure but no

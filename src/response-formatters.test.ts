@@ -867,7 +867,7 @@ describe('formatEmailQueryResult', () => {
     preview: 'Hello',
     keywords: {},
     textBody: [{ partId: 'text1', type: 'text/plain' }],
-    htmlBody: [{ partId: 'html1', type: 'text/html' }],
+    htmlBody: [{ partId: 'html1', type: 'text/html', size: 120 }],
     bodyValues: { text1: { value: 'Hello plain' }, html1: { value: '<p>Hello</p>' } },
   });
 

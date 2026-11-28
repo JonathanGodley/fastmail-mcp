@@ -93,20 +93,80 @@ describe('getEmailTool', () => {
   });
 
   // RFC 8621 puts the text/html part in textBody when there is no text/plain alternative.
-  const htmlOnly = () => message({
-    textBody: [{ partId: 'h1', type: 'text/html' }],
-    bodyValues: { h1: { value: '<p>Thanks, that works.</p>' } },
+  const HTML = '<p>Thanks, that works.</p>';
+  const htmlOnly = (overrides: Record<string, any> = {}) => message({
+    textBody: [{ partId: 'h1', type: 'text/html', size: 2600 }],
+    htmlBody: [{ partId: 'h1', type: 'text/html', size: 2600 }],
+    bodyValues: { h1: { value: HTML } },
+    ...overrides,
   });
+  const imagesOnly = () => htmlOnly({ bodyValues: { h1: { value: '<img src="https://img.example/banner.png">' } } });
+  const BLANK_SENTENCE =
+    'The HTML has no readable text (it may hold only images or layout); read it with get_email fields:["bodyHtml"] (2600 bytes).';
 
-  it('flags an HTML-only message bodyTextUnavailable when fields names only bodyText (#248)', async () => {
-    const result = await read({ emailId: 'M1', fields: ['bodyText'] }, htmlOnly());
-    assert.deepEqual(result, { bodyTextUnavailable: true });
-  });
-
-  it('flags an HTML-only message bodyTextUnavailable beside its HTML fallback on a default read', async () => {
+  it('reads an HTML-only message as converted text by default, without the HTML (#250)', async () => {
     const result = await read({ emailId: 'M1' }, htmlOnly());
-    assert.equal(result.bodyHtml, '<p>Thanks, that works.</p>');
-    assert.equal(result.bodyTextUnavailable, true);
+    assert.equal(result.bodyText, 'Thanks, that works.');
+    assert.equal(result.bodyTextFromHtml, true);
+    assert.equal(result.bodyHtmlSize, 2600);
+    assert.equal(result.bodyHtml, undefined);
+    assert.equal(result.bodyTextUnavailable, undefined);
+  });
+
+  it('carries bodyTextFromHtml and bodyHtmlSize with a projected bodyText', async () => {
+    const result = await read({ emailId: 'M1', fields: ['bodyText'] }, htmlOnly());
+    assert.deepEqual(result, { bodyText: 'Thanks, that works.', bodyTextFromHtml: true, bodyHtmlSize: 2600 });
+  });
+
+  it('returns the HTML alone when fields names only bodyHtml', async () => {
+    const result = await read({ emailId: 'M1', fields: ['bodyHtml'] }, htmlOnly());
+    assert.deepEqual(result, { bodyHtml: HTML });
+  });
+
+  it('returns both bodies, the flag and the size under verbose', async () => {
+    const result = await read({ emailId: 'M1', verbose: true }, htmlOnly());
+    assert.equal(result.bodyText, 'Thanks, that works.');
+    assert.equal(result.bodyTextFromHtml, true);
+    assert.equal(result.bodyHtml, HTML);
+    assert.equal(result.bodyHtmlSize, 2600);
+  });
+
+  it('strips quoted history from the converted text', async () => {
+    const quoted = '<p>Yes.</p><div>On Tue, A wrote:</div><blockquote type="cite"><p>Thursday?</p></blockquote>';
+    const result = await read({ emailId: 'M1', stripQuoted: true }, htmlOnly({ bodyValues: { h1: { value: quoted } } }));
+    assert.equal(result.bodyText, 'Yes.');
+    assert.ok(result.quotedBytesStripped > 0);
+  });
+
+  it('says why when the HTML converts to nothing, with its size and without the HTML', async () => {
+    const result = await read({ emailId: 'M1' }, imagesOnly());
+    assert.equal(result.bodyText, undefined);
+    assert.equal(result.bodyTextUnavailable, BLANK_SENTENCE);
+    assert.equal(result.bodyHtmlSize, 2600);
+    assert.equal(result.bodyHtml, undefined);
+  });
+
+  it('carries the reason and the size with a projected bodyText (#248)', async () => {
+    const result = await read({ emailId: 'M1', fields: ['bodyText'] }, imagesOnly());
+    assert.deepEqual(result, { bodyTextUnavailable: BLANK_SENTENCE, bodyHtmlSize: 2600 });
+  });
+
+  it('leaves an HTML-only draft unconverted, its HTML returned and the reason named', async () => {
+    const result = await read({ emailId: 'M1' }, htmlOnly({ keywords: { $draft: true } }));
+    assert.equal(result.bodyText, undefined);
+    assert.equal(result.bodyTextFromHtml, undefined);
+    assert.equal(result.bodyHtml, HTML);
+    assert.equal(result.bodyTextUnavailable, 'This draft has no plain-text body; get_email returns its HTML.');
+  });
+
+  it('names a draft with neither a text nor an HTML body as having no body', async () => {
+    const result = await read({ emailId: 'M1' }, message({ keywords: { $draft: true }, textBody: [], htmlBody: [], bodyValues: {} }));
+    assert.equal(result.bodyTextUnavailable, 'This message has no text or HTML body.');
+  });
+
+  it('names a message with no text and no HTML body', async () => {
+    const result = await read({ emailId: 'M1' }, message({ textBody: [], htmlBody: [], bodyValues: {} }));
+    assert.equal(result.bodyTextUnavailable, 'This message has no text or HTML body.');
   });
 
   it('does not flag bodyTextUnavailable on a message with a plain-text body', async () => {

@@ -1140,8 +1140,8 @@ of them:
   would be a second thing to keep in sync. The consequence is that a name can be valid on a
   tool that can never populate it: the list/search tools fetch `EMAIL_PROPERTIES_COMPACT`,
   so every simplified field derived from the `EMAIL_PROPERTIES_VERBOSE` additions (today
-  `bodyText`, `bodyHtml`, `bodyHtmlSize`, `attachments`, `forwardedMessageId`,
-  `sourceEmailId`) comes back absent there. That is documented in `docs/reference/responses.md` rather than rejected — it is not a typo,
+  `bodyText`, `bodyTextFromHtml`, `bodyHtml`, `bodyHtmlSize`, `attachments`,
+  `forwardedMessageId`, `sourceEmailId`) comes back absent there. That is documented in `docs/reference/responses.md` rather than rejected — it is not a typo,
   and rejecting it would make the vocabulary tool-dependent. State the rule (a field needing
   the full-message fetch is never populated on a list result) rather than only the list, so
   a field added to the verbose tier later inherits the same status without a doc rewrite.
@@ -1155,9 +1155,10 @@ of them:
   a value's meaning, so caller-directed omission is not the "silently dropped promised
   field" failure — the caller asked. The exception is a field that is not independent but
   the *description of another field's value*: `unresolvedMailboxIds` is the degradation
-  half of `mailboxes`/`roles`, and the bodyText signals (`quotedBytesStripped`,
-  `quotedStripSkipped`, `bodyTextUnavailable`) say what happened to the `bodyText` being
-  returned. Projecting the carrier field emits its companions even unnamed (attached by
+  half of `mailboxes`/`roles`, and the bodyText signals (`bodyTextFromHtml`,
+  `quotedBytesStripped`, `quotedStripSkipped`, `bodyTextUnavailable`) say what happened to
+  the `bodyText` being returned; `bodyHtmlSize` joins them beside a converted or missing
+  `bodyText`, because both point the reader at the HTML. Projecting the carrier field emits its companions even unnamed (attached by
   key presence, not truthiness — `quotedBytesStripped: 0` is an answer). Without that, a
   short `mailboxes` array would look complete when it isn't (the #53 bug through a new
   door), and a stripped body would read as verbatim.

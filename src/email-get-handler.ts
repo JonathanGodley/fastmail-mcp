@@ -1,6 +1,6 @@
 import { attachDraftBodyHash } from './body-hash.js';
 import { coerceBool, InvalidInputError, toolJson } from './coerce.js';
-import { simplifyEmail } from './email-formatter.js';
+import { bodyTextUnavailableReason, simplifyEmail } from './email-formatter.js';
 import { parseEmailFields, projectEmail, wantsHtmlBody } from './field-projection.js';
 import { assertStripQuotedNotRaw } from './quote-strip.js';
 import type { JmapClient } from './jmap-client.js';
@@ -30,10 +30,15 @@ export async function getEmailTool(args: any, client: EmailGetClient): Promise<T
   const strip = coerceBool(stripQuoted, 'stripQuoted') ?? false;
   assertStripQuotedNotRaw(strip, raw);
   const email = await client.getEmailById(emailId);
-  const simplified = simplifyEmail(email, { includeHtml: verbose || wantsHtmlBody(fields), stripQuoted: strip });
+  const simplified = simplifyEmail(email, {
+    includeHtml: verbose || wantsHtmlBody(fields),
+    stripQuoted: strip,
+    convertHtmlOnly: true,
+  });
   // Set before projection so it rides along with a projected bodyText, which would
-  // otherwise come back as {} on an HTML-only message (#248).
-  if (typeof simplified.bodyText !== 'string') simplified.bodyTextUnavailable = true;
+  // otherwise come back as {} (#248).
+  const unavailable = bodyTextUnavailableReason(email, simplified);
+  if (unavailable) simplified.bodyTextUnavailable = unavailable;
   // The draft body hash, attached HERE rather than inside simplifyEmail: whether one
   // can be issued honestly depends on what THIS READ returns, not on the message.
   // The rules are in attachDraftBodyHash; this is the only tool that calls it.

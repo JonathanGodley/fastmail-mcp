@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { simplifyEmail, formatAddress, toLocalIso, setDefaultTimezone, formatReplyDate, KEYWORD_FLAGS } from './email-formatter.js';
+import { simplifyEmail, formatAddress, toLocalIso, setDefaultTimezone, formatReplyDate, KEYWORD_FLAGS, bodyTextUnavailableReason } from './email-formatter.js';
 
 describe('formatAddress', () => {
   it('formats name and email', () => {
@@ -121,7 +121,7 @@ describe('simplifyEmail', () => {
       inReplyTo: ['msg-0@example.com'],
       keywords: { $seen: true, $flagged: true },
       textBody: [{ partId: '1', type: 'text/plain' }],
-      htmlBody: [{ partId: '2', type: 'text/html' }],
+      htmlBody: [{ partId: '2', type: 'text/html', size: 2210 }],
       bodyValues: {
         '1': { value: 'Hello world' },
         '2': { value: '<p>Hello world</p>' },
@@ -151,9 +151,9 @@ describe('simplifyEmail', () => {
     assert.equal(result.isRead, true);
     assert.equal(result.isFlagged, true);
     assert.equal(result.bodyText, 'Hello world');
-    // bodyHtml omitted by default, bodyHtmlSize provided instead
+    // bodyHtml omitted by default, bodyHtmlSize (the HTML part's size in bytes) instead
     assert.equal(result.bodyHtml, undefined);
-    assert.equal(result.bodyHtmlSize, '<p>Hello world</p>'.length);
+    assert.equal(result.bodyHtmlSize, 2210);
     assert.equal(result.attachments!.length, 1);
     assert.equal(result.attachments![0].name, 'doc.pdf');
     assert.equal(result.attachments![0].contentType, 'application/pdf');
@@ -375,7 +375,7 @@ describe('simplifyEmail', () => {
     const raw = {
       id: 'e30',
       textBody: [{ partId: '1', type: 'text/plain' }],
-      htmlBody: [{ partId: '2', type: 'text/html' }],
+      htmlBody: [{ partId: '2', type: 'text/html', size: 3100 }],
       bodyValues: {
         '1': { value: 'Plain text' },
         '2': { value: '<p>HTML content that is much longer</p>' },
@@ -384,7 +384,7 @@ describe('simplifyEmail', () => {
     const result = simplifyEmail(raw);
     assert.equal(result.bodyText, 'Plain text');
     assert.equal(result.bodyHtml, undefined);
-    assert.equal(result.bodyHtmlSize, '<p>HTML content that is much longer</p>'.length);
+    assert.equal(result.bodyHtmlSize, 3100);
   });
 
   it('includes bodyHtml when includeHtml is true', () => {
@@ -1003,5 +1003,148 @@ describe('simplifyEmail — embedded image parts (#13)', () => {
     simplifyEmail(raw);
     assert.equal(JSON.stringify(raw), before);
     assert.deepEqual(raw.attachments, []);
+  });
+});
+
+describe('simplifyEmail — HTML-only messages read as converted text (#250)', () => {
+  const CONVERT = { convertHtmlOnly: true };
+  const HTML = '<p>Hello <b>there</b>, see <a href="https://docs.example/agenda">the agenda</a>.</p>';
+  const CONVERTED = 'Hello there, see the agenda [https://docs.example/agenda].';
+  // RFC 8621 puts the text/html part in textBody when there is no text/plain alternative.
+  const htmlOnly = (html = HTML, extra: Record<string, any> = {}) => ({
+    id: 'e1', subject: 's', from: [],
+    textBody: [{ partId: 'h', type: 'text/html', size: 4096 }],
+    htmlBody: [{ partId: 'h', type: 'text/html', size: 4096 }],
+    bodyValues: { h: { value: html } },
+    ...extra,
+  });
+
+  it('returns the HTML converted to text, flagged, with the HTML size in bytes and no HTML body', () => {
+    const result = simplifyEmail(htmlOnly(), CONVERT);
+    assert.equal(result.bodyText, CONVERTED);
+    assert.equal(result.bodyTextFromHtml, true);
+    assert.equal(result.bodyHtml, undefined);
+    // From the part's size, not the value's length.
+    assert.equal(result.bodyHtmlSize, 4096);
+  });
+
+  it('converts when the text/plain alternative is whitespace only', () => {
+    const result = simplifyEmail({
+      id: 'e1', subject: 's', from: [],
+      textBody: [{ partId: 't', type: 'text/plain', size: 3 }],
+      htmlBody: [{ partId: 'h', type: 'text/html', size: 500 }],
+      bodyValues: { t: { value: ' \n ' }, h: { value: HTML } },
+    }, CONVERT);
+    assert.equal(result.bodyText, CONVERTED);
+    assert.equal(result.bodyTextFromHtml, true);
+    assert.equal(result.bodyHtmlSize, 500);
+  });
+
+  it('returns both the converted text and the HTML under includeHtml, with the size', () => {
+    const result = simplifyEmail(htmlOnly(), { ...CONVERT, includeHtml: true });
+    assert.equal(result.bodyText, CONVERTED);
+    assert.equal(result.bodyTextFromHtml, true);
+    assert.equal(result.bodyHtml, HTML);
+    assert.equal(result.bodyHtmlSize, 4096);
+  });
+
+  it('returns no bodyText when the HTML converts to nothing, and the size but not the HTML', () => {
+    const result = simplifyEmail(htmlOnly('<img src="https://img.example/banner.png">'), CONVERT);
+    assert.equal(result.bodyText, undefined);
+    assert.equal(result.bodyTextFromHtml, undefined);
+    assert.equal(result.bodyHtml, undefined);
+    assert.equal(result.bodyHtmlSize, 4096);
+  });
+
+  it('leaves the HTML-only fallback alone unless the caller asks for conversion', () => {
+    const result = simplifyEmail(htmlOnly());
+    assert.equal(result.bodyText, undefined);
+    assert.equal(result.bodyTextFromHtml, undefined);
+    assert.equal(result.bodyHtml, HTML);
+  });
+
+  it('leaves a draft unconverted: the HTML fallback, as before', () => {
+    const result = simplifyEmail(htmlOnly(HTML, { keywords: { $draft: true } }), CONVERT);
+    assert.equal(result.bodyText, undefined);
+    assert.equal(result.bodyTextFromHtml, undefined);
+    assert.equal(result.bodyHtml, HTML);
+  });
+
+  it("reports a draft's HTML size in bytes from its parts when the HTML is not returned", () => {
+    const result = simplifyEmail(htmlOnly(HTML, { keywords: { $draft: true } }), { ...CONVERT, htmlFallback: false });
+    assert.equal(result.bodyHtml, undefined);
+    assert.equal(result.bodyHtmlSize, 4096);
+  });
+
+  it('strips quoted history from the converted text', () => {
+    const quoted = '<p>Yes, Thursday works.</p><div>On Tue, A wrote:</div><blockquote type="cite"><p>Can you do Thursday?</p></blockquote>';
+    const result = simplifyEmail(htmlOnly(quoted), { ...CONVERT, stripQuoted: true });
+    assert.equal(result.bodyText, 'Yes, Thursday works.');
+    assert.ok((result.quotedBytesStripped ?? 0) > 0);
+    assert.equal(result.quotedStripSkipped, undefined);
+  });
+
+  it('counts a typeless htmlBody part toward bodyHtmlSize, as extractBody reads it', () => {
+    const result = simplifyEmail({
+      id: 'e1', subject: 's', from: [],
+      textBody: [{ partId: 't', type: 'text/plain', size: 5 }],
+      htmlBody: [{ partId: 'h', size: 70 }],
+      bodyValues: { t: { value: 'Plain' }, h: { value: '<p>x</p>' } },
+    }, CONVERT);
+    assert.equal(result.bodyHtmlSize, 70);
+  });
+});
+
+describe('bodyTextUnavailableReason (#250)', () => {
+  const CONVERT = { convertHtmlOnly: true };
+  const base = { id: 'e1', subject: 's', from: [] };
+  const reason = (raw: any) => bodyTextUnavailableReason(raw, simplifyEmail(raw, CONVERT));
+
+  it('is undefined when a bodyText is returned', () => {
+    assert.equal(reason({ ...base, textBody: [{ partId: 't', type: 'text/plain' }], bodyValues: { t: { value: 'Hi' } } }), undefined);
+  });
+
+  it('names the blank conversion with the HTML size', () => {
+    const raw = {
+      ...base,
+      htmlBody: [{ partId: 'h', type: 'text/html', size: 48211 }],
+      bodyValues: { h: { value: '<img src="https://img.example/a.png">' } },
+    };
+    assert.equal(
+      reason(raw),
+      'The HTML has no readable text (it may hold only images or layout); read it with get_email fields:["bodyHtml"] (48211 bytes).',
+    );
+  });
+
+  it('drops the parenthetical when the HTML size is unknown', () => {
+    const raw = {
+      ...base,
+      htmlBody: [{ partId: 'h', type: 'text/html' }],
+      bodyValues: { h: { value: '<img src="https://img.example/a.png">' } },
+    };
+    assert.equal(
+      reason(raw),
+      'The HTML has no readable text (it may hold only images or layout); read it with get_email fields:["bodyHtml"].',
+    );
+  });
+
+  it('names a draft with HTML but no plain-text body', () => {
+    const raw = {
+      ...base, keywords: { $draft: true },
+      htmlBody: [{ partId: 'h', type: 'text/html', size: 20 }],
+      bodyValues: { h: { value: '<p>Draft</p>' } },
+    };
+    assert.equal(reason(raw), 'This draft has no plain-text body; get_email returns its HTML.');
+  });
+
+  it('names a draft with neither a text nor an HTML body as having no body', () => {
+    assert.equal(
+      reason({ ...base, keywords: { $draft: true }, textBody: [], htmlBody: [], bodyValues: {} }),
+      'This message has no text or HTML body.',
+    );
+  });
+
+  it('names a message with no text and no HTML body', () => {
+    assert.equal(reason({ ...base, textBody: [], htmlBody: [], bodyValues: {} }), 'This message has no text or HTML body.');
   });
 });

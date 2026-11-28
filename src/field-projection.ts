@@ -43,6 +43,7 @@ const EMAIL_FIELD_MAP: Record<keyof SimplifiedEmail, true> = {
   bodyHtml: true,
   bodyHtmlSize: true,
   bodyTextSize: true,
+  bodyTextFromHtml: true,
   quotedBytesStripped: true,
   quotedStripSkipped: true,
   bodyTextUnavailable: true,
@@ -134,7 +135,7 @@ export function wantsHtmlBody(fields: ReadonlySet<string> | undefined): boolean 
 // The bodyText signals (#73) describe what happened TO the returned bodyText, so they ride
 // along with it: a projected bodyText without its strip signal would read as verbatim.
 // Attached by key presence, not truthiness, since quotedBytesStripped 0 is an answer.
-const BODY_TEXT_SIGNALS = ['quotedBytesStripped', 'quotedStripSkipped', 'bodyTextUnavailable'] as const;
+const BODY_TEXT_SIGNALS = ['bodyTextFromHtml', 'quotedBytesStripped', 'quotedStripSkipped', 'bodyTextUnavailable'] as const;
 
 // The draft body hash rides along with EITHER body field: a body without the token
 // edit_draft demands is unusable for an edit. Both halves ride, and each rides with the
@@ -174,6 +175,14 @@ export function projectEmail(
       if (!fields.has(signal) && Object.prototype.hasOwnProperty.call(source, signal)) {
         projected[signal] = source[signal];
       }
+    }
+    // A converted or missing bodyText points at the HTML, so its size comes too (#250).
+    if (
+      !fields.has('bodyHtmlSize') &&
+      email.bodyHtmlSize !== undefined &&
+      (email.bodyTextFromHtml || email.bodyTextUnavailable !== undefined)
+    ) {
+      projected.bodyHtmlSize = email.bodyHtmlSize;
     }
   }
 
