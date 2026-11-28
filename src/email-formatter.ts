@@ -262,8 +262,8 @@ function isHtmlPart(part: any): boolean {
   return !part?.type || part.type === 'text/html';
 }
 
-// The HTML's size in bytes, from the part sizes rather than the value, so it is the same
-// whether or not this read fetched the HTML. 0 when unknown.
+// From the part sizes rather than the value, so it is the same whether or not this read
+// fetched the HTML. 0 when unknown.
 function htmlBodyBytes(raw: any): number {
   if (!Array.isArray(raw?.htmlBody)) return 0;
   return raw.htmlBody.reduce(

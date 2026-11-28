@@ -485,7 +485,7 @@ simplified read makes one extra `Email/get` with `fetchHTMLBodyValues` for just 
 messages, after the draft filter; a thread without one makes no extra request. A message
 whose HTML still does not arrive is flagged `bodyTextUnavailable` with a sentence pointing at
 `get_email`. `raw: true` never makes the extra request, so it stays the unmodified JMAP
-response and its byte cap measures the same thing as before. The combined bodies are capped
+response and its byte cap counts only what the one thread `Email/get` returned. The combined bodies are capped
 (`THREAD_BODY_BYTE_CAP`, `src/thread-handler.ts`) and the cap **errors** rather than
 truncates, for the reason #59 exists: a silently shortened body is indistinguishable from a
 short message. The cap is measured on what would actually be returned, which is what makes
