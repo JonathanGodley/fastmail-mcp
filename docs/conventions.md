@@ -1239,7 +1239,10 @@ passes is a secret cut short before this server sees it (tsdav cuts a failed res
 at 4,096 characters), one in remote text rendered through `echoCallerText` alone, which
 truncates without redacting (the DAV status text, and server-supplied calendar urls and
 names), and one with a character inside it, unless that character is one the helper's
-neutralising removes. This residual is accepted.
+neutralising removes. Even then, a secret holding a `"`, a space other than a single ASCII space,
+or a character neutralising removes passes with that character changed or removed, because
+neutralising rewrites it while removing the one that split the secret (#253). This residual is accepted: it takes a value built to slip past, from someone
+who already holds the secret.
 
 **A payload inside a prose frame is still a payload.** A list result is a summary line, a
 newline, then the JSON array; the bulk-operations diagnostic wraps its JSON in a heading and a
