@@ -1321,10 +1321,9 @@ export function findMailboxExact(mailboxes: any[], input: string): MailboxMatch 
   return undefined;
 }
 
-// The mailboxes OTHER than `idMatch` that `input` names by role, flat name or path, under any
-// reading, ignoring precedence: the destroy path refuses when id-first order hid one (#252).
-function mailboxesShadowedById(mailboxes: any[], input: string, idMatch: any): any[] {
-  const raw = String(input).trim();
+// The mailboxes OTHER than `idMatch` that the trimmed `raw` names by role, flat name or path,
+// under any reading, ignoring precedence: the destroy path refuses when id-first order hid one (#252).
+function mailboxesShadowedById(mailboxes: any[], raw: string, idMatch: any): any[] {
   const lower = raw.toLowerCase();
   const { paths } = buildMailboxPathMap(mailboxes);
   // No empty-segment guard: a path never has an empty segment, so such a target matches nothing.
@@ -1929,7 +1928,7 @@ export class JmapClient {
       `mailbox "${describeUntrusted(paths.get(mb.id) ?? mb.name)}" (id "${describeUntrusted(mb.id)}")`;
     const label = labelOf(target);
 
-    if (target.id === String(ref).trim()) {
+    if (target.id === ref) {
       const shadowed = mailboxesShadowedById(mailboxes, ref, target);
       if (shadowed.length > 0) {
         throw new InvalidInputError(
