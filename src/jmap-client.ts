@@ -1321,6 +1321,21 @@ export function findMailboxExact(mailboxes: any[], input: string): MailboxMatch 
   return undefined;
 }
 
+// The mailboxes OTHER than `idMatch` that `input` names by role, flat name or path, under any
+// reading, ignoring precedence: the destroy path refuses when id-first order hid one (#252).
+function mailboxesShadowedById(mailboxes: any[], input: string, idMatch: any): any[] {
+  const raw = String(input).trim();
+  const lower = raw.toLowerCase();
+  const { paths } = buildMailboxPathMap(mailboxes);
+  const segments = raw.split(MAILBOX_PATH_SEPARATOR).map(normalizeMailboxSegment);
+  const target = segments.some(s => s === '') ? undefined : segments.join(MAILBOX_PATH_SEPARATOR).toLowerCase();
+  return mailboxes.filter(mb => mb && mb !== idMatch && (
+    (typeof mb.role === 'string' && mb.role.toLowerCase() === lower) ||
+    normalizeMailboxSegment(mb.name).toLowerCase() === lower ||
+    (target !== undefined && paths.get(mb.id)?.toLowerCase() === target)
+  ));
+}
+
 // Throwing wrapper over findMailboxExact for the single-mailbox callers. Each failure shape
 // gets its OWN message.
 export function resolveMailbox(mailboxes: any[], input: string): any {
@@ -1909,7 +1924,21 @@ export class JmapClient {
     const { mailboxes, state } = await this.readMailboxesWithState();
     const target = resolveMailbox(mailboxes, ref);
     const id: string = target.id;
-    const label = `mailbox "${describeUntrusted(buildMailboxPathMap(mailboxes).paths.get(id) ?? target.name)}" (id "${describeUntrusted(id)}")`;
+    const { paths } = buildMailboxPathMap(mailboxes);
+    const labelOf = (mb: any) =>
+      `mailbox "${describeUntrusted(paths.get(mb.id) ?? mb.name)}" (id "${describeUntrusted(mb.id)}")`;
+    const label = labelOf(target);
+
+    if (target.id === String(ref).trim()) {
+      const shadowed = mailboxesShadowedById(mailboxes, ref, target);
+      if (shadowed.length > 0) {
+        throw new InvalidInputError(
+          `Mailbox "${describeUntrusted(ref)}" is ambiguous: it is the id of one mailbox and the role, name or path of ` +
+            'another, so it cannot say which to delete. Nothing was deleted. Retry with the other mailbox\'s id, or with ' +
+            `the path of the one whose id it is. Candidates: ${joinCapped([target, ...shadowed].map(labelOf), '; ')}`,
+        );
+      }
+    }
 
     // The role and rights refusals come first and alone: acting on the mailbox cannot clear them.
     if (target.role !== null) {

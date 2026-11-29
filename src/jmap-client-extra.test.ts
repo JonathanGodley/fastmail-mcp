@@ -5685,6 +5685,33 @@ describe('deleteMailbox', () => {
     await assertRefused([PROJECTS, OLD, dupe], 'Old', 'input', /ambiguous/);
   });
 
+  // #252: id-first resolution would send a name that is also another mailbox's id to that other one.
+  it('refuses a reference that is one mailbox\'s id and another\'s name, naming both', async () => {
+    const idWork = { ...OLD, id: 'Work', name: 'Old', parentId: null };
+    const namedWork = { ...OLD, id: 'M2', name: 'Work', parentId: null, totalEmails: 5 };
+    await assertRefused(
+      [idWork, namedWork], 'Work', 'input',
+      new RegExp(
+        '^Mailbox "Work" is ambiguous: it is the id of one mailbox and the role, name or path of another, so it cannot ' +
+          'say which to delete\\. Nothing was deleted\\. Retry with the other mailbox\'s id, or with the path of the one ' +
+          'whose id it is\\. Candidates: mailbox "Old" \\(id "Work"\\); mailbox "Work" \\(id "M2"\\)$',
+      ),
+    );
+  });
+
+  it('refuses an id that is also another mailbox\'s role or path', async () => {
+    const idArchive = { ...OLD, id: 'archive', name: 'Old', parentId: null };
+    await assertRefused([idArchive, ROLE_ARCHIVE], 'archive', 'input', /id "archive"\); mailbox "Archive" \(id "mb-archive"\)$/);
+    const idPath = { ...OLD, id: 'Projects/Old', name: 'Stray', parentId: null };
+    await assertRefused([PROJECTS, OLD, idPath], 'Projects/Old', 'input', /mailbox "Stray" \(id "Projects\/Old"\); mailbox "Projects\/Old" \(id "mb-old"\)$/);
+  });
+
+  it('still deletes by an id that no other mailbox answers to, even one that is also its own name', async () => {
+    const self = { ...OLD, id: 'Old', parentId: null };
+    stubDelete({ list: [self, { ...OLD, id: 'mb-other', name: 'Older', parentId: null }], echo: [self] });
+    assert.deepEqual(await client.deleteMailbox(' Old '), { deleted: 'Old', deletedMailbox: self });
+  });
+
   it('keeps a hostile mailbox name on one line, with its double quote swapped', async () => {
     client = makeClient();
     stubDelete({ list: [{ ...OLD, parentId: null, name: 'Evil\n"Injected', totalEmails: 2 }] });

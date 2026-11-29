@@ -540,6 +540,9 @@ Every mailbox-taking parameter resolves through one exact matcher (`findMailboxE
 4. **root-anchored path** (`Archive/2026/Receipts`), `/`-separated with no leading or
    trailing slash, every segment matched case-insensitively.
 
+The one exception is `delete_mailbox`: an id that is also a different mailbox's role, name
+or path is refused there, naming both, since a destroy is not worth risking on precedence (#252).
+
 No substring matching at any step. A flat name matching exactly one mailbox **wins over**
 reading the same text as a path, so a mailbox whose own name contains a `/` stays reachable
 by that name. That tie-break is scoped to the case where nothing else answers to the same
