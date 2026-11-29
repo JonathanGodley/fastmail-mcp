@@ -1326,7 +1326,7 @@ export function findMailboxExact(mailboxes: any[], input: string): MailboxMatch 
 function mailboxesShadowedById(mailboxes: any[], raw: string, idMatch: any): any[] {
   const lower = raw.toLowerCase();
   const { paths } = buildMailboxPathMap(mailboxes);
-  // No empty-segment guard: a path has one only where a name starts or ends with "/", and
+  // No empty-segment guard: a path has one only where a name has a leading, trailing or doubled "/", and
   // matching it then over-refuses, which is the safe direction.
   const target = raw.split(MAILBOX_PATH_SEPARATOR).map(normalizeMailboxSegment).join(MAILBOX_PATH_SEPARATOR).toLowerCase();
   return mailboxes.filter(mb => mb && mb !== idMatch && (
