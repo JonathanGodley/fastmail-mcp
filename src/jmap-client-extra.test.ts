@@ -5705,9 +5705,18 @@ describe('deleteMailbox', () => {
     await assertRefused([idJunk, spam], 'junk', 'input', /id "junk"\); mailbox "Spam" \(id "mb-spam"\)$/);
   });
 
-  it('refuses an id that is also a nested mailbox\'s flat name only', async () => {
+  it('refuses an id that is also a nested mailbox\'s flat name only, padded and beside an unpathable mailbox', async () => {
     const idOld = { ...OLD, id: 'Old', name: 'Stray', parentId: null };
-    await assertRefused([PROJECTS, OLD, idOld], 'Old', 'input', /mailbox "Stray" \(id "Old"\); mailbox "Projects\/Old" \(id "mb-old"\)$/);
+    const orphan = { ...OLD, id: 'mb-orphan', name: 'Orphan', parentId: 'mb-gone' };
+    await assertRefused(
+      [PROJECTS, OLD, idOld, orphan], ' Old ', 'input',
+      /mailbox "Stray" \(id "Old"\); mailbox "Projects\/Old" \(id "mb-old"\)$/,
+    );
+  });
+
+  it('leaves a role reference to the role refusal when a folder is also named after the role', async () => {
+    const named = { ...OLD, id: 'mb-custom', name: 'archive', parentId: null };
+    await assertRefused([ROLE_ARCHIVE, named], 'archive', 'input', /^Cannot delete mailbox "Archive" \(id "mb-archive"\): .*role "archive"/);
   });
 
   it('refuses an id that is also another mailbox\'s path only', async () => {

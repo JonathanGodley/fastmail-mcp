@@ -1327,12 +1327,12 @@ function mailboxesShadowedById(mailboxes: any[], input: string, idMatch: any): a
   const raw = String(input).trim();
   const lower = raw.toLowerCase();
   const { paths } = buildMailboxPathMap(mailboxes);
-  const segments = raw.split(MAILBOX_PATH_SEPARATOR).map(normalizeMailboxSegment);
-  const target = segments.some(s => s === '') ? undefined : segments.join(MAILBOX_PATH_SEPARATOR).toLowerCase();
+  // No empty-segment guard: a path never has an empty segment, so such a target matches nothing.
+  const target = raw.split(MAILBOX_PATH_SEPARATOR).map(normalizeMailboxSegment).join(MAILBOX_PATH_SEPARATOR).toLowerCase();
   return mailboxes.filter(mb => mb && mb !== idMatch && (
     (typeof mb.role === 'string' && mb.role.toLowerCase() === lower) ||
     normalizeMailboxSegment(mb.name).toLowerCase() === lower ||
-    (target !== undefined && paths.get(mb.id)?.toLowerCase() === target)
+    paths.get(mb.id)?.toLowerCase() === target
   ));
 }
 
