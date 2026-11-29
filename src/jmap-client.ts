@@ -1326,7 +1326,8 @@ export function findMailboxExact(mailboxes: any[], input: string): MailboxMatch 
 function mailboxesShadowedById(mailboxes: any[], raw: string, idMatch: any): any[] {
   const lower = raw.toLowerCase();
   const { paths } = buildMailboxPathMap(mailboxes);
-  // No empty-segment guard: a path never has an empty segment, so such a target matches nothing.
+  // No empty-segment guard: a path has one only where a name starts or ends with "/", and
+  // matching it then over-refuses, which is the safe direction.
   const target = raw.split(MAILBOX_PATH_SEPARATOR).map(normalizeMailboxSegment).join(MAILBOX_PATH_SEPARATOR).toLowerCase();
   return mailboxes.filter(mb => mb && mb !== idMatch && (
     (typeof mb.role === 'string' && mb.role.toLowerCase() === lower) ||
@@ -1931,10 +1932,15 @@ export class JmapClient {
     if (target.id === ref) {
       const shadowed = mailboxesShadowedById(mailboxes, ref, target);
       if (shadowed.length > 0) {
+        // Its path is no way out when it is the refused text itself, or there is none.
+        const ownPath = paths.get(id);
+        const pathRetry = ownPath !== undefined && ownPath.toLowerCase() !== ref.toLowerCase()
+          ? ', or with the path of the one whose id it is'
+          : '';
         throw new InvalidInputError(
           `Mailbox "${describeUntrusted(ref)}" is ambiguous: it is the id of one mailbox and the role, name or path of ` +
-            'another, so it cannot say which to delete. Nothing was deleted. Retry with the other mailbox\'s id, or with ' +
-            `the path of the one whose id it is. Candidates: ${joinCapped([target, ...shadowed].map(labelOf), '; ')}`,
+            `another, so it cannot say which to delete. Nothing was deleted. Retry with the other mailbox's id${pathRetry}. ` +
+            `Candidates: ${joinCapped([target, ...shadowed].map(labelOf), '; ')}`,
         );
       }
     }

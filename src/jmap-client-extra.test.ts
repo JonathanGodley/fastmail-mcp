@@ -5699,6 +5699,20 @@ describe('deleteMailbox', () => {
     );
   });
 
+  it('offers no path retry when the id-holder\'s own path is the refused reference', async () => {
+    const idWork = { ...OLD, id: 'Work', name: 'work', parentId: null };
+    const namedWork = { ...OLD, id: 'M2', name: 'Work', parentId: 'mb-projects' };
+    await assertRefused(
+      [PROJECTS, idWork, namedWork], 'Work', 'input',
+      /Nothing was deleted\. Retry with the other mailbox's id\. Candidates: mailbox "work" \(id "Work"\); mailbox "Projects\/Work" \(id "M2"\)$/,
+    );
+    const nested = { ...OLD, id: 'Projects/Old' };
+    const stray = { ...OLD, id: 'mb-stray', name: 'Projects/Old', parentId: null };
+    await assertRefused([PROJECTS, nested, stray], 'Projects/Old', 'input', /Retry with the other mailbox's id\. Candidates: /);
+    const orphanWork = { ...OLD, id: 'Work', name: 'Old', parentId: 'mb-gone' };
+    await assertRefused([orphanWork, namedWork, PROJECTS], 'Work', 'input', /Retry with the other mailbox's id\. Candidates: mailbox "Old" \(id "Work"\)/);
+  });
+
   it('refuses an id that is also another mailbox\'s role only', async () => {
     const idJunk = { ...OLD, id: 'junk', name: 'Old', parentId: null };
     const spam = { ...ROLE_ARCHIVE, id: 'mb-spam', name: 'Spam', role: 'junk' };
