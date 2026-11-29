@@ -5699,9 +5699,18 @@ describe('deleteMailbox', () => {
     );
   });
 
-  it('refuses an id that is also another mailbox\'s role or path', async () => {
-    const idArchive = { ...OLD, id: 'archive', name: 'Old', parentId: null };
-    await assertRefused([idArchive, ROLE_ARCHIVE], 'archive', 'input', /id "archive"\); mailbox "Archive" \(id "mb-archive"\)$/);
+  it('refuses an id that is also another mailbox\'s role only', async () => {
+    const idJunk = { ...OLD, id: 'junk', name: 'Old', parentId: null };
+    const spam = { ...ROLE_ARCHIVE, id: 'mb-spam', name: 'Spam', role: 'junk' };
+    await assertRefused([idJunk, spam], 'junk', 'input', /id "junk"\); mailbox "Spam" \(id "mb-spam"\)$/);
+  });
+
+  it('refuses an id that is also a nested mailbox\'s flat name only', async () => {
+    const idOld = { ...OLD, id: 'Old', name: 'Stray', parentId: null };
+    await assertRefused([PROJECTS, OLD, idOld], 'Old', 'input', /mailbox "Stray" \(id "Old"\); mailbox "Projects\/Old" \(id "mb-old"\)$/);
+  });
+
+  it('refuses an id that is also another mailbox\'s path only', async () => {
     const idPath = { ...OLD, id: 'Projects/Old', name: 'Stray', parentId: null };
     await assertRefused([PROJECTS, OLD, idPath], 'Projects/Old', 'input', /mailbox "Stray" \(id "Projects\/Old"\); mailbox "Projects\/Old" \(id "mb-old"\)$/);
   });
