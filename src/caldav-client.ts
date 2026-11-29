@@ -5043,8 +5043,9 @@ export class CalDAVCalendarClient {
     // The resource's own response to an expand query over the window around `target`. A
     // calendar-query answers only the resources with an instance in the window (RFC 4791 section
     // 7.8), so `absent` is what an empty window looks like, but also what a server spelling the
-    // href differently looks like; callers tell the two apart. `unusable` says why the response
-    // cannot be read.
+    // href differently looks like; callers tell the two apart. Fastmail also answers an empty
+    // window with the resource and calendar data holding no event, so that is `absent` too.
+    // `unusable` says why the response cannot be read.
     type Expanded = { blocks: string[] } | { absent: true } | { unusable: string };
     const expanded = async (target: OccurrenceKey): Promise<Expanded> => {
       const objects = await davCall(() => client.fetchCalendarObjects({
@@ -5057,9 +5058,14 @@ export class CalDAVCalendarClient {
       const wanted = resolveResponseHref(obj.url, match.calendar.url);
       const own = objects.find(o => typeof o.url === 'string' && resolveResponseHref(o.url, match.calendar.url) === wanted);
       if (!own) return { absent: true };
-      // tsdav drops a calendar-data propstat the server answered with an error, leaving no data.
+      // tsdav gives text only for calendar-data that holds some; a missing, empty or failed
+      // property arrives as no data or an object, and never shows the window empty.
       const blocks = typeof own.data === 'string' ? extractVEventBlocks(own.data) : [];
-      if (blocks.length === 0) return { unusable: 'the answer holds the series without any event data' };
+      if (blocks.length === 0) {
+        // Any trace of a VEVENT, even one this server cannot read whole, may be the target.
+        const noEvent = typeof own.data === 'string' && !unfoldedICalLines(own.data).some(line => /VEVENT/i.test(line));
+        return noEvent ? { absent: true } : { unusable: 'the answer holds the series without any event data' };
+      }
       if (blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) {
         return {
           unusable: `it expanded to ${blocks.length} occurrences, more than the ${CALENDAR_MAX_OCCURRENCES_PER_SERIES} this server will read for one series`,

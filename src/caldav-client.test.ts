@@ -5698,9 +5698,10 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       unconfirmed(result, /, but the answer holds the series without any event data, /);
     });
 
-    it('reports NOT CONFIRMED when the answer holds the resource with no event in it', async () => {
-      const { result } = await afterWrite(() => [{ data: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR', url: EVENT_URL, etag: '"e"' }]);
-      unconfirmed(result, /, but the answer holds the series without any event data, /);
+    it('reports NOT CONFIRMED when both reads after the write hold the resource with no event in it', async () => {
+      const { result, queries } = await afterWrite(() => [{ data: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR', url: EVENT_URL, etag: '"e"' }]);
+      assert.equal(queries.length, 2, 'the empty answer is checked by a second read around the first occurrence');
+      unconfirmed(result, /, but the answer does not hold the series, and neither does a second read for its first occurrence, /);
     });
 
     it('reports NOT CONFIRMED when a block in the answer after the write has a date that cannot be read', async () => {

@@ -194,6 +194,71 @@ describe('a success answer that is not a complete multistatus is an error (#239)
     assert.match(result.occurrence?.failure ?? '', /^NOT CONFIRMED: .* but the read that would confirm it failed, /);
   });
 
+  // Expansion n (1 the target before the write, 2 the first instance, 3 the target after it, 4
+  // the control read) answers the series with these props in place of its expanded events.
+  const seriesAnswer = (which: number, props: string, extraPropstat = '') => {
+    let expansions = 0;
+    return (request: FakeRequest) => (request.kind === 'query' && request.expand && ++expansions === which
+      ? { body: multistatus(resp('/dav/calendars/user/probe/personal/series.ics', etagProp('"es"') + props, '200 OK', extraPropstat)) }
+      : undefined);
+  };
+  // Calendar data holding no event, as Fastmail answers a window the series has no instance in.
+  const NO_EVENT: Array<[string, string]> = [
+    ['as text', '<c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR</c:calendar-data>'],
+    ['as CDATA', dataProp('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR')],
+  ];
+  // Calendar data that did not arrive, or holds an event this server cannot read whole. tsdav
+  // gives the same object for every empty element, CDATA or not.
+  const NO_DATA: Array<[string, string, string?]> = [
+    ['self-closed', '<c:calendar-data/>'],
+    ['an empty element', '<c:calendar-data></c:calendar-data>'],
+    ['an empty CDATA', '<c:calendar-data><![CDATA[]]></c:calendar-data>'],
+    ['in a 403 propstat', '', '<d:propstat><d:prop><c:calendar-data/></d:prop><d:status>HTTP/1.1 403 Forbidden</d:status></d:propstat>'],
+    ['not in the answer', ''],
+    ['an event left open', '<c:calendar-data>BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:series@fm\r\nEND:VCALENDAR</c:calendar-data>'],
+  ];
+
+  for (const [label, props] of NO_EVENT) {
+    it(`confirms the delete when the read after the write answers calendar data holding no event ${label}`, async () => {
+      const { client, dav } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(3, props));
+      const result = await client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z');
+      assert.equal(dav.updateCalendarObject.mock.callCount(), 1);
+      assert.equal(result.occurrence?.failure, undefined);
+    });
+
+    it(`refuses as a missing first occurrence when its read answers calendar data holding no event ${label}`, async () => {
+      const { client, dav } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(2, props));
+      await assert.rejects(
+        client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'),
+        { message: /cannot be deleted here: the calendar server does not list the first occurrence of "Series"/ },
+      );
+      assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+    });
+
+    it(`refuses as no current occurrence when the target's read answers calendar data holding no event ${label}`, async () => {
+      const { client, dav } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(1, props));
+      await assert.rejects(client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'), { message: /is not a current occurrence of "Series"/ });
+      assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+    });
+  }
+
+  for (const [label, props, extra] of NO_DATA) {
+    it(`refuses before the write when calendar data is ${label}`, async () => {
+      const { client, dav } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(2, props, extra));
+      await assert.rejects(
+        client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'),
+        { message: /cannot be used: the answer holds the series without any event data\. Nothing was deleted\./ },
+      );
+      assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+    });
+
+    it(`reports NOT CONFIRMED when calendar data after the write is ${label}`, async () => {
+      const { client } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(3, props, extra));
+      const result = await client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z');
+      assert.match(result.occurrence?.failure ?? '', /^NOT CONFIRMED: .* but the answer holds the series without any event data, /);
+    });
+  }
+
   it('still classifies a deleted url as not found', async () => {
     for (const status of [404, 410]) {
       const { client } = setup(
