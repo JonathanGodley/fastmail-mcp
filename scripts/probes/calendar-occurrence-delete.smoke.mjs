@@ -16,8 +16,10 @@
 //      "does not list the first occurrence" explanation, or "the answer holds the series without
 //      any event data"); checks that the stored bytes are unchanged.
 //
-// After each tool call the probe sends its own expand REPORT over the same window the tool reads
-// and RECORDs whether the resource is named and, per propstat, its status and whether
+// The probe sends its own expand REPORT over the window the tool reads: before any write, around
+// 14 Jun and 28 Jun on the UNTIL series and around 7 Jun (its first occurrence) on the
+// first-excluded series; and after the writes in 1 and 2, around the occurrence deleted. Stage 3
+// makes no read of its own. Each RECORDs whether the resource is named and, per propstat, its status and whether
 // calendar-data is absent, self-closed, empty or text (and its VEVENT count). Those separate the
 // two cases a fix has to keep apart: data holding no VEVENT, and a failed calendar-data property.
 //

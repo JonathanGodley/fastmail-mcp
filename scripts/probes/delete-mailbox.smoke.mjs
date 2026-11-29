@@ -21,8 +21,10 @@
 // A "changed since they were read" answer in check 1 is itself a finding: it is RECORDed and the
 // call retried, at most three times.
 //
-// Writes: up to four scratch mailboxes named `mcp-48-probe-<stamp>-*`, and two synthetic
-// messages created with Email/set (never sent, from an address under `.invalid`). The finally
+// Writes: up to four scratch mailboxes named `mcp-48-probe-<stamp>-*`, and three synthetic
+// messages created with Email/set (never sent, from an address under `.invalid`). It flips
+// `$flagged` and `$seen` on its own message in mailbox b, and sends a raw destroy with a stale
+// `ifInState` for its own scratch mailbox d. The finally
 // block destroys the messages and every scratch mailbox still standing, including on failure.
 // Output carries no server-assigned id (each is replaced by a label) and no address.
 //
