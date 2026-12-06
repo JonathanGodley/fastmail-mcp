@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { runBulkReadTest, type BulkTestClient } from './bulk-test-handler.js';
+import { setDefaultTimezone } from './email-formatter.js';
 
 function email(id: string, read: boolean) {
   return { id, subject: `Message ${id}`, from: [{ email: 'a@example.com' }], keywords: read ? { $seen: true } : {} };
@@ -49,6 +50,20 @@ describe('runBulkReadTest', () => {
     assert.equal(e1.excluded, true);
     assert.equal(e2.wasRead, false);
     assert.equal('excluded' in e2, false);
+  });
+
+  it('reports every time in the configured zone with its offset, never as UTC', async () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const { client } = makeClient();
+      const received = { ...email('e1', false), receivedAt: '2027-03-10T03:00:00Z' };
+      const text = await runBulkReadTest([received], false, client, noPause);
+      const report = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+      assert.equal(report.testEmails[0].receivedAt, '2027-03-10T14:00:00+11:00');
+      for (const op of report.operations) assert.match(op.timestamp, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+1[01]:00$/);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
   });
 
   it('writes nothing back when every message was already read', async () => {

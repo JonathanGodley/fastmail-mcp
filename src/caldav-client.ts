@@ -8,7 +8,7 @@ import { trimEnd } from './trim-end.js';
 import { foldICalLine } from './ical-fold.js';
 // A calendar window interprets local dates in the same zone the rest of the server displays,
 // so it reads that stored value rather than re-deriving one from the environment.
-import { getDefaultTimezone } from './email-formatter.js';
+import { getDefaultTimezone, toLocalIso } from './email-formatter.js';
 import { generateVTimezone } from './vtimezone.js';
 
 export interface CalDAVConfig {
@@ -1375,6 +1375,43 @@ function formatWallClockIso(ms: number): string {
   const e = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${String(e.getUTCFullYear()).padStart(4, '0')}-${pad(e.getUTCMonth() + 1)}-${pad(e.getUTCDate())}T${pad(e.getUTCHours())}:${pad(e.getUTCMinutes())}:${pad(e.getUTCSeconds())}`;
+}
+
+/**
+ * A `Z` value as the wall clock in `zone`; any other value unchanged. A repeated wall clock
+ * reads back as its first occurrence, so the second keeps its `Z`.
+ */
+function utcToZoneWallClock(value: string | undefined, zone: string): string | undefined {
+  if (!value || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return value;
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) return value;
+  const wallIso = formatWallClockIso(ms + zoneOffsetMsAt(ms, zone));
+  if (!/^(?!0000)\d{4}-/.test(wallIso)) return value;
+  return resolveCalendarInstantMs(wallIso, zone) === ms ? wallIso : value;
+}
+
+/**
+ * Rewrite an event's `Z` start/end as the configured zone's wall clock (#257), at the read
+ * entry points only, after filtering and sorting. A bare `end` is read in `start`'s zone, so a
+ * `Z` end keeps its `Z` beside a start that is in another zone, floating, or still `Z`. A
+ * series master keeps its `Z` start: its rule repeats that UTC time, not a local one.
+ */
+function showUtcInConfiguredZone(event: CalendarEvent, zone: string): void {
+  if (event.start && !event.recurrenceRule && !event.recurrenceDates) {
+    event.start = utcToZoneWallClock(event.start, zone);
+  }
+  if (event.end && event.timeZone === undefined && !event.start?.endsWith('Z')) {
+    event.end = utcToZoneWallClock(event.end, zone);
+  }
+}
+
+/**
+ * A window bound as the caller reads it: the configured zone's clock with its offset. A bound
+ * saturated at the edge of the range has no four-digit local year there, so it stays UTC.
+ */
+function windowBoundText(utcIso: string, zone: string): string {
+  const local = toLocalIso(utcIso, zone);
+  return /^\d{4}-/.test(local) ? local : utcIso;
 }
 
 /**
@@ -4226,8 +4263,8 @@ export class CalDAVCalendarClient {
         // (docs/conventions.md). The message quotes what the caller TYPED beside what it
         // resolved to, and names the zone, so a local-day reading is recognisable as one.
         const resolved = windowStart === windowEnd
-          ? `both resolve to the same instant, ${windowStart}, which is a zero-length window`
-          : `which resolve to the range ${windowStart} .. ${windowEnd}`;
+          ? `both resolve to the same instant, ${windowBoundText(windowStart!, configuredZone)}, which is a zero-length window`
+          : `which resolve to the range ${windowBoundText(windowStart!, configuredZone)} .. ${windowBoundText(windowEnd!, configuredZone)}`;
         const quote = (v: unknown) => (v === undefined || v === null ? '(omitted)' : `"${echoCallerText(v)}"`);
         // An invented bound needs its own advice: "put startDate before endDate" is unfollowable
         // for a caller who passed one or neither.
@@ -4250,7 +4287,12 @@ export class CalDAVCalendarClient {
 
       // Against the pre-widening bounds: the margin below does not change the caller's window.
       if (invented || saturated.length > 0) {
-        windowClamp = { invented, saturated: saturated.length > 0 ? saturated : undefined, start: windowStart!, end: windowEnd! };
+        windowClamp = {
+          invented,
+          saturated: saturated.length > 0 ? saturated : undefined,
+          start: windowBoundText(windowStart!, configuredZone),
+          end: windowBoundText(windowEnd!, configuredZone),
+        };
       }
       trueWindowStart = windowStart;
       trueWindowEnd = windowEnd;
@@ -4330,6 +4372,7 @@ export class CalDAVCalendarClient {
     }
 
     sortEventsByStart(allEvents, configuredZone);
+    for (const event of allEvents) showUtcInConfiguredZone(event, configuredZone);
 
     return {
       events: allEvents.slice(position, position + limit),
@@ -4526,9 +4569,12 @@ export class CalDAVCalendarClient {
       if (unusable.length > 0) throw unusableMatchError(eventId, unusable, brokenCollections);
       throw eventNotFoundError(eventId, brokenCollections);
     }
+    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+    // Always states free/busy (#194): on a single event, absence cannot mean "busy".
+    const event = parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone });
+    showUtcInConfiguredZone(event, configuredZone);
     return {
-      // Always states free/busy (#194): on a single event, absence cannot mean "busy".
-      event: parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone: resolveUsableTimezone(getDefaultTimezone()) }),
+      event,
       // ANSWERS AND DISCLOSES where the writes refuse (#101): a read harms no copy, and this is
       // the tool that hands over each copy's url. Disclosed even when a copy was addressed.
       otherCopies: matches.length > 1 ? matchesToCopies(matches.slice(1)) : undefined,

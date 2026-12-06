@@ -1,4 +1,5 @@
 import { redactSecrets, toolJson } from './coerce.js';
+import { toLocalIso } from './email-formatter.js';
 
 // The client surface test_bulk_operations writes through. JmapClient satisfies it structurally.
 export interface BulkTestClient {
@@ -47,7 +48,7 @@ export async function runBulkReadTest(
       id: email.id,
       subject: email.subject,
       from: email.from?.[0]?.email || 'unknown',
-      receivedAt: email.receivedAt,
+      receivedAt: email.receivedAt ? toLocalIso(email.receivedAt) : email.receivedAt,
       ...(hasReadState(email) ? { wasRead: !!email.keywords.$seen } : { excluded: true }),
     })),
     operations: [] as any[],
@@ -65,7 +66,7 @@ export async function runBulkReadTest(
   for (const [i, operation] of operations.entries()) {
     try {
       await client.bulkMarkRead(operation.parameters.emailIds, operation.parameters.read);
-      results.operations.push({ ...operation, status: 'SUCCESS', executed: true, timestamp: new Date().toISOString() });
+      results.operations.push({ ...operation, status: 'SUCCESS', executed: true, timestamp: toLocalIso(new Date().toISOString()) });
     } catch (error) {
       results.operations.push({
         ...operation,
@@ -74,7 +75,7 @@ export async function runBulkReadTest(
         // Folded into result JSON rather than raised, so the top-level catch's redaction
         // never sees it.
         error: redactSecrets(error instanceof Error ? error.message : String(error)),
-        timestamp: new Date().toISOString(),
+        timestamp: toLocalIso(new Date().toISOString()),
       });
     }
     if (i < operations.length - 1) await pause(STEP_PAUSE_MS);

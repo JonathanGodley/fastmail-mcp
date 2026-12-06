@@ -1012,8 +1012,8 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
       // not told reads "nothing" as an empty calendar rather than as "not the days I meant".
       assert.ok(windowClamp, 'an invented window must be disclosed');
       assert.equal(windowClamp!.invented, 'both');
-      assert.equal(windowClamp!.start, '2026-08-23T14:00:00Z');
-      assert.equal(windowClamp!.end, '2026-09-23T14:00:00Z');
+      assert.equal(windowClamp!.start, '2026-08-24T00:00:00+10:00');
+      assert.equal(windowClamp!.end, '2026-09-24T00:00:00+10:00');
     } finally {
       setDefaultTimezone(undefined);
     }
@@ -1367,9 +1367,8 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
 
   it('returns the STORED start and its zone exactly as written, unexpanded', async () => {
     // This is the call that reads a resource rather than a window over one, so it is the only
-    // one that can promise the stored property back verbatim. `list_calendar_events` rows are
-    // expansion output (#142), which the server normalises to UTC instants and strips the RRULE
-    // from.
+    // one that can give the stored property back. `list_calendar_events` rows are expansion
+    // output (#142), which the server normalises to UTC instants and strips the RRULE from.
     setDefaultTimezone('America/New_York');
     try {
       const ical = [
@@ -1394,6 +1393,107 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
       // a listing row cannot show.
       assert.equal(event.recurrenceRule, 'FREQ=WEEKLY');
       assert.equal(event.recurrenceId, undefined);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('shows a start and end stored as UTC on the configured zone\'s clock (#257)', async () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const ical = [
+        'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:utc-stored@fm',
+        'DTSTART:20270310T030000Z', 'DTEND:20270310T043000Z', 'SUMMARY:Call',
+        'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n');
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/utc-stored.ics' }]);
+      const { event } = await client.getCalendarEventById('utc-stored@fm');
+      assert.equal(event.start, '2027-03-09T22:00:00');
+      assert.equal(event.end, '2027-03-09T23:30:00');
+      assert.equal(event.timeZone, undefined);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('keeps a UTC end beside a start in another zone, since a bare end is read in start\'s zone', async () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const ical = [
+        'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:mixed@fm',
+        'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND:20270309T223000Z', 'SUMMARY:Call',
+        'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n');
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/mixed.ics' }]);
+      const { event } = await client.getCalendarEventById('mixed@fm');
+      assert.equal(event.start, '2027-03-10T09:00:00');
+      assert.equal(event.timeZone, 'Pacific/Auckland');
+      assert.equal(event.end, '2027-03-09T22:30:00Z');
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('keeps a UTC end beside a floating start', async () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const ical = [
+        'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:floating-end@fm',
+        'DTSTART:20270310T090000', 'DTEND:20270310T153000Z', 'SUMMARY:Call',
+        'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n');
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/floating-end.ics' }]);
+      const { event } = await client.getCalendarEventById('floating-end@fm');
+      assert.equal(event.timeZone, null);
+      assert.equal(event.end, '2027-03-10T15:30:00Z');
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('keeps the UTC start of a series master, whose rule repeats that UTC time', async () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const ical = [
+        'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:utc-series@fm',
+        'DTSTART:20270310T030000Z', 'DTEND:20270310T043000Z', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Call',
+        'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n');
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/utc-series.ics' }]);
+      const { event } = await client.getCalendarEventById('utc-series@fm');
+      assert.equal(event.start, '2027-03-10T03:00:00Z');
+      assert.equal(event.end, '2027-03-10T04:30:00Z');
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('keeps the UTC start of a master that lists its dates as RDATEs', async () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const ical = [
+        'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:utc-rdate@fm',
+        'DTSTART:20270310T030000Z', 'RDATE:20270317T030000Z', 'SUMMARY:Call',
+        'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n');
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/utc-rdate.ics' }]);
+      const { event } = await client.getCalendarEventById('utc-rdate@fm');
+      assert.equal(event.start, '2027-03-10T03:00:00Z');
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('keeps a UTC value whose local clock would fall in year 0000', async () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const ical = [
+        'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:year-one@fm',
+        'DTSTART:00010101T020000Z', 'SUMMARY:Call', 'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n');
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/year-one.ics' }]);
+      const { event } = await client.getCalendarEventById('year-one@fm');
+      assert.equal(event.start, '0001-01-01T02:00:00Z');
     } finally {
       setDefaultTimezone(undefined);
     }
@@ -8248,9 +8348,14 @@ describe('transparency: busy and free as caller values (#194)', () => {
       // one — and the Fastmail client writes both end-shapes from one account. A field attached
       // on only one of them goes missing on whichever events happen to take the other.
       const dur = storedEvent('dur@fm', ['DTSTART:20261003T090000Z', 'DURATION:PT1H', 'TRANSP:TRANSPARENT']);
-      const { event } = await readClient(dur).getCalendarEventById('dur@fm');
-      assert.equal(event.end, '2026-10-03T10:00:00Z');
-      assert.equal(event.transparency, 'free');
+      setDefaultTimezone('UTC');
+      try {
+        const { event } = await readClient(dur).getCalendarEventById('dur@fm');
+        assert.equal(event.end, '2026-10-03T10:00:00');
+        assert.equal(event.transparency, 'free');
+      } finally {
+        setDefaultTimezone(undefined);
+      }
     });
 
     it('list_calendar_events omits the field on a busy event and carries it on a free one', async () => {
@@ -11188,8 +11293,8 @@ describe('CalDAVCalendarClient.getCalendarEvents across several calendars', () =
     // fourteen hours wider than they asked for would be a false disclosure.
     assert.ok(windowClamp, 'a clamped window must be disclosed');
     assert.equal(windowClamp!.invented, 'endDate');
-    assert.equal(windowClamp!.start, '2027-03-01T00:00:00Z');
-    assert.equal(windowClamp!.end, '2027-04-01T00:00:00Z');
+    assert.equal(windowClamp!.start, '2027-03-01T00:00:00+00:00');
+    assert.equal(windowClamp!.end, '2027-04-01T00:00:00+00:00');
     assert.equal(windowClamp!.saturated, undefined);
   });
 
@@ -11212,8 +11317,8 @@ describe('CalDAVCalendarClient.getCalendarEvents across several calendars', () =
     });
     assert.ok(windowClamp, 'a clamped window must be disclosed');
     assert.equal(windowClamp!.invented, 'startDate');
-    assert.equal(windowClamp!.start, '2027-02-08T00:00:00Z');
-    assert.equal(windowClamp!.end, '2027-03-11T00:00:00Z');
+    assert.equal(windowClamp!.start, '2027-02-08T00:00:00+00:00');
+    assert.equal(windowClamp!.end, '2027-03-11T00:00:00+00:00');
   });
 
   it('leaves a fully specified window alone and discloses nothing', async () => {
@@ -11375,7 +11480,7 @@ describe('CalDAVCalendarClient.getCalendarEvents across several calendars', () =
         assert.match(err.message, /startDate "2026-08-12"/);
         assert.match(err.message, /endDate "2026-08-10"/);
         // The resolved range is still shown, so the whole-day rule stays explained.
-        assert.match(err.message, /2026-08-11T00:00:00Z/);
+        assert.match(err.message, /2026-08-11T00:00:00\+00:00/);
         return true;
       },
     );
@@ -12838,8 +12943,19 @@ describe('CalDAVCalendarClient.getCalendarEvents argument and bound edges', () =
     await assert.rejects(
       () => client.getCalendarEvents(undefined, 50, '2026-08-12T09:00:00Z', '2026-08-12T09:00:00Z'),
       (err: Error) => {
-        assert.match(err.message, /both resolve to the same instant, 2026-08-12T09:00:00Z/);
+        assert.match(err.message, /both resolve to the same instant, 2026-08-12T19:00:00\+10:00/);
         assert.match(err.message, /zero-length window/);
+        return true;
+      },
+    );
+  });
+
+  it('prints the range a backwards window resolved to in the configured zone, not UTC', async () => {
+    const { client } = mockedClient();
+    await assert.rejects(
+      () => client.getCalendarEvents(undefined, 50, '2026-08-14', '2026-08-12'),
+      (err: Error) => {
+        assert.match(err.message, /range 2026-08-14T00:00:00\+10:00 \.\. 2026-08-13T00:00:00\+10:00/);
         return true;
       },
     );
@@ -14900,5 +15016,97 @@ describe('a tsdav rejection is rendered as an untrusted value at every call site
       assert.equal(err, own);
       return true;
     });
+  });
+});
+
+describe('list_calendar_events shows timed rows in the configured zone, never as UTC', () => {
+  const CAL = '/cal/personal/';
+  before(() => setDefaultTimezone('Australia/Sydney'));
+  after(() => setDefaultTimezone(undefined));
+
+  function listingClient(objects: Array<{ data: string; url: string }>, stored: Record<string, string>) {
+    const client = new CalDAVCalendarClient({ username: 'test', password: 'test' });
+    const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: CAL }], {
+      fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) => withEtags(objects)),
+      calendarMultiGet: mock.fn(async (p: Parameters<DAVClient['calendarMultiGet']>[0]) =>
+        (p.objectUrls ?? []).map(href => ({
+          href, status: 200, ok: true, props: { getetag: '"e1"', calendarData: { _cdata: stored[href] } },
+        }))),
+    });
+    (client as any).client = mockDAVClient;
+    return client;
+  }
+
+  const vcal = (...lines: string[]) => ['BEGIN:VCALENDAR', ...lines, 'END:VCALENDAR'].join('\r\n');
+
+  it('turns an expanded one-off stored in the configured zone back into its wall clock', async () => {
+    const url = CAL + 'review.ics';
+    const client = listingClient(
+      [{ url, data: vcal('BEGIN:VEVENT', 'UID:review-1', 'DTSTART:20270310T030000Z', 'DTEND:20270310T043000Z',
+        'SUMMARY:Design review', 'END:VEVENT') }],
+      { [url]: vcal('BEGIN:VEVENT', 'UID:review-1', 'DTSTART;TZID=Australia/Sydney:20270310T140000',
+        'DTEND;TZID=Australia/Sydney:20270310T153000', 'SUMMARY:Design review', 'END:VEVENT') },
+    );
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-10');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].start, '2027-03-10T14:00:00');
+    assert.equal(events[0].end, '2027-03-10T15:30:00');
+    assert.equal(events[0].timeZone, undefined);
+  });
+
+  it('turns each expanded occurrence of a series into its wall clock on the local day', async () => {
+    const url = CAL + 'site.ics';
+    const client = listingClient(
+      [{ url, data: vcal(
+        'BEGIN:VEVENT', 'UID:site-1', 'DTSTART:20270307T200000Z', 'DTEND:20270308T050000Z', 'SUMMARY:Site visit', 'END:VEVENT',
+        'BEGIN:VEVENT', 'UID:site-1', 'RECURRENCE-ID:20270321T200000Z', 'DTSTART:20270321T200000Z',
+        'DTEND:20270322T050000Z', 'SUMMARY:Site visit', 'END:VEVENT') }],
+      {},
+    );
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-08', '2027-03-22');
+    assert.deepEqual(events.map(e => [e.start, e.end]), [
+      ['2027-03-08T07:00:00', '2027-03-08T16:00:00'],
+      ['2027-03-22T07:00:00', '2027-03-22T16:00:00'],
+    ]);
+    // Not yet converted: it is the handle delete_calendar_event's `occurrence` takes.
+    assert.equal(events[1].recurrenceId, '2027-03-21T20:00:00Z');
+  });
+
+  it('reads the configured zone, not the host\'s', async () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const url = CAL + 'call.ics';
+      const client = listingClient(
+        [{ url, data: vcal('BEGIN:VEVENT', 'UID:call-1', 'DTSTART:20270310T030000Z', 'DTEND:20270310T043000Z',
+          'SUMMARY:Call', 'END:VEVENT') }],
+        { [url]: vcal('BEGIN:VEVENT', 'UID:call-1', 'DTSTART:20270310T030000Z', 'DTEND:20270310T043000Z',
+          'SUMMARY:Call', 'END:VEVENT') },
+      );
+      const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-09', '2027-03-09');
+      assert.deepEqual(events.map(e => [e.start, e.end]), [['2027-03-09T22:00:00', '2027-03-09T23:30:00']]);
+    } finally {
+      setDefaultTimezone('Australia/Sydney');
+    }
+  });
+
+  it('keeps the UTC start of a master row the server did not expand', async () => {
+    const url = CAL + 'master.ics';
+    const ics = vcal('BEGIN:VEVENT', 'UID:master-1', 'DTSTART:20270310T030000Z', 'DTEND:20270310T043000Z',
+      'RRULE:FREQ=WEEKLY', 'SUMMARY:Call', 'END:VEVENT');
+    const client = listingClient([{ url, data: ics }], { [url]: ics });
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-10');
+    assert.deepEqual([events[0].start, events[0].end], ['2027-03-10T03:00:00Z', '2027-03-10T04:30:00Z']);
+  });
+
+  it('keeps Z on a time in the second pass of the hour daylight saving repeats', async () => {
+    // 02:30 happens twice in Sydney on 2027-04-04; a bare 02:30 reads as the first (15:30Z).
+    const url = CAL + 'night.ics';
+    const ics = vcal('BEGIN:VEVENT', 'UID:night-1', 'DTSTART:20270403T163000Z', 'DTEND:20270403T173000Z',
+      'SUMMARY:Night job', 'END:VEVENT');
+    const client = listingClient([{ url, data: ics }], { [url]: ics });
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-04-04', '2027-04-04');
+    assert.equal(events[0].start, '2027-04-03T16:30:00Z');
+    // A bare end would be read in the start's frame, UTC: eleven hours too late.
+    assert.equal(events[0].end, '2027-04-03T17:30:00Z');
   });
 });

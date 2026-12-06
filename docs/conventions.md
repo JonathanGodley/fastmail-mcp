@@ -1968,10 +1968,11 @@ resilience: without it, a server that declines to expand would have its master r
 rather than kept.
 
 Second, **a floating timed value that has been through expansion.** The server rewrites it to
-`Z` and destroys the floating marker, so nothing on this side can tell it apart from a genuine
-UTC instant, let alone relocate it to the caller's clock. It is judged on UTC and can land in
-the wrong day for an account far from UTC. That residual is DOCUMENTED rather than fixed —
-there is no information left to fix it with. `create_calendar_event` never writes a floating
+`Z` and destroys the floating marker, so nothing in the expanded data can tell it apart from a
+genuine UTC instant: it is shown at that instant on the caller's clock (#257), not at the wall
+clock it was written with. It is judged on that instant and can land in the wrong day for an
+account far from UTC. That residual is DOCUMENTED rather than fixed: only the stored record
+still says it floats, and reading that for every series is open in #257. `create_calendar_event` never writes a floating
 value, and `update_calendar_event` writes one only on an event whose stored `DTSTART` is already
 floating (#157).
 
