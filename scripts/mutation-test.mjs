@@ -170,7 +170,10 @@ function main() {
       .map((line) => /^\S+ blob \S+\s+(\d+)\t(.+)$/.exec(line))
       .filter((m) => m && isMutable(m[2]))
       .map((m) => [m[2], Number(m[1])]);
-    const mine = shard ? partition(files, shard.n)[shard.i - 1] : files.map(([file]) => file);
+    // Without --shard, Stryker mutates MUTATE_ALL as found on disk, so the files kept are the
+    // ones on disk too: an uncommitted new file keeps its results, an uncommitted delete drops.
+    const mine = shard ? partition(files, shard.n)[shard.i - 1]
+      : readdirSync(path.join(REPO, 'src'), { recursive: true }).map((p) => `src/${String(p).replaceAll('\\', '/')}`).filter(isMutable);
     if (shard) {
       mutate = mine;
       if (mutate.length === 0) fail(`Shard ${shard.i}/${shard.n} has no files; use fewer shards.`);
