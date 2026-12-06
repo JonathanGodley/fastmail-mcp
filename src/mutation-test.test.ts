@@ -95,6 +95,7 @@ test('pruneIncremental keeps only the files this run mutates, and every other fi
   assert.deepEqual(pruned.testFiles, report.testFiles);
   assert.equal(pruned.schemaVersion, '2');
   assert.equal(Object.keys(report.files).length, 3, 'the input report must not be modified');
+  assert.deepEqual(pruneIncremental({ schemaVersion: '2' }, ['src/a.ts']), { schemaVersion: '2', files: {} });
 });
 
 test('the test-process heap cap leaves four runners room on a 16 GB CI runner', () => {
