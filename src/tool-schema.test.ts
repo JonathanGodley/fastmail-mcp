@@ -20,7 +20,8 @@
 // shipped schema cannot disagree on these. The array-side guard (#98, in
 // src/built-server.test.ts) reads tools/list instead; for an on-demand check against a built
 // server, `node scripts/mcp-harness.mjs --list`. The snooze tools are declared in
-// src/snooze.ts, which this scan does not read; src/snooze.test.ts pins their booleans.
+// src/snooze.ts, which the index.ts scan does not read: src/snooze.test.ts pins their
+// schemas, and the snooze block below pins the coerceBool reads in their handler.
 //
 // Recovery notes name only parameters the emitting tool has.
 //
@@ -75,6 +76,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildExclusionNote } from './response-formatters.js';
+import { SNOOZE_TOOLS } from './snooze.js';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_FILE = join(SRC_DIR, 'index.ts');
@@ -179,6 +181,21 @@ describe('lenient-boolean convention', () => {
       `these boolean parameters are read with bare !!, so a lenient client's "false" reads as ` +
         `true. Use coerceBool(...) ?? <default>: ${offenders.join(', ')}`,
     );
+  });
+
+  // Here rather than in snooze.test.ts because this file is kept out of mutation runs: the
+  // copy of snooze.ts a mutation run reads is instrumented, and no longer has this text (#255).
+  it('reads every snooze boolean parameter through coerceBool(args?.x, \'x\')', () => {
+    const source = readFileSync(join(SRC_DIR, 'snooze.ts'), 'utf8');
+    const calls = [...source.matchAll(/coerceBool\(/g)].length;
+    const coerced = [...source.matchAll(/coerceBool\(args\?\.(\w+), '\1'\)/g)].map((m) => m[1]);
+    assert.equal(coerced.length, calls, "a coerceBool call in src/snooze.ts does not have the coerceBool(args?.x, 'x') shape this test reads");
+    const declared = SNOOZE_TOOLS.flatMap((t) =>
+      Object.entries(t.inputSchema.properties as Record<string, any>)
+        .filter(([, prop]) => Array.isArray(prop.type) ? prop.type.includes('boolean') : prop.type === 'boolean')
+        .map(([p]) => p));
+    assert.ok(declared.length > 0, 'the snooze tools declare no boolean parameter; the schema read has stopped matching');
+    assert.deepEqual(coerced.sort(), declared.sort(), 'the snooze handlers coerce a different set of booleans from the one their schemas declare');
   });
 });
 

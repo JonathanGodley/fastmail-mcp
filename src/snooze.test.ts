@@ -327,12 +327,6 @@ describe('snooze tool surface', () => {
   it('declares every coerced boolean parameter as type: [boolean, string] with the lenient wording', () => {
     const coerced: Record<string, string[]> = { list_snoozed_emails: ['raw'] };
     const expected = Object.entries(coerced).flatMap(([tool, params]) => params.map(p => `${tool}.${p}`));
-    const source = readFileSync(new URL('./snooze.ts', import.meta.url), 'utf8');
-    const calls = [...source.matchAll(/coerceBool\(/g)].length;
-    const coercedInSource = [...source.matchAll(/coerceBool\(args\?\.(\w+), '\1'\)/g)].map(m => m[1]);
-    assert.equal(coercedInSource.length, calls, 'a coerceBool call in src/snooze.ts does not have the coerceBool(args?.x, \'x\') shape this test reads');
-    assert.deepEqual(coercedInSource.sort(), Object.values(coerced).flat().sort());
-
     for (const [toolName, params] of Object.entries(coerced)) {
       const tool = SNOOZE_TOOLS.find(t => t.name === toolName)!;
       for (const p of params) {
