@@ -95,6 +95,16 @@ export function partition(files, n) {
   return shards.map((s) => s.paths.sort());
 }
 
+/**
+ * An incremental report keeping only the files in `keep`. Stryker carries every file in the
+ * incremental file into its next report and incremental file without re-testing it, so a file
+ * that moved to another shard, or was deleted, would be reported by its old shard forever (#256).
+ */
+export function pruneIncremental(report, keep) {
+  const wanted = new Set(keep);
+  return { ...report, files: Object.fromEntries(Object.entries(report.files ?? {}).filter(([file]) => wanted.has(file))) };
+}
+
 /** The Stryker reporters for a parseArgs result, and the tag its report file names carry. */
 export function reportOutputs(args) {
   const { shard } = args;
@@ -152,15 +162,23 @@ function main() {
   }
   const { shard } = args;
   const { reporters, tag } = reportOutputs(args);
-  if (shard) {
+  const incrementalFile = `reports/stryker-incremental${tag}.json`;
+  if (args.all) {
     // Blob sizes at HEAD, not on-disk sizes, so every platform and line-ending setting deals
     // the same shards and each shard's incremental file keeps matching its files.
     const files = git('ls-tree', '-r', '-l', 'HEAD', '--', 'src').trim().split('\n')
       .map((line) => /^\S+ blob \S+\s+(\d+)\t(.+)$/.exec(line))
       .filter((m) => m && isMutable(m[2]))
       .map((m) => [m[2], Number(m[1])]);
-    mutate = partition(files, shard.n)[shard.i - 1];
-    if (mutate.length === 0) fail(`Shard ${shard.i}/${shard.n} has no files; use fewer shards.`);
+    const mine = shard ? partition(files, shard.n)[shard.i - 1] : files.map(([file]) => file);
+    if (shard) {
+      mutate = mine;
+      if (mutate.length === 0) fail(`Shard ${shard.i}/${shard.n} has no files; use fewer shards.`);
+    }
+    const incrementalPath = path.join(REPO, incrementalFile);
+    let previous = null;
+    try { previous = JSON.parse(readFileSync(incrementalPath, 'utf8')); } catch { /* none yet, or unreadable: Stryker decides */ }
+    if (previous) writeFileSync(incrementalPath, JSON.stringify(pruneIncremental(previous, mine)));
   }
 
   // A git worktree has no node_modules; `npm install` runs once, in the primary checkout. Rather
@@ -184,7 +202,7 @@ function main() {
     symlinkNodeModules: false,
     cleanTempDir: 'always',
     incremental: Boolean(args.all),
-    incrementalFile: `reports/stryker-incremental${tag}.json`,
+    incrementalFile,
     reporters,
     jsonReporter: { fileName: `reports/mutation${tag}.json` },
     htmlReporter: { fileName: `reports/mutation${tag}.html` },

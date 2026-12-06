@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  EXCLUDED_TESTS, MUTATE_ALL, TEST_HEAP_MB, diffToRanges, isMutable, parseArgs, partition, reportOutputs, testFiles,
+  EXCLUDED_TESTS, MUTATE_ALL, TEST_HEAP_MB, diffToRanges, isMutable, parseArgs, partition, pruneIncremental, reportOutputs, testFiles,
 } from '../scripts/mutation-test.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -81,6 +81,20 @@ test('partition over the real src tree keeps every mutable file in exactly one s
   assert.equal(shards.flat().length, real.length);
   assert.deepEqual(new Set(shards.flat()), new Set(real));
   assert.ok(shards.every((s) => s.length > 0));
+});
+
+test('pruneIncremental keeps only the files this run mutates, and every other field as it was', () => {
+  const report = {
+    schemaVersion: '2',
+    files: { 'src/a.ts': { mutants: [{ id: '1' }] }, 'src/b.ts': { mutants: [{ id: '2' }] }, 'src/gone.ts': { mutants: [] } },
+    testFiles: { 'src/a.test.ts': { tests: [{ id: 't1' }] } },
+  };
+  const pruned = pruneIncremental(report, ['src/a.ts', 'src/new.ts']);
+  assert.deepEqual(Object.keys(pruned.files), ['src/a.ts']);
+  assert.deepEqual(pruned.files['src/a.ts'], report.files['src/a.ts']);
+  assert.deepEqual(pruned.testFiles, report.testFiles);
+  assert.equal(pruned.schemaVersion, '2');
+  assert.equal(Object.keys(report.files).length, 3, 'the input report must not be modified');
 });
 
 test('the test-process heap cap leaves four runners room on a 16 GB CI runner', () => {

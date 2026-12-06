@@ -163,7 +163,8 @@ RuntimeError instead of exhausting the machine.
 `.github/workflows/mutation.yml` runs the full set weekly, and on manual
 dispatch, as four `--all --shard <i>/4` jobs that each carry their incremental
 file forward from the newest run that uploaded one, whether or not that run
-passed. Read the results in the run's
+passed. A shard drops from that file every file it no longer owns, since a file
+moves between shards as sizes change. Read the results in the run's
 summary (counts, score and each surviving mutant) or in its report artifacts.
 Survivors never fail the workflow; only an error running Stryker does.
 

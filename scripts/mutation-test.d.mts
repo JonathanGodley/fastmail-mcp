@@ -14,5 +14,6 @@ export function partition(files: [path: string, bytes: number][], n: number): st
 export function isMutable(file: string): boolean;
 export function testFiles(srcNames: string[]): string[];
 export function diffToRanges(diff: string): string[];
+export function pruneIncremental<T extends { files?: Record<string, unknown> }>(report: T, keep: string[]): T & { files: Record<string, any> };
 export function reportOutputs(args: { all?: true; commit?: string; base?: string; shard?: { i: number; n: number } }):
   { reporters: string[]; tag: string };
