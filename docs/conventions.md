@@ -2588,7 +2588,9 @@ Date rendering for humans (`toLocalIso` and `formatReplyDate` in
   invisible in a diff and breaks exact-match / byte-compare verification.
 
 A reply's "On …, Name wrote:" line is rendered in the configured zone, but a forward does not
-alter the message it quotes, so its `Date:` line stays as the sender wrote it.
+alter the message it quotes, so its `Date:` line is the original's `sentAt` as JMAP returns it
+(the Date header in ISO 8601, keeping the sender's offset) or, when that is absent, its
+`receivedAt` in UTC.
 
 ## Re-sending sanitised content: the two-pass quote sanitiser
 

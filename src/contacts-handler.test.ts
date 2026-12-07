@@ -494,7 +494,10 @@ for (const { tool, run } of READ_TOOLS) {
 // ---------- the undo copies keep their stored times (#257) ----------
 
 describe('previousCard and deletedCard times', () => {
-  const STAMPED = { ...CARD, created: '2027-01-10T03:15:00Z', updated: '2027-02-10T03:15:00Z' };
+  const STAMPED = {
+    ...CARD, created: '2027-01-10T03:15:00Z', updated: '2027-02-10T03:15:00Z',
+    notes: { n1: { note: 'Met at the expo', created: '2027-03-10T03:15:00Z' } },
+  };
 
   it('returns previousCard with created and updated as stored while contact shows them in the configured zone', async () => {
     setDefaultTimezone('Australia/Sydney');
@@ -502,8 +505,10 @@ describe('previousCard and deletedCard times', () => {
       const { client } = makeClient({ updateResult: { previousCard: STAMPED, contact: STAMPED } });
       const body = payload(await updateContactTool({ contactId: 'C1', notes: 'hi', verbose: true }, client));
       assert.equal(body.contact.created, '2027-01-10T14:15:00+11:00');
+      assert.equal(body.contact.notes.n1.created, '2027-03-10T14:15:00+11:00');
       assert.equal(body.previousCard.created, '2027-01-10T03:15:00Z');
       assert.equal(body.previousCard.updated, '2027-02-10T03:15:00Z');
+      assert.equal(body.previousCard.notes.n1.created, '2027-03-10T03:15:00Z');
     } finally {
       setDefaultTimezone(undefined);
     }
@@ -516,6 +521,7 @@ describe('previousCard and deletedCard times', () => {
       const body = payload(await deleteContactTool({ contactId: 'C1' }, client));
       assert.equal(body.deletedCard.created, '2027-01-10T03:15:00Z');
       assert.equal(body.deletedCard.updated, '2027-02-10T03:15:00Z');
+      assert.equal(body.deletedCard.notes.n1.created, '2027-03-10T03:15:00Z');
     } finally {
       setDefaultTimezone(undefined);
     }

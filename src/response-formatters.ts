@@ -794,6 +794,10 @@ function nameFromComponents(name: any): string {
 
 const UTC_DATE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
 
+function localUtcDateTime(value: unknown): unknown {
+  return typeof value === 'string' && UTC_DATE_TIME.test(value) ? toLocalIso(value, getDefaultTimezone()) : value;
+}
+
 export function simplifyContact(raw: any, options?: { verbose?: boolean }): any {
   const result: any = { id: raw.id };
 
@@ -866,9 +870,11 @@ export function simplifyContact(raw: any, options?: { verbose?: boolean }): any 
     }
     // JSContact UTCDateTime values (RFC 9553 section 1.4.5), shown in the configured zone like an
     // email's `date`.
-    for (const key of ['created', 'updated']) {
-      const value = result[key];
-      if (typeof value === 'string' && UTC_DATE_TIME.test(value)) result[key] = toLocalIso(value, getDefaultTimezone());
+    for (const key of ['created', 'updated']) if (key in result) result[key] = localUtcDateTime(result[key]);
+    // Copied entry by entry: the notes map is the stored card's own object.
+    if (result.notes && typeof result.notes === 'object' && !Array.isArray(result.notes)) {
+      result.notes = Object.fromEntries(Object.entries(result.notes).map(([k, n]: [string, any]) =>
+        [k, n && typeof n === 'object' && 'created' in n ? { ...n, created: localUtcDateTime(n.created) } : n]));
     }
   }
 

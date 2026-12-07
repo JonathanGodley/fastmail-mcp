@@ -1266,7 +1266,13 @@ describe('simplifyContact verbose keyed maps', () => {
   });
 
   it('keeps every note whole and keyed', () => {
-    assert.deepEqual(simplifyContact(card, { verbose: true }).notes, card.notes);
+    setDefaultTimezone('UTC');
+    try {
+      const n2 = { ...card.notes.n2, created: '2026-01-02T03:04:05+00:00' };
+      assert.deepEqual(simplifyContact(card, { verbose: true }).notes, { ...card.notes, n2 });
+    } finally {
+      setDefaultTimezone(undefined);
+    }
   });
 
   it('keeps every online entry whole and keyed', () => {
@@ -1386,6 +1392,19 @@ describe('simplifyContact verbose card times', () => {
         assert.equal(result.created, value, String(value));
         assert.equal(result.updated, value, String(value));
       }
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it("shows a note's created in the configured zone, without changing the stored card", () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const raw = { id: 'ct-t4', notes: { n1: { note: 'Met at the expo', created: '2027-01-10T03:15:00Z' }, n2: { note: 'No date', created: 'soon' }, n3: null } };
+      const stored = structuredClone(raw);
+      const result = simplifyContact(raw, { verbose: true });
+      assert.deepEqual(result.notes, { n1: { note: 'Met at the expo', created: '2027-01-10T14:15:00+11:00' }, n2: { note: 'No date', created: 'soon' }, n3: null });
+      assert.deepEqual(raw, stored);
     } finally {
       setDefaultTimezone(undefined);
     }
