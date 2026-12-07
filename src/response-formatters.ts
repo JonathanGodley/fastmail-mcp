@@ -1,4 +1,4 @@
-import { simplifyEmail } from './email-formatter.js';
+import { getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
 import { projectListEmail } from './field-projection.js';
 import { describeUntrusted, describeUntrustedAt, echoCallerText, parseAddress, toolJson } from './coerce.js';
 import { nonDefaultContactKind, simplifyEntryMap } from './contact-card.js';
@@ -792,6 +792,17 @@ function nameFromComponents(name: any): string {
     .join(' ');
 }
 
+const UTC_DATE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
+
+// Date rolls an impossible date or hour over (Feb 30 to Mar 2, T24:00 to the next day), so the
+// parsed instant must read back as the same fields.
+function localUtcDateTime(value: unknown): unknown {
+  if (typeof value !== 'string' || !UTC_DATE_TIME.test(value)) return value;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 19) !== value.slice(0, 19)) return value;
+  return toLocalIso(value, getDefaultTimezone());
+}
+
 export function simplifyContact(raw: any, options?: { verbose?: boolean }): any {
   const result: any = { id: raw.id };
 
@@ -861,6 +872,23 @@ export function simplifyContact(raw: any, options?: { verbose?: boolean }): any 
       if (!handledKeys.has(key) && result[key] === undefined && raw[key] !== undefined) {
         result[key] = raw[key];
       }
+    }
+    // JSContact UTCDateTime values (RFC 9553 section 1.4.5), shown in the configured zone like an
+    // email's `date`.
+    for (const key of ['created', 'updated']) if (key in result) result[key] = localUtcDateTime(result[key]);
+    // Copied entry by entry: the notes map is the stored card's own object.
+    if (result.notes && typeof result.notes === 'object' && !Array.isArray(result.notes)) {
+      result.notes = Object.fromEntries(Object.entries(result.notes).map(([k, n]: [string, any]) =>
+        [k, n && typeof n === 'object' && 'created' in n ? { ...n, created: localUtcDateTime(n.created) } : n]));
+    }
+    // A Timestamp anniversary (RFC 9553 section 2.8.1) is shown as its local string, so no field
+    // labelled utc carries a local time; the map is copied entry by entry as the notes map is.
+    if (result.anniversaries && !Array.isArray(result.anniversaries)) {
+      result.anniversaries = Object.fromEntries(Object.entries(result.anniversaries).map(([k, a]: [string, any]) => {
+        if (a?.date?.['@type'] !== 'Timestamp') return [k, a];
+        const local = localUtcDateTime(a.date.utc);
+        return [k, local !== a.date.utc ? { ...a, date: local } : a];
+      }));
     }
   }
 

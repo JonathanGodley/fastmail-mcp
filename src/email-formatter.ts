@@ -179,21 +179,29 @@ function renderLocalIso(date: Date, zone: string | undefined): string {
   return `${year}-${month}-${day}T${hour}:${minute}:${second}${offset}`;
 }
 
+// Intl writes a year outside 0001-9999 as it is ("10000", "1"), which no ISO 8601 reader takes.
+const LOCAL_ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/;
+
 // Render a UTC ISO instant as local ISO-8601 with numeric offset, e.g.
 // "2026-03-02T08:00:00+10:00". timeZone is an IANA name; invalid/empty falls
-// back to the host zone, then to the original UTC string. Never throws —
+// back to the host zone, then to the original UTC string, which is also returned
+// when the rendered year is not four digits. Never throws —
 // simplifyEmail is a per-email hot path.
 export function toLocalIso(utcIso: string, timeZone?: string): string {
   const zone = timeZone || defaultTimezone || undefined;
   const date = new Date(utcIso);
+  const render = (z: string | undefined): string => {
+    const out = renderLocalIso(date, z);
+    return LOCAL_ISO.test(out) ? out : utcIso;
+  };
   try {
-    return renderLocalIso(date, zone);
+    return render(zone);
   } catch {
     // Invalid IANA name throws RangeError. Retry with the host zone (bypassing
     // the configured default); if even that fails, hand back the UTC string.
     if (zone) {
       try {
-        return renderLocalIso(date, undefined);
+        return render(undefined);
       } catch {
         return utcIso;
       }

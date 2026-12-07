@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ARCHIVE_REFUSING_ROLES } from './jmap-client.js';
 import { AMBIGUOUS_COPY_LIST_CAP, BROKEN_COLLECTION_PHRASE } from './caldav-client.js';
 import { registerSecret } from './coerce.js';
+import { setDefaultTimezone } from './email-formatter.js';
 import { simplifyMailbox, simplifyIdentity, simplifyContact, formatQuerySummary, formatRawQueryResult, formatEmailQueryResult, formatContactQueryResult, formatDraftEmailResult, formatJoins, formatBodyEditsReceipt, formatEditDraftResult,formatSendDraftResult, formatInlineNotes, buildOmittedPartsNote, buildUnpathableMailboxNote, buildAttachmentListContent, formatArchiveResult, formatLabelRemoval, formatBulkEmailResult, buildCalendarWindowNote, buildBrokenCollectionNote, buildAmbiguousEventNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
 
 // A registered synthetic secret, long enough that placed after 41 characters it crosses the
@@ -1265,7 +1266,13 @@ describe('simplifyContact verbose keyed maps', () => {
   });
 
   it('keeps every note whole and keyed', () => {
-    assert.deepEqual(simplifyContact(card, { verbose: true }).notes, card.notes);
+    setDefaultTimezone('UTC');
+    try {
+      const n2 = { ...card.notes.n2, created: '2026-01-02T03:04:05+00:00' };
+      assert.deepEqual(simplifyContact(card, { verbose: true }).notes, { ...card.notes, n2 });
+    } finally {
+      setDefaultTimezone(undefined);
+    }
   });
 
   it('keeps every online entry whole and keyed', () => {
@@ -1320,7 +1327,7 @@ describe('simplifyContact missing verbose fields', () => {
       updated: '2026-03-15T10:00:00Z',
     };
     const result = simplifyContact(raw, { verbose: true });
-    assert.equal(result.updated, '2026-03-15T10:00:00Z');
+    assert.ok(result.updated !== undefined, 'should include updated');
   });
 
   it('includes kind in verbose mode', () => {
@@ -1357,6 +1364,101 @@ describe('simplifyContact missing verbose fields', () => {
     };
     const result = simplifyContact(raw, { verbose: true });
     assert.equal(result.prodId, 'Fastmail');
+  });
+});
+
+// ---------- simplifyContact: created and updated in the configured zone (#257) ----------
+
+describe('simplifyContact verbose card times', () => {
+  it('shows created and updated in the configured zone with their offset', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const result = simplifyContact(
+        { id: 'ct-t1', created: '2027-01-10T03:15:00Z', updated: '2027-07-10T03:15:00.25Z' },
+        { verbose: true },
+      );
+      assert.equal(result.created, '2027-01-10T14:15:00+11:00');
+      assert.equal(result.updated, '2027-07-10T13:15:00+10:00');
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('passes through as stored a value that is not a UTC date-time', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      for (const value of ['not a date', '2027-13-45T03:15:00Z', '2027-02-30T03:15:00Z', '2027-01-10T24:00:00Z','2027-01-10', '2027-01-10T03:15:00+05:00', 42, '']) {
+        const result = simplifyContact({ id: 'ct-t2', created: value, updated: value }, { verbose: true });
+        assert.equal(result.created, value, String(value));
+        assert.equal(result.updated, value, String(value));
+      }
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it("shows a note's created in the configured zone, without changing the stored card", () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const raw = { id: 'ct-t4', notes: { n1: { note: 'Met at the expo', created: '2027-01-10T03:15:00Z' }, n2: { note: 'No date', created: 'soon' }, n3: null } };
+      const stored = structuredClone(raw);
+      const result = simplifyContact(raw, { verbose: true });
+      assert.deepEqual(result.notes, { n1: { note: 'Met at the expo', created: '2027-01-10T14:15:00+11:00' }, n2: { note: 'No date', created: 'soon' }, n3: null });
+      assert.deepEqual(raw, stored);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('passes a notes entry that is not an object through as stored', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const notes = { n1: 'loose text', n2: { note: 'Dated', created: '2027-01-10T03:15:00Z' } };
+      const result = simplifyContact({ id: 'ct-t5', notes }, { verbose: true });
+      assert.deepEqual(result.notes, { n1: 'loose text', n2: { note: 'Dated', created: '2027-01-10T14:15:00+11:00' } });
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it("shows an anniversary's Timestamp date in the configured zone, without changing the stored card", () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const anniversaries = {
+        a1: { kind: 'wedding', date: { '@type': 'Timestamp', utc: '2027-03-10T03:00:00Z' } },
+        a2: { kind: 'birth', date: { '@type': 'PartialDate', year: 1990, month: 1, day: 15 } },
+        a3: { kind: 'death', date: { '@type': 'Timestamp', utc: '2027-02-30T03:00:00Z' } },
+        a4: { kind: 'birth', date: '1990-01-15' },
+        a5: null,
+      };
+      const raw = { id: 'ct-t6', anniversaries };
+      const stored = structuredClone(raw);
+      const result = simplifyContact(raw, { verbose: true });
+      assert.deepEqual(result.anniversaries, { ...stored.anniversaries, a1: { kind: 'wedding', date: '2027-03-10T14:00:00+11:00' } });
+      assert.deepEqual(raw, stored);
+      assert.deepEqual(simplifyContact({ id: 'ct-t7', anniversaries: [] }, { verbose: true }).anniversaries, []);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('passes through as stored an anniversary without a date and an anniversaries value that is not a map', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const undated = { a1: { kind: 'birth' }, a2: 'loose text' };
+      assert.deepEqual(simplifyContact({ id: 'ct-t8', anniversaries: undated }, { verbose: true }).anniversaries, undated);
+      const list = [{ kind: 'wedding', date: { '@type': 'Timestamp', utc: '2027-03-10T03:00:00Z' } }];
+      assert.deepEqual(simplifyContact({ id: 'ct-t9', anniversaries: list }, { verbose: true }).anniversaries, list);
+      assert.equal('anniversaries' in simplifyContact({ id: 'ct-t10', anniversaries: 'ab' }, { verbose: true }), false);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('leaves them out of the default view', () => {
+    const result = simplifyContact({ id: 'ct-t3', created: '2027-01-10T03:15:00Z', updated: '2027-01-10T03:15:00Z' });
+    assert.equal('created' in result, false);
+    assert.equal('updated' in result, false);
   });
 });
 

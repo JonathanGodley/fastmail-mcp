@@ -2607,6 +2607,11 @@ Date rendering for humans (`toLocalIso` and `formatReplyDate` in
   ASCII space before returning. Do not "simplify" the normalisation away: it is
   invisible in a diff and breaks exact-match / byte-compare verification.
 
+A reply's "On …, Name wrote:" line is rendered in the configured zone, but a forward does not
+alter the message it quotes, so its `Date:` line is the original's `sentAt` as JMAP returns it
+(the Date header in ISO 8601, keeping the sender's offset) or, when that is absent, its
+`receivedAt` in UTC.
+
 ## Re-sending sanitised content: the two-pass quote sanitiser
 
 `draft_email` re-sends the original message's HTML as a quote or a forwarded block under

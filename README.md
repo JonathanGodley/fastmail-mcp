@@ -91,7 +91,7 @@ Then set the environment variables:
 | `FASTMAIL_DOWNLOAD_DIR` | Optional | Where `download_attachment` saves, confined to this directory. Defaults to `~/Downloads/fastmail-mcp/`. |
 | `FASTMAIL_ATTACH_DIR` | Optional | Turns on attaching local files to outgoing mail, confined to this directory. |
 | `FASTMAIL_ALLOW_BLOB_ATTACH` | Optional | `true` or `1` allows attaching content already in the account (a `blobId`, or one part of a message). |
-| `FASTMAIL_TIMEZONE` | Optional | Full IANA zone name for email dates and calendar times. Defaults to the host's zone; an invalid name stops the server starting. |
+| `FASTMAIL_TIMEZONE` | Optional | Full IANA zone name for email dates, verbose contact times and calendar times. Defaults to the host's zone; an invalid name stops the server starting. |
 | `FASTMAIL_CALDAV_USERNAME` | For calendar tools | Your Fastmail address. See [CalDAV setup](docs/reference/configuration.md#caldav-setup). |
 | `FASTMAIL_CALDAV_PASSWORD` | For calendar tools | A Fastmail app password with CalDAV access. |
 | `FASTMAIL_CALDAV_DISPLAY_NAME` | Optional | Organizer name on events you create with participants. Defaults to the CalDAV username. |

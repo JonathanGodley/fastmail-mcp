@@ -50,6 +50,14 @@ describe('toLocalIso', () => {
     assert.equal(new Date(out).toISOString(), '1920-05-01T00:00:00.000Z');
   });
 
+  it('returns the input unchanged when the rendered year passes 9999 (#258)', () => {
+    assert.equal(toLocalIso('9999-12-31T23:59:59Z', 'Australia/Sydney'), '9999-12-31T23:59:59Z');
+  });
+
+  it('returns the input unchanged when the rendered year is not four digits (#258)', () => {
+    assert.equal(toLocalIso('0001-01-01T00:00:00Z', 'UTC'), '0001-01-01T00:00:00Z');
+  });
+
   it('falls back gracefully on an invalid timezone (never throws)', () => {
     let out: string | undefined;
     assert.doesNotThrow(() => {
