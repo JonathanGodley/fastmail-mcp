@@ -1841,7 +1841,7 @@ The frame check is deliberately *not* applied when the caller touches neither `s
 `end`: it exists to stop us writing a broken pair, not to hold a title edit hostage to an
 inconsistency some other client left in the event.
 
-### The read path carries the zone name, and the window filter uses it
+### The read path carries the zone name, and shows every time on the configured clock
 
 The four frames survive intact on the *write* path, where the property line is built and
 inspected whole. Reading the value alone is lossy: `formatICalDate` takes only the property's
@@ -1849,40 +1849,43 @@ inspected whole. Reading the value alone is lossy: `formatICalDate` takes only t
 `DTSTART:20270305T083000` both become the bare `2027-03-05T08:30:00`, and the **name** is gone
 with nothing downstream able to get it back.
 
-So ([#139](https://github.com/JonathanGodley/fastmail-mcp/issues/139)) `start`/`end` stay a
-bare local wall clock, a `Z` instant, or a date-only value, because this server never puts an
-offset in a calendar value on read any more than it accepts one on write, and `parseVEvent`
-ALSO reads the raw DTSTART/DTEND **lines** (`parseAllICalProperties`, not just
-`parseICalValue`) and classifies each one with
-`describeDateProperty` — the same classifier `validateDateConsistency` uses on write, so read
-and write agree about what a `zoned` value is — and carries the result forward as `timeZone`
-(describing `start`) and `endTimeZone` (describing `end`, relative to `start`) on the parsed
-`CalendarEvent`. Never an offset: the whole reason for a NAME here is the same reason
-`validateDateConsistency`'s zoned/zoned exemption exists on write — an offset is only valid
-at one instant, and delegating DST to the reader's own zone database is the entire point.
+So ([#139](https://github.com/JonathanGodley/fastmail-mcp/issues/139)) `parseVEvent` ALSO
+reads the raw DTSTART/DTEND **lines** (`parseAllICalProperties`, not just `parseICalValue`) and
+classifies each one with `describeDateProperty` — the same classifier
+`validateDateConsistency` uses on write, so read and write agree about what a `zoned` value
+is — and carries the result forward on the `ParsedCalendarEvent` as `timeZone` (describing
+`start`) and `endTimeZone` (describing `end`, relative to `start`). That metadata is for the
+window filter and the sort; no read returns it.
 
-**The emit rule.** `timeZone` is set from `start`'s classification: a `tzid` differing from
-the account's configured zone emits the name; a `tzid` MATCHING it omits, because the
-overwhelming majority of rows are already in the configured zone and silence there is the
-token-cheap default (a caller reads "absent" as "the configured zone"); `floating` emits
-`null`, because "no zone, a different instant per reader" is the whole fact and there is
-nothing else to say; `date` (all-day) and `utc` (`Z`-suffixed) both OMIT rather than emit
-`null` — both frames already fully describe themselves, and `null` there would assert
-"floating", a different and wrong fact. `endTimeZone` applies the identical rule to `end`,
-but compared against `start`'s own classification (falling back to the configured zone only
-when `start` itself is absent) rather than against the configured zone directly — RFC 5545
-§3.8.5.3 and `validateDateConsistency` both permit a start and an end in two different named
-zones, the flight-lands-elsewhere case (#140 — permitted, and ordered on instants), so
-`endTimeZone` is how that legal shape is disclosed on read. A `DURATION`-computed `end` has no raw `DTEND` line to
-classify at all, so it reads back `absent` and `endTimeZone` omits — a computed end shares
-`start`'s zone by construction, so there is nothing to disagree about. When the computed
-instant falls in the second pass through a repeated hour of `start`'s zone, no wall clock
-there names it (a repeated clock reads as its first occurrence), so it is returned as a UTC
-`Z` value, which describes itself.
+**The parse rule.** `timeZone` is set from `start`'s classification: a `tzid` differing from
+the account's configured zone is the name; a `tzid` MATCHING it is omitted; `floating` is
+`null`; `date` (all-day) and `utc` (`Z`-suffixed) are omitted, since both frames describe
+themselves. `endTimeZone` applies the identical rule to `end`, but compared against `start`'s
+own classification (falling back to the configured zone only when `start` itself is absent) —
+RFC 5545 §3.8.5.3 and `validateDateConsistency` both permit a start and an end in two different
+named zones, the flight-lands-elsewhere case (#140 — permitted, and ordered on instants). A
+`DURATION`-computed `end` has no raw `DTEND` line to classify, so `endTimeZone` is omitted and
+`endFromDuration` is set: a computed end shares `start`'s zone by construction. When the
+computed instant falls in the second pass through a repeated hour of `start`'s zone, no wall
+clock there names it (a repeated clock reads as its first occurrence), so it is a UTC `Z`
+value, which `endFromDuration` still places on `start`'s zone.
 
-**One: the returned `start`/`end` is a bare wall clock, and a caller does not have to guess
-whether that means "floating" or "the configured zone".** Both read tools' descriptions state
-the emit rule once, naming the configured zone.
+**One: what a read shows ([#257](https://github.com/JonathanGodley/fastmail-mcp/issues/257)).**
+`presentCalendarEvent` turns a parsed row into what both read tools return, at their entry
+points only, after the window filter and the sort. Every time goes through `displayInstant`,
+the one display rule: the instant as a plain `YYYY-MM-DDTHH:MM:SS` on the configured zone's
+clock, with an offset only for a time in the second pass of the hour repeated when daylight
+saving ends (a plain clock there reads as the first pass), and `Z` only where the local year
+would fall outside 0001-9999 or that offset is not a whole minute. Beside that, `native` gives
+the event's own clock for each side stored in a resolvable named zone other than the configured
+one (by the same rule in that zone), `floating`/`endFloating` mark a floating side (shown as
+written), and `unresolvedTimeZone`/`unresolvedEndTimeZone` name a zone ICU cannot resolve (that
+side is shown as stored, on that zone's clock). A series master stored in UTC keeps its `Z`
+start, and a `Z` end beside it, because its rule repeats that UTC time and no `native` would
+carry it. The read descriptions share one constant for this (`CALENDAR_READ_TIMES` in
+`src/index.ts`), which states that an event in the configured zone carries nothing more. The
+row is rebuilt without the parse metadata, because `formatCalendarEventList` and
+`calendarEventBody` serialise the event object whole.
 
 **Two: results are ORDERED by a resolved instant, in the event's OWN zone when it resolves.**
 `sortEventsByStart` reads `event.timeZone`; when it is a `tzid` `isUsableTimezone` can
@@ -1894,13 +1897,12 @@ below).
 
 **Non-IANA names pass through verbatim, on purpose.** A calendar written by a non-Fastmail
 client can carry a Windows zone name in its `TZID` rather than an IANA one. This server does
-not reject it or try to resolve it: `timeZone`/`endTimeZone` reports the stored name exactly
-as written, because the offset-shape alternative could not represent it at all (ICU will not
-resolve a Windows name, so there is no offset to compute), and a name-carrying shape at least
-lets a caller that understands Windows zone names use it. `resolveUsableTimezone` in
-`src/coerce.ts` is the one place that decides which zone is actually IN FORCE for reads —
-`describeTimezone` and every calendar read path call through it rather than re-deriving the
-host-zone fallback separately.
+not reject it or try to resolve it: `unresolvedTimeZone` reports the stored name exactly as
+written and the time is left on that zone's clock, because there is no instant to convert
+(ICU will not resolve a Windows name), and the name at least lets a caller that understands
+Windows zone names use it. `resolveUsableTimezone` in `src/coerce.ts` is the one place that
+decides which zone is actually IN FORCE for reads — `describeTimezone` and every calendar read
+path call through it rather than re-deriving the host-zone fallback separately.
 
 **Three: the margin belongs on the REQUEST, and the re-filter is exact
 ([#162](https://github.com/JonathanGodley/fastmail-mcp/issues/162)).**
@@ -2014,7 +2016,7 @@ day" below.
 
 `timeZone` on `create_calendar_event` and `update_calendar_event`
 ([#157](https://github.com/JonathanGodley/fastmail-mcp/issues/157)) is the read path's
-write-side counterpart, and keeps to the same rule: this server never puts an offset
+write-side counterpart. This server never writes an offset
 in a calendar value and never asks a caller to compute one. `timeZone` only ever qualifies a
 **designator-less** `start`/`end` — a value already carrying `Z` or a numeric offset names its
 own instant and `timeZone` would be redundant at best and contradictory at worst, so it is
@@ -2038,7 +2040,7 @@ rejected rather than silently ignored (below).
 
 **The write is canonicalised; the read is not, and that is a real round-trip asymmetry.** A read
 emits a stored `TZID` verbatim (see "The read path carries the zone name" above) - a stored `US/Pacific` reads
-back as `timeZone: "US/Pacific"`, not `"America/Los_Angeles"`. Echo that `"US/Pacific"` straight
+back as `native.timeZone: "US/Pacific"`, not `"America/Los_Angeles"`. Echo that `"US/Pacific"` straight
 back as a `timeZone` argument and this server writes `"America/Los_Angeles"`: the same zone, a
 different spelling than what was read. A caller comparing the two spellings as strings would
 wrongly conclude the zone changed; comparing them as zones (`zoneNamesEqual`, below) is what
@@ -2049,7 +2051,7 @@ accepts; an already-canonical spelling round-trips unchanged because canonicalis
 no-op.
 
 **A stored BARE alias does not round-trip at all, on purpose ([#157](https://github.com/JonathanGodley/fastmail-mcp/issues/157)).**
-A stored `NZ` TZID reads back as `timeZone: "NZ"` verbatim, but echoing `"NZ"` straight back as
+A stored `NZ` TZID reads back as `native.timeZone: "NZ"` verbatim, but echoing `"NZ"` straight back as
 a `timeZone` write argument is **rejected**, not silently canonicalised, because a bare abbreviation or alias fails the slash rule below regardless of
 where it came from. The rejection names the fix: pass the slash-qualified spelling
 (`"Pacific/Auckland"`) instead. This is the deliberate cost of closing the ambiguity `EST` and
@@ -2115,7 +2117,7 @@ error text says "applied because you named none" for a `'default'` source instea
   offset: `Etc/GMT+10` is UTC-10:00. So wherever this server shows one - a write confirmation,
   a start/end refusal (`describeFrame`), `describeTimezone`'s configured-zone text, and the tool
   descriptions' configured zone - `etcGmtOffsetNote` (`src/coerce.ts`) appends the real offset.
-  A read's `timeZone`/`endTimeZone` stays the bare name, since a caller passes it back as
+  A read's `native.timeZone`/`native.endTimeZone` stays the bare name, since a caller passes it back as
   `timeZone`; `buildEtcGmtZoneNote` adds a trailing `Note:` line instead.
 - **`timeZone` on an update that touches neither `start` nor `end`** — `timeZone` alone has
   nothing to qualify (there is no designator-less value in the call at all), so this is rejected

@@ -37,6 +37,7 @@ import {
   describeCreateCalendarEventResult,
   describeUpdateCalendarEventResult,
   buildEtcGmtZoneNote,
+  presentCalendarEvent,
   buildMalformedStructureNote,
   unwrapDisplayName,
   BROKEN_COLLECTION_PATH_ECHO_LIMIT,
@@ -783,20 +784,18 @@ describe('timeZone / endTimeZone (#139)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const event = parseCalendarObject({ data, url: '' }, { configuredZone: CONFIGURED });
-    assert.equal(event.timeZone, null);
+    const event = presentCalendarEvent(parseCalendarObject({ data, url: '' }, { configuredZone: CONFIGURED }), CONFIGURED);
 
-    // toolJson: JSON.stringify keeps a null key; a lossy formatter would drop it like undefined.
     const single = JSON.parse(toolJson(event));
-    assert.equal(single.timeZone, null);
-    assert.ok('timeZone' in single, 'timeZone key must survive toolJson, not just its value');
+    assert.equal(single.floating, true);
+    assert.equal('timeZone' in single, false);
 
     // formatCalendarEventList: summary line followed by a JSON array of items.
     const rendered = formatCalendarEventList({ events: [event], total: 1 });
     const jsonLine = rendered.split('\n')[1];
     const parsed = JSON.parse(jsonLine);
-    assert.equal(parsed[0].timeZone, null);
-    assert.ok('timeZone' in parsed[0], 'timeZone key must survive formatCalendarEventList, not just its value');
+    assert.equal(parsed[0].floating, true);
+    assert.equal('timeZone' in parsed[0], false);
   });
 });
 
@@ -1012,8 +1011,8 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
       // not told reads "nothing" as an empty calendar rather than as "not the days I meant".
       assert.ok(windowClamp, 'an invented window must be disclosed');
       assert.equal(windowClamp!.invented, 'both');
-      assert.equal(windowClamp!.start, '2026-08-24T00:00:00+10:00');
-      assert.equal(windowClamp!.end, '2026-09-24T00:00:00+10:00');
+      assert.equal(windowClamp!.start, '2026-08-24T00:00:00');
+      assert.equal(windowClamp!.end, '2026-09-24T00:00:00');
     } finally {
       setDefaultTimezone(undefined);
     }
@@ -1385,10 +1384,10 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
       const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/stored.ics' }]);
 
       const { event } = await client.getCalendarEventById('stored@fm');
-      // The wall clock as stored — not converted, not stamped with an offset — and the TZID
-      // alongside it, because it differs from the configured zone.
-      assert.equal(event.start, '2026-03-20T08:30:00');
-      assert.equal(event.timeZone, 'Pacific/Auckland');
+      // On the configured clock, with the stored clock and its zone beside it because that zone
+      // differs: 08:30 in Auckland (+13) is 15:30 the day before in New York (-4).
+      assert.equal(event.start, '2026-03-19T15:30:00');
+      assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', start: '2026-03-20T08:30:00', end: '2026-03-20T09:30:00' });
       // And the series master, at its own DTSTART, with the rule intact: the unexpanded form
       // a listing row cannot show.
       assert.equal(event.recurrenceRule, 'FREQ=WEEKLY');
@@ -1410,42 +1409,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
       const { event } = await client.getCalendarEventById('utc-stored@fm');
       assert.equal(event.start, '2027-03-09T22:00:00');
       assert.equal(event.end, '2027-03-09T23:30:00');
-      assert.equal(event.timeZone, undefined);
-    } finally {
-      setDefaultTimezone(undefined);
-    }
-  });
-
-  it('keeps a UTC end beside a start in another zone, since a bare end is read in start\'s zone', async () => {
-    setDefaultTimezone('America/New_York');
-    try {
-      const ical = [
-        'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:mixed@fm',
-        'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND:20270309T223000Z', 'SUMMARY:Call',
-        'END:VEVENT', 'END:VCALENDAR',
-      ].join('\r\n');
-      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/mixed.ics' }]);
-      const { event } = await client.getCalendarEventById('mixed@fm');
-      assert.equal(event.start, '2027-03-10T09:00:00');
-      assert.equal(event.timeZone, 'Pacific/Auckland');
-      assert.equal(event.end, '2027-03-09T22:30:00Z');
-    } finally {
-      setDefaultTimezone(undefined);
-    }
-  });
-
-  it('keeps a UTC end beside a floating start', async () => {
-    setDefaultTimezone('America/New_York');
-    try {
-      const ical = [
-        'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:floating-end@fm',
-        'DTSTART:20270310T090000', 'DTEND:20270310T153000Z', 'SUMMARY:Call',
-        'END:VEVENT', 'END:VCALENDAR',
-      ].join('\r\n');
-      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/floating-end.ics' }]);
-      const { event } = await client.getCalendarEventById('floating-end@fm');
-      assert.equal(event.timeZone, null);
-      assert.equal(event.end, '2027-03-10T15:30:00Z');
+      assert.equal('native' in event, false);
     } finally {
       setDefaultTimezone(undefined);
     }
@@ -10369,12 +10333,12 @@ describe('an Etc/GMT zone is shown with its real UTC offset', () => {
   it('a read carries a trailing note for each Etc/GMT zone its events name, and none otherwise', () => {
     assert.equal(
       buildEtcGmtZoneNote([
-        { id: 'a', url: '', title: 'A', timeZone: 'Etc/GMT+10', endTimeZone: 'Etc/GMT-5' },
-        { id: 'b', url: '', title: 'B', timeZone: 'Etc/GMT+10' },
+        { id: 'a', url: '', title: 'A', native: { timeZone: 'Etc/GMT+10', start: '2026-04-01T09:00:00', end: '2026-04-01T20:00:00', endTimeZone: 'Etc/GMT-5' } },
+        { id: 'b', url: '', title: 'B', native: { timeZone: 'Etc/GMT+10', end: '2026-04-01T09:00:00' } },
       ]),
       '\n\nNote: Etc/GMT+10 is UTC-10:00 and Etc/GMT-5 is UTC+05:00; an Etc/GMT name carries the POSIX sign, the inverse of the offset.',
     );
-    assert.equal(buildEtcGmtZoneNote([{ id: 'c', url: '', title: 'C', timeZone: 'Australia/Sydney' }]), '');
+    assert.equal(buildEtcGmtZoneNote([{ id: 'c', url: '', title: 'C', native: { timeZone: 'Pacific/Auckland', start: '2026-04-01T09:00:00' } }]), '');
   });
 });
 
@@ -11293,8 +11257,8 @@ describe('CalDAVCalendarClient.getCalendarEvents across several calendars', () =
     // fourteen hours wider than they asked for would be a false disclosure.
     assert.ok(windowClamp, 'a clamped window must be disclosed');
     assert.equal(windowClamp!.invented, 'endDate');
-    assert.equal(windowClamp!.start, '2027-03-01T00:00:00+00:00');
-    assert.equal(windowClamp!.end, '2027-04-01T00:00:00+00:00');
+    assert.equal(windowClamp!.start, '2027-03-01T00:00:00');
+    assert.equal(windowClamp!.end, '2027-04-01T00:00:00');
     assert.equal(windowClamp!.saturated, undefined);
   });
 
@@ -11317,8 +11281,8 @@ describe('CalDAVCalendarClient.getCalendarEvents across several calendars', () =
     });
     assert.ok(windowClamp, 'a clamped window must be disclosed');
     assert.equal(windowClamp!.invented, 'startDate');
-    assert.equal(windowClamp!.start, '2027-02-08T00:00:00+00:00');
-    assert.equal(windowClamp!.end, '2027-03-11T00:00:00+00:00');
+    assert.equal(windowClamp!.start, '2027-02-08T00:00:00');
+    assert.equal(windowClamp!.end, '2027-03-11T00:00:00');
   });
 
   it('leaves a fully specified window alone and discloses nothing', async () => {
@@ -11480,7 +11444,7 @@ describe('CalDAVCalendarClient.getCalendarEvents across several calendars', () =
         assert.match(err.message, /startDate "2026-08-12"/);
         assert.match(err.message, /endDate "2026-08-10"/);
         // The resolved range is still shown, so the whole-day rule stays explained.
-        assert.match(err.message, /2026-08-11T00:00:00\+00:00/);
+        assert.match(err.message, /2026-08-11T00:00:00(?![+Z])/);
         return true;
       },
     );
@@ -12943,7 +12907,7 @@ describe('CalDAVCalendarClient.getCalendarEvents argument and bound edges', () =
     await assert.rejects(
       () => client.getCalendarEvents(undefined, 50, '2026-08-12T09:00:00Z', '2026-08-12T09:00:00Z'),
       (err: Error) => {
-        assert.match(err.message, /both resolve to the same instant, 2026-08-12T19:00:00\+10:00/);
+        assert.match(err.message, /both resolve to the same instant, 2026-08-12T19:00:00,/);
         assert.match(err.message, /zero-length window/);
         return true;
       },
@@ -12955,7 +12919,7 @@ describe('CalDAVCalendarClient.getCalendarEvents argument and bound edges', () =
     await assert.rejects(
       () => client.getCalendarEvents(undefined, 50, '2026-08-14', '2026-08-12'),
       (err: Error) => {
-        assert.match(err.message, /range 2026-08-14T00:00:00\+10:00 \.\. 2026-08-13T00:00:00\+10:00/);
+        assert.match(err.message, /range 2026-08-14T00:00:00 \.\. 2026-08-13T00:00:00(?![+Z])/);
         return true;
       },
     );
@@ -13220,8 +13184,8 @@ describe('CalDAVCalendarClient.getCalendarEvents argument and bound edges', () =
       );
       const same = events.find(e => e.id === 'same@fm')!;
       const different = events.find(e => e.id === 'different@fm')!;
-      assert.equal(same.timeZone, undefined);
-      assert.equal(different.timeZone, 'Pacific/Auckland');
+      assert.equal('native' in same, false);
+      assert.equal(different.native?.timeZone, 'Pacific/Auckland');
     } finally {
       // Restore the describe block's own pin — later tests in this block rely on it.
       setDefaultTimezone('Australia/Sydney');
@@ -15051,7 +15015,7 @@ describe('list_calendar_events shows timed rows in the configured zone, never as
     assert.equal(events.length, 1);
     assert.equal(events[0].start, '2027-03-10T14:00:00');
     assert.equal(events[0].end, '2027-03-10T15:30:00');
-    assert.equal(events[0].timeZone, undefined);
+    assert.equal('native' in events[0], false);
   });
 
   it('turns each expanded occurrence of a series into its wall clock on the local day', async () => {
@@ -15098,15 +15062,185 @@ describe('list_calendar_events shows timed rows in the configured zone, never as
     assert.deepEqual([events[0].start, events[0].end], ['2027-03-10T03:00:00Z', '2027-03-10T04:30:00Z']);
   });
 
-  it('keeps Z on a time in the second pass of the hour daylight saving repeats', async () => {
+  it('gives a time in the second pass of the hour daylight saving repeats its offset', async () => {
     // 02:30 happens twice in Sydney on 2027-04-04; a bare 02:30 reads as the first (15:30Z).
     const url = CAL + 'night.ics';
     const ics = vcal('BEGIN:VEVENT', 'UID:night-1', 'DTSTART:20270403T163000Z', 'DTEND:20270403T173000Z',
       'SUMMARY:Night job', 'END:VEVENT');
     const client = listingClient([{ url, data: ics }], { [url]: ics });
     const { events } = await client.getCalendarEvents(undefined, 50, '2027-04-04', '2027-04-04');
-    assert.equal(events[0].start, '2027-04-03T16:30:00Z');
-    // A bare end would be read in the start's frame, UTC: eleven hours too late.
-    assert.equal(events[0].end, '2027-04-03T17:30:00Z');
+    assert.equal(events[0].start, '2027-04-04T02:30:00+10:00');
+    assert.equal(events[0].end, '2027-04-04T03:30:00');
+  });
+});
+
+describe('calendar reads show every time on the configured zone\'s clock, the event\'s own zone beside it (#257)', () => {
+  const CAL = '/cal/personal/';
+  before(() => setDefaultTimezone('Australia/Sydney'));
+  after(() => setDefaultTimezone(undefined));
+
+  const vcal = (...lines: string[]) => ['BEGIN:VCALENDAR', ...lines, 'END:VCALENDAR'].join('\r\n');
+  const vevent = (uid: string, ...lines: string[]) =>
+    vcal('BEGIN:VEVENT', `UID:${uid}`, ...lines, 'SUMMARY:Planning', 'END:VEVENT');
+
+  function readClient(objects: Array<{ data: string; url: string }>) {
+    const client = new CalDAVCalendarClient({ username: 'test', password: 'test' });
+    const stored = Object.fromEntries(objects.map(o => [o.url, o.data]));
+    const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: CAL }], {
+      fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) => withEtags(objects)),
+      calendarMultiGet: mock.fn(async (p: Parameters<DAVClient['calendarMultiGet']>[0]) =>
+        (p.objectUrls ?? []).map(href => ({
+          href, status: 200, ok: true, props: { getetag: '"e1"', calendarData: { _cdata: stored[href] } },
+        }))),
+    });
+    (client as any).client = mockDAVClient;
+    return client;
+  }
+
+  async function getOne(uid: string, ...lines: string[]): Promise<CalendarEvent> {
+    const { event } = await readClient([{ url: `${CAL}${uid}.ics`, data: vevent(uid, ...lines) }]).getCalendarEventById(uid);
+    return event;
+  }
+
+  it('shows an event stored in another zone on the configured clock, with its own clock as `native`', async () => {
+    // 09:00 in Auckland (+13) on 10 March 2027 is 07:00 in Sydney (+11).
+    const event = await getOne('akl-1',
+      'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND;TZID=Pacific/Auckland:20270310T100000');
+    assert.equal(event.start, '2027-03-10T07:00:00');
+    assert.equal(event.end, '2027-03-10T08:00:00');
+    assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', start: '2027-03-10T09:00:00', end: '2027-03-10T10:00:00' });
+    assert.equal('timeZone' in event, false);
+    assert.equal('endTimeZone' in event, false);
+  });
+
+  it('names the end\'s zone in `native` only when it differs from the start\'s', async () => {
+    // Departs Auckland 09:00 (20:00Z the day before), lands Tokyo (+9) 13:00 (04:00Z).
+    const event = await getOne('flight-1',
+      'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND;TZID=Asia/Tokyo:20270310T130000');
+    assert.equal(event.start, '2027-03-10T07:00:00');
+    assert.equal(event.end, '2027-03-10T15:00:00');
+    assert.deepEqual(event.native, {
+      timeZone: 'Pacific/Auckland', start: '2027-03-10T09:00:00', end: '2027-03-10T13:00:00', endTimeZone: 'Asia/Tokyo',
+    });
+  });
+
+  it('carries only the side stored in another zone, naming that side\'s zone', async () => {
+    const event = await getOne('half-1',
+      'DTSTART;TZID=Australia/Sydney:20270310T060000', 'DTEND;TZID=Pacific/Auckland:20270310T100000');
+    assert.equal(event.start, '2027-03-10T06:00:00');
+    assert.equal(event.end, '2027-03-10T08:00:00');
+    assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', end: '2027-03-10T10:00:00' });
+  });
+
+  it('adds nothing to an event stored in the configured zone', async () => {
+    const event = await getOne('syd-1',
+      'DTSTART;TZID=Australia/Sydney:20270310T090000', 'DTEND;TZID=Australia/Sydney:20270310T100000');
+    assert.equal(event.start, '2027-03-10T09:00:00');
+    assert.equal(event.end, '2027-03-10T10:00:00');
+    for (const key of ['native', 'floating', 'endFloating', 'unresolvedTimeZone', 'unresolvedEndTimeZone', 'timeZone', 'endTimeZone']) {
+      assert.equal(key in event, false, key);
+    }
+  });
+
+  it('gives a time in the second pass of the repeated hour its offset, and only that time', async () => {
+    // 02:30 happens twice in Sydney on 2027-04-04: 15:30Z (+11) then 16:30Z (+10).
+    const event = await getOne('night-1', 'DTSTART:20270403T163000Z', 'DTEND:20270403T173000Z');
+    assert.equal(event.start, '2027-04-04T02:30:00+10:00');
+    assert.equal(event.end, '2027-04-04T03:30:00');
+  });
+
+  it('puts a DURATION end in the second pass of the event\'s own repeated hour on that zone\'s clock', async () => {
+    // Auckland repeats 02:00-03:00 on 2027-04-04; 01:30 (+13) plus 90 minutes is the second
+    // 02:00 (+12), 14:00Z, which is 01:00 in Sydney (+11).
+    const event = await getOne('dur-akl', 'DTSTART;TZID=Pacific/Auckland:20270404T013000', 'DURATION:PT1H30M');
+    assert.equal(event.start, '2027-04-03T23:30:00');
+    assert.equal(event.end, '2027-04-04T01:00:00');
+    assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', start: '2027-04-04T01:30:00', end: '2027-04-04T02:00:00+12:00' });
+    assert.equal('endFromDuration' in event, false);
+  });
+
+  it('gives a second-pass time west of UTC its negative, half-hour offset', async () => {
+    // St John's repeats 01:00-02:00 on 2027-11-07: 01:30 is 04:00Z (-02:30) then 05:00Z (-03:30).
+    setDefaultTimezone('America/St_Johns');
+    try {
+      const event = await getOne('stj-1', 'DTSTART:20271107T050000Z', 'DTEND:20271107T060000Z');
+      assert.equal(event.start, '2027-11-07T01:30:00-03:30');
+      assert.equal(event.end, '2027-11-07T02:30:00');
+    } finally {
+      setDefaultTimezone('Australia/Sydney');
+    }
+  });
+
+  it('shows a configured-zone clock the spring-forward gap skips as the instant it resolves to', async () => {
+    // Sydney skips 02:00-03:00 on 2027-10-03; a stored 02:30 resolves forward by the gap.
+    const event = await getOne('gap-1',
+      'DTSTART;TZID=Australia/Sydney:20271003T023000', 'DTEND;TZID=Australia/Sydney:20271003T040000');
+    assert.equal(event.start, '2027-10-03T03:30:00');
+    assert.equal(event.end, '2027-10-03T04:00:00');
+  });
+
+  it('shows the first pass through the repeated hour as a plain clock', async () => {
+    const event = await getOne('night-2', 'DTSTART:20270403T153000Z', 'DTEND:20270403T163000Z');
+    assert.equal(event.start, '2027-04-04T02:30:00');
+    assert.equal(event.end, '2027-04-04T02:30:00+10:00');
+  });
+
+  it('marks a floating start and leaves its clock as written', async () => {
+    const event = await getOne('float-1', 'DTSTART:20270310T090000', 'DTEND:20270310T100000');
+    assert.equal(event.start, '2027-03-10T09:00:00');
+    assert.equal(event.end, '2027-03-10T10:00:00');
+    assert.equal(event.floating, true);
+    assert.equal('endFloating' in event, false);
+    assert.equal('timeZone' in event, false);
+  });
+
+  it('marks a floating end beside a zoned start as `endFloating`', async () => {
+    const event = await getOne('float-2', 'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND:20270310T100000');
+    assert.equal(event.start, '2027-03-10T07:00:00');
+    assert.equal(event.end, '2027-03-10T10:00:00');
+    assert.equal(event.endFloating, true);
+    assert.equal('floating' in event, false);
+    assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', start: '2027-03-10T09:00:00' });
+  });
+
+  it('shows a UTC end on the configured clock beside a start in another zone or floating', async () => {
+    const zoned = await getOne('mixed-1', 'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND:20270309T223000Z');
+    assert.equal(zoned.end, '2027-03-10T09:30:00');
+    const floating = await getOne('mixed-2', 'DTSTART:20270310T090000', 'DTEND:20270309T233000Z');
+    assert.equal(floating.end, '2027-03-10T10:30:00');
+  });
+
+  it('leaves a time in a zone this server cannot resolve on that zone\'s clock and names the zone', async () => {
+    const event = await getOne('vendor-1',
+      'DTSTART;TZID=Example Standard Time:20270310T090000', 'DTEND;TZID=Example Standard Time:20270310T100000');
+    assert.equal(event.start, '2027-03-10T09:00:00');
+    assert.equal(event.end, '2027-03-10T10:00:00');
+    assert.equal(event.unresolvedTimeZone, 'Example Standard Time');
+    assert.equal('unresolvedEndTimeZone' in event, false);
+    assert.equal('native' in event, false);
+  });
+
+  it('names both unresolvable zones when start and end are stored in different ones', async () => {
+    const event = await getOne('vendor-3',
+      'DTSTART;TZID=Example Standard Time:20270310T090000', 'DTEND;TZID=Example Daylight Time:20270310T100000');
+    assert.equal(event.unresolvedTimeZone, 'Example Standard Time');
+    assert.equal(event.unresolvedEndTimeZone, 'Example Daylight Time');
+  });
+
+  it('names an end\'s unresolvable zone separately when the start\'s zone resolves', async () => {
+    const event = await getOne('vendor-2',
+      'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND;TZID=Example Standard Time:20270310T100000');
+    assert.equal(event.start, '2027-03-10T07:00:00');
+    assert.equal(event.end, '2027-03-10T10:00:00');
+    assert.equal(event.unresolvedEndTimeZone, 'Example Standard Time');
+    assert.equal('unresolvedTimeZone' in event, false);
+    assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', start: '2027-03-10T09:00:00' });
+  });
+
+  it('serialises no zone field but the ones it shows', async () => {
+    const event = await getOne('float-3', 'DTSTART:20270310T090000', 'DTEND:20270310T100000');
+    const body = JSON.parse(toolJson(event));
+    assert.equal(body.floating, true);
+    assert.equal('timeZone' in body, false);
   });
 });

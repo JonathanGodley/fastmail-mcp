@@ -8,7 +8,7 @@ import { trimEnd } from './trim-end.js';
 import { foldICalLine } from './ical-fold.js';
 // A calendar window interprets local dates in the same zone the rest of the server displays,
 // so it reads that stored value rather than re-deriving one from the environment.
-import { getDefaultTimezone, toLocalIso } from './email-formatter.js';
+import { getDefaultTimezone } from './email-formatter.js';
 import { generateVTimezone } from './vtimezone.js';
 
 export interface CalDAVConfig {
@@ -74,19 +74,21 @@ export interface CalendarEvent {
   // Normally absent on the listing path: Cyrus strips RDATE (and RRULE) from an expanded block
   // (scripts/probes/calendar-expand.probe.mjs, calendar-rdate-expand.probe.mjs).
   recurrenceDates?: string;
-  // ---- time zone (#139) ----
-  // The IANA name DTSTART was written in, when it differs from the zone this server would
-  // assume. NEVER an offset: `start` stays a bare wall clock so DST is worked out by the
-  // reader's own zone database.
+  // ---- time zone (#139, #257) ----
+  // `start`/`end` are shown by `displayInstant` in the configured zone; these say where that
+  // is not the whole story. `presentCalendarEvent` is the one place they are set.
   //
-  // Omitted for rows already in the configured zone. `null` means `start` is genuinely
-  // FLOATING (RFC 5545 §3.3.5). A `Z` instant and an all-day value are omitted too, not
-  // `null`, since `null` would assert "floating".
-  timeZone?: string | null;
-  // The IANA name `end` was written in, ONLY when it differs from `start`'s (legal per RFC 5545
-  // §3.8.5.3 and #140). Omitted when `end` is absent or computed from a DURATION, which inherits
-  // start's zone. `null` means one end is floating and the other is not.
-  endTimeZone?: string | null;
+  // The event's own clock, for each side stored in a named zone other than the configured one.
+  native?: CalendarEventNative;
+  // `start` is FLOATING (RFC 5545 §3.3.5): its clock is shown as written, in no zone.
+  floating?: true;
+  // `end` is floating and `start` is not.
+  endFloating?: true;
+  // `start` (and `end`, unless `unresolvedEndTimeZone` says otherwise) is stored in a zone ICU
+  // cannot resolve, so it is shown on that zone's clock, unconverted.
+  unresolvedTimeZone?: string;
+  // `end` is stored in a zone ICU cannot resolve that is not `unresolvedTimeZone`.
+  unresolvedEndTimeZone?: string;
   // `busy` or `free` (#194), derived from TRANSP by readTransparency. `string`, not the closed
   // `Transparency` union, because the account can hold tokens this server never writes.
   // Always present from `get_calendar_event`; listed rows carry it only when not busy.
@@ -98,6 +100,34 @@ export interface CalendarEvent {
   // Set on, and only on, the "Untitled" placeholder for a record no VEVENT could be read out of
   // (#239). `buildUnreadableEventNote` owns the wording.
   unreadable?: true;
+}
+
+/**
+ * `timeZone` names the zone of `start`, or of `end` when only `end` is here; `endTimeZone`
+ * appears only when both sides are here in different zones (a flight, #140).
+ */
+export interface CalendarEventNative {
+  timeZone: string;
+  start?: string;
+  end?: string;
+  endTimeZone?: string;
+}
+
+/**
+ * A row as parsed, before `presentCalendarEvent`: `start`/`end` as stored, with the zone
+ * metadata the window filter and the sort read. Never returned by a read.
+ */
+export interface ParsedCalendarEvent extends CalendarEvent {
+  // The IANA name DTSTART was written in, when it differs from the configured zone. `null`
+  // means `start` is FLOATING. A `Z` instant and an all-day value are omitted, not `null`.
+  timeZone?: string | null;
+  // The name `end` was written in, ONLY when it differs from `start`'s (legal per RFC 5545
+  // §3.8.5.3 and #140). Omitted when `end` is absent or computed from a DURATION, which shares
+  // start's zone. `null` means one end is floating and the other is not.
+  endTimeZone?: string | null;
+  // `end` was computed from DURATION, so it is on start's zone even where it is a `Z` value
+  // (the second pass through a repeated hour, `parseICalDuration`).
+  endFromDuration?: true;
 }
 
 // `total` is how many matched before the page was cut, since a capped page read as the whole
@@ -1378,40 +1408,115 @@ function formatWallClockIso(ms: number): string {
 }
 
 /**
- * A `Z` value as the wall clock in `zone`; any other value unchanged. A repeated wall clock
- * reads back as its first occurrence, so the second keeps its `Z`.
+ * THE DISPLAY RULE (#257), for every time a calendar tool shows: the instant as a plain
+ * `YYYY-MM-DDTHH:MM:SS` on `zone`'s clock. A time in the second pass through an hour repeated
+ * when daylight saving ends carries its offset, because a plain clock there reads as the first
+ * pass. Where the local year falls outside 0001-9999, or that offset is not a whole minute (a
+ * local-mean-time zone), the instant is given in UTC with `Z`. `zone` must be usable.
  */
-function utcToZoneWallClock(value: string | undefined, zone: string): string | undefined {
-  if (!value || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return value;
-  const ms = Date.parse(value);
-  if (Number.isNaN(ms)) return value;
-  const wallIso = formatWallClockIso(ms + zoneOffsetMsAt(ms, zone));
-  if (!/^(?!0000)\d{4}-/.test(wallIso)) return value;
-  return resolveCalendarInstantMs(wallIso, zone) === ms ? wallIso : value;
+function displayInstant(ms: number, zone: string): string {
+  const whole = Math.floor(ms / 1000) * 1000;
+  const utc = `${formatWallClockIso(whole)}Z`;
+  const offsetMs = zoneOffsetMsAt(whole, zone);
+  const wall = formatWallClockIso(whole + offsetMs);
+  if (!/^(?!0000)\d{4}-/.test(wall)) return utc;
+  if (resolveCalendarInstantMs(wall, zone) === whole) return wall;
+  if (offsetMs % 60_000 !== 0) return utc;
+  const minutes = Math.abs(offsetMs) / 60_000;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${wall}${offsetMs < 0 ? '-' : '+'}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+}
+
+// What one stored side of an event is written in, as `presentCalendarEvent` shows it. `self` is
+// a value that names its own instant (`Z`) or has no time (date-only), or one this file cannot
+// read, which is shown as it came.
+type DisplayFrame =
+  | { kind: 'self' }
+  | { kind: 'configured' }
+  | { kind: 'floating' }
+  | { kind: 'zoned'; name: string; zone: string }
+  | { kind: 'unresolved'; name: string };
+
+function displayFrame(value: string, storedZone: string | null | undefined, configuredZone: string): DisplayFrame {
+  if (!WALL_CLOCK_ISO_RE.test(value)) return { kind: 'self' };
+  if (storedZone === null) return { kind: 'floating' };
+  if (storedZone === undefined || zoneNamesEqual(storedZone, configuredZone)) return { kind: 'configured' };
+  const zone = normalizeZoneForComparison(storedZone);
+  return isUsableTimezone(zone) ? { kind: 'zoned', name: storedZone, zone } : { kind: 'unresolved', name: storedZone };
+}
+
+/** One side's shown value and, for a `zoned` frame, its clock in that zone. */
+function displaySide(value: string, frame: DisplayFrame, configuredZone: string): { shown: string; native?: string } {
+  if (frame.kind === 'floating' || frame.kind === 'unresolved') return { shown: value };
+  if (frame.kind === 'self' && DATE_ONLY_EVENT_VALUE.test(value.trim())) return { shown: value };
+  const ms = resolveCalendarInstantMs(value, frame.kind === 'zoned' ? frame.zone : configuredZone);
+  if (Number.isNaN(ms)) return { shown: value };
+  const shown = displayInstant(ms, configuredZone);
+  return frame.kind === 'zoned' ? { shown, native: displayInstant(ms, frame.zone) } : { shown };
 }
 
 /**
- * Rewrite an event's `Z` start/end as the configured zone's wall clock (#257), at the read
- * entry points only, after filtering and sorting. A bare `end` is read in `start`'s zone, so a
- * `Z` end keeps its `Z` beside a start that is in another zone, floating, or still `Z`. A
- * series master keeps its `Z` start: its rule repeats that UTC time, not a local one.
+ * A parsed row as a read returns it (#257): `start`/`end` by `displayInstant` in the configured
+ * zone, and `native`, `floating`, `endFloating`, `unresolvedTimeZone` and `unresolvedEndTimeZone`
+ * where they apply (see `CalendarEvent`). Runs at the read entry points only, after the window
+ * filter and the sort, which read the zone metadata this drops.
+ *
+ * A series master stored in UTC keeps its `Z` start, and a `Z` end beside it: its rule repeats
+ * that UTC time, not a local one, and no `native` would carry it.
  */
-function showUtcInConfiguredZone(event: CalendarEvent, zone: string): void {
-  if (event.start && !event.recurrenceRule && !event.recurrenceDates) {
-    event.start = utcToZoneWallClock(event.start, zone);
+export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone: string): CalendarEvent {
+  const { timeZone, endTimeZone, endFromDuration, ...row } = event;
+  const startFrame = row.start === undefined ? undefined : displayFrame(row.start, timeZone, configuredZone);
+  // A bare end with no zone of its own shares start's (see `endTimeZone`).
+  let endFrame = row.end === undefined
+    ? undefined
+    : displayFrame(row.end, endTimeZone === undefined ? timeZone : endTimeZone, configuredZone);
+  if (endFromDuration && endFrame?.kind === 'self' && startFrame?.kind === 'zoned') endFrame = startFrame;
+  const utcMaster = (row.recurrenceRule !== undefined || row.recurrenceDates !== undefined)
+    && startFrame?.kind === 'self' && !DATE_ONLY_EVENT_VALUE.test(row.start!.trim());
+  const start = startFrame && !utcMaster ? displaySide(row.start!, startFrame, configuredZone) : undefined;
+  const end = endFrame && !(utcMaster && endFrame.kind === 'self') ? displaySide(row.end!, endFrame, configuredZone) : undefined;
+
+  const extras: Partial<CalendarEvent> = {};
+  if (startFrame?.kind === 'zoned' && start?.native !== undefined) {
+    const native: CalendarEventNative = { timeZone: startFrame.name, start: start.native };
+    if (endFrame?.kind === 'zoned' && end?.native !== undefined) {
+      native.end = end.native;
+      if (!zoneNamesEqual(startFrame.name, endFrame.name)) native.endTimeZone = endFrame.name;
+    }
+    extras.native = native;
+  } else if (endFrame?.kind === 'zoned' && end?.native !== undefined) {
+    extras.native = { timeZone: endFrame.name, end: end.native };
   }
-  if (event.end && event.timeZone === undefined && !event.start?.endsWith('Z')) {
-    event.end = utcToZoneWallClock(event.end, zone);
+  if (startFrame?.kind === 'floating') extras.floating = true;
+  else if (endFrame?.kind === 'floating') extras.endFloating = true;
+  if (startFrame?.kind === 'unresolved') extras.unresolvedTimeZone = startFrame.name;
+  if (endFrame?.kind === 'unresolved'
+    && !(startFrame?.kind === 'unresolved' && zoneNamesEqual(startFrame.name, endFrame.name))) {
+    extras.unresolvedEndTimeZone = endFrame.name;
   }
+
+  // Rebuilt rather than mutated so the zone fields sit beside the times they qualify.
+  const anchor = 'end' in row ? 'end' : 'start';
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (key === 'start' && start) out.start = start.shown;
+    else if (key === 'end' && end) out.end = end.shown;
+    else out[key] = value;
+    if (key === anchor) Object.assign(out, extras);
+  }
+  return out as unknown as CalendarEvent;
 }
 
 /**
- * A window bound as the caller reads it: the configured zone's clock with its offset. A bound
- * saturated at the edge of the range has no four-digit local year there, so it stays UTC.
+ * A window bound as the caller reads it, by `displayInstant` in the configured zone. A bound
+ * saturated at the edge of the range has no four-digit local year there, so it stays as given.
  */
 function windowBoundText(utcIso: string, zone: string): string {
-  const local = toLocalIso(utcIso, zone);
-  return /^\d{4}-/.test(local) ? local : utcIso;
+  const ms = Date.parse(utcIso);
+  if (Number.isNaN(ms)) return utcIso;
+  const shown = displayInstant(ms, zone);
+  return shown.endsWith('Z') ? utcIso : shown;
 }
 
 /**
@@ -1529,7 +1634,7 @@ function extractAllVEvents(data: string): string[] {
 export function parseCalendarObjects(
   obj: DAVCalendarObject,
   options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; blocks?: string[]; includeDefaultTransparency?: boolean },
-): CalendarEvent[] {
+): ParsedCalendarEvent[] {
   // `blocks` lets the listing path, which counts blocks first (CALENDAR_MAX_OCCURRENCES_PER_SERIES),
   // pass its extraction through: one walk of a large payload, one definition of a block.
   const blocks = options?.blocks ?? extractAllVEvents(typeof obj.data === 'string' ? obj.data : '');
@@ -1553,7 +1658,7 @@ function parseVEventBlocks(
   obj: DAVCalendarObject,
   blocks: string[],
   options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean },
-): CalendarEvent[] {
+): ParsedCalendarEvent[] {
   if (options?.expanded) {
     const events = blocks.map(b => parseVEvent(obj, b, options));
     if (blockCountProvesSeries(blocks)) {
@@ -1615,7 +1720,7 @@ function readsAsRecurringSeries(icalData: string): boolean {
 /**
  * Parse ONE event out of a resource: for an unexpanded resource, the series master.
  */
-export function parseCalendarObject(obj: DAVCalendarObject, options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean }): CalendarEvent {
+export function parseCalendarObject(obj: DAVCalendarObject, options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean }): ParsedCalendarEvent {
   return parseCalendarObjects(obj, options)[0];
 }
 
@@ -1623,7 +1728,7 @@ function parseVEvent(
   obj: DAVCalendarObject,
   vevent: string,
   options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean },
-): CalendarEvent {
+): ParsedCalendarEvent {
   const title = parseICalValue(vevent, 'SUMMARY') || 'Untitled';
   const description = parseICalValue(vevent, 'DESCRIPTION');
   // Trimmed here because both feed formatICalDate, which anchors its pattern.
@@ -1646,7 +1751,7 @@ function parseVEvent(
         const startTzid = startDesc.kind === 'tzid' ? normalizeZoneForComparison(startDesc.name) : undefined;
         const computedEnd = parseICalDuration(rawDuration, startIso, startTzid);
         if (computedEnd) {
-          const event: CalendarEvent = {
+          const event: ParsedCalendarEvent = {
             id: uid,
             url: obj.url || '',
             title: unescapeICalText(title),
@@ -1657,6 +1762,7 @@ function parseVEvent(
           };
           // Start's zone only, never attachZoneFields: see its doc comment.
           attachStartZone(event, vevent, configuredZone);
+          event.endFromDuration = true;
           attachTransparency(event, vevent, options?.includeDefaultTransparency);
           addRecurrenceToEvent(event, vevent);
           if (options?.includeParticipants) {
@@ -1668,7 +1774,7 @@ function parseVEvent(
     }
   }
 
-  const event: CalendarEvent = {
+  const event: ParsedCalendarEvent = {
     id: uid,
     url: obj.url || '',
     title: unescapeICalText(title),
@@ -1744,7 +1850,7 @@ function zoneDescriptorsEqual(a: ZoneDescriptor, b: ZoneDescriptor): boolean {
   return true;
 }
 
-function attachStartZone(event: CalendarEvent, vevent: string, configuredZone: string): ZoneDescriptor {
+function attachStartZone(event: ParsedCalendarEvent, vevent: string, configuredZone: string): ZoneDescriptor {
   const startDesc = classifyZoneFromLines(parseAllICalProperties(vevent, 'DTSTART'));
 
   if (startDesc.kind === 'tzid') {
@@ -1757,7 +1863,7 @@ function attachStartZone(event: CalendarEvent, vevent: string, configuredZone: s
   return startDesc;
 }
 
-function attachEndZone(event: CalendarEvent, startDesc: ZoneDescriptor, vevent: string, configuredZone: string): void {
+function attachEndZone(event: ParsedCalendarEvent, startDesc: ZoneDescriptor, vevent: string, configuredZone: string): void {
   const endDesc = classifyZoneFromLines(parseAllICalProperties(vevent, 'DTEND'));
   if (endDesc.kind === 'absent' || endDesc.kind === 'none') return;
 
@@ -1772,7 +1878,7 @@ function attachEndZone(event: CalendarEvent, startDesc: ZoneDescriptor, vevent: 
 
 /**
  * Set `timeZone`, and where applicable `endTimeZone`, on a parsed event from the VEVENT's raw
- * DTSTART/DTEND lines (#139): the one rule for the emit matrix documented on `CalendarEvent`
+ * DTSTART/DTEND lines (#139): the one rule for the matrix documented on `ParsedCalendarEvent`
  * and in docs/conventions.md. `endTimeZone` is relative to start, or to the configured zone
  * when start is absent.
  *
@@ -1781,7 +1887,7 @@ function attachEndZone(event: CalendarEvent, startDesc: ZoneDescriptor, vevent: 
  * that never computed `end`. A DURATION-computed end shares start's frame by construction, or
  * is a self-describing `Z` value when it falls in the second pass through a repeated hour.
  */
-function attachZoneFields(event: CalendarEvent, vevent: string, configuredZone: string): void {
+function attachZoneFields(event: ParsedCalendarEvent, vevent: string, configuredZone: string): void {
   const startDesc = attachStartZone(event, vevent, configuredZone);
   attachEndZone(event, startDesc, vevent, configuredZone);
 }
@@ -2537,7 +2643,7 @@ function nextDateOnly(dateOnly: string): string {
  * `zone` is REQUIRED so no call site falls through to the host zone.
  */
 export function eventIntersectsWindow(
-  event: Pick<CalendarEvent, 'start' | 'end' | 'timeZone' | 'endTimeZone'>,
+  event: Pick<ParsedCalendarEvent, 'start' | 'end' | 'timeZone' | 'endTimeZone'>,
   windowStartMs: number,
   windowEndMs: number,
   zone: string,
@@ -2586,7 +2692,7 @@ export function eventIntersectsWindow(
  * Rows sharing an instant (and the unreadable group) fall to `compareEventTiebreak`, so every
  * read orders them the same way and a page boundary cuts the same place each time (#169).
  */
-export function sortEventsByStart(events: CalendarEvent[], zone: string | undefined): void {
+export function sortEventsByStart(events: ParsedCalendarEvent[], zone: string | undefined): void {
   const instants = new Map<CalendarEvent, number>();
   for (const event of events) {
     instants.set(event, resolveCalendarInstantMs(event.start, zoneForValue(event.timeZone, zone)));
@@ -3939,14 +4045,14 @@ function assertTextType(name: string, value: unknown): void {
 }
 
 /**
- * The trailing note a calendar read carries when an event's `timeZone`/`endTimeZone` is a signed
- * Etc/GMT name, whose sign is the inverse of its offset (`etcGmtOffsetNote`). A note rather than
- * a field, so both fields stay the zone name a caller can pass back.
+ * The trailing note a calendar read carries when an event's `native` zone is a signed Etc/GMT
+ * name, whose sign is the inverse of its offset (`etcGmtOffsetNote`). A note rather than a field,
+ * so the field stays the zone name a caller can pass back.
  */
 export function buildEtcGmtZoneNote(events: CalendarEvent[]): string {
   const zones = new Set<string>();
   for (const e of events) {
-    for (const zone of [e.timeZone, e.endTimeZone]) {
+    for (const zone of [e.native?.timeZone, e.native?.endTimeZone]) {
       if (zone && etcGmtUtcOffset(zone)) zones.add(zone);
     }
   }
@@ -4313,7 +4419,7 @@ export class CalDAVCalendarClient {
     const windowStartMs = trueWindowStart === undefined ? NaN : Date.parse(trueWindowStart);
     const windowEndMs = trueWindowEnd === undefined ? NaN : Date.parse(trueWindowEnd);
 
-    const allEvents: CalendarEvent[] = [];
+    const allEvents: ParsedCalendarEvent[] = [];
     for (const cal of targetCalendars) {
       const objects = await davCall(() => client.fetchCalendarObjects({
         calendar: cal,
@@ -4346,7 +4452,7 @@ export class CalDAVCalendarClient {
           );
         }
         // `expanded` is passed rather than sniffed; see parseCalendarObjects.
-        const kept: CalendarEvent[] = [];
+        const kept: ParsedCalendarEvent[] = [];
         for (const event of parseCalendarObjects(obj, { expanded: !!fetchOptions.expand, configuredZone, blocks })) {
           // A block still carrying RRULE or RDATE (#162) is never dropped on its dates: a master
           // the server declined to expand shows its ORIGINAL DTSTART, and judging that would turn
@@ -4372,10 +4478,10 @@ export class CalDAVCalendarClient {
     }
 
     sortEventsByStart(allEvents, configuredZone);
-    for (const event of allEvents) showUtcInConfiguredZone(event, configuredZone);
+    const page = allEvents.slice(position, position + limit).map(e => presentCalendarEvent(e, configuredZone));
 
     return {
-      events: allEvents.slice(position, position + limit),
+      events: page,
       total: allEvents.length,
       position,
       windowClamp,
@@ -4571,8 +4677,8 @@ export class CalDAVCalendarClient {
     }
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     // Always states free/busy (#194): on a single event, absence cannot mean "busy".
-    const event = parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone });
-    showUtcInConfiguredZone(event, configuredZone);
+    const parsed = parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone });
+    const event = presentCalendarEvent(parsed, configuredZone);
     return {
       event,
       // ANSWERS AND DISCLOSES where the writes refuse (#101): a read harms no copy, and this is
