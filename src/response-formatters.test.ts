@@ -1442,6 +1442,19 @@ describe('simplifyContact verbose card times', () => {
     }
   });
 
+  it('passes through as stored an anniversary without a date and an anniversaries value that is not a map', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const undated = { a1: { kind: 'birth' }, a2: 'loose text' };
+      assert.deepEqual(simplifyContact({ id: 'ct-t8', anniversaries: undated }, { verbose: true }).anniversaries, undated);
+      const list = [{ kind: 'wedding', date: { '@type': 'Timestamp', utc: '2027-03-10T03:00:00Z' } }];
+      assert.deepEqual(simplifyContact({ id: 'ct-t9', anniversaries: list }, { verbose: true }).anniversaries, list);
+      assert.equal('anniversaries' in simplifyContact({ id: 'ct-t10', anniversaries: 'ab' }, { verbose: true }), false);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
   it('leaves them out of the default view', () => {
     const result = simplifyContact({ id: 'ct-t3', created: '2027-01-10T03:15:00Z', updated: '2027-01-10T03:15:00Z' });
     assert.equal('created' in result, false);
