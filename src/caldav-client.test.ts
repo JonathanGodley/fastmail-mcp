@@ -6625,6 +6625,14 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
     const updatedData = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data;
     // Should fall back to DTSTART's TZID since there was no DTEND
     assert.ok(updatedData.includes('DTEND;TZID=Europe/Rome:20260401T130000'));
+
+    // With a configured zone other than DTSTART's, the end is still written in DTSTART's zone:
+    // 09:30 in Sydney is 11:30 in Auckland.
+    const aucklandIcal = durationIcal.replace('DTSTART;TZID=Europe/Rome:20260401T100000', 'DTSTART;TZID=Pacific/Auckland:20270310T090000');
+    const other = createMockedClient([{ data: aucklandIcal, url: '/cal/durtz.ics' }]);
+    await inConfiguredZone('Australia/Sydney', () => other.client.updateCalendarEvent('durtz@fm', { end: '2027-03-10T09:30:00' }));
+    const aucklandData = callArguments(other.mockDAVClient.updateCalendarObject)[0].calendarObject.data;
+    assert.ok(aucklandData.includes('DTEND;TZID=Pacific/Auckland:20270310T113000'), aucklandData);
   });
 
   it('rejects date-only start and end with same value on update', async () => {
@@ -16542,6 +16550,141 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
           assert.ok(err.message.includes(
             'is written as a date-time in the account\'s configured time zone (Australia/Sydney), where this event is written',
           ), err.message);
+          return true;
+        },
+      );
+    });
+
+    it('writes a timeZone time on a floating event as the configured zone\'s clock, not the host\'s', async () => {
+      // The host zone is pinned to one that is neither the configured zone nor UTC. 06:00 in
+      // Auckland (+13) is 17:00Z on the 9th, 12:00 in New York (-5).
+      const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const hostTz = process.env.TZ;
+      process.env.TZ = 'Asia/Kolkata';
+      setDefaultTimezone('America/New_York');
+      try {
+        const { ical } = await update(stored('DTSTART:20270310T090000', 'DTEND:20270310T100000'),
+          { start: '2027-03-10T06:00:00', timeZone: 'Pacific/Auckland' });
+        assert.ok(ical.includes('\r\nDTSTART:20270309T120000\r\n'), ical);
+      } finally {
+        setDefaultTimezone(ZONE);
+        process.env.TZ = hostZone;
+        if (hostTz === undefined) delete process.env.TZ; else process.env.TZ = hostTz;
+      }
+    });
+
+    it('writes each passed side in its own stored frame when both are passed without timeZone', async () => {
+      // 09:00 Sydney (+11) is 11:00 Auckland (+13).
+      const { ical } = await update(stored('DTSTART:20270309T200000Z', 'DTEND;TZID=Pacific/Auckland:20270310T100000'),
+        { start: '2027-03-10T08:00:00', end: '2027-03-10T09:00:00' });
+      assert.ok(ical.includes('\r\nDTSTART;TZID=Australia/Sydney:20270310T080000\r\n'), ical);
+      assert.ok(ical.includes('\r\nDTEND;TZID=Pacific/Auckland:20270310T110000\r\n'), ical);
+    });
+
+    it('writes a Z start on a floating event in the configured zone, not the zone of the end left alone', async () => {
+      const { ical } = await update(stored('DTSTART:20270310T090000', 'DTEND;TZID=Pacific/Auckland:20270310T130000'),
+        { start: '2027-03-09T21:00:00Z' });
+      assert.ok(ical.includes('\r\nDTSTART;TZID=Australia/Sydney:20270310T080000\r\n'), ical);
+    });
+
+    it('writes an end passed alone into the start\'s zone when the end is stored in UTC', async () => {
+      // 09:30 Sydney (+11) is 11:30 Auckland (+13).
+      const { ical } = await update(stored('DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND:20270309T210000Z'),
+        { end: '2027-03-10T09:30:00' });
+      assert.ok(ical.includes('\r\nDTEND;TZID=Pacific/Auckland:20270310T113000\r\n'), ical);
+    });
+
+    it('writes a start over a UTC one whose parameters cannot be read, since a UTC value takes no zone from them', async () => {
+      const { ical } = await update(stored('DTSTART;X-A =b:20270310T000000Z', 'DTEND:20270310T010000Z'), { start: '2027-03-10T06:00:00' });
+      assert.ok(ical.includes('\r\nDTSTART;TZID=Australia/Sydney:20270310T060000\r\n'), ical);
+      assert.ok(ical.includes('\r\nDTEND;TZID=Australia/Sydney:20270310T120000\r\n'), ical);
+    });
+
+    it('refuses a timed start beside an all-day pair whose lines also carry a TZID', async () => {
+      await assert.rejects(
+        () => update(stored('DTSTART;TZID=Pacific/Auckland;VALUE=DATE:20270310', 'DTEND;TZID=Pacific/Auckland;VALUE=DATE:20270311'),
+          { start: '2027-03-10T06:00:00' }),
+        (err: Error) => (err instanceof InvalidInputError && /same date\/time form/.test(err.message)) || assert.fail(err.message),
+      );
+    });
+
+    it('writes one all-day side beside an all-day side left alone whose parameters cannot be read', async () => {
+      const end = await update(stored('DTSTART;VALUE=DATE;X-A =b:20270310', 'DTEND;VALUE=DATE:20270311'), { end: '2027-03-12' });
+      assert.ok(end.ical.includes('\r\nDTEND;VALUE=DATE:20270312\r\n'), end.ical);
+      const start = await update(stored('DTSTART;VALUE=DATE:20270310', 'DTEND;VALUE=DATE;X-A =b:20270311'), { start: '2027-03-09' });
+      assert.ok(start.ical.includes('\r\nDTSTART;VALUE=DATE:20270309\r\n'), start.ical);
+    });
+
+    it('writes a second-pass Z start in UTC beside a stored end whose UTC value cannot be read', async () => {
+      const { ical } = await update(stored('DTSTART;TZID=Australia/Sydney:20270403T090000', 'DTEND:x20270403T170000Z'),
+        { start: '2027-04-03T16:30:00Z' });
+      assert.ok(ical.includes('\r\nDTSTART:20270403T163000Z\r\n'), ical);
+    });
+
+    it('reports a floating clock the configured zone skips as the clock written', async () => {
+      // Sydney skips 02:00-03:00 on 4 October 2026; a floating event keeps 02:30 as given.
+      const { ical, result } = await update(stored('DTSTART:20261004T010000', 'DTEND:20261004T050000'), { start: '2026-10-04T02:30:00' });
+      assert.ok(ical.includes('\r\nDTSTART:20261004T023000\r\n'), ical);
+      assert.equal(result.start?.time, '2026-10-04T02:30:00');
+    });
+
+    it('writes an end on an event with neither DTSTART nor DTEND in the configured zone', async () => {
+      const { ical } = await update(stored('DURATION:PT1H'), { end: '2027-03-10T10:00:00' });
+      assert.ok(ical.includes('\r\nDTEND;TZID=Australia/Sydney:20270310T100000\r\n'), ical);
+    });
+
+    it('writes a start on an event with no DTSTART in the configured zone', async () => {
+      const { ical } = await update(stored('DTEND;TZID=Pacific/Auckland:20270310T100000'), { start: '2027-03-10T06:00:00' });
+      assert.ok(ical.includes('\r\nDTSTART;TZID=Australia/Sydney:20270310T060000\r\n'), ical);
+    });
+
+    it('words an order refusal on an ordinary clock with no clause about a skipped clock', async () => {
+      await assert.rejects(
+        () => update(AUCKLAND, { end: '2027-03-17T06:00:00' }),
+        (err: Error) => {
+          assert.equal(err.message, 'DTEND must be later than DTSTART per RFC 5545 §3.8.2.2 — the stored start "2027-03-17T07:00:00" '
+            + '(stored as 2027-03-17T09:00:00 in time zone "Pacific/Auckland") is not before end "2027-03-17T06:00:00" '
+            + '(read as 2027-03-17T06:00:00 in time zone "Australia/Sydney"). Pass an end later than the start.');
+          return true;
+        },
+      );
+    });
+
+    it('names the event\'s own zone in a second-pass refusal, not the configured one', async () => {
+      // Sydney 01:30 (+11) on 4 April 2027 is 14:30Z on the 3rd: Auckland's second 02:30.
+      await assert.rejects(
+        () => update(stored('DTSTART;TZID=Pacific/Auckland:20270404T010000', 'DTEND;TZID=Pacific/Auckland:20270404T040000'),
+          { start: '2027-04-04T01:30:00' }),
+        (err: Error) => {
+          assert.equal(err.message, 'start "2027-04-04T01:30:00", read as 2027-04-04T01:30:00 in time zone "Australia/Sydney", '
+            + 'falls in the second pass through the hour repeated when daylight saving ends in zone "Pacific/Auckland", '
+            + 'so no clock in that zone names it. Pass start and end with no Z or offset and with a timeZone whose clock does '
+            + '(e.g. "UTC"), or both with Z or a UTC offset, which are then written in UTC.');
+          return true;
+        },
+      );
+    });
+
+    it('names the configured zone in a second-pass refusal on a floating event', async () => {
+      // 16:30 UTC on 3 April 2027 is Sydney's second 02:30.
+      await assert.rejects(
+        () => update(stored('DTSTART:20270310T090000', 'DTEND:20270310T100000'), { start: '2027-04-03T16:30:00', timeZone: 'UTC' }),
+        (err: Error) => {
+          assert.equal(err.message, 'start "2027-04-03T16:30:00", read as 2027-04-04T02:30:00+10:00 in time zone "Australia/Sydney", '
+            + 'falls in the second pass through the hour repeated when daylight saving ends in zone "Australia/Sydney", '
+            + 'so no clock in that zone names it. Pass start and end with no Z or offset and with a timeZone whose clock does '
+            + '(e.g. "UTC"), or both with Z or a UTC offset, which are then written in UTC.');
+          return true;
+        },
+      );
+    });
+
+    it('shows a stored floating clock the configured zone skips as stored, in an order refusal', async () => {
+      await assert.rejects(
+        () => update(stored('DTSTART:20261004T023000', 'DTEND:20261004T040000'), { end: '2026-10-04T01:00:00' }),
+        (err: Error) => {
+          assert.equal(err.message, 'DTEND must be later than DTSTART per RFC 5545 §3.8.2.2 — the stored start "2026-10-04T02:30:00" '
+            + 'is not before end "2026-10-04T01:00:00". Pass an end later than the start.');
           return true;
         },
       );
