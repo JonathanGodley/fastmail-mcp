@@ -67,9 +67,8 @@ export interface CalendarEvent {
   // Every RDATE line's values joined into one comma-separated list. It proves `start` is not
   // the only date this entry has, which the window guard in `getCalendarEvents` needs (#162).
   //
-  // Values only, deliberately: TZID, VALUE=DATE and VALUE=PERIOD are dropped, so these
-  // designator-less values do NOT follow the `timeZone` rule and are only evidence that other
-  // dates exist.
+  // A read shows each value in its own line's frame (`presentRecurrenceDates`); the joined list
+  // drops which frame that was, so it is evidence that other dates exist, not a timetable.
   //
   // Normally absent on the listing path: Cyrus strips RDATE (and RRULE) from an expanded block
   // (scripts/probes/calendar-expand.probe.mjs, calendar-rdate-expand.probe.mjs).
@@ -134,6 +133,8 @@ export interface ParsedCalendarEvent extends CalendarEvent {
   // The TZID `recurrenceId` is a wall clock in, or `null` for a floating one; omitted for a `Z`
   // instant or a date.
   recurrenceIdZone?: string | null;
+  // The RDATE lines `recurrenceDates` was read from, whose parameters say each value's frame.
+  recurrenceDateLines?: string[];
 }
 
 // `total` is how many matched before the page was cut, since a capped page read as the whole
@@ -1485,7 +1486,8 @@ function displaySide(value: string, frame: DisplayFrame, configuredZone: string)
  * that UTC time, not a local one, and no `native` would carry it.
  */
 export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone: string): CalendarEvent {
-  const { timeZone, endTimeZone, startOnZone, endOnZone, recurrenceIdZone, ...row } = event;
+  const { timeZone, endTimeZone, startOnZone, endOnZone, recurrenceIdZone, recurrenceDateLines, ...row } = event;
+  if (recurrenceDateLines !== undefined) row.recurrenceDates = presentRecurrenceDates(recurrenceDateLines, configuredZone);
   // Passed back as delete_calendar_event's `occurrence`, which reads a plain time the same way.
   if (row.recurrenceId !== undefined) {
     const frame = displayFrame(row.recurrenceId, recurrenceIdZone, configuredZone, false);
@@ -1938,8 +1940,9 @@ function addRecurrenceToEvent(event: ParsedCalendarEvent, vevent: string): void 
     event.isRecurring = true;
     event.recurrenceRule = rrule;
   }
-  // Parameters dropped deliberately; see `CalendarEvent.recurrenceDates`.
-  const rdateValues = parseAllICalProperties(vevent, 'RDATE')
+  // Read raw here; `presentCalendarEvent` shows each value in its own line's frame.
+  const rdateLines = parseAllICalProperties(vevent, 'RDATE');
+  const rdateValues = rdateLines
     .map(line => {
       const colonIdx = findValueBoundary(line);
       return colonIdx === -1 ? '' : line.substring(colonIdx + 1).trim();
@@ -1948,7 +1951,35 @@ function addRecurrenceToEvent(event: ParsedCalendarEvent, vevent: string): void 
   if (rdateValues.length > 0) {
     event.isRecurring = true;
     event.recurrenceDates = rdateValues.join(',');
+    event.recurrenceDateLines = rdateLines;
   }
+}
+
+/**
+ * `recurrenceDates` as a read shows it (#257): every value of every RDATE line, each read in
+ * its own line's frame and shown by the display rule like `start`. A date, a floating clock and
+ * a value in a zone ICU cannot resolve keep their clock; of a PERIOD, each date-time end is
+ * shown so and a duration is kept. A value this file cannot read is kept as stored.
+ */
+function presentRecurrenceDates(lines: string[], configuredZone: string): string {
+  const shown: string[] = [];
+  for (const line of lines) {
+    const boundary = findValueBoundary(line);
+    if (boundary === -1) continue;
+    const tzid = extractTzidParam(line.slice(0, boundary))?.replace(/^"|"$/g, '').trim();
+    for (const value of line.slice(boundary + 1).split(',').map(v => v.trim()).filter(v => v.length > 0)) {
+      // A PERIOD's duration half is not a date, so it is kept like any value that cannot be read.
+      shown.push(value.split('/').map(part => presentRecurrenceDate(part, tzid, configuredZone)).join('/'));
+    }
+  }
+  return shown.join(',');
+}
+
+function presentRecurrenceDate(value: string, tzid: string | undefined, configuredZone: string): string {
+  const iso = formatICalDate(value);
+  if (iso === undefined) return value;
+  // A `Z` or date value is its own frame in `displayFrame`, whatever the line's TZID.
+  return displaySide(iso, displayFrame(iso, tzid ?? null, configuredZone, false), configuredZone).shown;
 }
 
 function addParticipantsToEvent(event: CalendarEvent, vevent: string): void {

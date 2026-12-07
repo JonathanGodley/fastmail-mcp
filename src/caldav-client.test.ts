@@ -13186,26 +13186,32 @@ describe('CalDAVCalendarClient.getCalendarEvents argument and bound edges', () =
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client } = mockedClient([{ data: master, url: '/cal/listed.ics' }]);
-    const { events, total } = await client.getCalendarEvents(undefined, 50, '2027-03-01', '2027-03-10');
+    // The values are shown on the configured clock (#257), so the zone is pinned.
+    setDefaultTimezone('UTC');
+    try {
+      const { client } = mockedClient([{ data: master, url: '/cal/listed.ics' }]);
+      const { events, total } = await client.getCalendarEvents(undefined, 50, '2027-03-01', '2027-03-10');
 
-    // Two target calendars in the mock, both returning the same object.
-    assert.equal(total, 2, JSON.stringify(events));
-    assert.equal(events[0].id, 'listed@fm');
-    // EVERY RDATE line, not the first: the property may repeat, and a first-match read would
-    // report two of the three dates this event has.
-    assert.equal(events[0].recurrenceDates, '20270302T090000Z,20270309T090000Z,20270316T090000Z');
-    assert.equal(events[0].isRecurring, true);
-    assert.equal(events[0].recurrenceRule, undefined);
+      // Two target calendars in the mock, both returning the same object.
+      assert.equal(total, 2, JSON.stringify(events));
+      assert.equal(events[0].id, 'listed@fm');
+      // EVERY RDATE line, not the first: the property may repeat, and a first-match read would
+      // report two of the three dates this event has.
+      assert.equal(events[0].recurrenceDates, '2027-03-02T09:00:00,2027-03-09T09:00:00,2027-03-16T09:00:00');
+      assert.equal(events[0].isRecurring, true);
+      assert.equal(events[0].recurrenceRule, undefined);
 
-    // The control: strip the RDATEs and the same out-of-window row IS dropped, so this is the
-    // recurrence guard doing the work rather than the filter having been switched off.
-    const oneOff = master
-      .replace('RDATE:20270302T090000Z,20270309T090000Z\r\n', '')
-      .replace('RDATE:20270316T090000Z\r\n', '');
-    const { client: c2 } = mockedClient([{ data: oneOff, url: '/cal/oneoff.ics' }]);
-    const { total: t2 } = await c2.getCalendarEvents(undefined, 50, '2027-03-01', '2027-03-10');
-    assert.equal(t2, 0);
+      // The control: strip the RDATEs and the same out-of-window row IS dropped, so this is the
+      // recurrence guard doing the work rather than the filter having been switched off.
+      const oneOff = master
+        .replace('RDATE:20270302T090000Z,20270309T090000Z\r\n', '')
+        .replace('RDATE:20270316T090000Z\r\n', '');
+      const { client: c2 } = mockedClient([{ data: oneOff, url: '/cal/oneoff.ics' }]);
+      const { total: t2 } = await c2.getCalendarEvents(undefined, 50, '2027-03-01', '2027-03-10');
+      assert.equal(t2, 0);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
   });
 
   it('widens the REQUEST so the server cannot withhold an all-day event from a sub-day window (#162)', async () => {
@@ -15272,6 +15278,49 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
     // Sydney skips 02:00-03:00 on 3 October 2027, so read on the configured clock this would move.
     assert.equal(await rid('RECURRENCE-ID:20271003T023000'), '2027-10-03T02:30:00');
     assert.equal(await rid('RECURRENCE-ID;TZID=Example/Nowhere:20271003T023000'), '2027-10-03T02:30:00');
+  });
+
+  describe('recurrenceDates, each value read in its own RDATE line\'s frame', () => {
+    const rdates = async (...lines: string[]) =>
+      (await getOne('rdate-1', 'DTSTART;TZID=Australia/Sydney:20270310T090000', ...lines)).recurrenceDates;
+
+    it('shows a zoned or UTC value on the configured clock', async () => {
+      // 09:00 in Auckland (+13) in March 2027 is 07:00 in Sydney (+11); so is 20:00Z the day before.
+      assert.equal(await rdates('RDATE;TZID=Pacific/Auckland:20270317T090000,20270324T090000'), '2027-03-17T07:00:00,2027-03-24T07:00:00');
+      assert.equal(await rdates('RDATE:20270316T200000Z'), '2027-03-17T07:00:00');
+    });
+
+    it('reads a quoted TZID, and a line folded inside a value', async () => {
+      assert.equal(
+        await rdates('RDATE;TZID="Pacific/Auckland":20270317T090000,2027032\r\n 4T090000'),
+        '2027-03-17T07:00:00,2027-03-24T07:00:00',
+      );
+    });
+
+    it('joins every line, each in its own frame', async () => {
+      assert.equal(
+        await rdates('RDATE;TZID=Pacific/Auckland:20270317T090000', 'RDATE:20270323T200000Z', 'RDATE;VALUE=DATE:20270331'),
+        '2027-03-17T07:00:00,2027-03-24T07:00:00,2027-03-31',
+      );
+    });
+
+    it('converts each date-time end of a period, and keeps a duration', async () => {
+      assert.equal(
+        await rdates('RDATE;VALUE=PERIOD:20270316T200000Z/20270316T210000Z,20270323T200000Z/PT1H'),
+        '2027-03-17T07:00:00/2027-03-17T08:00:00,2027-03-24T07:00:00/PT1H',
+      );
+    });
+
+    it('keeps a floating clock, and one in a zone this server cannot resolve, as written', async () => {
+      // Sydney skips 02:00-03:00 on 3 October 2027, so read on the configured clock 02:30 would move.
+      assert.equal(await rdates('RDATE:20271003T023000'), '2027-10-03T02:30:00');
+      assert.equal(await rdates('RDATE;TZID=Example/Nowhere:20271003T023000'), '2027-10-03T02:30:00');
+    });
+
+    it('shows a value in the configured zone\'s repeated hour by the same rule as a start', async () => {
+      // Sydney repeats 02:00-03:00 on 4 April 2027; 16:30Z the day before is the second 02:30.
+      assert.equal(await rdates('RDATE:20270403T163000Z'), '2027-04-04T02:30:00+10:00');
+    });
   });
 
   it('names the end\'s zone in `native` only when it differs from the start\'s', async () => {
