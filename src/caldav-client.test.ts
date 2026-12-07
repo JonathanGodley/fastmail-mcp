@@ -8751,7 +8751,13 @@ describe('timeZone parameter (#157)', () => {
       const { client, mockDAVClient } = updateClient(ZONED);
       await assert.rejects(
         () => client.updateCalendarEvent('tz@fm', { timeZone: 'America/New_York' }),
-        /neither start nor end was.*[Rr]e-send start and\/or end/s
+        /neither start nor end was.*Pass both start and end, as that zone's clock times, alongside timeZone to re-zone the event/s
+      );
+      // "Re-send unchanged" would move it: a time as a read shows it is on the configured clock,
+      // and both sides with timeZone are read in that zone (#257).
+      await assert.rejects(
+        () => client.updateCalendarEvent('tz@fm', { timeZone: 'America/New_York' }),
+        (err: Error) => !/unchanged/.test(err.message),
       );
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
     });

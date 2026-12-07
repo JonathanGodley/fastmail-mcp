@@ -908,13 +908,14 @@ function storedParamFault(line: string): 'quote' | 'no-value' | 'name-space' | u
 }
 
 /**
- * The TZID an update inherits from a stored DTSTART/DTEND line, or a refusal when that line
+ * The TZID read from a stored DTSTART/DTEND line, for an update to write into or a deleted
+ * occurrence to repeat, or a refusal when that line
  * cannot be read (#234): a misplaced quote or a missing value means what `extractTzidParam`
  * returns is wrong or missing, and a control character in the TZID (a lone CR included) would be
  * written into the new line.
  *
  * Deliberately not RFC 5545 §3.2's grammar: an unquoted comma (`TZID=Eastern Time (US & Canada),
- * Bogota`) or an empty `TZID=` breaks it but round-trips, so it inherits as before.
+ * Bogota`) or an empty `TZID=` breaks it but round-trips, so it is read as before.
  */
 function inheritableStoredTzid(storedProp: string, line: string): string | undefined {
   const paramFault = storedParamFault(line);
@@ -2403,8 +2404,8 @@ export function quoteParamValue(value: string): string {
 // Where a freshly written TZID came from (#157), so a frame-mismatch error does not name a zone
 // the caller never wrote:
 //   - 'caller' - the caller passed `timeZone` on this call.
-//   - 'stored' - inherited from the event's existing TZID.
-//   - 'default' - nothing to inherit; `create` filled in the configured zone.
+//   - 'stored' - the event's existing TZID, which the value was converted into.
+//   - 'default' - the configured zone, applied because the call named none.
 export type TzidSource = 'caller' | 'stored' | 'default';
 
 /**
@@ -2670,7 +2671,7 @@ function describeSideValue(label: 'start' | 'end', d: DatePropertyFrame): string
 
 /**
  * Classify a DTSTART/DTEND property line into its time frame. Runs on the line that will be
- * WRITTEN, not the caller's input, so a floating value that inherited a stored TZID classifies
+ * WRITTEN, not the caller's input, so a plain value written into a stored TZID classifies
  * as `zoned`. The stored and the freshly formatted side go through this one classifier so the
  * comparison means something.
  *
@@ -4495,14 +4496,14 @@ function assertDavOk(resp: unknown, action: string): void {
 // ---- write-side time zone result (#157) ----
 //
 // What create/update actually put on the wire for `start`/`end`, computed from the WRITTEN
-// line, never the caller's input, so an inherited or defaulted zone is reported truthfully.
+// line, never the caller's input, so a stored or defaulted zone is reported truthfully.
 export interface CalendarZoneWriteInfo {
   /**
-   * 'zoned'    — a TZID was written (from `timeZone`, inherited, or create's default).
-   * 'utc'      — the value carries Z; the caller passed (or the stored line already named) a
-   *              fixed instant.
-   * 'floating' — no TZID, no Z: nothing to inherit and no default applied (only reachable on
-   *              update — create always has a default zone to fall back to).
+   * 'zoned'    — a TZID was written (from `timeZone`, the event's stored zone, or the
+   *              configured zone).
+   * 'utc'      — the value carries Z: an instant with no clock of its own in the zone it was
+   *              written for (the second pass of a repeated hour, #257).
+   * 'floating' — no TZID, no Z: a floating event kept floating (update only).
    * 'allday'   — date-only; there is no time component and so no zone to report.
    */
   kind: 'zoned' | 'utc' | 'floating' | 'allday';
@@ -5464,7 +5465,7 @@ export class CalDAVCalendarClient {
         throw new InvalidInputError(
           `timeZone was supplied ('${callerZone}'${etcGmtOffsetNote(callerZone)}) but neither start nor end was. timeZone only ` +
           "qualifies a start/end value being written in this same call — it cannot be applied to a " +
-          "stored value on its own. Re-send start and/or end (even unchanged) alongside timeZone, " +
+          "stored value on its own. Pass both start and end, as that zone's clock times, alongside timeZone to re-zone the event, " +
           "or drop timeZone."
         );
       }

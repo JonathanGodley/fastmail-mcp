@@ -158,7 +158,7 @@ A rule this server cannot carry whole (a part RFC 5545 and RFC 7529 do not defin
 **`timeZone` is rejected outright** (never silently ignored) in these cases, each naming the argument to drop:
 
 - `null`, an empty string, or a whitespace-only string — neither tool can write a genuinely floating event through this parameter. A read marks a floating event `floating: true` rather than naming a zone; pass no `timeZone` at all to leave an already-floating value floating (`update_calendar_event` only - `create_calendar_event` has no existing value to leave alone, so an omitted `timeZone` there always writes the configured zone, per above).
-- On `update_calendar_event`, `timeZone` with **neither** `start` nor `end` supplied — it has nothing to qualify. Still reachable: re-send `start` and/or `end` unchanged alongside `timeZone` to re-zone them.
+- On `update_calendar_event`, `timeZone` with **neither** `start` nor `end` supplied — it has nothing to qualify. To re-zone an event, pass both `start` and `end` alongside `timeZone`, as clock times in that zone: a read shows times on the configured zone's clock, so re-sending them unchanged would move the event wherever the two zones differ.
 
 **The response gives what was actually written**: for each side written, its time as `get_calendar_event` would show it, on the configured zone's clock, followed by where it was written: a zone name (and the clock written there, where that zone is not the configured one), `UTC`, floating, or all-day. For example, ` Start 2027-03-17T09:00:00 (written in zone "Australia/Sydney"); end 2027-03-17T10:00:00 (written in zone "Pacific/Auckland" as 2027-03-17T12:00:00).`
 

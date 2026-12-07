@@ -1809,10 +1809,9 @@ different length for every attendee. The ordering rule itself is RFC 5545 §3.8.
 Three properties of the implementation are load-bearing and easy to undo by accident:
 
 - **Classification runs on the serialized line, not on the caller's raw input.**
-  `formatDateTimeProperty` rewrites a floating input to carry the stored event's `TZID`
-  when there is one (the long-standing preserve-the-timezone behaviour), so by the time
-  `describeDateProperty` sees it, it is already `zoned` and agrees with its `zoned`
-  partner. Classify the raw input instead and that legitimate case starts failing, while
+  `formatDateTimeProperty` writes a plain input into the stored event's `TZID` when there is
+  one, so by the time `describeDateProperty` sees it, it is already `zoned` and agrees with
+  its `zoned` partner. Classify the raw input instead and that legitimate case starts failing, while
   the floating-against-UTC case it exists to catch starts passing.
 - **The comparison is against the value that will sit beside it, not just the caller's
   own arguments.** On an update, an untouched side is read from the *stored* VEVENT. Both
@@ -2157,7 +2156,9 @@ became, so a caller's "06:00" is not reported as if it were the clock written in
   `timeZone`; `buildEtcGmtZoneNote` adds a trailing `Note:` line instead.
 - **`timeZone` on an update that touches neither `start` nor `end`** — `timeZone` alone has
   nothing to qualify (there is no designator-less value in the call at all), so this is rejected
-  before any patching happens, naming the fix: re-send `start` and/or `end`.
+  before any patching happens, naming the fix: pass both `start` and `end` as that zone's clock
+  times. Not "re-send them unchanged": a read shows the configured clock, so the same text read
+  in another zone is another instant.
 - **A GENUINE two-zone pair is still legal and still not rejected.** No call writes one into
   existence (create and a both-sided `timeZone` update land both sides in one zone, and a
   single-sided update writes into the zone its side already had), but a stored one, such as
