@@ -12,8 +12,9 @@
 //   [16 Jun 00:00Z, 17 Jun 00:00Z). Predicted: the resource is not returned at all.
 //
 //   Bug 2 - a genuinely floating timed value (no TZID, no Z) is judged as UTC. RFC 4791
-//   section 9.9 says such a value is resolved in the collection's calendar timezone, but the
-//   prediction is that Fastmail sets no calendar-timezone on a collection, so the filter
+//   section 7.3 says such a value is resolved in the collection's calendar timezone (the
+//   CALDAV:calendar-timezone property, section 5.2.2), but the prediction is that Fastmail
+//   sets no calendar-timezone on a collection, so the filter
 //   falls back to UTC. A floating 20:00 event then sits at 20:00Z: outside a +10 caller's
 //   evening window (local 19:00..21:00 = 09:00Z..11:00Z) and inside a window over 20:00Z.
 //
@@ -35,7 +36,7 @@
 //   Bug 2 landed exactly as derived. The floating event is not even MATCHED by the
 //   local-evening window and is returned by the 19:00Z..21:00Z one; the TZID control does the
 //   opposite, which is what proves the two windows are aimed where this probe says they are.
-//   No calendar-timezone exists at either level (both 404), so RFC 4791 section 9.9 has
+//   No calendar-timezone exists at either level (both 404), so RFC 4791 section 7.3 has
 //   nothing to resolve against and UTC is what is left.
 //
 //   Bug 1's OUTCOME is real and its MECHANISM is not. The prediction was that the server
@@ -57,7 +58,7 @@
 //   Side effect, and it closes the libical question #162's second comment left open: an
 //   all-day event survives expansion as `DTSTART;VALUE=DATE:20270616`, unshifted and with no
 //   Z. The expansion path does not honour a zone for a date value either, so a date-only
-//   value is UTC-framed on every path and the deviation from section 9.9 is total.
+//   value is UTC-framed on every path and the deviation from section 7.3 is total.
 //
 // HOW TO READ THE RESULT. Each check asserts an observed platform behaviour, so PASS means
 // the platform still behaves as measured here and FAIL means it has changed - at which point
