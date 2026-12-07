@@ -15739,9 +15739,11 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
 
   it('shows a stored ISO value on a day its month lacks, or at hour 24, as stored, whatever follows its clock', async () => {
     for (const value of ['2027-02-30T09:00:00+05:00', '2027-02-30T09:00:00.000+05:00', '2027-02-30T09:00:00.000Z',
-      '2027-02-30T09:00', '2027-03-10T24:00:00+05:00', '2027-03-10T24:00']) {
+      '2027-02-30T09:00', '2027-03-10T24:00:00+05:00', '2027-03-10T24:00', '2027-03-10T09:00:60', '2027-03-10T09:00:60Z']) {
       assert.equal((await getOne('iso-2', `DTSTART:${value}`)).start, value);
     }
+    // A zoned value is the one read through a clock that would roll second 60 into the next minute.
+    assert.equal((await getOne('iso-3', 'DTSTART;TZID=Pacific/Auckland:20270310T090060')).start, '2027-03-10T09:00:60');
   });
 });
 
