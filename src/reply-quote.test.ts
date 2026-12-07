@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildForwardBlocks, buildQuoteBlocks, signatureCidRefs } from './reply-quote.js';
+import { setDefaultTimezone } from './email-formatter.js';
 
 function makeOriginal(opts: {
   text?: string; html?: string; name?: string; email?: string;
@@ -356,6 +357,32 @@ describe('buildForwardBlocks — the header block (canonical Fastmail shape)', (
     const { textBlock, htmlBlock } = buildForwardBlocks({ original: attachmentOnlyOriginal(), htmlShips: true });
     assert.ok(textBlock.endsWith('\nDate: 2026-07-01T09:14:00-04:00'), textBlock);
     assert.ok(htmlBlock.endsWith('Date: 2026-07-01T09:14:00-04:00<br></div>'), htmlBlock);
+  });
+});
+
+// draft_email passes no timezone, so both blocks are built under the configured zone alone. The
+// sender's 20:30 -05:00 is 01:30 UTC and 12:30 in Sydney the next day, so each rendering differs.
+describe('reply and forward dates under the configured zone (#257)', () => {
+  const SENT_AT = '2027-03-01T20:30:00-05:00';
+
+  it('renders the reply attribution in the configured zone', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const { textBlock } = buildQuoteBlocks({ original: makeOriginal({ text: 'orig', name: 'Alex', sentAt: SENT_AT }), htmlShips: false });
+      assert.match(textBlock!, /^On Tue, Mar 2, 2027, at 12:30 PM, Alex wrote:\n/);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('keeps the forward Date line as the sender wrote it', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const { textBlock } = buildForwardBlocks({ original: fwdOriginal({ sentAt: SENT_AT }), htmlShips: false });
+      assert.match(textBlock, /\nDate: 2027-03-01T20:30:00-05:00\n/);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
   });
 });
 

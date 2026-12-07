@@ -2587,6 +2587,9 @@ Date rendering for humans (`toLocalIso` and `formatReplyDate` in
   ASCII space before returning. Do not "simplify" the normalisation away: it is
   invisible in a diff and breaks exact-match / byte-compare verification.
 
+A reply's "On …, Name wrote:" line is rendered in the configured zone, but a forward does not
+alter the message it quotes, so its `Date:` line stays as the sender wrote it.
+
 ## Re-sending sanitised content: the two-pass quote sanitiser
 
 `draft_email` re-sends the original message's HTML as a quote or a forwarded block under
