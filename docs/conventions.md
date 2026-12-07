@@ -1965,7 +1965,8 @@ proof that `DTSTART` is not the only date the event has, so `getCalendarEvents` 
 block whatever its dates say. **Both carriers count**: a series that lists its occurrences as
 `RDATE`s states no rule at all, so an `RRULE`-only guard would read it as an ordinary one-off
 and drop it. The parsed event carries `recurrenceDates` (the RDATE values, joined; a read
-shows each in its own line's frame by the display rule, #257) beside `recurrenceRule` so the guard and the caller can read the same fact.
+shows each in its own line's frame by the display rule, #257) beside `recurrenceRule` so the guard and the caller can read the same fact. The guard reads the
+RRULE text as stored, so a rule a read returns as `unparsedRecurrenceRule` still counts.
 Both halves are known unreachable against Fastmail today, and both are MEASURED:
 `calendar-expand.probe.mjs` measured that Cyrus strips `RRULE` from an expanded block, and
 `calendar-rdate-expand.probe.mjs` measured the same for `RDATE` — an `RDATE`-only series comes

@@ -61,9 +61,11 @@ export interface CalendarEvent {
   // From RECURRENCE-ID: its presence says `start`/`end` are the in-window occurrence rather
   // than the series' original DTSTART.
   recurrenceId?: string;
-  // The raw RRULE value. Not exclusive with `recurrenceId`: RFC 5545 §3.8.5.3 lets an override
-  // block carry its own rule, and then this is that block's rule, not the series'.
-  recurrenceRule?: string;
+  // The RRULE, read (`parseRecurrenceRule`). Not exclusive with `recurrenceId`: RFC 5545
+  // §3.8.5.3 lets an override block carry its own rule, and then this is that block's rule.
+  recurrenceRule?: CalendarRecurrenceRule;
+  // An RRULE `recurrenceRule` cannot carry whole, as stored, in its place.
+  unparsedRecurrenceRule?: string;
   // Every RDATE line's values joined into one comma-separated list. It proves `start` is not
   // the only date this entry has, which the window guard in `getCalendarEvents` needs (#162).
   //
@@ -105,6 +107,30 @@ export interface CalendarEvent {
  * `timeZone` names the zone of `start`, or of `end` when only `end` is here; `endTimeZone`
  * appears only when both sides are here in different zones (a flight, #140).
  */
+/**
+ * An RRULE written out for the reader (#257). Weekdays and months are named in full, an ordinal
+ * weekday reads "2nd monday" or "2nd-last friday", a leap month "march (leap)". `interval` 1 and
+ * `firstDayOfWeek` monday, the defaults, are left out. `until` follows the display rule.
+ */
+export interface CalendarRecurrenceRule {
+  frequency: string;
+  interval?: number;
+  byDay?: string[];
+  byMonth?: string[];
+  byMonthDay?: number[];
+  byYearDay?: number[];
+  byWeekNo?: number[];
+  byHour?: number[];
+  byMinute?: number[];
+  bySecond?: number[];
+  bySetPosition?: number[];
+  count?: number;
+  until?: string;
+  firstDayOfWeek?: string;
+  rscale?: string;
+  skip?: string;
+}
+
 export interface CalendarEventNative {
   timeZone: string;
   start?: string;
@@ -116,7 +142,9 @@ export interface CalendarEventNative {
  * A row as parsed, before `presentCalendarEvent`: `start`/`end` as stored, with the zone
  * metadata the window filter and the sort read. Never returned by a read.
  */
-export interface ParsedCalendarEvent extends CalendarEvent {
+export interface ParsedCalendarEvent extends Omit<CalendarEvent, 'recurrenceRule'> {
+  // The RRULE value as stored; the guards read it, so an unreadable rule still counts.
+  recurrenceRule?: string;
   // The IANA name DTSTART was written in, when it differs from the configured zone. `null`
   // means `start` is FLOATING. A `Z` instant and an all-day value are omitted, not `null`.
   timeZone?: string | null;
@@ -1529,6 +1557,11 @@ export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone:
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(row)) {
     if (key === 'start' && start) out.start = start.shown;
+    else if (key === 'recurrenceRule') {
+      const rule = parseRecurrenceRule(value as string, configuredZone);
+      if (rule) out.recurrenceRule = rule;
+      else out.unparsedRecurrenceRule = value;
+    }
     else if (key === 'end' && end) out.end = end.shown;
     else out[key] = value;
     if (key === anchor) Object.assign(out, extras);
@@ -1827,7 +1860,7 @@ function parseVEvent(
  * must call this: they build separate literals, and the Fastmail client writes both end
  * shapes (docs/fastmail-action-availability.md).
  */
-function attachTransparency(event: CalendarEvent, vevent: string, includeDefault?: boolean): void {
+function attachTransparency(event: ParsedCalendarEvent, vevent: string, includeDefault?: boolean): void {
   const transparency = readTransparency(vevent);
   if (includeDefault || transparency !== 'busy') {
     event.transparency = transparency;
@@ -1982,7 +2015,140 @@ function presentRecurrenceDate(value: string, tzid: string | undefined, configur
   return displaySide(iso, displayFrame(iso, tzid ?? null, configuredZone, false), configuredZone).shown;
 }
 
-function addParticipantsToEvent(event: CalendarEvent, vevent: string): void {
+const RULE_WEEKDAYS: Record<string, string> = {
+  SU: 'sunday', MO: 'monday', TU: 'tuesday', WE: 'wednesday', TH: 'thursday', FR: 'friday', SA: 'saturday',
+};
+const RULE_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const RULE_FREQUENCIES = new Set(['SECONDLY', 'MINUTELY', 'HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']);
+
+function ruleOrdinal(n: number): string {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th';
+  return `${n}${suffix}`;
+}
+
+/** A comma list of integers in `min..max`, each signed only when `signed`; undefined for any bad item. */
+function ruleNumbers(value: string, min: number, max: number, signed: boolean): number[] | undefined {
+  const out: number[] = [];
+  for (const item of value.split(',')) {
+    const m = /^([+-]?)(\d{1,3})$/.exec(item);
+    if (!m || (m[1] !== '' && !signed)) return undefined;
+    const n = Number(m[2]);
+    if (n < min || n > max) return undefined;
+    out.push(m[1] === '-' ? -n : n);
+  }
+  return out;
+}
+
+/**
+ * An RRULE value as a read shows it (#257): named fields with weekdays and months written out,
+ * ordinals as "2nd monday" and "2nd-last friday", a leap month as "march (leap)", and `until`
+ * by the display rule. INTERVAL=1 and WKST=MO, the defaults, are left out. Undefined for any
+ * rule this cannot carry whole (a part RFC 5545 and RFC 7529 do not define, a bad value, a
+ * repeated part, no FREQ, or both COUNT and UNTIL), which the read returns as stored instead.
+ */
+function parseRecurrenceRule(text: string, configuredZone: string): CalendarRecurrenceRule | undefined {
+  const parts = new Map<string, string>();
+  for (const part of text.split(';')) {
+    // A part with no `=` has an empty value, which no part accepts; an empty name is unknown.
+    const eq = part.indexOf('=');
+    const name = (eq === -1 ? part : part.slice(0, eq)).toUpperCase();
+    const value = eq === -1 ? '' : part.slice(eq + 1);
+    if (parts.has(name)) return undefined;
+    parts.set(name, value);
+  }
+  const frequency = parts.get('FREQ')?.toUpperCase() ?? '';
+  if (!RULE_FREQUENCIES.has(frequency)) return undefined;
+  if (parts.has('COUNT') && parts.has('UNTIL')) return undefined;
+
+  const rule: CalendarRecurrenceRule = { frequency: frequency.toLowerCase() };
+  const fields: Array<() => boolean> = [];
+  const read = (name: string, apply: (value: string) => boolean) => {
+    const value = parts.get(name);
+    if (value !== undefined) fields.push(() => apply(value));
+  };
+  const positive = (value: string) => (/^\d{1,9}$/.test(value) && Number(value) >= 1 ? Number(value) : undefined);
+  const list = (key: keyof CalendarRecurrenceRule, min: number, max: number, signed: boolean) => (value: string) => {
+    const numbers = ruleNumbers(value, min, max, signed);
+    if (numbers) (rule as unknown as Record<string, unknown>)[key] = numbers;
+    return numbers !== undefined;
+  };
+
+  read('INTERVAL', (value) => {
+    const n = positive(value);
+    if (n !== undefined && n !== 1) rule.interval = n;
+    return n !== undefined;
+  });
+  read('BYDAY', (value) => {
+    const days: string[] = [];
+    for (const item of value.split(',')) {
+      const m = /^([+-]?)(\d{1,2})?(SU|MO|TU|WE|TH|FR|SA)$/i.exec(item);
+      if (!m) return false;
+      const day = RULE_WEEKDAYS[m[3].toUpperCase()];
+      if (m[2] === undefined) {
+        if (m[1] !== '') return false;
+        days.push(day);
+        continue;
+      }
+      const n = Number(m[2]);
+      if (n < 1 || n > 53) return false;
+      days.push(m[1] === '-' ? `${n === 1 ? 'last' : `${ruleOrdinal(n)}-last`} ${day}` : `${ruleOrdinal(n)} ${day}`);
+    }
+    rule.byDay = days;
+    return true;
+  });
+  read('BYMONTH', (value) => {
+    const months: string[] = [];
+    for (const item of value.split(',')) {
+      const m = /^(\d{1,2})(L?)$/i.exec(item);
+      if (!m || Number(m[1]) < 1 || Number(m[1]) > 12) return false;
+      months.push(`${RULE_MONTHS[Number(m[1]) - 1]}${m[2] ? ' (leap)' : ''}`);
+    }
+    rule.byMonth = months;
+    return true;
+  });
+  read('BYMONTHDAY', list('byMonthDay', 1, 31, true));
+  read('BYYEARDAY', list('byYearDay', 1, 366, true));
+  read('BYWEEKNO', list('byWeekNo', 1, 53, true));
+  read('BYHOUR', list('byHour', 0, 23, false));
+  read('BYMINUTE', list('byMinute', 0, 59, false));
+  read('BYSECOND', list('bySecond', 0, 60, false));
+  read('BYSETPOS', list('bySetPosition', 1, 366, true));
+  read('COUNT', (value) => {
+    const n = positive(value);
+    if (n !== undefined) rule.count = n;
+    return n !== undefined;
+  });
+  read('UNTIL', (value) => {
+    if (!/^\d{8}(T\d{6}Z?)?$/i.test(value)) return false;
+    const iso = formatICalDate(value.toUpperCase());
+    if (iso === undefined || Number.isNaN(Date.parse(iso.endsWith('Z') || iso.length === 10 ? iso : `${iso}Z`))) return false;
+    rule.until = iso.endsWith('Z') ? displayInstant(Date.parse(iso), configuredZone) : iso;
+    return true;
+  });
+  read('WKST', (value) => {
+    const day = RULE_WEEKDAYS[value.toUpperCase()];
+    if (day !== undefined && day !== 'monday') rule.firstDayOfWeek = day;
+    return day !== undefined;
+  });
+  read('RSCALE', (value) => {
+    if (!/^[A-Za-z0-9-]+$/.test(value)) return false;
+    rule.rscale = value.toLowerCase();
+    return true;
+  });
+  read('SKIP', (value) => {
+    if (!/^(OMIT|BACKWARD|FORWARD)$/i.test(value)) return false;
+    rule.skip = value.toLowerCase();
+    return true;
+  });
+
+  const known = new Set(['FREQ', 'INTERVAL', 'BYDAY', 'BYMONTH', 'BYMONTHDAY', 'BYYEARDAY', 'BYWEEKNO', 'BYHOUR', 'BYMINUTE',
+    'BYSECOND', 'BYSETPOS', 'COUNT', 'UNTIL', 'WKST', 'RSCALE', 'SKIP']);
+  if ([...parts.keys()].some(name => !known.has(name))) return undefined;
+  return fields.every(apply => apply()) ? rule : undefined;
+}
+
+function addParticipantsToEvent(event: ParsedCalendarEvent, vevent: string): void {
   const attendeeLines = parseAllICalProperties(vevent, 'ATTENDEE');
   if (attendeeLines.length > 0) {
     event.participants = attendeeLines.map(parseAttendee);
@@ -2753,7 +2919,7 @@ export function eventIntersectsWindow(
  * read orders them the same way and a page boundary cuts the same place each time (#169).
  */
 export function sortEventsByStart(events: ParsedCalendarEvent[], zone: string | undefined): void {
-  const instants = new Map<CalendarEvent, number>();
+  const instants = new Map<ParsedCalendarEvent, number>();
   for (const event of events) {
     instants.set(event, resolveCalendarInstantMs(event.start, zoneForValue(event.timeZone, zone)));
   }
@@ -2774,8 +2940,9 @@ export function sortEventsByStart(events: ParsedCalendarEvent[], zone: string | 
 // whole serialisation, so only identical rows tie, and those are interchangeable. Code-unit
 // comparison throughout, so the order does not depend on the host's locale.
 const EVENT_TIEBREAK_KEYS = ['url', 'id', 'recurrenceId', 'start'] as const;
+type TiebreakFields = Pick<CalendarEvent, (typeof EVENT_TIEBREAK_KEYS)[number]>;
 
-function compareEventTiebreak(a: CalendarEvent, b: CalendarEvent): number {
+function compareEventTiebreak(a: TiebreakFields, b: TiebreakFields): number {
   for (const key of EVENT_TIEBREAK_KEYS) {
     const x = a[key];
     const y = b[key];

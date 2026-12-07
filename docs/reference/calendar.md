@@ -80,7 +80,7 @@ Both read tools show every timed `start`/`end` as a plain local time on the acco
 
 - A time in the **second pass** through the hour repeated when daylight saving ends carries its offset, because the plain time names the first pass: in Sydney on 2027-04-04, 02:30 happens twice, and the second is shown as `2027-04-04T02:30:00+10:00`. The first pass, and every other time, stays plain.
 - A time whose local year would fall outside 0001-9999 is shown in UTC with `Z`.
-- A series master stored in UTC, shown at its original date (a row carrying `recurrenceRule` or `recurrenceDates`), keeps its UTC `start`, and a UTC `end` beside it, with `Z`: its rule repeats that UTC time, not a local one.
+- A series master stored in UTC, shown at its original date (a row carrying `recurrenceRule`, `unparsedRecurrenceRule` or `recurrenceDates`), keeps its UTC `start`, and a UTC `end` beside it, with `Z`: its rule repeats that UTC time, not a local one.
 
 An event stored in the configured zone, in UTC or as all-day carries nothing more. The other cases add a field:
 
@@ -109,6 +109,24 @@ A `DURATION`-computed `end` is the wall clock in `start`'s zone once the duratio
 Where the underlying value comes from: `list_calendar_events` always expands (there is no unwindowed call - see [Calendar window dates](#calendar-window-dates)), and expansion hands every timed *occurrence* back as a UTC instant with the stored zone stripped. So the listing re-reads the stored record of every timed event, in the same one-request-per-calendar read that settles whether it repeats (see [Repeating events](#repeating-events-only-one-occurrence-can-be-deleted)), and gives each row the frame of the stored block it came from: the edited occurrence that names it, else the `RDATE` value that produced it, else the series master. A listed row therefore carries `native` and `floating` as `get_calendar_event` would, with two differences, both the calendar server's conversion: an `end` stored floating beside a zoned `start` is read on the start's zone, with no `endFloating`; and a zone this server cannot resolve is named as `native: { "timeZone": ... }` with no clock, the times being the server's own conversion of it, rather than as `unresolvedTimeZone`. A floating time comes back from expansion as a UTC value whose clock is the floating clock (derived from the calendar server's source, not measured), so it is shown, and judged against the window, at that clock in the configured zone. The same holds for a floating series' `recurrenceId`.
 
 **Sorting.** `list_calendar_events`' result order compares instants, not the text of the dates, since a calendar mixes floating wall clocks, UTC instants and named zones. An event stored in a zone this server can resolve sorts in **that** zone; the account's configured zone is only the fallback, used for a genuinely floating `start` (there is no zone to sort it in, so your own clock is the least-wrong guess) and for a zone this server cannot resolve (a Windows name, passed through rather than rejected — see above).
+
+### Repeat rules
+
+Both read tools show a series' `RRULE` as `recurrenceRule`, written out for the reader rather than in RFC 5545 syntax ([#257](https://github.com/JonathanGodley/fastmail-mcp/issues/257)): `RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,-1FR;WKST=SU` reads
+
+```json
+"recurrenceRule": { "frequency": "weekly", "interval": 2, "byDay": ["monday", "last friday"], "firstDayOfWeek": "sunday" }
+```
+
+- `frequency` is the `FREQ` word in lowercase.
+- `byDay` names each weekday in full, with its ordinal where the rule gives one: `1st monday`, `2nd monday`, `last friday`, `2nd-last friday`.
+- `byMonth` names each month, a leap month (RFC 7529) as `march (leap)`.
+- `byMonthDay`, `byYearDay`, `byWeekNo`, `byHour`, `byMinute`, `bySecond` and `bySetPosition` are lists of numbers, a negative one counting from the end; `count` is a number.
+- `until` is shown like `start`: an instant on the configured zone's clock, a date as a date, a floating time as written.
+- `rscale` and `skip` (RFC 7529) are in lowercase.
+- `interval` 1 and `firstDayOfWeek` monday are the defaults and are left out; every other field appears only when the rule states it.
+
+A rule this server cannot carry whole (a part RFC 5545 and RFC 7529 do not define, a value outside its range, a part given twice, no `FREQ`, or both `COUNT` and `UNTIL`) comes back as stored, in `unparsedRecurrenceRule`, with no `recurrenceRule`. The row is still a series: `isRecurring` is set, and the listing's window filter keeps it as it keeps any series master.
 
 ## Writing calendar times
 

@@ -1390,7 +1390,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
       assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', start: '2026-03-20T08:30:00', end: '2026-03-20T09:30:00' });
       // And the series master, at its own DTSTART, with the rule intact: the unexpanded form
       // a listing row cannot show.
-      assert.equal(event.recurrenceRule, 'FREQ=WEEKLY');
+      assert.deepEqual(event.recurrenceRule, { frequency: 'weekly' });
       assert.equal(event.recurrenceId, undefined);
     } finally {
       setDefaultTimezone(undefined);
@@ -6269,7 +6269,7 @@ describe('the read tools flag an event whose data is not well formed (#237)', ()
     assert.equal(row.title, 'Untitled');
     assert.equal(row.unreadable, true);
     assert.equal('malformedStructure' in row, false);
-    assert.equal(buildMalformedStructureNote([row]), '');
+    assert.equal(buildMalformedStructureNote([presentCalendarEvent(row, 'UTC')]), '');
   });
 });
 
@@ -13159,7 +13159,7 @@ describe('CalDAVCalendarClient.getCalendarEvents argument and bound edges', () =
     // Two target calendars in the mock, both returning the same object.
     assert.equal(total, 2, JSON.stringify(events));
     assert.equal(events[0].id, 'weekly@fm');
-    assert.equal(events[0].recurrenceRule, 'FREQ=WEEKLY;BYDAY=MO');
+    assert.deepEqual(events[0].recurrenceRule, { frequency: 'weekly', byDay: ['monday'] });
 
     // The control: strip the RRULE and the same out-of-window row IS dropped, so this is the
     // recurrence guard doing the work rather than the filter having been switched off.
@@ -13167,6 +13167,18 @@ describe('CalDAVCalendarClient.getCalendarEvents argument and bound edges', () =
     const { client: c2 } = mockedClient([{ data: oneOff, url: '/cal/oneoff.ics' }]);
     const { total: t2 } = await c2.getCalendarEvents(undefined, 50, '2027-03-01', '2027-03-10');
     assert.equal(t2, 0);
+  });
+
+  it('keeps an unexpanded series master whose rule it cannot read (#257)', async () => {
+    const master = [
+      'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:odd@fm', 'SUMMARY:Standup', 'RRULE:FREQ=WEEKLY;X-EXAMPLE=1',
+      'DTSTART:20200106T090000Z', 'DTEND:20200106T093000Z', 'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    const { client } = mockedClient([{ data: master, url: '/cal/odd.ics' }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-01', '2027-03-10');
+    assert.equal(events[0]?.id, 'odd@fm', JSON.stringify(events));
+    assert.equal(events[0].recurrenceRule, undefined);
+    assert.equal(events[0].unparsedRecurrenceRule, 'FREQ=WEEKLY;X-EXAMPLE=1');
   });
 
   it('keeps an unexpanded master that recurs by RDATE alone, which carries no rule (#162)', async () => {
@@ -15320,6 +15332,131 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
     it('shows a value in the configured zone\'s repeated hour by the same rule as a start', async () => {
       // Sydney repeats 02:00-03:00 on 4 April 2027; 16:30Z the day before is the second 02:30.
       assert.equal(await rdates('RDATE:20270403T163000Z'), '2027-04-04T02:30:00+10:00');
+    });
+  });
+
+  describe('recurrenceRule, written out for the reader', () => {
+    const read = async (rule: string, start = 'DTSTART;TZID=Australia/Sydney:20270310T090000') => {
+      const event = await getOne('rrule-1', start, rule);
+      return { rule: event.recurrenceRule, unparsed: event.unparsedRecurrenceRule, isRecurring: event.isRecurring };
+    };
+
+    it('names the frequency, the weekdays and their ordinals, and leaves out the defaults', async () => {
+      assert.deepEqual((await read('RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,-1FR,+2MO,-2FR;WKST=SU')).rule, {
+        frequency: 'weekly',
+        interval: 2,
+        byDay: ['monday', 'last friday', '2nd monday', '2nd-last friday'],
+        firstDayOfWeek: 'sunday',
+      });
+      assert.deepEqual((await read('RRULE:FREQ=MONTHLY;INTERVAL=1;BYDAY=1MO;WKST=MO')).rule, { frequency: 'monthly', byDay: ['1st monday'] });
+    });
+
+    it('spells every ordinal', async () => {
+      assert.deepEqual((await read('RRULE:FREQ=YEARLY;BYDAY=3WE,11TH,21MO,22TU,23WE,-12FR,53SA')).rule?.byDay,
+        ['3rd wednesday', '11th thursday', '21st monday', '22nd tuesday', '23rd wednesday', '12th-last friday', '53rd saturday']);
+    });
+
+    it('carries every other part, months by name and numbers as numbers', async () => {
+      assert.deepEqual(
+        (await read('RRULE:RSCALE=CHINESE;FREQ=YEARLY;BYMONTH=3,3L;BYMONTHDAY=1,-1;BYYEARDAY=100;BYWEEKNO=-53;BYHOUR=9;BYMINUTE=0,30;BYSECOND=60;BYSETPOS=-1;COUNT=5;SKIP=FORWARD')).rule,
+        {
+          frequency: 'yearly',
+          byMonth: ['march', 'march (leap)'],
+          byMonthDay: [1, -1],
+          byYearDay: [100],
+          byWeekNo: [-53],
+          byHour: [9],
+          byMinute: [0, 30],
+          bySecond: [60],
+          bySetPosition: [-1],
+          count: 5,
+          rscale: 'chinese',
+          skip: 'forward',
+        },
+      );
+    });
+
+    it('reads part names and values in any case', async () => {
+      assert.deepEqual((await read('RRULE:freq=Weekly;byday=mo,-1fr;wkst=su')).rule,
+        { frequency: 'weekly', byDay: ['monday', 'last friday'], firstDayOfWeek: 'sunday' });
+      assert.deepEqual((await read('RRULE:rscale=Chinese;freq=yearly;bymonth=3l;skip=Forward')).rule,
+        { frequency: 'yearly', byMonth: ['march (leap)'], rscale: 'chinese', skip: 'forward' });
+      assert.equal((await read('RRULE:FREQ=DAILY;until=20270316t200000z')).rule?.until, '2027-03-17T07:00:00');
+    });
+
+    it('accepts every number at the ends of its range', async () => {
+      assert.deepEqual(
+        (await read('RRULE:FREQ=YEARLY;BYMONTH=1,12;BYMONTHDAY=-31,31;BYYEARDAY=-366,366;BYWEEKNO=-53,53;BYHOUR=0,23;BYMINUTE=0,59;BYSECOND=0,60;BYSETPOS=-366,366;BYDAY=53MO,-53SU;COUNT=1')).rule,
+        {
+          frequency: 'yearly',
+          byDay: ['53rd monday', '53rd-last sunday'],
+          byMonth: ['january', 'december'],
+          byMonthDay: [-31, 31],
+          byYearDay: [-366, 366],
+          byWeekNo: [-53, 53],
+          byHour: [0, 23],
+          byMinute: [0, 59],
+          bySecond: [0, 60],
+          bySetPosition: [-366, 366],
+          count: 1,
+        },
+      );
+    });
+
+    it('shows `until` by the display rule: a UTC instant on the configured clock, a floating clock or a date as stored', async () => {
+      // 20:00Z on 16 March 2027 is 07:00 on the 17th in Sydney (+11).
+      assert.equal((await read('RRULE:FREQ=DAILY;UNTIL=20270316T200000Z')).rule?.until, '2027-03-17T07:00:00');
+      // Sydney skips 02:00-03:00 on 3 October 2027, so read on the configured clock this would move.
+      assert.equal((await read('RRULE:FREQ=DAILY;UNTIL=20271003T023000', 'DTSTART:20270910T023000')).rule?.until, '2027-10-03T02:30:00');
+      assert.equal((await read('RRULE:FREQ=DAILY;UNTIL=20270317', 'DTSTART;VALUE=DATE:20270310')).rule?.until, '2027-03-17');
+    });
+
+    describe('returns a rule it cannot read whole, as stored, in place of the fields', () => {
+      for (const [why, rule] of [
+        ['a part no RFC defines', 'FREQ=WEEKLY;X-EXAMPLE=1'],
+        ['an unknown frequency', 'FREQ=FORTNIGHTLY'],
+        ['no FREQ', 'INTERVAL=2;BYDAY=MO'],
+        ['a part given twice', 'FREQ=WEEKLY;FREQ=DAILY'],
+        ['an empty part', 'FREQ=WEEKLY;;BYDAY=MO'],
+        ['a part with no value', 'FREQ=WEEKLY;BYDAY'],
+        ['a part with no name', 'FREQ=WEEKLY;=MO'],
+        ['a space around a part', 'FREQ=WEEKLY; BYDAY=MO'],
+        ['both COUNT and UNTIL', 'FREQ=DAILY;COUNT=2;UNTIL=20270317'],
+        ['INTERVAL 0', 'FREQ=WEEKLY;INTERVAL=0'],
+        ['COUNT 0', 'FREQ=WEEKLY;COUNT=0'],
+        ['an unknown weekday', 'FREQ=WEEKLY;BYDAY=XX'],
+        ['a weekday ordinal of 0', 'FREQ=MONTHLY;BYDAY=0MO'],
+        ['a weekday ordinal of 54', 'FREQ=YEARLY;BYDAY=54MO'],
+        ['a sign with no ordinal', 'FREQ=MONTHLY;BYDAY=-MO'],
+        ['month 0', 'FREQ=YEARLY;BYMONTH=0'],
+        ['month 13', 'FREQ=YEARLY;BYMONTH=13'],
+        ['BYMONTHDAY 0', 'FREQ=MONTHLY;BYMONTHDAY=0'],
+        ['BYMONTHDAY 32', 'FREQ=MONTHLY;BYMONTHDAY=32'],
+        ['BYYEARDAY 367', 'FREQ=YEARLY;BYYEARDAY=367'],
+        ['BYWEEKNO 54', 'FREQ=YEARLY;BYWEEKNO=54'],
+        ['BYHOUR 24', 'FREQ=DAILY;BYHOUR=24'],
+        ['BYMINUTE 60', 'FREQ=DAILY;BYMINUTE=60'],
+        ['BYSECOND 61', 'FREQ=DAILY;BYSECOND=61'],
+        ['a signed BYHOUR', 'FREQ=DAILY;BYHOUR=-1'],
+        ['BYSETPOS 367', 'FREQ=MONTHLY;BYDAY=MO;BYSETPOS=367'],
+        ['an unknown WKST', 'FREQ=WEEKLY;WKST=XX'],
+        ['an RSCALE that is not a token', 'RSCALE=CHI NESE;FREQ=YEARLY'],
+        ['an unknown SKIP', 'RSCALE=CHINESE;FREQ=YEARLY;SKIP=SIDEWAYS'],
+        ['an UNTIL of another shape', 'FREQ=DAILY;UNTIL=2027-03-17'],
+        ['an UNTIL that is no real date', 'FREQ=DAILY;UNTIL=20271345T000000Z'],
+      ] as const) {
+        it(why, async () => {
+          const { rule: parsed, unparsed, isRecurring } = await read(`RRULE:${rule}`);
+          assert.equal(parsed, undefined);
+          assert.equal(unparsed, rule);
+          assert.equal(isRecurring, true);
+        });
+      }
+    });
+
+    it('keeps the UTC start of a series master whose rule it cannot read', async () => {
+      const { start } = await getOne('rrule-2', 'DTSTART:20270310T020000Z', 'RRULE:FREQ=WEEKLY;X-EXAMPLE=1');
+      assert.equal(start, '2027-03-10T02:00:00Z');
     });
   });
 
