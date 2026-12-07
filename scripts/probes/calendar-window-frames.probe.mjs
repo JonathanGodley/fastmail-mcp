@@ -21,7 +21,12 @@
 //   (a) whether Fastmail exposes CALDAV:calendar-timezone on a collection or on the calendar
 //       home at all - the property whose absence is what makes the UTC fallback happen;
 //   (b) what shape a floating event comes back in after <C:expand>, i.e. whether expansion
-//       stamps it with a trailing Z and destroys the floating marker (#162 item 5).
+//       stamps it with a trailing Z and destroys the floating marker (#162 item 5);
+//   (c) that the Z is a relabel, not a shift: the expanded value's UTC clock equals the stored
+//       floating clock exactly, for a one-off event, for each generated occurrence of a floating
+//       series, for that series' override, and for the override's RECURRENCE-ID. The calendar
+//       list path (#257) reads an expanded floating value's Z clock as its floating clock, so a
+//       FAIL here means that read shows floating times on the wrong clock.
 //
 // WHAT THE FIRST RUN FOUND, so the checks below read as assertions of a measured platform
 // rather than as a rerun of the prediction. Both bugs are real in their caller-visible
@@ -58,12 +63,15 @@
 // own create path always writes a TZID (#157), so it cannot author the floating fixture. A
 // rejected or rewritten floating PUT is itself the answer to bug 2 and is reported as such.
 //
-// FIXTURES AND CLEANUP. Three synthetic events (all-day, floating timed, and a TZID control
-// that proves the windows are aimed where this probe says) go into a temporary calendar created
-// by MKCALENDAR, in June 2027 so nothing real shares the window. None carries an ATTENDEE or
+// FIXTURES AND CLEANUP. Four synthetic resources (all-day, floating timed, a TZID control that
+// proves the windows are aimed where this probe says, and a floating daily series of three with
+// its second occurrence moved by a floating override) go into a temporary calendar created by
+// MKCALENDAR, in June 2027 so nothing real shares the window. None carries an ATTENDEE or
 // ORGANIZER: a participant would make the server send real iTIP mail (see the README). The
 // finally block deletes the whole collection; if MKCALENDAR is unavailable the probe falls back
-// to an existing calendar and deletes each resource it PUT.
+// to an existing calendar and deletes each resource it PUT. Output names only this probe's own
+// fixtures and their invented values, never an href; the one value it prints from the account is
+// a calendar-timezone property should one appear, which is the account's time zone.
 //
 // Run: python scripts/probes/run-probe.py calendar-window-frames.probe.mjs
 
@@ -189,8 +197,18 @@ const VTIMEZONE_SYDNEY = [
 ];
 
 const pad = n => String(n).padStart(2, '0');
-const YMD = `${DAY.y}${pad(DAY.mo)}${pad(DAY.d)}`;
-const YMD_NEXT = `${DAY.y}${pad(DAY.mo)}${pad(DAY.d + 1)}`;
+const ymd = d => `${DAY.y}${pad(DAY.mo)}${pad(d)}`;
+const YMD = ymd(DAY.d);
+const YMD_NEXT = ymd(DAY.d + 1);
+
+// The floating series: daily at 18:30 for three days from DAY, its second occurrence moved to
+// 07:15. Each expected value is the stored floating clock with Z appended, so a shift by any
+// non-zero offset (Sydney's +10:00 included) changes the clock and fails the exact match.
+const SERIES = {
+  occurrences: [`DTSTART:${ymd(DAY.d)}T183000Z`, `DTSTART:${ymd(DAY.d + 2)}T183000Z`],
+  override: `DTSTART:${ymd(DAY.d + 1)}T071500Z`,
+  overrideRecurrenceId: `RECURRENCE-ID:${ymd(DAY.d + 1)}T183000Z`,
+};
 const DTSTAMP = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
 
 const FIXTURES = [
@@ -226,6 +244,22 @@ const FIXTURES = [
       'BEGIN:VEVENT', `UID:${uid('zoned')}`, `DTSTAMP:${DTSTAMP}`,
       `DTSTART;TZID=${ZONE}:${YMD}T200000`, `DTEND;TZID=${ZONE}:${YMD}T210000`,
       'SUMMARY:probe-162 zoned control fixture', 'END:VEVENT', 'END:VCALENDAR',
+    ]),
+  },
+  {
+    kind: 'floatseries',
+    label: 'floating series (daily COUNT=3, one floating override)',
+    uid: uid('floatseries'),
+    body: ics([
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//fastmail-mcp//probe-162//EN', 'CALSCALE:GREGORIAN',
+      'BEGIN:VEVENT', `UID:${uid('floatseries')}`, `DTSTAMP:${DTSTAMP}`,
+      `DTSTART:${ymd(DAY.d)}T183000`, `DTEND:${ymd(DAY.d)}T193000`, 'RRULE:FREQ=DAILY;COUNT=3',
+      'SUMMARY:probe-162 floating series fixture', 'END:VEVENT',
+      'BEGIN:VEVENT', `UID:${uid('floatseries')}`, `DTSTAMP:${DTSTAMP}`,
+      `RECURRENCE-ID:${ymd(DAY.d + 1)}T183000`,
+      `DTSTART:${ymd(DAY.d + 1)}T071500`, `DTEND:${ymd(DAY.d + 1)}T081500`,
+      'SUMMARY:probe-162 floating series override', 'END:VEVENT',
+      'END:VCALENDAR',
     ]),
   },
 ];
@@ -264,12 +298,18 @@ const WINDOWS = {
     start: utcIso(DAY.y, DAY.mo, DAY.d, 19),
     end: utcIso(DAY.y, DAY.mo, DAY.d, 21),
   },
+  // Every occurrence of the floating series, judged as UTC (see bug 2), falls inside this.
+  seriesSpan: {
+    label: 'three UTC days covering the floating series',
+    start: utcIso(DAY.y, DAY.mo, DAY.d, 0),
+    end: utcIso(DAY.y, DAY.mo, DAY.d + 3, 0),
+  },
 };
 
 const { check, failures } = makeChecker();
 
 let tempCalendarUrl = null;     // set only when MKCALENDAR succeeded
-const putResourceUrls = [];     // fallback cleanup list
+const putResources = [];        // { url, kind } of every fixture PUT, for the fallback cleanup
 
 async function discover() {
   const rootPf = await dav('PROPFIND', ROOT, { body: PROPFIND(['d:current-user-principal']), headers: { Depth: '0' } });
@@ -342,9 +382,8 @@ const dtLines = data =>
   (data.match(/^(?:DTSTART|DTEND|RECURRENCE-ID)[;:].*$/gm) ?? []).map(l => l.replace(/\r$/, ''));
 
 try {
-  const { principalUrl, homeUrl } = await discover();
-  console.log(`\nCalendar home: ${redact(homeUrl)}`);
-  console.log(`Configured zone assumed by this probe: ${ZONE} (host zone reports ${Intl.DateTimeFormat().resolvedOptions().timeZone})`);
+  const { homeUrl } = await discover();
+  console.log(`\nConfigured zone assumed by this probe: ${ZONE} (host zone reports ${Intl.DateTimeFormat().resolvedOptions().timeZone})`);
   console.log('');
   console.log('Windows sent (as UTC instants, exactly as the tool would spell them):');
   for (const [k, w] of Object.entries(WINDOWS)) {
@@ -380,7 +419,7 @@ try {
     if (!href) throw new Error('no writable VEVENT calendar found for the fallback path');
     calendarUrl = abs(href.trim());
   }
-  check('a target calendar is available for the fixtures', !!calendarUrl, redact(calendarUrl));
+  check('a target calendar is available for the fixtures', !!calendarUrl, tempCalendarUrl ? 'temporary collection' : 'existing calendar (fallback)');
 
   // --- Supporting fact (a): is there a collection timezone at all? --------------------
   console.log('\n--- CALDAV:calendar-timezone (the property whose absence forces the UTC fallback) ---');
@@ -404,7 +443,7 @@ try {
     const url = new URL(`${f.uid.split('@')[0]}.ics`, calendarUrl).href;
     const put = await dav('PUT', url, { body: f.body, headers: { 'Content-Type': 'text/calendar; charset=utf-8' } });
     const ok = put.status >= 200 && put.status < 300;
-    if (ok) putResourceUrls.push(url);
+    if (ok) putResources.push({ url, kind: f.kind });
     check(`PUT accepted: ${f.label}`, ok, `HTTP ${put.status} ${put.statusText}`);
     f.url = ok ? url : null;
   }
@@ -503,12 +542,34 @@ try {
     const lines = dtLines(floatData);
     console.log(`  floating, expanded: ${lines.join(' | ')}`);
     check(
-      'residual confirmed: expansion rewrites the floating value to UTC, destroying the floating marker',
-      lines.some(l => /^DTSTART[^:]*:\d{8}T\d{6}Z$/.test(l)),
+      `expansion relabels the floating 20:00 as UTC without shifting it: DTSTART:${YMD}T200000Z exactly`,
+      lines.includes(`DTSTART:${YMD}T200000Z`),
       lines.join(' | '),
     );
   } else {
     check('a floating occurrence was available to inspect after expansion', false, 'not returned by any window');
+  }
+
+  // The premise the list path rests on (#257): an expanded floating series, override included,
+  // comes back as Z values whose UTC clock IS the stored floating clock.
+  const seriesData = results.seriesSpan.expanded.seen.get('floatseries');
+  if (seriesData) {
+    const blocks = seriesData.split(/^BEGIN:VEVENT\r?$/m).slice(1).map(dtLines);
+    for (const lines of blocks) console.log(`  floating series, expanded: ${lines.join(' | ')}`);
+    const starts = blocks.map(lines => lines.find(l => l.startsWith('DTSTART')) ?? '');
+    check('expansion returns three occurrences of the floating series', blocks.length === 3, `count=${blocks.length}`);
+    for (const expected of SERIES.occurrences) {
+      check(`a generated floating occurrence is relabelled, not shifted: ${expected} exactly`, starts.includes(expected));
+    }
+    const override = blocks.find(lines => lines.includes(SERIES.override));
+    check(`the floating override is relabelled, not shifted: ${SERIES.override} exactly`, !!override);
+    check(
+      `the override's floating RECURRENCE-ID is relabelled, not shifted: ${SERIES.overrideRecurrenceId} exactly`,
+      !!override && override.includes(SERIES.overrideRecurrenceId),
+      override ? override.filter(l => l.startsWith('RECURRENCE-ID')).join(' | ') : 'override not found',
+    );
+  } else {
+    check('the floating series was returned expanded for the three-day UTC window', false);
   }
   const alldayData = results.wholeLocalDay.expanded.seen.get('allday');
   if (alldayData) {
@@ -541,15 +602,15 @@ try {
     console.log(`\nCleanup: DELETE temporary collection -> HTTP ${del.status} ${del.statusText}`);
     if (del.status >= 300) {
       console.log('  collection delete failed; deleting each fixture resource individually');
-      for (const url of putResourceUrls) {
+      for (const { url, kind } of putResources) {
         const r = await dav('DELETE', url);
-        console.log(`    DELETE ${redact(url)} -> HTTP ${r.status}`);
+        console.log(`    DELETE ${kind} fixture -> HTTP ${r.status}`);
       }
     }
   } else {
-    for (const url of putResourceUrls) {
+    for (const { url, kind } of putResources) {
       const r = await dav('DELETE', url);
-      console.log(`Cleanup: DELETE ${redact(url)} -> HTTP ${r.status}`);
+      console.log(`Cleanup: DELETE ${kind} fixture -> HTTP ${r.status}`);
     }
   }
 }
