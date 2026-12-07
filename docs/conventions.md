@@ -1882,9 +1882,14 @@ one (by the same rule in that zone), `floating`/`endFloating` mark a floating si
 written), and `unresolvedTimeZone`/`unresolvedEndTimeZone` name a zone ICU cannot resolve (that
 side is shown as stored, on that zone's clock). A series master stored in UTC keeps its `Z`
 start, and a `Z` end beside it, because its rule repeats that UTC time and no `native` would
-carry it. The read descriptions share one constant for this (`CALENDAR_READ_TIMES` in
-`src/index.ts`), which states that an event in the configured zone carries nothing more. The
-row is rebuilt without the parse metadata, because `formatCalendarEventList` and
+carry it. `recurrenceId` follows the same rule, read in the frame of its own `RECURRENCE-ID`
+(on a listing, the stored frame of the occurrence: its override's `RECURRENCE-ID`, else the
+`RDATE` value or master start that produced it), so a floating one stays its clock. That makes
+it the value `delete_calendar_event` reads back as `occurrence`: a plain time there is read on
+the configured clock, the series' own frame serving only to write the `EXDATE` and to refuse an
+occurrence that frame cannot name. The read descriptions share one constant for this
+(`CALENDAR_READ_TIMES` in `src/index.ts`), which states that an event in the configured zone
+carries nothing more. The row is rebuilt without the parse metadata, because `formatCalendarEventList` and
 `calendarEventBody` serialise the event object whole.
 
 **Two: results are ORDERED by a resolved instant, in the event's OWN zone when it resolves.**
@@ -1977,8 +1982,9 @@ therefore reads the stored record of every timed or single-block resource BEFORE
 the same one-multiget-per-calendar read that settles `isRecurring` (`readStoredRecords`), and
 `applyStoredRecord` gives each expanded block the frame of the stored block it came from: the
 override whose `RECURRENCE-ID` names the same occurrence (a floating one compared on its clock),
-else the `RDATE` value that produced it, else the master. A floating start drops its `Z` and
-keeps the clock, because the expansion relabels a floating time as UTC without shifting it;
+else the `RDATE` value that produced it, else the master. A floating start, and a floating
+`RECURRENCE-ID`, drops its `Z` and keeps the clock, because the expansion relabels a floating
+time as UTC without shifting it;
 that is DERIVED from the Cyrus source (`icalcomponent_myforeach` is called with no floating
 zone, and `expand_cb` converts to `utc_zone`) and from libical behaviour not checked out here,
 not measured. The row is then judged, sorted and shown on that clock in the configured zone.

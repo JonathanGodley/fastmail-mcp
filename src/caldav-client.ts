@@ -131,6 +131,9 @@ export interface ParsedCalendarEvent extends CalendarEvent {
   // (`applyStoredRecord`).
   startOnZone?: true;
   endOnZone?: true;
+  // The TZID `recurrenceId` is a wall clock in, or `null` for a floating one; omitted for a `Z`
+  // instant or a date.
+  recurrenceIdZone?: string | null;
 }
 
 // `total` is how many matched before the page was cut, since a capped page read as the whole
@@ -199,9 +202,12 @@ export interface DeleteCalendarEventResult {
   url: string;
   /** Set when one occurrence was excluded rather than the resource deleted (#146). */
   occurrence?: {
-    /** The excluded value as written in the master's frame: wall clock, date or `Z` instant. */
+    /** The excluded occurrence by the display rule in the configured zone, or its date. */
     excluded: string;
+    /** The frame the exclusion was written in: the master's. */
     written: CalendarZoneWriteInfo;
+    /** The time written in that frame; absent for a date, or a zone that is the configured one. */
+    writtenAs?: string;
     /** The whole stored resource before the write, raw. */
     previousICalendar: string;
     /**
@@ -680,19 +686,22 @@ interface ResolvedOccurrence {
   target: OccurrenceKey;
   /** The EXDATE line, unfolded. */
   line: string;
-  /** The excluded value for the result: the wall clock, date or instant written. */
+  /** The excluded occurrence by the display rule in the configured zone, or its date. */
   display: string;
   written: CalendarZoneWriteInfo;
+  /** See `DeleteCalendarEventResult.occurrence.writtenAs`. */
+  writtenAs?: string;
 }
 
 /**
  * Read the caller's `occurrence` against the series' own frame: a date-only value only
  * against an all-day series, a timed one only against a timed series, a designator-less wall
- * clock in the master's zone. A timed occurrence must fall at the master's time of day and its
- * written wall clock must read back to the same instant, which refuses DST-shifted instances and
- * the second pass through a repeated hour.
+ * clock in the configured zone, as list_calendar_events shows `recurrenceId`. A timed occurrence
+ * must fall at the master's time of day and its wall clock in the master's zone must read back to
+ * the same instant, which refuses DST-shifted instances and the second pass through a repeated
+ * hour there.
  */
-function resolveOccurrence(occurrence: string, series: OccurrenceSeries, title: string): ResolvedOccurrence {
+function resolveOccurrence(occurrence: string, series: OccurrenceSeries, title: string, configuredZone: string): ResolvedOccurrence {
   let serialized: string;
   try {
     serialized = validateAndFormatICalDate(occurrence, 'occurrence');
@@ -717,10 +726,10 @@ function resolveOccurrence(occurrence: string, series: OccurrenceSeries, title: 
   }
   if (isDate) throw refuse('the series has a time of day, so a date alone does not say which occurrence; pass the row\'s recurrenceId or start');
 
-  let ms: number;
-  if (serialized.endsWith('Z')) ms = msFromICalDateTime(serialized);
-  else if (series.frame === 'zoned') ms = resolveCalendarInstantMs(wallClockIso(serialized), series.zone);
-  else ms = msFromICalDateTime(serialized);
+  const ms = serialized.endsWith('Z')
+    ? msFromICalDateTime(serialized)
+    : resolveCalendarInstantMs(wallClockIso(serialized), configuredZone);
+  const display = displayInstant(ms, configuredZone);
 
   const offset = series.frame === 'zoned' ? zoneOffsetMsAt(ms, series.zone) : 0;
   const wall = new Date(ms + offset).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, '');
@@ -730,7 +739,7 @@ function resolveOccurrence(occurrence: string, series: OccurrenceSeries, title: 
     throw decline('is not at the series\' own start time of day, and this server only removes occurrences at that time');
   }
   if (series.frame === 'utc') {
-    return { target: { kind: 'instant', ms }, line: `EXDATE:${wall}Z`, display: formatICalDate(`${wall}Z`)!, written: { kind: 'utc' } };
+    return { target: { kind: 'instant', ms }, line: `EXDATE:${wall}Z`, display, written: { kind: 'utc' }, writtenAs: formatICalDate(`${wall}Z`)! };
   }
   if (resolveCalendarInstantMs(wallClockIso(wall), series.zone) !== ms) {
     throw decline('falls in the second pass through an hour the clocks repeat, which an exclusion in the series\' zone cannot name');
@@ -738,8 +747,9 @@ function resolveOccurrence(occurrence: string, series: OccurrenceSeries, title: 
   return {
     target: { kind: 'instant', ms },
     line: `EXDATE;TZID=${series.storedTzid}:${wall}`,
-    display: formatICalDate(wall)!,
+    display,
     written: { kind: 'zoned', zone: series.zone },
+    ...(!zoneNamesEqual(series.zone!, configuredZone) && { writtenAs: formatICalDate(wall)! }),
   };
 }
 
@@ -1466,16 +1476,21 @@ function displaySide(value: string, frame: DisplayFrame, configuredZone: string)
 }
 
 /**
- * A parsed row as a read returns it (#257): `start`/`end` by `displayInstant` in the configured
- * zone, and `native`, `floating`, `endFloating`, `unresolvedTimeZone` and `unresolvedEndTimeZone`
- * where they apply (see `CalendarEvent`). Runs at the read entry points only, after the window
+ * A parsed row as a read returns it (#257): `start`, `end` and `recurrenceId` by `displayInstant`
+ * in the configured zone, and `native`, `floating`, `endFloating`, `unresolvedTimeZone` and
+ * `unresolvedEndTimeZone` where they apply (see `CalendarEvent`). Runs at the read entry points only, after the window
  * filter and the sort, which read the zone metadata this drops.
  *
  * A series master stored in UTC keeps its `Z` start, and a `Z` end beside it: its rule repeats
  * that UTC time, not a local one, and no `native` would carry it.
  */
 export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone: string): CalendarEvent {
-  const { timeZone, endTimeZone, startOnZone, endOnZone, ...row } = event;
+  const { timeZone, endTimeZone, startOnZone, endOnZone, recurrenceIdZone, ...row } = event;
+  // Passed back as delete_calendar_event's `occurrence`, which reads a plain time the same way.
+  if (row.recurrenceId !== undefined) {
+    const frame = displayFrame(row.recurrenceId, recurrenceIdZone, configuredZone, false);
+    row.recurrenceId = displaySide(row.recurrenceId, frame, configuredZone).shown;
+  }
   const startFrame = row.start === undefined ? undefined : displayFrame(row.start, timeZone, configuredZone, !!startOnZone);
   // A bare end with no zone of its own shares start's (see `endTimeZone`).
   const endFrame = row.end === undefined
@@ -1908,13 +1923,16 @@ function attachZoneFields(event: ParsedCalendarEvent, vevent: string, configured
  * block, not the resource, since that is the distinction reported. EVERY RDATE line is read
  * (#162): RFC 5545 §3.8.5.2 lets the property repeat.
  */
-function addRecurrenceToEvent(event: CalendarEvent, vevent: string): void {
+function addRecurrenceToEvent(event: ParsedCalendarEvent, vevent: string): void {
   const rrule = parseICalValue(vevent, 'RRULE');
   // Trimmed here because this feeds formatICalDate, which anchors its pattern.
   const recurrenceId = parseICalValue(vevent, 'RECURRENCE-ID')?.trim();
   if (recurrenceId) {
     event.isRecurring = true;
     event.recurrenceId = formatICalDate(recurrenceId);
+    const frame = describeDateProperty(parseAllICalProperties(vevent, 'RECURRENCE-ID')[0]);
+    if (frame.frame === 'zoned') event.recurrenceIdZone = frame.tzid!.trim();
+    else if (frame.frame === 'floating') event.recurrenceIdZone = null;
   }
   if (rrule) {
     event.isRecurring = true;
@@ -3413,13 +3431,13 @@ function rdateFrames(master: string): Map<string, DatePropertyFrame> {
 }
 
 function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, storedBlocks: string[], configuredZone: string): void {
-  // A block whose start is not a `Z` value carries its own frame, and an all-day one has none.
-  if (!row.start || !UTC_EVENT_VALUE.test(row.start)) return;
-
   const ridLine = parseAllICalProperties(expandedBlock, 'RECURRENCE-ID')[0];
   const ridKey = ridLine === undefined ? undefined : occurrenceKey(describeDateProperty(ridLine));
   let start: DatePropertyFrame | undefined;
   let end: DatePropertyFrame | undefined;
+  // What the occurrence's RECURRENCE-ID is written in: the stored override's own, else the
+  // value that produced the occurrence.
+  let ridFrame: DatePropertyFrame | undefined;
   const override = ridKey === undefined ? undefined : storedBlocks.find(b => {
     const line = parseAllICalProperties(b, 'RECURRENCE-ID')[0];
     return line !== undefined && occurrenceKey(describeDateProperty(line)) === ridKey;
@@ -3428,6 +3446,7 @@ function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, store
   if (override) {
     start = storedFrame(override, 'DTSTART');
     end = storedFrame(override, 'DTEND');
+    ridFrame = describeDateProperty(parseAllICalProperties(override, 'RECURRENCE-ID')[0]);
   } else if (master) {
     const rdate = ridKey === undefined ? undefined : rdateFrames(master).get(ridKey);
     if (rdate) {
@@ -3436,8 +3455,15 @@ function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, store
       start = storedFrame(master, 'DTSTART');
       end = storedFrame(master, 'DTEND');
     }
+    ridFrame = start;
   }
-  if (!start) return;
+  if (ridFrame?.frame === 'floating' && row.recurrenceId !== undefined && UTC_EVENT_VALUE.test(row.recurrenceId)) {
+    row.recurrenceId = row.recurrenceId.slice(0, -1);
+    row.recurrenceIdZone = null;
+  }
+
+  // A block whose start is not a `Z` value carries its own frame, and an all-day one has none.
+  if (!start || !row.start || !UTC_EVENT_VALUE.test(row.start)) return;
 
   if (start.frame === 'floating') {
     row.start = row.start.slice(0, -1);
@@ -4152,6 +4178,12 @@ function classifyWrittenLine(formatted: FormattedDateProperty): CalendarZoneWrit
   }
 }
 
+/** An excluded occurrence as the caller reads it, then where and as what it was written. */
+function describeExcludedOccurrence(excluded: string, written: CalendarZoneWriteInfo, writtenAs: string | undefined): string {
+  if (written.kind === 'allday') return `${excluded} (all-day, no time component)`;
+  return `${excluded} (written in ${describeCalendarZoneWrite(written)}${writtenAs === undefined ? '' : ` as ${writtenAs}`})`;
+}
+
 function describeCalendarZoneWrite(info: CalendarZoneWriteInfo): string {
   switch (info.kind) {
     case 'zoned': return `zone "${describeUntrustedAt(info.zone, WRITTEN_ZONE_ECHO_LIMIT)}"${etcGmtOffsetNote(info.zone ?? '')}`;
@@ -4235,11 +4267,11 @@ export function deleteCalendarEventContent(
   if (!result.occurrence) {
     return [{ type: 'text', text: `Calendar event deleted. ${ids}${brokenNote}` }];
   }
-  const { excluded, written, previousICalendar, failure } = result.occurrence;
+  const { excluded, written, writtenAs, previousICalendar, failure } = result.occurrence;
   const text = failure !== undefined
     ? `${failure} ${ids}.${brokenNote}`
     : `One occurrence deleted from a repeating event; the rest of the series is unchanged. ${ids}. `
-      + `Excluded occurrence: ${excluded}, ${describeCalendarZoneWrite(written)}.${brokenNote}`;
+      + `Excluded occurrence: ${describeExcludedOccurrence(excluded, written, writtenAs)}.${brokenNote}`;
   return [{ type: 'text', text }, { type: 'text', text: toolJson({ previousICalendar }) }];
 }
 
@@ -5303,7 +5335,7 @@ export class CalDAVCalendarClient {
         + 'Nothing was deleted. Pass the recurrenceId of the occurrence\'s list_calendar_events row.',
       );
     }
-    const resolved = resolveOccurrence(occurrence, series, title);
+    const resolved = resolveOccurrence(occurrence, series, title, resolveUsableTimezone(getDefaultTimezone()));
     const quotedOccurrence = `occurrence "${echoCallerText(occurrence)}"`;
 
     // An overridden occurrence's content is not the master's, and what to do with its block is
@@ -5416,7 +5448,7 @@ export class CalDAVCalendarClient {
     // From here the write has landed, so every outcome is returned with the recovery copy. Gone
     // needs positive evidence: the resource's response holding expanded events without the
     // target, or no response for it beside a second read that finds its first instance.
-    const exclusion = `an exclusion (EXDATE) for ${resolved.display}, ${describeCalendarZoneWrite(resolved.written)}`;
+    const exclusion = `an exclusion (EXDATE) for ${describeExcludedOccurrence(resolved.display, resolved.written, resolved.writtenAs)}`;
     let failure: string | undefined;
     let unconfirmedWhy: string | undefined;
     try {
@@ -5445,7 +5477,13 @@ export class CalDAVCalendarClient {
     return {
       eventId: ownUid(obj) || eventId,
       url: obj.url,
-      occurrence: { excluded: resolved.display, written: resolved.written, previousICalendar, ...(failure !== undefined && { failure }) },
+      occurrence: {
+        excluded: resolved.display,
+        written: resolved.written,
+        ...(resolved.writtenAs !== undefined && { writtenAs: resolved.writtenAs }),
+        previousICalendar,
+        ...(failure !== undefined && { failure }),
+      },
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }

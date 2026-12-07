@@ -5156,6 +5156,9 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
   const EVENT_URL = CAL_URL + 'weekly.ics';
   const UID = 'weekly-146@example.com';
   const isInvalidInput = (err: unknown) => err instanceof Error && err.name === 'InvalidInputError';
+  // A plain occurrence and the excluded value are read on the configured clock (#257).
+  before(() => setDefaultTimezone('Australia/Sydney'));
+  after(() => setDefaultTimezone(undefined));
 
   // The client's measured weekly series (docs/fastmail-action-availability.md), carrying every
   // part the write must leave alone: a VTIMEZONE, a VALARM, an override of ANOTHER occurrence,
@@ -5256,6 +5259,10 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
         return { status: options.putStatus ?? 204 };
       }),
       deleteCalendarObject: mock.fn(async (_params: DeleteObjectParams) => ({ status: 204 })),
+      // The follow-up read list_calendar_events makes of each listed resource's stored record.
+      calendarMultiGet: mock.fn(async (params: { objectUrls?: string[] }) => (params.objectUrls ?? []).map(href => ({
+        href, status: 200, ok: true, props: { getetag: '"stored-etag"', calendarData: { _cdata: stored } },
+      }))),
     });
     (client as any).client = mockDAVClient;
     return { client, mockDAVClient };
@@ -5333,7 +5340,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     );
   });
 
-  it('reads a designator-less occurrence in the master\'s zone, and an offset one as its instant', async () => {
+  it('reads a designator-less occurrence on the configured clock, and an offset one as its instant', async () => {
     for (const occurrence of ['2026-09-05T09:00:00', '2026-09-05T09:00:00+10:00']) {
       const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
       await client.deleteCalendarEvent(UID, occurrence);
@@ -5429,6 +5436,145 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       .replace('DTSTAMP:20260822T000000Z\r\nLAST-MODIFIED:20260822T000000Z', `DTSTAMP:${stamp}\r\nLAST-MODIFIED:${stamp}`)
       .replace('SEQUENCE:1\r\nBEGIN:VALARM', 'SEQUENCE:1\r\nEXDATE;TZID=Australia/Sydney:20260905T090000\r\nBEGIN:VALARM');
     assert.equal(body, expected);
+  });
+
+  describe('the recurrenceId a listing shows, passed back, names the same occurrence (#257)', () => {
+    /** A weekly series stored with `start`, and its expansion as the calendar server returns it: every value `Z`. */
+    function weekly(start: string, utcStarts: string[], exdate: string, target: number) {
+      const stored = [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:20270101T000000Z',
+        start, 'DURATION:PT1H', `RRULE:FREQ=WEEKLY;COUNT=${utcStarts.length}`, 'SUMMARY:Planning sync', 'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n');
+      const instances: Instance[] = utcStarts.map((iso, i) => {
+        const value = iso.replace(/[-:]/g, '');
+        return {
+          ms: at(iso),
+          lines: i === 0 ? [`DTSTART:${value}`] : [`RECURRENCE-ID:${value}`, `DTSTART:${value}`],
+          ...(i === target && { exdate }),
+        };
+      });
+      return { stored, instances };
+    }
+
+    async function roundTrip(
+      fixture: { stored: string; instances: Instance[] },
+      window: [string, string],
+      target: number,
+      shown: string,
+    ) {
+      const { client, mockDAVClient } = makeClient(fixture.stored, fixture.instances);
+      const { events } = await client.getCalendarEvents(undefined, 50, ...window);
+      assert.equal(events.length, fixture.instances.length, 'the premise: every occurrence is listed');
+      // A `Z` occurrence is still accepted, so the listed form is pinned before it is passed back.
+      assert.equal(events[target].recurrenceId, shown);
+      const result = await client.deleteCalendarEvent(UID, events[target].recurrenceId);
+      assert.ok(writtenBody(mockDAVClient).includes(`\r\n${fixture.instances[target].exdate}\r\n`), writtenBody(mockDAVClient));
+      assert.equal(result.occurrence?.failure, undefined);
+      return result;
+    }
+
+    it('a series in the configured zone: a plain time', async () => {
+      const fixture = weekly('DTSTART;TZID=Australia/Sydney:20270310T090000',
+        ['2027-03-09T22:00:00Z', '2027-03-16T22:00:00Z', '2027-03-23T22:00:00Z'], 'EXDATE;TZID=Australia/Sydney:20270317T090000', 1);
+      const result = await roundTrip(fixture, ['2027-03-09', '2027-03-24'], 1, '2027-03-17T09:00:00');
+      assert.deepEqual(result.occurrence, {
+        excluded: '2027-03-17T09:00:00',
+        written: { kind: 'zoned', zone: 'Australia/Sydney' },
+        previousICalendar: fixture.stored,
+      });
+    });
+
+    it('a series in another zone: a plain time on the configured clock, written on the series\' own', async () => {
+      // 09:00 in Auckland (+13) is 07:00 in Sydney (+11) in March 2027.
+      const fixture = weekly('DTSTART;TZID=Pacific/Auckland:20270310T090000',
+        ['2027-03-09T20:00:00Z', '2027-03-16T20:00:00Z', '2027-03-23T20:00:00Z'], 'EXDATE;TZID=Pacific/Auckland:20270317T090000', 1);
+      const result = await roundTrip(fixture, ['2027-03-09', '2027-03-24'], 1, '2027-03-17T07:00:00');
+      assert.deepEqual(result.occurrence, {
+        excluded: '2027-03-17T07:00:00',
+        written: { kind: 'zoned', zone: 'Pacific/Auckland' },
+        writtenAs: '2027-03-17T09:00:00',
+        previousICalendar: fixture.stored,
+      });
+      const [text] = deleteCalendarEventContent({ eventId: UID, url: EVENT_URL, occurrence: result.occurrence }, '');
+      assert.ok(text.text.endsWith('Excluded occurrence: 2027-03-17T07:00:00 (written in zone "Pacific/Auckland" as 2027-03-17T09:00:00).'), text.text);
+    });
+
+    it('a series in another zone on the same clock still says what was written there', async () => {
+      // In June 2027 Brisbane and Sydney are both +10.
+      const fixture = weekly('DTSTART;TZID=Australia/Brisbane:20270602T090000',
+        ['2027-06-01T23:00:00Z', '2027-06-08T23:00:00Z', '2027-06-15T23:00:00Z'], 'EXDATE;TZID=Australia/Brisbane:20270609T090000', 1);
+      const result = await roundTrip(fixture, ['2027-06-02', '2027-06-16'], 1, '2027-06-09T09:00:00');
+      const [text] = deleteCalendarEventContent({ eventId: UID, url: EVENT_URL, occurrence: result.occurrence }, '');
+      assert.ok(text.text.endsWith('Excluded occurrence: 2027-06-09T09:00:00 (written in zone "Australia/Brisbane" as 2027-06-09T09:00:00).'), text.text);
+    });
+
+    it('a UTC series: a plain time on the configured clock, written as its UTC instant', async () => {
+      const fixture = weekly('DTSTART:20270310T020000Z',
+        ['2027-03-10T02:00:00Z', '2027-03-17T02:00:00Z', '2027-03-24T02:00:00Z'], 'EXDATE:20270317T020000Z', 1);
+      const result = await roundTrip(fixture, ['2027-03-10', '2027-03-25'], 1, '2027-03-17T13:00:00');
+      assert.equal(result.occurrence?.excluded, '2027-03-17T13:00:00');
+      assert.equal(result.occurrence?.writtenAs, '2027-03-17T02:00:00Z');
+      const [text] = deleteCalendarEventContent({ eventId: UID, url: EVENT_URL, occurrence: result.occurrence }, '');
+      assert.ok(text.text.endsWith('Excluded occurrence: 2027-03-17T13:00:00 (written in UTC as 2027-03-17T02:00:00Z).'), text.text);
+    });
+
+    it('a UTC series whose occurrence falls in the configured zone\'s repeated hour: the second pass carries its offset', async () => {
+      // Sydney repeats 02:00-03:00 on 4 April 2027; 16:30Z the day before is the second 02:30.
+      const fixture = weekly('DTSTART:20270320T163000Z',
+        ['2027-03-20T16:30:00Z', '2027-03-27T16:30:00Z', '2027-04-03T16:30:00Z'], 'EXDATE:20270403T163000Z', 2);
+      const result = await roundTrip(fixture, ['2027-03-21', '2027-04-05'], 2, '2027-04-04T02:30:00+10:00');
+      assert.equal(result.occurrence?.excluded, '2027-04-04T02:30:00+10:00');
+    });
+
+    it('an all-day series: a date', async () => {
+      const result = await roundTrip({ stored: ALL_DAY, instances: ALL_DAY_INSTANCES }, ['2026-08-22', '2028-08-23'], 1, '2027-08-22');
+      assert.equal(result.occurrence?.excluded, '2027-08-22');
+      assert.equal('writtenAs' in result.occurrence!, false);
+      const [text] = deleteCalendarEventContent({ eventId: UID, url: EVENT_URL, occurrence: result.occurrence }, '');
+      assert.ok(text.text.endsWith('Excluded occurrence: 2027-08-22 (all-day, no time component).'), text.text);
+    });
+
+    it('a floating series: its own clock, which meets the refusal of a series whose start has no time zone', async () => {
+      // The calendar server stamps a floating clock `Z` without shifting it.
+      const fixture = weekly('DTSTART:20270310T090000',
+        ['2027-03-10T09:00:00Z', '2027-03-17T09:00:00Z', '2027-03-24T09:00:00Z'], 'EXDATE:20270317T090000', 1);
+      const { client, mockDAVClient } = makeClient(fixture.stored, fixture.instances);
+      const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-25');
+      assert.equal(events[1].recurrenceId, '2027-03-17T09:00:00');
+      await assert.rejects(() => client.deleteCalendarEvent(UID, events[1].recurrenceId), {
+        message: /^"Planning sync" is a repeating event, but one occurrence of it cannot be deleted here: its start is a time with no time zone, /,
+      });
+      assertNothingWritten(mockDAVClient);
+    });
+
+    it('a floating series\' edited occurrence: its RECURRENCE-ID\'s own clock, even one the configured zone skips', async () => {
+      // Sydney skips 02:00-03:00 on 3 October 2027, so read on the configured clock 02:30 would move.
+      const stored = [
+        'BEGIN:VCALENDAR', 'VERSION:2.0',
+        'BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:20270101T000000Z', 'DTSTART:20270926T023000', 'DURATION:PT1H',
+        'RRULE:FREQ=WEEKLY;COUNT=3', 'SUMMARY:Planning sync', 'END:VEVENT',
+        'BEGIN:VEVENT', `UID:${UID}`, 'RECURRENCE-ID:20271003T023000', 'DTSTAMP:20270101T000000Z', 'DTSTART:20271003T040000',
+        'DURATION:PT1H', 'SUMMARY:Planning sync', 'END:VEVENT',
+        'END:VCALENDAR',
+      ].join('\r\n');
+      const instances: Instance[] = [
+        { ms: at('2027-09-26T02:30:00Z'), lines: ['DTSTART:20270926T023000Z'] },
+        { ms: at('2027-10-03T04:00:00Z'), lines: ['RECURRENCE-ID:20271003T023000Z', 'DTSTART:20271003T040000Z'] },
+        { ms: at('2027-10-10T02:30:00Z'), lines: ['RECURRENCE-ID:20271010T023000Z', 'DTSTART:20271010T023000Z'] },
+      ];
+      const { client } = makeClient(stored, instances);
+      const { events } = await client.getCalendarEvents(undefined, 50, '2027-09-26', '2027-10-10');
+      assert.deepEqual(events.map(e => e.recurrenceId), [undefined, '2027-10-03T02:30:00', '2027-10-10T02:30:00']);
+    });
+
+    it('a plain time is the first pass through a repeated hour; the second pass, with its offset, is still refused', async () => {
+      // A weekly 02:30 in Sydney on 4 April 2027: the calendar server expands it at the first pass, 15:30Z.
+      const series = weekly('DTSTART;TZID=Australia/Sydney:20270328T023000',
+        ['2027-03-27T15:30:00Z', '2027-04-03T15:30:00Z'], 'EXDATE;TZID=Australia/Sydney:20270404T023000', 1);
+      await roundTrip(series, ['2027-03-28', '2027-04-05'], 1, '2027-04-04T02:30:00');
+      await refuses(series.stored, '2027-04-04T02:30:00+10:00',
+        /^occurrence "2027-04-04T02:30:00\+10:00" of "Planning sync" falls in the second pass through an hour the clocks repeat/, series.instances);
+    });
   });
 
   describe('refusals write nothing', () => {
@@ -5714,7 +5860,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
     });
 
-    const WRITTEN = 'now carries an exclusion \\(EXDATE\\) for 2026-09-05T09:00:00, zone "Australia/Sydney"';
+    const WRITTEN = 'now carries an exclusion \\(EXDATE\\) for 2026-09-05T09:00:00 \\(written in zone "Australia/Sydney"\\)';
 
     /** Run the golden delete with `after` answering every expand query made after the PUT. */
     async function afterWrite(after: (params: FetchObjectsParams) => DAVCalendarObjectLike[]) {
@@ -5747,7 +5893,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assert.equal(
         result.occurrence?.failure,
         'NOT REMOVED: the calendar server still lists occurrence "2026-09-04T23:00:00Z" of "Planning sync" after the write. '
-          + 'The series now carries an exclusion (EXDATE) for 2026-09-05T09:00:00, zone "Australia/Sydney", which may have removed a different occurrence; '
+          + 'The series now carries an exclusion (EXDATE) for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), which may have removed a different occurrence; '
           + 'check the series with list_calendar_events.',
       );
     });
@@ -5907,13 +6053,13 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assert.equal(
         content[0].text,
         `One occurrence deleted from a repeating event; the rest of the series is unchanged. Event ID: "${UID}", resource url: "${EVENT_URL}". `
-          + 'Excluded occurrence: 2026-09-05T09:00:00, zone "Australia/Sydney". NOTE',
+          + 'Excluded occurrence: 2026-09-05T09:00:00 (written in zone "Australia/Sydney"). NOTE',
       );
       assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: GOLDEN });
     });
 
     it('a failure after the write leads with the failure, never a success, and still carries the recovery copy', () => {
-      const failure = 'NOT CONFIRMED: the series "Planning sync" now carries an exclusion (EXDATE) for 2026-09-05T09:00:00, zone "Australia/Sydney", but the read that would confirm it failed, so whether occurrence "x" is gone is unknown; check the series with list_calendar_events.';
+      const failure = 'NOT CONFIRMED: the series "Planning sync" now carries an exclusion (EXDATE) for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), but the read that would confirm it failed, so whether occurrence "x" is gone is unknown; check the series with list_calendar_events.';
       const content = deleteCalendarEventContent({
         ...base,
         occurrence: { excluded: '2026-09-05T09:00:00', written: { kind: 'zoned', zone: 'Australia/Sydney' }, previousICalendar: GOLDEN, failure },
@@ -5928,7 +6074,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       const [item] = deleteCalendarEventContent({
         eventId: hostile,
         url: hostile,
-        occurrence: { excluded: '2026-09-05T09:00:00', written: { kind: 'zoned', zone: hostile }, previousICalendar: '' },
+        occurrence: { excluded: '2026-09-05T09:00:00', written: { kind: 'zoned', zone: hostile }, writtenAs: '2026-09-05T09:00:00', previousICalendar: '' },
       }, '');
       assert.ok(item.text.includes(`Event ID: "${describeUntrustedAt(hostile, CALENDAR_UID_ECHO_LIMIT)}"`), 'UID');
       assert.ok(item.text.includes(`resource url: "${describeUntrustedAt(hostile, CALENDAR_URL_ECHO_LIMIT)}"`), 'url');
@@ -15031,8 +15177,7 @@ describe('list_calendar_events shows timed rows in the configured zone, never as
       ['2027-03-08T07:00:00', '2027-03-08T16:00:00'],
       ['2027-03-22T07:00:00', '2027-03-22T16:00:00'],
     ]);
-    // Not yet converted: it is the handle delete_calendar_event's `occurrence` takes.
-    assert.equal(events[1].recurrenceId, '2027-03-21T20:00:00Z');
+    assert.equal(events[1].recurrenceId, '2027-03-22T07:00:00');
   });
 
   it('reads the configured zone, not the host\'s', async () => {
@@ -15110,6 +15255,23 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
     assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', start: '2027-03-10T09:00:00', end: '2027-03-10T10:00:00' });
     assert.equal('timeZone' in event, false);
     assert.equal('endTimeZone' in event, false);
+  });
+
+  it('shows a RECURRENCE-ID on the configured clock, whatever frame it is stored in', async () => {
+    const rid = async (line: string) => (await getOne('rid-1', line,
+      'DTSTART;TZID=Pacific/Auckland:20270317T100000', 'DTEND;TZID=Pacific/Auckland:20270317T110000')).recurrenceId;
+    // 09:00 in Auckland (+13) on 17 March 2027 is 07:00 in Sydney (+11).
+    assert.equal(await rid('RECURRENCE-ID;TZID=Pacific/Auckland:20270317T090000'), '2027-03-17T07:00:00');
+    assert.equal(await rid('RECURRENCE-ID:20270316T200000Z'), '2027-03-17T07:00:00');
+    assert.equal(await rid('RECURRENCE-ID;TZID=Australia/Sydney:20270317T070000'), '2027-03-17T07:00:00');
+    assert.equal(await rid('RECURRENCE-ID;VALUE=DATE:20270317'), '2027-03-17');
+  });
+
+  it('shows a floating RECURRENCE-ID, and one in a zone this server cannot resolve, as written', async () => {
+    const rid = async (line: string) => (await getOne('rid-2', line, 'DTSTART:20271003T100000Z')).recurrenceId;
+    // Sydney skips 02:00-03:00 on 3 October 2027, so read on the configured clock this would move.
+    assert.equal(await rid('RECURRENCE-ID:20271003T023000'), '2027-10-03T02:30:00');
+    assert.equal(await rid('RECURRENCE-ID;TZID=Example/Nowhere:20271003T023000'), '2027-10-03T02:30:00');
   });
 
   it('names the end\'s zone in `native` only when it differs from the start\'s', async () => {
