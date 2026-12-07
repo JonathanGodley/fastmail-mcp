@@ -577,7 +577,7 @@ describe('every calendar-object read passes the checked fetch (#239)', () => {
 
 describe('a listed row learns its zone from the stored record, through tsdav (#257)', () => {
   // `expandedData` is what Cyrus's expansion sends: every value a `Z` instant, no TZID, and a
-  // floating clock relabelled as UTC without being shifted (derived from the Cyrus source).
+  // floating clock relabelled as UTC without being shifted (calendar-window-frames.probe.mjs).
   before(() => setDefaultTimezone('Australia/Sydney'));
   after(() => setDefaultTimezone(undefined));
 

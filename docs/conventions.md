@@ -1983,9 +1983,9 @@ the same one-multiget-per-calendar read that settles `isRecurring` (`readStoredR
 override whose `RECURRENCE-ID` names the same occurrence (a floating one compared on its clock),
 else the `RDATE` value that produced it, else the master. A floating start, and a floating
 `RECURRENCE-ID`, drops its `Z` and keeps the clock, because the expansion relabels a floating
-time as UTC without shifting it; that is DERIVED from the Cyrus source (`icalcomponent_myforeach` is called with no floating
-zone, and `expand_cb` converts to `utc_zone`) and from libical behaviour not checked out here,
-not measured. The row is then judged, sorted and shown on that clock in the configured zone.
+time as UTC without shifting it. `calendar-window-frames.probe.mjs` measures that relabel for a
+one-off, for each occurrence of a floating series, for an override's start and for its
+`RECURRENCE-ID`: each comes back as its stored clock with `Z` appended. The row is then judged, sorted and shown on that clock in the configured zone.
 The expanded end is on the start's frame (`get_mydtend`, imap/ical_support.c), so it follows
 the start's stored frame except where the stored `DTEND` names its own zone beside a start that
 is not floating. A resource whose stored record does not answer fails the listing, as the

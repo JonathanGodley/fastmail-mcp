@@ -3795,10 +3795,10 @@ async function readStoredRecords(
  * The frame comes from the stored block an expanded block was made from: the override whose
  * RECURRENCE-ID names the same occurrence, else the RDATE value that produced it, else the
  * master. Cyrus's expansion (`expand_cb`, imap/http_caldav.c) converts every value to UTC and
- * strips TZID; DERIVED from the Cyrus source and not measured, a floating value is relabelled
- * as UTC without being shifted, so its `Z` value's clock IS the floating clock. The expanded
- * end is on the start's frame (`get_mydtend`, imap/ical_support.c), except where the stored
- * DTEND names its own zone beside a start that is not floating.
+ * strips TZID; a floating value is relabelled as UTC without being shifted, so its `Z` value's
+ * clock IS the floating clock (measured: scripts/probes/calendar-window-frames.probe.mjs). The
+ * expanded end is on the start's frame (`get_mydtend`, imap/ical_support.c), except where the
+ * stored DTEND names its own zone beside a start that is not floating.
  */
 function applyStoredRecord(entry: StoredReadEntry, ical: string, expanded: boolean, configuredZone: string): void {
   if (readsAsRecurringSeries(ical)) for (const row of entry.rows) row.isRecurring = true;

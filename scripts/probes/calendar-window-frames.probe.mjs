@@ -49,6 +49,9 @@
 //   all, which is what identifies the first result as the filter treating the window's
 //   exclusive end as inclusive rather than as a wider stored span.
 //
+//   Fact (c), added for a later run, landed as the Cyrus source predicts: every floating value, the series override
+//   and its RECURRENCE-ID included, came back as its stored clock with Z appended, unshifted.
+//
 //   Side effect, and it closes the libical question #162's second comment left open: an
 //   all-day event survives expansion as `DTSTART;VALUE=DATE:20270616`, unshifted and with no
 //   Z. The expansion path does not honour a zone for a date value either, so a date-only
