@@ -883,7 +883,7 @@ export function simplifyContact(raw: any, options?: { verbose?: boolean }): any 
     }
     // A Timestamp anniversary (RFC 9553 section 2.8.1) is shown as its local string, so no field
     // labelled utc carries a local time; the map is copied entry by entry as the notes map is.
-    if (result.anniversaries && typeof result.anniversaries === 'object' && !Array.isArray(result.anniversaries)) {
+    if (result.anniversaries && !Array.isArray(result.anniversaries)) {
       result.anniversaries = Object.fromEntries(Object.entries(result.anniversaries).map(([k, a]: [string, any]) => {
         if (a?.date?.['@type'] !== 'Timestamp') return [k, a];
         const local = localUtcDateTime(a.date.utc);
