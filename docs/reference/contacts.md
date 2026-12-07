@@ -4,7 +4,7 @@
 
 **Default**: `id`, `name`, `emails`, `phones`, `organization`, `notes`, and `kind` when it is not `individual`
 
-**Verbose adds**: `addresses`, `anniversaries`, every entry of `organizations`, `titles` and `notes` whole and keyed, plus every remaining JMAP field under its own JSContact name and in its stored shape: on Fastmail that includes `links` (URLs), `onlineServices`, `media` (photos), `nicknames` and `kind` on an ordinary card — *and* it widens `emails`/`phones` from the hybrid shape below to the whole stored entry objects, so it adds detail to fields the default already returns, not just extra fields.
+**Verbose adds**: `addresses`, `anniversaries`, every entry of `organizations`, `titles` and `notes` whole and keyed, plus every remaining JMAP field under its own JSContact name and in its stored shape (except `created` and `updated`, below): on Fastmail that includes `links` (URLs), `onlineServices`, `media` (photos), `nicknames` and `kind` on an ordinary card — *and* it widens `emails`/`phones` from the hybrid shape below to the whole stored entry objects, so it adds detail to fields the default already returns, not just extra fields.
 
 **Simplification applied:**
 - Name resolved from `name.full`, or when that is absent from the name's `components`: in stored order when the name is marked ordered, otherwise title, given, middle, surname, second surname, generation, credential

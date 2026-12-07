@@ -1368,7 +1368,7 @@ describe('simplifyContact verbose card times', () => {
     setDefaultTimezone('Australia/Sydney');
     try {
       const result = simplifyContact(
-        { id: 'ct-t1', created: '2027-01-10T03:15:00Z', updated: '2027-07-10T03:15:00.250Z' },
+        { id: 'ct-t1', created: '2027-01-10T03:15:00Z', updated: '2027-07-10T03:15:00.25Z' },
         { verbose: true },
       );
       assert.equal(result.created, '2027-01-10T14:15:00+11:00');
