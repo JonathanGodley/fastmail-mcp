@@ -1950,7 +1950,7 @@ describe('resolveUsableTimezone', () => {
 });
 
 // canonicalZoneName is the single seam both resolveUsableTimezone (above) and the read-side
-// stranded-zone comparison in caldav-client.ts's zoneNamesEqual (#139) route through, so an
+// zone comparison in caldav-client.ts's zoneNamesEqual (#139) route through, so an
 // alias spelling canonicalises identically wherever a zone name is compared or written (#157).
 describe('canonicalZoneName', () => {
   it('resolves a link/alias name to its canonical IANA spelling', () => {

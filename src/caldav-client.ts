@@ -2406,7 +2406,9 @@ export function quoteParamValue(value: string): string {
 //   - 'caller' - the caller passed `timeZone` on this call.
 //   - 'stored' - the event's existing TZID, which the value was converted into.
 //   - 'default' - the configured zone, applied because the call named none.
-export type TzidSource = 'caller' | 'stored' | 'default';
+//   - 'configured' - the configured zone, where an update writes a UTC event although the
+//     call's `timeZone` said how to read the value (#257).
+export type TzidSource = 'caller' | 'stored' | 'default' | 'configured';
 
 /**
  * Where a start/end is written (#257): a named zone, with `tzid` the spelling written on the line
@@ -2544,7 +2546,9 @@ function writeUpdatedTimes(
   configuredZone: string,
   lineEnding: string,
 ): WrittenSides {
-  const configured: WriteTarget = { kind: 'zone', tzid: configuredZone, zone: configuredZone, source: 'default' };
+  const configured: WriteTarget = {
+    kind: 'zone', tzid: configuredZone, zone: configuredZone, source: callerZone === undefined ? 'default' : 'configured',
+  };
   const storedLine = (prop: 'DTSTART' | 'DTEND'): string | undefined => parseAllICalProperties(vevent, prop)[0];
   const targets = new Map<'start' | 'end', WriteTarget>();
 
@@ -2710,8 +2714,9 @@ function describeFrame(d: DatePropertyFrame): string {
     case 'utc': return 'a UTC date-time';
     case 'zoned':
       // A `default` TZID (#157) was filled in by this server; do not word it as the caller's.
-      if (d.tzidSource === 'default') {
-        return `a date-time in the account's configured time zone (${describeUntrustedAt(d.tzid!, ZONE_ECHO_LIMIT)}${etcGmtOffsetNote(d.tzid!)}), applied because you named none`;
+      if (d.tzidSource === 'default' || d.tzidSource === 'configured') {
+        return `a date-time in the account's configured time zone (${describeUntrustedAt(d.tzid!, ZONE_ECHO_LIMIT)}${etcGmtOffsetNote(d.tzid!)}), `
+          + (d.tzidSource === 'default' ? 'applied because you named none' : 'where this event is written');
       }
       return `a date-time in time zone "${describeUntrustedAt(d.tzid!, ZONE_ECHO_LIMIT)}"${etcGmtOffsetNote(d.tzid!)}`;
   }

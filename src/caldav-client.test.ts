@@ -15934,5 +15934,21 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
         (err: Error) => err.message.includes('the stored start "2027-03-17T07:00:00" is not before end "2027-03-17T06:00:00" (read as 2027-03-17T06:00:00)'),
       );
     });
+
+    it('never says the configured zone was applied because the caller named none, when they passed timeZone', async () => {
+      // One side with timeZone on a UTC event: read in that zone, written in the configured one,
+      // then refused beside the stored date-only end.
+      const event = stored('DTSTART:20270317T090000Z', 'DTEND;VALUE=DATE:20270318');
+      await assert.rejects(
+        () => update(event, { start: '2027-03-17T10:00:00', timeZone: 'America/New_York' }),
+        (err: Error) => {
+          assert.ok(!err.message.includes('named none'), err.message);
+          assert.ok(err.message.includes(
+            'is written as a date-time in the account\'s configured time zone (Australia/Sydney), where this event is written',
+          ), err.message);
+          return true;
+        },
+      );
+    });
   });
 });

@@ -2108,12 +2108,14 @@ its relatives create. An update that omits `timeZone` still writes into a stored
 ICU resolves it.
 
 **`timeZone` provenance (`tzidSource`) exists so a rejection never misattributes a zone the
-caller didn't choose.** `describeDateProperty` threads `'caller' | 'stored' | 'default'`
+caller didn't choose.** `describeDateProperty` threads `'caller' | 'stored' | 'default' | 'configured'`
 alongside `frame: 'zoned'` (`DatePropertyFrame.tzidSource`, set only where `formatDateTimeProperty`
 itself set the `TZID`, never re-derived from the line). Without it, a `create` call that omitted
 `timeZone` and got the configured zone by default would see its own ordering error worded as if
 it had explicitly asked for that zone. `validateDateConsistency`'s error text says "applied
-because you named none" for a `'default'` source instead. A refusal shows each side the caller
+because you named none" for a `'default'` source instead, and "where this event is written" for
+`'configured'`: the configured zone a UTC event is written in on update when the call's
+`timeZone` only said how to read the value. A refusal shows each side the caller
 passed as their input with the time it was read as, and never beside the frame of the line it
 became, so a caller's "06:00" is not reported as if it were the clock written in another zone.
 
