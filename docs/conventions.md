@@ -1445,9 +1445,7 @@ parameter, for the same reason.
 
 **That sweep is not repeatable by a guard.** A surviving `'…'` span is not a defect waiting to
 be found: it holds a mode enum `readMode` has already validated, a field name a coercion refuses by, the
-ICU-canonical zone `validateCallerTimezone` produces — and at the stranded-zone refusal the
-single quotes are load-bearing, marking the server-produced zone apart from the stored one
-beside it in `"…"`. Untrustedness is a property of where a value came from, so deciding it
+ICU-canonical zone `validateCallerTimezone` produces. Untrustedness is a property of where a value came from, so deciding it
 means tracing an origin; nothing lexical distinguishes the two, and a guard over every
 `'${…}'` would need a per-site suppression list — the artifact this file already says goes
 stale while reading as a completed audit. So this half is a trace, done at the value you are
@@ -1798,7 +1796,7 @@ four **frames**, and the frame — not the digits — decides what the value mea
 | --- | --- | --- |
 | date | `DTSTART;VALUE=DATE:20260320` | an all-day value, no time at all |
 | floating | `DTSTART:20260320T093000` | whatever the local clock says; a different instant for every reader |
-| UTC | `DTSTART:20260320T093000Z` | one fixed instant (a caller-supplied `+HH:MM` offset is normalised to this) |
+| UTC | `DTSTART:20260320T093000Z` | one fixed instant (this server writes it only for an instant with no clock of its own in the target zone, see "Writing a zone" below) |
 | zoned | `DTSTART;TZID=Europe/Rome:20260320T093000` | one instant, resolved through a named zone |
 
 Two properties are comparable to each other only inside one frame. That is the whole
@@ -1819,8 +1817,8 @@ Three properties of the implementation are load-bearing and easy to undo by acci
 - **The comparison is against the value that will sit beside it, not just the caller's
   own arguments.** On an update, an untouched side is read from the *stored* VEVENT. Both
   defects this check closes are single-sided updates, so comparing only what the caller
-  passed sees nothing. The visible consequence: moving an event to another day, or
-  converting one side to UTC, requires passing both `start` and `end`.
+  passed sees nothing. The visible consequence: moving an event to another day requires
+  passing both `start` and `end`.
 - **Two `zoned` values in different zones are accepted, and ordered on INSTANTS**
   ([#140](https://github.com/JonathanGodley/fastmail-mcp/issues/140)). A flight departing Rome
   and landing New York is a legal VEVENT whose wall clocks read backwards, so the values'
@@ -1832,7 +1830,7 @@ Three properties of the implementation are load-bearing and easy to undo by acci
   The resolvability test is `isUsableTimezone`, run before anything is resolved:
   `zoneOffsetMsAt` throws on a name it cannot resolve.
   **The shape reaches this check on an UPDATE only.** `create_calendar_event` takes no
-  per-value zone — a designator-less pair is written in the configured zone — so both of a
+  per-value zone — a pair is written in the configured zone or in `timeZone` — so both of a
   created event's ends are always in one zone, and the cross-zone branch is reachable only when
   editing a record that already holds it. The rule lives in the shared validator either way;
   what changes is which tool's description is the right place to explain it.
@@ -2031,74 +2029,94 @@ Two missing events look exactly like a quiet morning, the same silent-under-repo
 arriving through the argument rather than the payload; see "A calendar window's DAY is a local
 day" below.
 
-### Writing a zone: `timeZone`, and why create and update disagree on the default
+### Writing a zone: `timeZone`, and the zone each write lands in
 
 `timeZone` on `create_calendar_event` and `update_calendar_event`
 ([#157](https://github.com/JonathanGodley/fastmail-mcp/issues/157)) is the read path's
-write-side counterpart. This server never writes an offset
-in a calendar value and never asks a caller to compute one. `timeZone` only ever qualifies a
-**designator-less** `start`/`end` — a value already carrying `Z` or a numeric offset names its
-own instant and `timeZone` would be redundant at best and contradictory at worst, so it is
-rejected rather than silently ignored (below).
+write-side counterpart, and every write follows the configured zone the way every read does
+([#257](https://github.com/JonathanGodley/fastmail-mcp/issues/257)). This server never writes an
+offset in a calendar value and never asks a caller to compute one.
 
-**Precedence, in the order `formatDateTimeProperty` actually applies it:**
+**Two questions are answered separately for each side: how to READ the input, and where to
+WRITE it.** A value carrying `Z` or a numeric offset names its own instant. A designator-less
+value is a wall clock, read in `timeZone` when the caller passed one and otherwise in the
+configured zone (`getDefaultTimezone()`, `resolveUsableTimezone` gated). Either is then written
+as that instant on the clock of the side's write target (`WriteTarget` in
+`formatDateTimeProperty`):
 
-1. `callerZone` — the validated, **canonicalised** `timeZone` argument, when the caller passed
-   one. `validateCallerTimezone` returns ICU's canonical spelling for whatever the argument
-   resolved to, not an echo of what was typed - see the round-trip note below.
-2. the STORED `TZID`, read off the existing property line — **update only**, and only when
-   `timeZone` was not supplied, preserved byte-for-byte: an update that touches only one side of an already-zoned event keeps the
-   other side's zone without the caller having to re-state it.
-3. `defaultZone` — the account's configured zone (`getDefaultTimezone()`, `resolveUsableTimezone`
-   gated) — always on create; on update, unless the stored `DTSTART` is floating. Also canonicalised: `resolveUsableTimezone` returns the SAME
-   `canonicalZoneName` spelling `validateCallerTimezone` does, so the identical operator-configured
-   string ends up as the identical written TZID regardless of which of the two paths supplied it.
-4. floating — no `TZID` at all. Unreachable on create (step 3 always supplies a zone); on
-   update, what a designator-less value gets on an event whose stored `DTSTART` is floating,
-   when neither a `timeZone` nor a stored `TZID` names a zone.
+1. **create**: `timeZone` if passed, else the configured zone, for both sides. A `Z` start and a
+   plain end are therefore one legal pair: both land on the same clock.
+2. **update with `timeZone` and BOTH sides**: the caller's zone. This is the one way to re-zone
+   an event, and it never reads the stored `TZID`.
+3. **update otherwise**: the zone the side's own stored line names (DTSTART's when the event
+   has a DURATION and no DTEND). The stored `TZID` spelling is written back byte-for-byte;
+   conversion uses its normalised name. So an event stored at 09:00 `Pacific/Auckland` and
+   moved to a plain "06:00" on a `Australia/Sydney` account is written as 08:00
+   `Pacific/Auckland`, and "06:00" with `timeZone: "Pacific/Auckland"` and one side is written as
+   06:00 there: with one side, `timeZone` only says how to read it.
+   - A stored **UTC** line has no zone to keep, so the side is written in the configured zone.
+     When only one side is passed, the stored UTC side is rewritten to the same instant on the
+     configured clock too, so the pair keeps one form instead of being refused by the frame
+     check.
+   - A stored **floating** line keeps a plain value floating. Read with no `timeZone`, the
+     clock is written as given; read with `timeZone`, it is written as the configured zone's
+     clock of that instant. A `Z`/offset value on a floating event is written in the configured
+     zone.
+   - A stored `TZID` this server cannot resolve (a Windows id such as
+     `AUS Eastern Standard Time`, a vendor-prefixed name) has no clock to convert into, so the
+     update is refused, naming both escapes: both sides with `timeZone`, or both date-only.
+   - A date-only value is written as a date wherever it goes.
 
-**The write is canonicalised; the read is not, and that is a real round-trip asymmetry.** A read
-emits a stored `TZID` verbatim (see "The read path carries the zone name" above) - a stored `US/Pacific` reads
-back as `native.timeZone: "US/Pacific"`, not `"America/Los_Angeles"`. Echo that `"US/Pacific"` straight
-back as a `timeZone` argument and this server writes `"America/Los_Angeles"`: the same zone, a
-different spelling than what was read. A caller comparing the two spellings as strings would
-wrongly conclude the zone changed; comparing them as zones (`zoneNamesEqual`, below) is what
-actually agrees they didn't. A link name reached through a **slash-qualified** alias
-(`US/Pacific` → `America/Los_Angeles`) or a case difference (`australia/sydney` →
-`Australia/Sydney`) are the shapes where this is visible on a value the write side still
-accepts; an already-canonical spelling round-trips unchanged because canonicalising it is a
-no-op.
+**Clocks a zone skips or repeats.** `wallClockToUtcMs` (`src/coerce.ts`) resolves a wall clock
+in the hour skipped when daylight saving starts forward by the gap, so 02:30 in
+`Australia/Sydney` on that morning is written as 03:30, and a wall clock in the hour repeated
+when it ends to its first pass. An instant in the second pass therefore has no plain clock of
+its own in that zone. Such a side is written in UTC when every side of the event names an
+instant (both carry `Z`/an offset, or the other is stored in UTC); beside a wall clock it is
+refused, since the pair would otherwise be in two forms. On update, a stored UTC side whose
+rewrite would land in that second pass keeps the pair in UTC.
 
-**A stored BARE alias does not round-trip at all, on purpose ([#157](https://github.com/JonathanGodley/fastmail-mcp/issues/157)).**
+**The write is canonicalised; the read is not, and that is a real round-trip asymmetry.** A
+`timeZone` argument is written as `validateCallerTimezone`'s canonical spelling, as is the
+configured zone (`resolveUsableTimezone` returns the same `canonicalZoneName` spelling). A read
+emits a stored `TZID` verbatim (see "The read path carries the zone name" above) - a stored
+`US/Pacific` reads back as `native.timeZone: "US/Pacific"`, not `"America/Los_Angeles"`. Echo that
+`"US/Pacific"` straight back as a `timeZone` argument with both sides and this server writes
+`"America/Los_Angeles"`: the same zone, a different spelling than what was read. A caller
+comparing the two spellings as strings would wrongly conclude the zone changed. A link name
+reached through a **slash-qualified** alias (`US/Pacific` → `America/Los_Angeles`) or a case
+difference (`australia/sydney` → `Australia/Sydney`) are the shapes where this is visible on a
+value the write side still accepts; an already-canonical spelling round-trips unchanged because
+canonicalising it is a no-op.
+
+**Two spellings of one zone compare as one zone.** `zoneNamesEqual` is case- and
+separator-normalising and **link/alias-aware**: after the trim and leading-slash strip, each
+side routes through `canonicalZoneName` (`src/coerce.ts`, the same seam
+`validateCallerTimezone`/`resolveUsableTimezone` use to decide what gets written) whenever ICU
+can resolve it, so `NZ` and `Pacific/Auckland` compare equal. `validateDateConsistency`'s
+zoned/zoned branch reads it, so two spellings of one zone are ordered as one zone rather than as
+a cross-zone pair, and the read path uses it to decide whether a stored zone is the configured
+one. A name ICU cannot resolve falls back to a plain string comparison. Cached by exact input
+string in `src/coerce.ts` - it runs once per event on every calendar list read, and
+constructing an `Intl.DateTimeFormat` per call is not free.
+
+**A stored BARE alias does not round-trip as a `timeZone` argument, on purpose ([#157](https://github.com/JonathanGodley/fastmail-mcp/issues/157)).**
 A stored `NZ` TZID reads back as `native.timeZone: "NZ"` verbatim, but echoing `"NZ"` straight back as
 a `timeZone` write argument is **rejected**, not silently canonicalised, because a bare abbreviation or alias fails the slash rule below regardless of
 where it came from. The rejection names the fix: pass the slash-qualified spelling
 (`"Pacific/Auckland"`) instead. This is the deliberate cost of closing the ambiguity `EST` and
-its relatives create - a caller who only ever received a canonical name from a read never hits
-it, and one who is round-tripping a foreign client's bare-alias TZID gets an actionable message
-rather than a silently-different zone.
-
-**Create defaults to the configured zone, deliberately.** A bare floating value, "a different
-instant for every reader", is a worse default than the configured zone for the overwhelming
-majority of events a caller creates for themselves, so a designator-less `create_calendar_event`
-call writes the configured zone unless `timeZone` says otherwise (#157).
-**Update defaults only where the event says nothing**, on purpose: an update's untouched side
-may already carry a real, meaningful `TZID`, and quietly overwriting it with the configured zone
-the moment a caller edits the *other* side would be a silent, unrequested rewrite. So a stored
-`TZID` is inherited first. Where there is none, a date or time given without a zone is read in
-the configured zone, as everywhere else, with one exception: on an event whose stored `DTSTART`
-is itself floating, the new value stays floating, which keeps that event's own form rather than
-converting it. On a UTC or all-day event the value is written with the configured `TZID`, never
-floating; a single-sided change then meets the frame check against the stored side.
+its relatives create. An update that omits `timeZone` still writes into a stored `NZ`, since
+ICU resolves it.
 
 **`timeZone` provenance (`tzidSource`) exists so a rejection never misattributes a zone the
 caller didn't choose.** `describeDateProperty` threads `'caller' | 'stored' | 'default'`
 alongside `frame: 'zoned'` (`DatePropertyFrame.tzidSource`, set only where `formatDateTimeProperty`
 itself set the `TZID`, never re-derived from the line). Without it, a `create` call that omitted
 `timeZone` and got the configured zone by default would see its own ordering error worded as if
-it had explicitly asked for that zone — a caller reading "you named X" when they named nothing
-would go looking for a `timeZone` argument that was never in their request. `validateDateConsistency`'s
-error text says "applied because you named none" for a `'default'` source instead.
+it had explicitly asked for that zone. `validateDateConsistency`'s error text says "applied
+because you named none" for a `'default'` source instead. A refusal shows each side the caller
+passed as their input with the time it was read as, and never beside the frame of the line it
+became, so a caller's "06:00" is not reported as if it were the clock written in another zone.
 
 **Rejections (fail-closed on a narrowing argument — the [same posture](#lenient-input-coercion)
 `coerceStringArrayStrict` applies elsewhere, applied to this argument specifically):**
@@ -2110,10 +2128,9 @@ error text says "applied because you named none" for a `'default'` source instea
   has no time component for a zone to qualify.
 - **`timeZone` that is `null`, empty, or whitespace-only** (`validateCallerTimezone`, `src/coerce.ts`)
   — there is no way to ask this server to force a
-  FLOATING write via `timeZone`, on either tool, ever. Omitting the argument is how a caller
-  reaches step 2/4 above, and a caller who explicitly sends `null` meaning "make it floating"
-  gets a clear rejection instead of a silent floating write that looks identical to the
-  omitted-argument case.
+  FLOATING write via `timeZone`, on either tool, ever. A caller who explicitly sends `null`
+  meaning "make it floating" gets a clear rejection instead of a silent write that looks
+  identical to the omitted-argument case.
 - **`timeZone` that does not contain a region-qualifying slash, and is not `"UTC"` in any case**
   (`zoneRejectionReason`, `src/coerce.ts`, [#157](https://github.com/JonathanGodley/fastmail-mcp/issues/157))
   - a bare abbreviation or alias such as `"EST"`, `"NZ"`, `"PST"`, `"MST"`, `"GMT"` or
@@ -2141,45 +2158,20 @@ error text says "applied because you named none" for a `'default'` source instea
 - **`timeZone` on an update that touches neither `start` nor `end`** — `timeZone` alone has
   nothing to qualify (there is no designator-less value in the call at all), so this is rejected
   before any patching happens, naming the fix: re-send `start` and/or `end`.
-- **`timeZone` on a SINGLE-sided update whose untouched side is stored in a DIFFERENT named
-  zone** (`rejectStrandedZoneMismatch`, both directions — updating `start` alone with the stored
-  `end` elsewhere, and updating `end` alone with the stored `start` elsewhere) — writing only
-  one side into the caller's zone while the other stays wherever it was stored would silently
-  strand the pair across two zones the caller never asked to create. The comparison uses
-  `zoneNamesEqual` (case- and separator-normalising: `Australia/Sydney` and `australia/sydney` are
-  the same zone here), so this rule is never tripped by a spelling difference alone.
-  `validateDateConsistency`'s zoned/zoned branch reads `zoneNamesEqual` too, so two spellings
-  of one zone are ordered as one zone rather than as a cross-zone pair.
-  `zoneNamesEqual` is also **link/alias-aware**, not just case- and separator-normalising:
-  after the trim and leading-slash strip, each side routes through `canonicalZoneName`
-  (`src/coerce.ts`, the same seam `validateCallerTimezone`/`resolveUsableTimezone` use to decide
-  what gets written) whenever ICU can resolve it, so `NZ` and `Pacific/Auckland` compare equal -
-  not just two case variants of one string. The read emits a stored TZID verbatim while the
-  write canonicalises, so a raw-string comparison would reject an ordinary read-modify-write as
-  a false two-zone mismatch: a slash-qualified pair (`US/Pacific` echoed back has to compare
-  equal to a stored `America/Los_Angeles`), and a foreign client's stored bare-alias TZID
-  against the slash-qualified spelling the caller has to send instead (a bare alias itself is
-  rejected by `validateCallerTimezone` before `rejectStrandedZoneMismatch` runs).
-  A name ICU cannot resolve (a Windows zone id, a vendor-prefixed TZID) falls back to a
-  plain string comparison, so it is a real rejection, not a guess. Cached by exact input string
-  in `src/coerce.ts` - `zoneNamesEqual` runs once per event on every calendar list read, and
-  constructing an `Intl.DateTimeFormat` per call is not free.
-- **A GENUINE two-zone pair is still legal and still not rejected** — `timeZone` cannot itself
-  produce one (it applies identically to whichever side(s) are designator-less in a single
-  call), so the only way to reach it is the pattern `rejectStrandedZoneMismatch` exists to catch:
-  single-sided updates are exactly where it would otherwise happen by accident, and #140's flight
-  case is exactly where it should still be allowed on purpose. Passing both `start` and `end`
-  together with one `timeZone` always lands both sides in the same zone by construction, so the
-  two rules do not collide.
+- **A GENUINE two-zone pair is still legal and still not rejected.** No call writes one into
+  existence (create and a both-sided `timeZone` update land both sides in one zone, and a
+  single-sided update writes into the zone its side already had), but a stored one, such as
+  #140's flight, keeps both zones when one side moves, and its order is judged on instants.
 
-**The response states which zone was actually written.** `createCalendarEvent`
-and `updateCalendarEvent` return a structured `CalendarZoneWriteInfo` per side — `{ kind: 'zoned',
-zone }` / `{ kind: 'utc' }` / `{ kind: 'floating' }` / `{ kind: 'allday' }`, produced by
-`classifyWrittenLine` reading back the very line just written — rather than the caller having to
-re-derive it from what they sent; `create`'s result
-always names both sides (both are always written), `update`'s names only the side(s) actually
-touched. Without it, a designator-less create landing in the configured zone, or an update inheriting a
-stored zone, would be discoverable only by reading the event back.
+**The response states each written side as a read shows it, and where it was written.**
+`createCalendarEvent` and `updateCalendarEvent` return a structured `CalendarZoneWriteInfo` per
+side — `{ kind: 'zoned', zone }` / `{ kind: 'utc' }` / `{ kind: 'floating' }` /
+`{ kind: 'allday' }`, plus `time`, the value by the display rule on the configured clock, and
+`native`, the clock written, where the zone written is not the configured one — produced by
+`classifyWrittenLine` reading back the very line just written. `create`'s result always names
+both sides, `update`'s names only the side(s) written, including a stored UTC side rewritten
+alongside. Without it, a converted or inherited zone would be discoverable only by reading the
+event back.
 
 **The VTIMEZONE residual.** `createCalendarEvent` and `updateCalendarEvent` write
 `DTSTART;TZID=<name>` / `DTEND;TZID=<name>` together with a `VTIMEZONE` component defining every
@@ -2202,9 +2194,10 @@ regenerates it whenever `start`/`end` changes (stripping the stale one first, so
 would round-trip as an unresolvable reference with nothing here able to generate a definition for
 it either — the same argument, alongside the ones in `validateCallerTimezone` itself, for keeping
 that gate narrow rather than widening it to accept anything ICU-shaped; (2) a `TZID` ICU cannot
-resolve at all (a vendor id from an external invite) is passed through untouched, on a stored
-event or a freshly patched one alike — there being no ICU data to generate a replacement from, its
-existing block (if any) is left exactly as found rather than stripped; (3) `regenerateVTimezones`
+resolve at all (a vendor id from an external invite) is never written into (an update that would
+is refused, see "Writing a zone" above), but a side left untouched keeps it — there being no ICU
+data to generate a replacement from, its existing block (if any) is left exactly as found rather
+than stripped; (3) `regenerateVTimezones`
 refuses outright on any VEVENT carrying `RRULE` or `RDATE` — a single occurrence's own
 DTSTART/DTEND is the wrong span for a series, which has no one instant range a `TZUNTIL` could
 honestly cover. This is a defended invariant rather than a live path: `update_calendar_event`

@@ -937,8 +937,7 @@ function inheritableStoredTzid(storedProp: string, line: string): string | undef
   }
   throw new InvalidInputError(
     `The stored ${storedProp} is malformed: ${reason}${echoed}, so its time zone cannot be carried ` +
-    `over to the new value. Pass both start and end with timeZone, both with Z or a UTC offset, or ` +
-    `both as date-only values.`
+    `over to the new value. Pass both start and end with timeZone, or both as date-only values.`
   );
 }
 
@@ -1460,10 +1459,11 @@ function formatWallClockIso(ms: number): string {
 function displayInstant(ms: number, zone: string): string {
   const whole = Math.floor(ms / 1000) * 1000;
   const utc = `${formatWallClockIso(whole)}Z`;
+  const clock = plainClockIn(whole, zone);
+  if (clock === 'out-of-range') return utc;
+  if (clock !== 'second-pass') return clock;
   const offsetMs = zoneOffsetMsAt(whole, zone);
   const wall = formatWallClockIso(whole + offsetMs);
-  if (!/^(?!0000)\d{4}-/.test(wall)) return utc;
-  if (resolveCalendarInstantMs(wall, zone) === whole) return wall;
   if (offsetMs % 60_000 !== 0) return utc;
   const minutes = Math.abs(offsetMs) / 60_000;
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -2407,76 +2407,211 @@ export function quoteParamValue(value: string): string {
 //   - 'default' - nothing to inherit; `create` filled in the configured zone.
 export type TzidSource = 'caller' | 'stored' | 'default';
 
-interface FormattedDateProperty {
+/**
+ * Where a start/end is written (#257): a named zone, with `tzid` the spelling written on the line
+ * and `zone` the name it is converted with; a floating clock; or UTC.
+ */
+export type WriteTarget =
+  | { kind: 'zone'; tzid: string; zone: string; source: TzidSource }
+  | { kind: 'floating' }
+  | { kind: 'utc' };
+
+export interface FormattedDateProperty {
   line: string;
   /** Set only when a TZID was actually written onto `line`. */
   tzidSource?: TzidSource;
+  /** The instant written, for a timed value not kept as the clock it was given as. */
+  ms?: number;
+  /** The value named its own instant: a `Z`/offset input, or a stored `Z` side being rewritten. */
+  namesInstant?: boolean;
+  /**
+   * The instant falls in the second pass through an hour repeated in the target zone, where no
+   * plain clock names it; `line` is then provisionally written in UTC (see `settleSecondPass`).
+   */
+  secondPass?: boolean;
+  /** The caller's value as given, and for one read into an instant, that instant by the display rule. */
+  input?: string;
+  readAs?: string;
+}
+
+/** `ms` as a plain clock on `zone`, or why there is none. `zone` must be usable. */
+function plainClockIn(ms: number, zone: string): string | 'second-pass' | 'out-of-range' {
+  const wall = formatWallClockIso(ms + zoneOffsetMsAt(ms, zone));
+  if (!/^(?!0000)\d{4}-/.test(wall)) return 'out-of-range';
+  return resolveCalendarInstantMs(wall, zone) === ms ? wall : 'second-pass';
+}
+
+function icalUtc(ms: number): string {
+  return `${formatWallClockIso(ms).replace(/[-:]/g, '')}Z`;
 }
 
 /**
- * Format a start/end input value into the correct iCal property line.
- * Handles four cases:
- * 1. Date-only (2026-04-01) → DTXXX;VALUE=DATE:20260401
- * 2. Floating time (2026-03-20T09:30:00), `callerZone` given → DTXXX;TZID=<callerZone>:...
- * 3. Floating time, no `callerZone` → preserve original TZID, else `defaultZone`, else floating
- * 4. UTC/offset (2026-03-20T09:30:00Z) → DTXXX:20260320T093000Z
+ * Format a start/end input into the property line written (#257):
+ * 1. date-only → `VALUE=DATE`, untouched by any zone;
+ * 2. a plain clock with `readZone` null → kept as given, floating (a floating event, no `timeZone`);
+ * 3. otherwise the value is read into an instant (a plain clock on `readZone`'s clock, a `Z`/offset
+ *    as itself) and written as that instant's clock in `target`, so a clock skipped when daylight
+ *    saving starts is written as the clock it resolved to, never as given.
  *
  * The form is decided from validateAndFormatICalDate's serialized value, never by re-reading
  * the input, so the two cannot disagree about what the caller wrote.
- *
- * `create_calendar_event` passes the configured zone as `defaultZone`; `update_calendar_event`
- * passes it too, except on an event whose stored start is floating, which stays floating
- * (docs/conventions.md).
- *
- * Exported so `tzidSource` is unit-testable: consumers only distinguish 'default' (#157, #102).
  */
 export function formatDateTimeProperty(
-  propName: string,
+  propName: 'DTSTART' | 'DTEND',
   value: string,
-  originalVevent: string | null,
+  target: WriteTarget,
+  readZone: string | null,
+  configuredZone: string,
   lineEnding: string,
-  callerZone?: string,
-  defaultZone?: string
 ): FormattedDateProperty {
   const serialized = validateAndFormatICalDate(value, propName);
+  const fold = (line: string) => foldICalLine(line, lineEnding);
 
   if (/^\d{8}$/.test(serialized)) {
-    return { line: foldICalLine(`${propName};VALUE=DATE:${serialized}`, lineEnding) };
+    return { line: fold(`${propName};VALUE=DATE:${serialized}`), input: value };
   }
-
-  if (!serialized.endsWith('Z')) {
-    // Interpolated unescaped, sound only because `validateCallerTimezone` already returned
-    // ICU's canonical spelling, which cannot contain `:`, `;`, `"`, CR or LF. That does not
-    // extend to the stored TZID below.
-    if (callerZone) {
-      return { line: foldICalLine(`${propName};TZID=${callerZone}:${serialized}`, lineEnding), tzidSource: 'caller' };
-    }
-    if (originalVevent) {
-      const rawLines = parseAllICalProperties(originalVevent, propName);
-      if (rawLines.length > 0) {
-        const storedTzid = inheritableStoredTzid(propName, rawLines[0]);
-        if (storedTzid !== undefined) {
-          return { line: foldICalLine(`${propName};TZID=${storedTzid}:${serialized}`, lineEnding), tzidSource: 'stored' };
-        }
-      }
-      // A DURATION-based event has no DTEND TZID to inherit, so take DTSTART's.
-      if (propName === 'DTEND') {
-        const startLines = parseAllICalProperties(originalVevent, 'DTSTART');
-        if (startLines.length > 0) {
-          const storedTzid = inheritableStoredTzid('DTSTART', startLines[0]);
-          if (storedTzid !== undefined) {
-            return { line: foldICalLine(`${propName};TZID=${storedTzid}:${serialized}`, lineEnding), tzidSource: 'stored' };
-          }
-        }
-      }
-    }
-    if (defaultZone) {
-      return { line: foldICalLine(`${propName};TZID=${defaultZone}:${serialized}`, lineEnding), tzidSource: 'default' };
-    }
-    return { line: foldICalLine(`${propName}:${serialized}`, lineEnding) };
+  const namesInstant = serialized.endsWith('Z');
+  if (!namesInstant && readZone === null) {
+    return { line: fold(`${propName}:${serialized}`), input: value };
   }
+  const ms = resolveCalendarInstantMs(formatICalDate(serialized), readZone ?? 'UTC');
+  const read = { ms, namesInstant, input: value, readAs: displayInstant(ms, configuredZone) };
+  if (target.kind === 'utc') return { line: fold(`${propName}:${icalUtc(ms)}`), ...read };
 
-  return { line: foldICalLine(`${propName}:${serialized}`, lineEnding) };
+  const zone = target.kind === 'zone' ? target.zone : configuredZone;
+  const clock = plainClockIn(ms, zone);
+  if (clock === 'out-of-range') {
+    throw new InvalidInputError(
+      `${propName} falls outside years 0001-9999 on the clock of zone "${describeUntrustedAt(zone, ZONE_ECHO_LIMIT)}" it is written in; ${YEAR_RANGE} (got: "${echoCallerText(value)}")`,
+    );
+  }
+  if (clock === 'second-pass') return { line: fold(`${propName}:${icalUtc(ms)}`), secondPass: true, ...read };
+  // Interpolated unescaped: a caller zone is ICU's canonical spelling, and a stored TZID passed
+  // `inheritableStoredTzid`, so neither can carry `:`, `"`, CR or LF.
+  const value8601 = clock.replace(/[-:]/g, '');
+  return target.kind === 'zone'
+    ? { line: fold(`${propName};TZID=${target.tzid}:${value8601}`), tzidSource: target.source, ...read }
+    : { line: fold(`${propName}:${value8601}`), ...read };
+}
+
+/**
+ * A pair in which a side has no plain clock in its zone (#257). Written in UTC on both sides when
+ * every value names its own instant, or a stored UTC side being rewritten is the one with no
+ * clock; refused otherwise, since a plain clock beside a UTC value is two forms. `others` are
+ * stored sides left as they are: `true` for one stored in UTC.
+ */
+function settleSecondPass(
+  sides: Array<{ label: 'start' | 'end'; propName: 'DTSTART' | 'DTEND'; formatted: FormattedDateProperty; rewritten?: boolean }>,
+  othersStoredUtc: boolean[],
+  zoneOf: (label: 'start' | 'end') => string,
+  lineEnding: string,
+): void {
+  const stranded = sides.find(s => s.formatted.secondPass);
+  if (!stranded) return;
+  const allInstants = sides.every(s => s.formatted.namesInstant) && othersStoredUtc.every(Boolean);
+  if (allInstants || sides.some(s => s.rewritten && s.formatted.secondPass)) {
+    for (const s of sides) {
+      s.formatted = { ...s.formatted, line: foldICalLine(`${s.propName}:${icalUtc(s.formatted.ms!)}`, lineEnding), tzidSource: undefined, secondPass: undefined };
+    }
+    return;
+  }
+  const zone = zoneOf(stranded.label);
+  throw new InvalidInputError(
+    `${stranded.label} "${echoCallerText(stranded.formatted.input ?? '')}", read as ${stranded.formatted.readAs}, falls in the second pass ` +
+    `through the hour repeated when daylight saving ends in zone "${describeUntrustedAt(zone, ZONE_ECHO_LIMIT)}"${etcGmtOffsetNote(zone)}, ` +
+    'so no clock in that zone names it. Pass start and end with a timeZone whose clock does (e.g. "UTC"), or both with Z or a UTC offset, which are then written in UTC.',
+  );
+}
+
+type WrittenSides = Parameters<typeof settleSecondPass>[0];
+
+/**
+ * The start/end lines an update writes (#257). A plain value is read in `timeZone`, else the
+ * configured zone; a Z/offset value names its own instant. With `timeZone` and both sides, the
+ * event moves to that zone. Otherwise each side is written in the event's own frame for it:
+ * - a named zone: that zone's clock, under the TZID as stored;
+ * - floating: a plain value without `timeZone` stays the clock given; with `timeZone`, the
+ *   configured zone's clock, still floating; a Z/offset value, the configured zone with its TZID;
+ * - UTC or all-day: the configured zone with its TZID. On a UTC event the stored side left alone
+ *   is rewritten too, as the same instant on that clock, so the pair stays in one form.
+ */
+function writeUpdatedTimes(
+  vevent: string,
+  start: string | undefined,
+  end: string | undefined,
+  callerZone: string | undefined,
+  configuredZone: string,
+  lineEnding: string,
+): WrittenSides {
+  const configured: WriteTarget = { kind: 'zone', tzid: configuredZone, zone: configuredZone, source: 'default' };
+  const storedLine = (prop: 'DTSTART' | 'DTEND'): string | undefined => parseAllICalProperties(vevent, prop)[0];
+  const targets = new Map<'start' | 'end', WriteTarget>();
+
+  const write = (label: 'start' | 'end', propName: 'DTSTART' | 'DTEND', value: string): WrittenSides[number] => {
+    const readZone = callerZone ?? configuredZone;
+    const put = (target: WriteTarget, from: string | null) => {
+      targets.set(label, target);
+      return { label, propName, formatted: formatDateTimeProperty(propName, value, target, from, configuredZone, lineEnding) };
+    };
+    if (callerZone && start !== undefined && end !== undefined) {
+      return put({ kind: 'zone', tzid: callerZone, zone: callerZone, source: 'caller' }, callerZone);
+    }
+    // A date-only value is written as it is, so it reads nothing stored.
+    if (/^\d{8}$/.test(validateAndFormatICalDate(value, propName))) return put(configured, readZone);
+    // A DURATION-based event has no DTEND, so its end is in the start's frame.
+    const ownProp = storedLine(propName) === undefined ? 'DTSTART' : propName;
+    const line = storedLine(ownProp);
+    const stored = line === undefined ? undefined : describeDateProperty(line);
+    // Read before the frame, so a line whose parameters cannot be read is refused, never guessed.
+    const tzid = line === undefined || stored?.frame === 'utc' ? undefined : inheritableStoredTzid(ownProp, line);
+    if (tzid !== undefined && stored?.frame === 'zoned') {
+      const zone = normalizeZoneForComparison(stored.tzid!);
+      if (!isUsableTimezone(zone)) {
+        throw new InvalidInputError(
+          `The stored ${ownProp} is in time zone "${describeUntrustedAt(stored.tzid, ZONE_ECHO_LIMIT)}", which this server cannot resolve, ` +
+          `so the new ${label} cannot be converted into it. Pass both start and end with timeZone, which writes the event in that zone instead, ` +
+          'or both as date-only values.',
+        );
+      }
+      return put({ kind: 'zone', tzid, zone, source: 'stored' }, readZone);
+    }
+    if (stored?.frame === 'floating' && !/Z$/.test(validateAndFormatICalDate(value, propName))) {
+      return put({ kind: 'floating' }, callerZone ?? null);
+    }
+    return put(configured, readZone);
+  };
+
+  const sides: WrittenSides = [];
+  if (start !== undefined) sides.push(write('start', 'DTSTART', start));
+  if (end !== undefined) sides.push(write('end', 'DTEND', end));
+
+  const othersStoredUtc: boolean[] = [];
+  if (sides.length === 1) {
+    const [only] = sides;
+    const otherLabel = only.label === 'start' ? 'end' : 'start';
+    const otherProp = only.propName === 'DTSTART' ? 'DTEND' : 'DTSTART';
+    const otherLine = storedLine(otherProp);
+    const other = otherLine === undefined ? undefined : describeDateProperty(otherLine);
+    // A date-only value has no instant, and an unreadable stored value names none; the frame
+    // check then refuses the pair.
+    if (other?.frame === 'utc' && /^\d{8}T\d{6}Z$/.test(other.value) && only.formatted.ms !== undefined
+      && targets.get(only.label)?.kind === 'zone') {
+      targets.set(otherLabel, configured);
+      sides.push({
+        label: otherLabel,
+        propName: otherProp,
+        formatted: formatDateTimeProperty(otherProp, formatICalDate(other.value)!, configured, configuredZone, configuredZone, lineEnding),
+        rewritten: true,
+      });
+    } else if (other) {
+      othersStoredUtc.push(other.frame === 'utc');
+    }
+  }
+  settleSecondPass(sides, othersStoredUtc, (label) => {
+    const target = targets.get(label);
+    return target?.kind === 'zone' ? target.zone : configuredZone;
+  }, lineEnding);
+  return sides;
 }
 
 function isDateOnlyProperty(rawLine: string): boolean {
@@ -2509,6 +2644,28 @@ interface DatePropertyFrame {
   value: string;
   /** Human-readable rendering, for error messages. */
   display: string;
+  /** For a side the caller passed: their value as given, and the instant it was read as. */
+  input?: string;
+  readAs?: string;
+}
+
+/** A side the caller passed, as a refusal shows it (#257): what was passed and how it was read. */
+function describeWrittenSide(formatted: FormattedDateProperty): DatePropertyFrame {
+  return { ...describeDateProperty(formatted.line, undefined, formatted.tzidSource), input: formatted.input, readAs: formatted.readAs };
+}
+
+/** A stored side left alone, as a refusal shows it (#257): by the display rule. */
+function describeStoredSide(line: string, configuredZone: string): DatePropertyFrame {
+  const d = describeDateProperty(line);
+  const iso = formatICalDate(d.value) ?? d.value;
+  const storedZone = d.frame === 'zoned' ? d.tzid : d.frame === 'floating' ? null : undefined;
+  return { ...d, display: displaySide(iso, displayFrame(iso, storedZone, configuredZone, false), configuredZone).shown };
+}
+
+/** One side in a refusal: the caller's value and how it was read, or the stored value as shown. */
+function describeSideValue(label: 'start' | 'end', d: DatePropertyFrame): string {
+  if (d.input === undefined) return `the stored ${label} "${echoCallerText(d.display)}"`;
+  return `${label} "${echoCallerText(d.input)}"${d.readAs === undefined ? '' : ` (read as ${d.readAs})`}`;
 }
 
 /**
@@ -2575,8 +2732,8 @@ function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFram
   if (start.frame !== end.frame) {
     throw new InvalidInputError(
       `DTSTART and DTEND must use the same date/time form per RFC 5545 §3.6.1 — ` +
-      `start "${echoCallerText(start.display)}" is ${describeFrame(start)} ` +
-      `but end "${echoCallerText(end.display)}" is ${describeFrame(end)}. ` +
+      `${describeSideValue('start', start)} is ${start.input === undefined ? '' : 'written as '}${describeFrame(start)} ` +
+      `but ${describeSideValue('end', end)} is ${end.input === undefined ? '' : 'written as '}${describeFrame(end)}. ` +
       `Pass start and end in the same form: both date-only (2026-03-20), both with a zone designator ` +
       `(2026-03-20T09:30:00Z or 2026-03-20T09:30:00+10:00), or both without one (2026-03-20T09:30:00).`
     );
@@ -2609,8 +2766,8 @@ function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFram
     );
   }
   throw new InvalidInputError(
-    `DTEND must be later than DTSTART per RFC 5545 §3.8.2.2 — start "${echoCallerText(start.display)}" ` +
-    `is not before end "${echoCallerText(end.display)}". Pass an end later than the start.`
+    `DTEND must be later than DTSTART per RFC 5545 §3.8.2.2 — ${describeSideValue('start', start)} ` +
+    `is not before ${describeSideValue('end', end)}. Pass an end later than the start.`
   );
 }
 
@@ -4351,6 +4508,10 @@ export interface CalendarZoneWriteInfo {
   kind: 'zoned' | 'utc' | 'floating' | 'allday';
   /** The IANA zone name written. Set only when kind === 'zoned'. */
   zone?: string;
+  /** On a create or update (#257): the value written, as a read shows it. */
+  time?: string;
+  /** The clock written, where it is in a zone other than the configured one. */
+  native?: string;
 }
 
 export interface CreateCalendarEventResult {
@@ -4370,13 +4531,16 @@ export interface UpdateCalendarEventResult {
   brokenCollections?: BrokenCollections;
 }
 
-function classifyWrittenLine(formatted: FormattedDateProperty): CalendarZoneWriteInfo {
-  const d = describeDateProperty(formatted.line);
+function classifyWrittenLine(line: string, configuredZone: string): CalendarZoneWriteInfo {
+  const d = describeDateProperty(line);
+  const iso = formatICalDate(d.value) ?? d.value;
+  const storedZone = d.frame === 'zoned' ? d.tzid : d.frame === 'floating' ? null : undefined;
+  const { shown: time, native } = displaySide(iso, displayFrame(iso, storedZone, configuredZone, false), configuredZone);
   switch (d.frame) {
-    case 'date': return { kind: 'allday' };
-    case 'utc': return { kind: 'utc' };
-    case 'floating': return { kind: 'floating' };
-    case 'zoned': return { kind: 'zoned', zone: d.tzid! };
+    case 'date': return { kind: 'allday', time };
+    case 'utc': return { kind: 'utc', time };
+    case 'floating': return { kind: 'floating', time };
+    case 'zoned': return native === undefined ? { kind: 'zoned', zone: d.tzid!, time } : { kind: 'zoned', zone: d.tzid!, time, native };
   }
 }
 
@@ -4437,22 +4601,29 @@ export function buildUnreadableEventNote(events: CalendarEvent[]): string {
     + 'whether it repeats are not. A retry helps only if the server failed to send the data.';
 }
 
-// The sentence create_calendar_event appends, from the written result only (#157).
-export function describeCreateCalendarEventResult(result: CreateCalendarEventResult): string {
-  const startDesc = describeCalendarZoneWrite(result.start);
-  const endDesc = describeCalendarZoneWrite(result.end);
-  return startDesc === endDesc
-    ? ` Written in ${startDesc}.`
-    : ` Start written in ${startDesc}, end written in ${endDesc}.`;
+/** The times a create or update wrote (#257): each as a read shows it, then where it was written. */
+function describeWrittenTimes(sides: Array<['start' | 'end', CalendarZoneWriteInfo | undefined]>): string {
+  const parts: string[] = [];
+  for (const [label, info] of sides) {
+    if (!info) continue;
+    const time = info.time === undefined ? '' : ` ${info.time}`;
+    parts.push(info.kind === 'allday' ? `${label}${time} (all-day, no time component)`
+      : info.kind === 'floating' ? `${label}${time} (written floating, with no zone)`
+        : `${label}${time} (written in ${describeCalendarZoneWrite(info)}${info.native === undefined ? '' : ` as ${info.native}`})`);
+  }
+  const text = parts.join('; ');
+  return text === '' ? '' : `${text[0].toUpperCase()}${text.slice(1)}.`;
 }
 
-// As above, omitting a side the update did not touch.
+// The sentence create_calendar_event appends, from the written result only (#157).
+export function describeCreateCalendarEventResult(result: CreateCalendarEventResult): string {
+  return ` ${describeWrittenTimes([['start', result.start], ['end', result.end]])}`;
+}
+
+// As above, for the sides the update wrote.
 export function describeUpdateCalendarEventResult(result: UpdateCalendarEventResult): string {
-  const parts: string[] = [];
-  if (result.start) parts.push(`start ${describeCalendarZoneWrite(result.start)}`);
-  if (result.end) parts.push(`end ${describeCalendarZoneWrite(result.end)}`);
-  if (parts.length === 0) return '';
-  return ` (${parts.join(', ')})`;
+  const text = describeWrittenTimes([['start', result.start], ['end', result.end]]);
+  return text === '' ? '' : `. ${text}`;
 }
 
 /**
@@ -4501,29 +4672,6 @@ function rejectTimezoneConflict(value: string, label: 'start' | 'end', callerZon
       `timeZone cannot be combined with a ${label} that already carries Z or a UTC offset ("${echoCallerText(value)}") ` +
       `— that value already names a fixed instant of its own. Drop timeZone, or pass ${label} as a ` +
       `bare wall-clock value (no Z, no offset) for timeZone to qualify.`
-    );
-  }
-}
-
-/**
- * On update, `timeZone` with only ONE of `start`/`end` can strand the other side in a different
- * stored zone, a two-zone event (#140) nobody asked for that ordering will not catch. Fires only
- * on a stored, differently-named `zoned` value; floating or `Z` already trips the frame check.
- */
-function rejectStrandedZoneMismatch(originalVevent: string, updatedSide: 'start' | 'end', callerZone: string): void {
-  const strandedProp = updatedSide === 'start' ? 'DTEND' : 'DTSTART';
-  const strandedLabel = updatedSide === 'start' ? 'end' : 'start';
-  const strandedLines = parseAllICalProperties(originalVevent, strandedProp);
-  if (strandedLines.length === 0) return;
-  const desc = describeDateProperty(strandedLines[0]);
-  if (desc.frame === 'zoned' && desc.tzid && !zoneNamesEqual(desc.tzid, callerZone)) {
-    // Quoted differently on purpose: `callerZone` is ICU's canonical spelling (server text), the
-    // stored tzid is invitation-authored, so it is echoed inside DOUBLE quotes (#190).
-    throw new InvalidInputError(
-      `timeZone would rewrite ${updatedSide} into '${callerZone}'${etcGmtOffsetNote(callerZone)} while the stored ${strandedLabel} stays ` +
-      `in "${describeUntrustedAt(desc.tzid, ZONE_ECHO_LIMIT)}"${etcGmtOffsetNote(desc.tzid)} untouched — silently producing a two-zone event. ` +
-      `Pass BOTH start and end alongside timeZone (re-send the ${strandedLabel} you are not otherwise ` +
-      `moving, unchanged, to keep its wall clock), or omit timeZone.`
     );
   }
 }
@@ -5107,14 +5255,22 @@ export class CalDAVCalendarClient {
     // Create's default for a designator-less value, so it is never written floating (#157).
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
 
-    const startFormatted = formatDateTimeProperty('DTSTART', event.start, null, '\r\n', callerZone, configuredZone);
-    const endFormatted = formatDateTimeProperty('DTEND', event.end, null, '\r\n', callerZone, configuredZone);
+    // A plain clock is read in `timeZone`, else the configured zone, and written in that zone;
+    // a Z/offset value names its own instant and is written as that zone's clock (#257).
+    const zone = callerZone ?? configuredZone;
+    const target: WriteTarget = { kind: 'zone', tzid: zone, zone, source: callerZone ? 'caller' : 'default' };
+    const sides: Parameters<typeof settleSecondPass>[0] = [
+      { label: 'start', propName: 'DTSTART', formatted: formatDateTimeProperty('DTSTART', event.start, target, zone, configuredZone, '\r\n') },
+      { label: 'end', propName: 'DTEND', formatted: formatDateTimeProperty('DTEND', event.end, target, zone, configuredZone, '\r\n') },
+    ];
+    settleSecondPass(sides, [], () => zone, '\r\n');
+    const [startFormatted, endFormatted] = sides.map(side => side.formatted);
     const startLine = startFormatted.line;
     const endLine = endFormatted.line;
 
     // Classified from the serialized lines, as update does, so both reject the same pairs.
-    const startFrame = describeDateProperty(startLine, event.start, startFormatted.tzidSource);
-    const endFrame = describeDateProperty(endLine, event.end, endFormatted.tzidSource);
+    const startFrame = describeWrittenSide(startFormatted);
+    const endFrame = describeWrittenSide(endFormatted);
     validateDateConsistency(startFrame, endFrame);
 
     // RFC 5545 §3.6.5 requires a VTIMEZONE for every TZID a component uses. A `text/calendar`
@@ -5196,8 +5352,8 @@ export class CalDAVCalendarClient {
 
     return {
       eventId: uid,
-      start: classifyWrittenLine(startFormatted),
-      end: classifyWrittenLine(endFormatted),
+      start: classifyWrittenLine(startLine, configuredZone),
+      end: classifyWrittenLine(endLine, configuredZone),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -5314,18 +5470,8 @@ export class CalDAVCalendarClient {
       }
       if (fields.start !== undefined) rejectTimezoneConflict(fields.start, 'start', callerZone);
       if (fields.end !== undefined) rejectTimezoneConflict(fields.end, 'end', callerZone);
-      if (fields.start !== undefined && fields.end === undefined) {
-        rejectStrandedZoneMismatch(originalVevent, 'start', callerZone);
-      }
-      if (fields.end !== undefined && fields.start === undefined) {
-        rejectStrandedZoneMismatch(originalVevent, 'end', callerZone);
-      }
     }
 
-    let newStartFormatted: FormattedDateProperty | null = null;
-    let newEndFormatted: FormattedDateProperty | null = null;
-    let newStartLine: string | null = null;
-    let newEndLine: string | null = null;
     let timeChanged = false;
 
     if (fields.title !== undefined) {
@@ -5339,27 +5485,18 @@ export class CalDAVCalendarClient {
       data = replaceICalProperty(data, 'DESCRIPTION', fold(`DESCRIPTION:${escapeICalText(description)}`));
     }
 
-    // Floating only on a floating event: keeping it floating keeps the event's own frame.
-    const storedStartLine = parseAllICalProperties(originalVevent, 'DTSTART')[0];
-    const defaultZone = storedStartLine && describeDateProperty(storedStartLine).frame === 'floating'
-      ? undefined
-      : resolveUsableTimezone(getDefaultTimezone());
-
-    if (fields.start !== undefined) {
-      newStartFormatted = formatDateTimeProperty('DTSTART', fields.start, originalVevent, lineEnding, callerZone, defaultZone);
-      newStartLine = newStartFormatted.line;
-      data = replaceICalProperty(data, 'DTSTART', newStartLine);
-      timeChanged = true;
-    }
-
-    if (fields.end !== undefined) {
-      newEndFormatted = formatDateTimeProperty('DTEND', fields.end, originalVevent, lineEnding, callerZone, defaultZone);
-      newEndLine = newEndFormatted.line;
-      data = replaceICalProperty(data, 'DTEND', newEndLine);
+    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+    const written = fields.start !== undefined || fields.end !== undefined
+      ? writeUpdatedTimes(originalVevent, fields.start, fields.end, callerZone, configuredZone, lineEnding)
+      : [];
+    for (const side of written) {
+      data = replaceICalProperty(data, side.propName, side.formatted.line);
       // DTEND and DURATION are mutually exclusive (RFC 5545 §3.6.1).
-      data = removeAllICalProperties(data, 'DURATION');
+      if (side.propName === 'DTEND') data = removeAllICalProperties(data, 'DURATION');
       timeChanged = true;
     }
+    const startSide = written.find(side => side.propName === 'DTSTART');
+    const endSide = written.find(side => side.propName === 'DTEND');
 
     // AN UPDATE CHANGES FREE/BUSY ONLY WHEN ASKED (#195, #194): an absent TRANSP already says
     // busy, so there is no gap to fill. No fold or escape: the line is a short owned literal.
@@ -5380,21 +5517,23 @@ export class CalDAVCalendarClient {
     // which is where single-sided frame flips come from. Skipped when neither side changed, so
     // a title edit is never blocked by an inconsistency already stored.
     if (fields.start !== undefined || fields.end !== undefined) {
-      const startLine = newStartLine ?? parseAllICalProperties(originalVevent, 'DTSTART')[0];
-      const endLine = newEndLine ?? parseAllICalProperties(originalVevent, 'DTEND')[0];
-      if (startLine && endLine) {
-        validateDateConsistency(
-          describeDateProperty(startLine, newStartLine ? fields.start : undefined, newStartFormatted?.tzidSource),
-          describeDateProperty(endLine, newEndLine ? fields.end : undefined, newEndFormatted?.tzidSource)
-        );
-      } else if (newStartLine && !newEndLine) {
+      const describeSide = (side: typeof startSide, prop: 'DTSTART' | 'DTEND'): DatePropertyFrame | undefined => {
+        if (side && !side.rewritten) return describeWrittenSide(side.formatted);
+        const line = side?.formatted.line ?? parseAllICalProperties(originalVevent, prop)[0];
+        return line === undefined ? undefined : describeStoredSide(line, configuredZone);
+      };
+      const startFrame = describeSide(startSide, 'DTSTART');
+      const endFrame = describeSide(endSide, 'DTEND');
+      if (startFrame && endFrame) {
+        validateDateConsistency(startFrame, endFrame);
+      } else if (startSide && startFrame && !endFrame) {
         // A kept DURATION stands in for DTEND: a DATE DTSTART takes only a dur-day or dur-week
         // one (RFC 5545 §3.6.1).
         const duration = parseICalValue(originalVevent, 'DURATION')?.trim();
-        const start = describeDateProperty(newStartLine, fields.start);
+        const start = startFrame;
         if (duration && start.frame === 'date' && duration.includes('T')) {
           throw new InvalidInputError(
-            `A date-only DTSTART takes only a whole-day DURATION per RFC 5545 §3.6.1 — start "${echoCallerText(start.display)}" `
+            `A date-only DTSTART takes only a whole-day DURATION per RFC 5545 §3.6.1 — start "${echoCallerText(start.input ?? start.display)}" `
             + `is ${describeFrame(start)} but the stored DURATION "${echoCallerText(duration)}" has a time part. `
             + 'Pass start with a time, or pass end as well, which replaces the DURATION.',
           );
@@ -5458,8 +5597,8 @@ export class CalDAVCalendarClient {
 
     return {
       eventId: existingUid,
-      start: newStartFormatted ? classifyWrittenLine(newStartFormatted) : undefined,
-      end: newEndFormatted ? classifyWrittenLine(newEndFormatted) : undefined,
+      start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
+      end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
