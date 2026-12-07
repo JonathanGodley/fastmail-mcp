@@ -16259,7 +16259,7 @@ describe('a listed row takes its zone from the stored record the expansion strip
     });
 
     it('leaves an expanded end with no Z as the expansion wrote it', async () => {
-      // The stored DTEND names Auckland, but the expansion sent a floating end; the row keeps that.
+      // The stored DTEND names Auckland; the expansion's floating end wins.
       const { client } = listing([{
         name: 'float-end.ics',
         expanded: vcal(['UID:fe2', 'DTSTART:20270309T220000Z', 'DTEND:20270310T130000']),
