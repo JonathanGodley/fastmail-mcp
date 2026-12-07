@@ -2055,13 +2055,16 @@ as that instant on the clock of the side's write target (`WriteTarget` in
    `Pacific/Auckland`, and "06:00" with `timeZone: "Pacific/Auckland"` and one side is written as
    06:00 there: with one side, `timeZone` only says how to read it.
    - A stored **UTC** line has no zone to keep, so the side is written in the configured zone.
-     When only one side is passed, the stored UTC side is rewritten to the same instant on the
-     configured clock too, so the pair keeps one form instead of being refused by the frame
-     check.
+     When only one side is passed and the other is stored in UTC, that side is rewritten to the
+     same instant on the clock the passed side was written on (the configured zone, or the zone
+     the passed side's own line names), so the pair keeps one form and one zone instead of
+     being refused by the frame check.
    - A stored **floating** line keeps a plain value floating. Read with no `timeZone`, the
      clock is written as given; read with `timeZone`, it is written as the configured zone's
      clock of that instant. A `Z`/offset value on a floating event is written in the configured
      zone.
+   - A side left alone is checked as a passed side's own line is: a malformed parameter
+     list hides its zone, the order check would stand down, and so the update is refused.
    - A stored `TZID` this server cannot resolve (a Windows id such as
      `AUS Eastern Standard Time`, a vendor-prefixed name) has no clock to convert into, so the
      update is refused, naming both escapes: both sides with `timeZone`, or both date-only.
@@ -2074,7 +2077,9 @@ when it ends to its first pass. An instant in the second pass therefore has no p
 its own in that zone. Such a side is written in UTC when every side of the event names an
 instant (both carry `Z`/an offset, or the other is stored in UTC); beside a wall clock it is
 refused, since the pair would otherwise be in two forms. On update, a stored UTC side whose
-rewrite would land in that second pass keeps the pair in UTC.
+rewrite would land in that second pass keeps the pair in UTC. A write moves a skipped clock forward and its
+refusals say so, but `delete_calendar_event` refuses a plain `occurrence` in the gap: read
+forward, it would name the next occurrence, and the exclusion cannot be undone.
 
 **The write is canonicalised; the read is not, and that is a real round-trip asymmetry.** A
 `timeZone` argument is written as `validateCallerTimezone`'s canonical spelling, as is the
@@ -2117,8 +2122,10 @@ it had explicitly asked for that zone. `validateDateConsistency`'s error text sa
 because you named none" for a `'default'` source instead, and "where this event is written" for
 `'configured'`: the configured zone a UTC event is written in on update when the call's
 `timeZone` only said how to read the value. A refusal shows each side the caller
-passed as their input with the time it was read as, and never beside the frame of the line it
-became, so a caller's "06:00" is not reported as if it were the clock written in another zone.
+passed as their input with the time it was read as and that time's zone, and never beside the
+frame of the line it became, so a caller's "06:00" is not reported as if it were the clock
+written in another zone. A stored side is shown as a read shows it, with the clock it is stored
+at beside it where the two differ, since the frame named after it is the stored line's.
 
 **Rejections (fail-closed on a narrowing argument — the [same posture](#lenient-input-coercion)
 `coerceStringArrayStrict` applies elsewhere, applied to this argument specifically):**

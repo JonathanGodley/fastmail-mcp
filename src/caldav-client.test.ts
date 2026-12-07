@@ -3047,7 +3047,7 @@ describe('formatDateTimeProperty (#157, #257)', () => {
   it('writes a plain time read on another zone\'s clock as the same instant on the target\'s', () => {
     const result = formatDateTimeProperty('DTEND', '2027-03-17T19:00:00', PARIS, 'Australia/Sydney', 'Australia/Sydney', '\r\n');
     assert.equal(result.line, 'DTEND;TZID=Europe/Paris:20270317T090000');
-    assert.equal(result.readAs, '2027-03-17T19:00:00');
+    assert.equal(result.readAs, '2027-03-17T19:00:00 in time zone "Australia/Sydney"');
   });
 });
 
@@ -5609,6 +5609,15 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     };
     const SHAPE = /cannot be deleted here: .*Nothing was deleted\.$/;
 
+    it('refuses a plain occurrence whose clock the configured zone skips, rather than reading it forward (#257)', async () => {
+      const nightly = [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:20260801T000000Z',
+        'DTSTART:20260901T163000Z', 'DURATION:PT1H', 'RRULE:FREQ=DAILY', 'SUMMARY:Night job', 'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n');
+      // Sydney skips 02:00-03:00 on 4 October 2026; read forward, 02:30 is the 03:30 occurrence.
+      await refuses(nightly, '2026-10-04T02:30:00', /does not exist in the configured time zone "Australia\/Sydney"/);
+    });
+
     // A refusal no value of occurrence could fix, so it comes before the value is read.
     for (const [label, stored, reason] of [
       ['a master with overrides but no rule', mutate('RRULE:FREQ=WEEKLY;COUNT=4\r\n', ''), /not one series with a single repeat rule/],
@@ -5624,6 +5633,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       ['a floating start', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART:20260822T090000'), /no time zone/],
       ['a start in a zone ICU cannot resolve', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART;TZID=Mars/Olympus_Mons:20260822T090000'), /time zone "Mars\/Olympus_Mons" is not one this server can resolve/],
       ['a start whose TZID parameter is malformed', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART;TZID=Austra"lia/Sydney:20260822T090000'), /time zone parameter on its start cannot be read/],
+      // The parameter is not recognised at all, so the start would otherwise read as floating.
+      ['a start whose TZID name has whitespace beside it', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART;TZID =Australia/Sydney:20260822T090000'), /time zone parameter on its start cannot be read/],
       ['a RECURRENCE-ID with RANGE', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Australia/Sydney:20260829T090000'), /RANGE/],
       ['an unreadable RECURRENCE-ID', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID:soon'), /RECURRENCE-ID of an edited occurrence "RECURRENCE-ID:soon" cannot be read/],
       ['a date RECURRENCE-ID on a timed series', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;VALUE=DATE:20260829'), /cannot be read/],
@@ -7295,7 +7306,7 @@ describe('createCalendarEvent start/end frame and ordering agreement', () => {
       (err: Error) => {
         assert.ok(err.message.includes('start "2026-03-20" is written as a date-only (all-day) value'), err.message);
         // What was passed and how it was read, never the caller's text beside the written zone alone (#257).
-        assert.ok(err.message.includes('end "2026-03-20T10:30:00Z" (read as 2026-03-20T06:30:00) is written as'), err.message);
+        assert.ok(err.message.includes('end "2026-03-20T10:30:00Z" (read as 2026-03-20T06:30:00 in time zone "America/New_York") is written as'), err.message);
         // The end was written in the configured zone (#157) though the caller named none, so the
         // error must say THAT, not name it as the caller's zone.
         assert.ok(
@@ -14317,8 +14328,10 @@ describe('a stored TZID printed in a sentence (#182)', () => {
   }
 
   it('neutralises and bounds a stored TZID in the frame-mismatch refusal', async () => {
+    // Without a CR or a stray quote, which a stored side left alone is refused for (#257).
+    const readable = `"${HOSTILE_TZID.replace('\r', '').replace(/"/g, "'")}"`;
     const message = await refusalFor(
-      storedEvent(`DTSTART;TZID=${HOSTILE_TZID}:20260320T090000`, `DTEND;TZID=${HOSTILE_TZID}:20260320T100000`),
+      storedEvent(`DTSTART;TZID=${readable}:20260320T090000`, `DTEND;TZID=${readable}:20260320T100000`),
       { end: '2026-03-21' },
     );
     assert.match(message, /DTSTART and DTEND must use the same date\/time form/);
@@ -15855,6 +15868,17 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
       assert.ok(ical.includes('\r\nDTEND;TZID=Australia/Sydney:20270317T100000\r\n'), ical);
     });
 
+    it('says when a clock the zone skips was moved forward, and names the zone a time was read as in', async () => {
+      // New York skips 02:00-03:00 on 14 March 2027, so 02:00 reads as 03:00 and the pair has no length.
+      await assert.rejects(
+        () => create({ start: '2027-03-14T02:00:00', end: '2027-03-14T03:00:00', timeZone: 'America/New_York' }),
+        (err: Error) => err.message.includes('start "2027-03-14T02:00:00" (no such clock in time zone "America/New_York", which skips it '
+          + 'when daylight saving starts, so it was moved forward to 2027-03-14T03:00:00 there; read as 2027-03-14T18:00:00 in time zone '
+          + '"Australia/Sydney") is not before end "2027-03-14T03:00:00" (read as 2027-03-14T18:00:00 in time zone "Australia/Sydney")')
+          || assert.fail(err.message),
+      );
+    });
+
     it('takes a plain time beside a Z time, since both land in one zone', async () => {
       const { ical } = await create({ start: '2027-03-17T09:00:00', end: '2027-03-16T23:00:00Z' });
       assert.ok(ical.includes('\r\nDTSTART;TZID=Australia/Sydney:20270317T090000\r\n'), ical);
@@ -15883,7 +15907,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
       await assert.rejects(
         create({ start: '2027-04-03T16:30:00Z', end: '2027-04-04T04:00:00' }),
         (err: Error) => err instanceof InvalidInputError
-          && err.message.includes('start "2027-04-03T16:30:00Z", read as 2027-04-04T02:30:00+10:00, falls in the second pass')
+          && err.message.includes('start "2027-04-03T16:30:00Z", read as 2027-04-04T02:30:00+10:00 in time zone "Australia/Sydney", falls in the second pass')
           && err.message.includes('zone "Australia/Sydney"'),
       );
     });
@@ -16007,7 +16031,61 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
     it('shows a refused order as the caller passed it and as it was read', async () => {
       await assert.rejects(
         update(AUCKLAND, { end: '2027-03-17T06:00:00' }),
-        (err: Error) => err.message.includes('the stored start "2027-03-17T07:00:00" is not before end "2027-03-17T06:00:00" (read as 2027-03-17T06:00:00)'),
+        (err: Error) => err.message.includes('the stored start "2027-03-17T07:00:00" (stored as 2027-03-17T09:00:00 in time zone '
+          + '"Pacific/Auckland") is not before end "2027-03-17T06:00:00" (read as 2027-03-17T06:00:00 in time zone "Australia/Sydney")') || assert.fail(err.message),
+      );
+    });
+
+    it('rewrites a stored UTC side into the zone the passed side was written in, not a third one', async () => {
+      // 06:00 Sydney (+11) is 08:00 Auckland (+13); 00:00Z on the 15th is 13:00 Auckland.
+      const startMoved = await update(stored('DTSTART;TZID=Pacific/Auckland:20270115T090000', 'DTEND:20270115T000000Z'),
+        { start: '2027-01-15T06:00:00' });
+      assert.ok(startMoved.ical.includes('\r\nDTSTART;TZID=Pacific/Auckland:20270115T080000\r\n'), startMoved.ical);
+      assert.ok(startMoved.ical.includes('\r\nDTEND;TZID=Pacific/Auckland:20270115T130000\r\n'), startMoved.ical);
+      // The mirror: 20:00Z on the 14th is 09:00 Auckland.
+      const endMoved = await update(stored('DTSTART:20270114T200000Z', 'DTEND;TZID=Pacific/Auckland:20270115T100000'),
+        { end: '2027-01-15T09:00:00' });
+      assert.ok(endMoved.ical.includes('\r\nDTSTART;TZID=Pacific/Auckland:20270115T090000\r\n'), endMoved.ical);
+      assert.ok(endMoved.ical.includes('\r\nDTEND;TZID=Pacific/Auckland:20270115T110000\r\n'), endMoved.ical);
+    });
+
+    it('writes a passed UTC side into the zone the side left alone is stored in', async () => {
+      // 07:00 Sydney (+11) is 09:00 Auckland (+13).
+      const { ical } = await update(stored('DTSTART:20270114T200000Z', 'DTEND;TZID=Pacific/Auckland:20270115T100000'),
+        { start: '2027-01-15T07:00:00' });
+      assert.ok(ical.includes('\r\nDTSTART;TZID=Pacific/Auckland:20270115T090000\r\n'), ical);
+      assert.ok(ical.includes('\r\nDTEND;TZID=Pacific/Auckland:20270115T100000\r\n'), ical);
+    });
+
+    for (const [why, bad] of [
+      ['a misplaced quote', 'DTSTART;TZID="Pacific/Auckland:20270610T090000'],
+      ['a control character in its TZID', `DTSTART;TZID=Pacific/Auck${String.fromCharCode(1)}land:20270610T090000`],
+      ['whitespace beside a parameter name', 'DTSTART;TZID =Pacific/Auckland:20270610T090000'],
+    ]) {
+      it(`refuses an end alone beside a stored start with ${why}, rather than writing past an order check that stood down`, async () => {
+        await assert.rejects(
+          () => update(stored(bad, 'DTEND;TZID=Pacific/Auckland:20270610T100000'), { end: '2027-06-10T05:00:00' }),
+          (err: Error) => {
+            assert.match(err.message, /^The stored DTSTART is malformed: .*Pass both start and end with timeZone, or both as date-only values\.$/);
+            assert.ok(!err.message.includes('no time zone'), err.message);
+            return true;
+          },
+        );
+      });
+    }
+
+    it('shows a stored side in a refusal on the configured clock, with the clock it is stored at beside it', async () => {
+      // 10:00 in Auckland (+13) on 15 January is 08:00 in Sydney (+11).
+      await assert.rejects(
+        () => update(stored('DTSTART;TZID=Pacific/Auckland:20270115T090000', 'DTEND;TZID=Pacific/Auckland:20270115T100000'),
+          { start: '2027-01-15' }),
+        (err: Error) => err.message.includes('the stored end "2027-01-15T08:00:00" (stored as 2027-01-15T10:00:00 in time zone '
+          + '"Pacific/Auckland") is a date-time in time zone "Pacific/Auckland"') || assert.fail(err.message),
+      );
+      await assert.rejects(
+        () => update(stored('DTSTART:20270115T000000Z', 'DTEND:20270115T010000Z'), { end: '2027-01-16' }),
+        (err: Error) => err.message.includes('the stored start "2027-01-15T11:00:00" (stored as 2027-01-15T00:00:00Z) is a UTC date-time')
+          || assert.fail(err.message),
       );
     });
 

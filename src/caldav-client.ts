@@ -656,16 +656,19 @@ function assessOccurrenceSeries(icalData: string): { series: OccurrenceSeries } 
   const starts = parseAllICalProperties(master, 'DTSTART');
   const start = starts.length === 1 ? readOccurrenceKey(starts[0]) : undefined;
   const d = starts.length === 1 ? describeDateProperty(starts[0]) : undefined;
-  if (d?.frame === 'floating') {
-    return { reason: 'its start is a time with no time zone, so the occurrences have no fixed instant' };
-  }
+  // Before the frame: a parameter that cannot be read hides a TZID, so the start reads as floating.
   let storedTzid: string | undefined;
-  if (d?.frame === 'zoned') {
+  if (d?.frame === 'zoned' || d?.frame === 'floating') {
     try {
       storedTzid = inheritableStoredTzid('DTSTART', starts[0]);
     } catch {
       return { reason: 'the time zone parameter on its start cannot be read' };
     }
+  }
+  if (d?.frame === 'floating') {
+    return { reason: 'its start is a time with no time zone, so the occurrences have no fixed instant' };
+  }
+  if (d?.frame === 'zoned') {
     if (!isUsableTimezone(d.tzid!)) {
       return { reason: `its start's time zone "${describeUntrustedAt(d.tzid, ZONE_ECHO_LIMIT)}" is not one this server can resolve` };
     }
@@ -759,6 +762,11 @@ function resolveOccurrence(occurrence: string, series: OccurrenceSeries, title: 
   const ms = serialized.endsWith('Z')
     ? msFromICalDateTime(serialized)
     : resolveCalendarInstantMs(wallClockIso(serialized), configuredZone);
+  // Read forward by the gap, a skipped clock would name the next occurrence after it instead.
+  if (!serialized.endsWith('Z') && plainClockIn(ms, configuredZone) !== wallClockIso(serialized)) {
+    throw refuse(`that clock does not exist in the configured time zone "${configuredZone}"${etcGmtOffsetNote(configuredZone)}, `
+      + 'which skips it when daylight saving starts');
+  }
   const display = displayInstant(ms, configuredZone);
 
   const offset = series.frame === 'zoned' ? zoneOffsetMsAt(ms, series.zone) : 0;
@@ -2444,9 +2452,13 @@ export interface FormattedDateProperty {
    * plain clock names it; `line` is then provisionally written in UTC (see `settleSecondPass`).
    */
   secondPass?: boolean;
-  /** The caller's value as given, and for one read into an instant, that instant by the display rule. */
+  /**
+   * The caller's value as given; for one read into an instant, that instant by the display rule
+   * and its zone; and for a clock the read zone skips, where it was moved to.
+   */
   input?: string;
   readAs?: string;
+  moved?: string;
 }
 
 /** `ms` as a plain clock on `zone`, or why there is none. `zone` must be usable. */
@@ -2490,7 +2502,15 @@ export function formatDateTimeProperty(
     return { line: fold(`${propName}:${serialized}`), input: value };
   }
   const ms = resolveCalendarInstantMs(formatICalDate(serialized), readZone ?? 'UTC');
-  const read = { ms, namesInstant, input: value, readAs: displayInstant(ms, configuredZone) };
+  const readAs = `${displayInstant(ms, configuredZone)} in time zone "${configuredZone}"${etcGmtOffsetNote(configuredZone)}`;
+  const read: Pick<FormattedDateProperty, 'ms' | 'namesInstant' | 'input' | 'readAs' | 'moved'> = { ms, namesInstant, input: value, readAs };
+  if (!namesInstant && readZone !== null) {
+    const clockRead = plainClockIn(ms, readZone);
+    if (clockRead !== 'second-pass' && clockRead !== 'out-of-range' && clockRead !== formatICalDate(serialized)) {
+      read.moved = `no such clock in time zone "${readZone}"${etcGmtOffsetNote(readZone)}, which skips it when daylight saving `
+        + `starts, so it was moved forward to ${clockRead} there`;
+    }
+  }
   if (target.kind === 'utc') return { line: fold(`${propName}:${icalUtc(ms)}`), ...read };
 
   const zone = target.kind === 'zone' ? target.zone : configuredZone;
@@ -2595,6 +2615,17 @@ function writeUpdatedTimes(
     if (stored?.frame === 'floating' && !/Z$/.test(validateAndFormatICalDate(value, propName))) {
       return put({ kind: 'floating' }, callerZone ?? null);
     }
+    // A UTC side beside a side left alone in a named zone goes into that zone, not a third one.
+    if (stored?.frame === 'utc' && (start === undefined) !== (end === undefined)) {
+      const partnerProp = propName === 'DTSTART' ? 'DTEND' : 'DTSTART';
+      const partnerLine = storedLine(partnerProp);
+      const partner = partnerLine === undefined ? undefined : describeDateProperty(partnerLine);
+      const partnerTzid = partner?.frame === 'zoned' ? inheritableStoredTzid(partnerProp, partnerLine!) : undefined;
+      const partnerZone = partnerTzid === undefined ? undefined : normalizeZoneForComparison(partner!.tzid!);
+      if (partnerZone !== undefined && isUsableTimezone(partnerZone)) {
+        return put({ kind: 'zone', tzid: partnerTzid!, zone: partnerZone, source: 'stored' }, readZone);
+      }
+    }
     return put(configured, readZone);
   };
 
@@ -2609,15 +2640,22 @@ function writeUpdatedTimes(
     const otherProp = only.propName === 'DTSTART' ? 'DTEND' : 'DTSTART';
     const otherLine = storedLine(otherProp);
     const other = otherLine === undefined ? undefined : describeDateProperty(otherLine);
+    // The side left alone is checked as the passed side's own line is: a parameter that cannot be
+    // read hides its zone, and the order check would then stand down.
+    if (otherLine !== undefined && (other?.frame === 'zoned' || other?.frame === 'floating')) {
+      inheritableStoredTzid(otherProp, otherLine);
+    }
     // A date-only value has no instant, and an unreadable stored value names none; the frame
     // check then refuses the pair.
+    // It goes into the zone the passed side was written in, so the pair keeps one zone.
+    const into = targets.get(only.label);
     if (other?.frame === 'utc' && /^\d{8}T\d{6}Z$/.test(other.value) && only.formatted.ms !== undefined
-      && targets.get(only.label)?.kind === 'zone') {
-      targets.set(otherLabel, configured);
+      && into?.kind === 'zone') {
+      targets.set(otherLabel, into);
       sides.push({
         label: otherLabel,
         propName: otherProp,
-        formatted: formatDateTimeProperty(otherProp, formatICalDate(other.value)!, configured, configuredZone, configuredZone, lineEnding),
+        formatted: formatDateTimeProperty(otherProp, formatICalDate(other.value)!, into, into.zone, configuredZone, lineEnding),
         rewritten: true,
       });
     } else if (other) {
@@ -2664,11 +2702,14 @@ interface DatePropertyFrame {
   /** For a side the caller passed: their value as given, and the instant it was read as. */
   input?: string;
   readAs?: string;
+  moved?: string;
+  /** For a stored side shown on the configured clock: the clock it is stored at, and its zone. */
+  storedAs?: string;
 }
 
 /** A side the caller passed, as a refusal shows it (#257): what was passed and how it was read. */
 function describeWrittenSide(formatted: FormattedDateProperty): DatePropertyFrame {
-  return { ...describeDateProperty(formatted.line, undefined, formatted.tzidSource), input: formatted.input, readAs: formatted.readAs };
+  return { ...describeDateProperty(formatted.line, undefined, formatted.tzidSource), input: formatted.input, readAs: formatted.readAs, moved: formatted.moved };
 }
 
 /** A stored side left alone, as a refusal shows it (#257): by the display rule. */
@@ -2676,13 +2717,19 @@ function describeStoredSide(line: string, configuredZone: string): DatePropertyF
   const d = describeDateProperty(line);
   const iso = formatICalDate(d.value) ?? d.value;
   const storedZone = d.frame === 'zoned' ? d.tzid : d.frame === 'floating' ? null : undefined;
-  return { ...d, display: displaySide(iso, displayFrame(iso, storedZone, configuredZone, false), configuredZone).shown };
+  const display = displaySide(iso, displayFrame(iso, storedZone, configuredZone, false), configuredZone).shown;
+  if (display === iso) return { ...d, display };
+  // The frame named beside it is the stored line's, so the clock it was read from goes with it.
+  const storedAs = d.frame === 'zoned' ? `${iso} in time zone "${describeUntrustedAt(d.tzid!, ZONE_ECHO_LIMIT)}"` : iso;
+  return { ...d, display, storedAs };
 }
 
 /** One side in a refusal: the caller's value and how it was read, or the stored value as shown. */
 function describeSideValue(label: 'start' | 'end', d: DatePropertyFrame): string {
-  if (d.input === undefined) return `the stored ${label} "${echoCallerText(d.display)}"`;
-  return `${label} "${echoCallerText(d.input)}"${d.readAs === undefined ? '' : ` (read as ${d.readAs})`}`;
+  if (d.input === undefined) {
+    return `the stored ${label} "${echoCallerText(d.display)}"${d.storedAs === undefined ? '' : ` (stored as ${d.storedAs})`}`;
+  }
+  return `${label} "${echoCallerText(d.input)}"${d.readAs === undefined ? '' : ` (${d.moved === undefined ? '' : `${d.moved}; `}read as ${d.readAs})`}`;
 }
 
 /**
@@ -5238,8 +5285,8 @@ export class CalDAVCalendarClient {
     location?: string;
     participants?: Array<{ email: string; name?: string }>;
     /**
-     * IANA zone name for a designator-less `start`/`end` (#157). Omitted writes the configured
-     * zone, never floating (docs/conventions.md). `null` and blank are rejected, not read as
+     * IANA zone name a designator-less `start`/`end` is read in and the event written in (#157).
+     * Omitted, the configured zone, never floating (docs/conventions.md). `null` and blank are rejected, not read as
      * "floating".
      */
     timeZone?: string | null;
@@ -5392,8 +5439,9 @@ export class CalDAVCalendarClient {
     location?: string;
     participants?: Array<{ email: string; name?: string }>;
     clearFields?: string[];
-    // Explicit zone for a designator-less start/end (#157). Omitted: the stored TZID, else
-    // floating on a floating event, else the configured zone.
+    // The zone a designator-less start/end is read in (#157, #257); omitted, the configured zone,
+    // or floating on a floating event. With both sides it also re-zones the event; with one, the
+    // value is still written in the event's own zone (`writeUpdatedTimes`).
     timeZone?: string | null;
     /**
      * Free/busy (#194). Omitted leaves the stored value alone; exclusive with
