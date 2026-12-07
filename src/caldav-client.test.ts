@@ -15657,6 +15657,74 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
     assert.equal(body.floating, true);
     assert.equal('timeZone' in body, false);
   });
+
+  it('shows a zoned end beside a UTC series start on the configured clock, with its own clock as `native`', async () => {
+    // 09:00 in Auckland (+12) on 4 April 2027 is 21:00Z on the 3rd, 07:00 in Sydney (+10).
+    const event = await getOne('utc-master-1',
+      'DTSTART:20270403T163000Z', 'DTEND;TZID=Pacific/Auckland:20270404T090000', 'RRULE:FREQ=DAILY');
+    assert.equal(event.start, '2027-04-03T16:30:00Z');
+    assert.equal(event.end, '2027-04-04T07:00:00');
+    assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', end: '2027-04-04T09:00:00' });
+  });
+
+  it('names an unresolvable end zone beside a start in any other frame, or none', async () => {
+    for (const start of ['DTSTART;TZID=Australia/Sydney:20270310T090000', 'DTSTART:20270309T220000Z', 'DTSTART:20270310T090000', undefined]) {
+      const lines = [start, 'DTEND;TZID=Example/Nowhere:20270310T100000', 'RRULE:FREQ=DAILY'].filter((l): l is string => l !== undefined);
+      const event = await getOne('vendor-end', ...lines);
+      assert.equal(event.unresolvedEndTimeZone, 'Example/Nowhere', String(start));
+      assert.equal(event.end, '2027-03-10T10:00:00', String(start));
+    }
+  });
+
+  it('shows the zoned end of a block with no start on the configured clock, with its own clock as `native`', async () => {
+    const event = await getOne('end-only', 'DTEND;TZID=Pacific/Auckland:20270310T090000', 'RRULE:FREQ=DAILY');
+    assert.equal(event.end, '2027-03-10T07:00:00');
+    assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', end: '2027-03-10T09:00:00' });
+  });
+
+  it('gives a zoned side that names no real clock no `native`', async () => {
+    const start = await getOne('feb30-3', 'DTSTART;TZID=Pacific/Auckland:20270230T090000');
+    assert.equal(start.start, '2027-02-30T09:00:00');
+    assert.equal('native' in start, false, JSON.stringify(start));
+    const end = await getOne('feb30-4', 'DTSTART;TZID=Australia/Sydney:20270227T090000', 'DTEND;TZID=Pacific/Auckland:20270230T090000');
+    assert.equal(end.end, '2027-02-30T09:00:00');
+    assert.equal('native' in end, false, JSON.stringify(end));
+  });
+
+  it('puts the zone fields straight after the end they qualify', async () => {
+    const zoned = await getOne('order-1', 'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND;TZID=Pacific/Auckland:20270310T100000');
+    const keys = Object.keys(zoned);
+    assert.equal(keys.indexOf('native'), keys.indexOf('end') + 1, keys.join());
+    const floating = await getOne('order-2', 'DTSTART:20270310T090000', 'DTEND:20270310T100000');
+    const floatingKeys = Object.keys(floating);
+    assert.equal(floatingKeys.indexOf('floating'), floatingKeys.indexOf('end') + 1, floatingKeys.join());
+  });
+
+  it('shows a second-pass time with a zero offset as +00:00', async () => {
+    // London repeats 01:00-02:00 on 31 October 2027: 01:30Z is the second 01:30, at +00:00.
+    setDefaultTimezone('Europe/London');
+    try {
+      assert.equal((await getOne('ldn-1', 'DTSTART:20271031T013000Z')).start, '2027-10-31T01:30:00+00:00');
+    } finally {
+      setDefaultTimezone('Australia/Sydney');
+    }
+  });
+
+  it('gives a second-pass time in UTC when its offset is not a whole minute', async () => {
+    // Algiers left local mean time (+00:09:21) for +00:00 on 15 March 1891, repeating nine
+    // minutes; 23:48:48Z falls in the second pass, where the offset is not a whole minute.
+    setDefaultTimezone('Africa/Algiers');
+    try {
+      assert.equal((await getOne('alg-1', 'DTSTART:18910315T234848Z')).start, '1891-03-15T23:48:48Z');
+    } finally {
+      setDefaultTimezone('Australia/Sydney');
+    }
+  });
+
+  it('reads a stored ISO value with an offset as the instant it names', async () => {
+    // 09:00 at +05:00 is 04:00Z, 15:00 in Sydney (+11).
+    assert.equal((await getOne('iso-1', 'DTSTART:2027-03-10T09:00:00+05:00')).start, '2027-03-10T15:00:00');
+  });
 });
 
 describe('a listed row takes its zone from the stored record the expansion stripped it from (#257)', () => {
