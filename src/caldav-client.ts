@@ -125,9 +125,12 @@ export interface ParsedCalendarEvent extends CalendarEvent {
   // §3.8.5.3 and #140). Omitted when `end` is absent or computed from a DURATION, which shares
   // start's zone. `null` means one end is floating and the other is not.
   endTimeZone?: string | null;
-  // `end` was computed from DURATION, so it is on start's zone even where it is a `Z` value
-  // (the second pass through a repeated hour, `parseICalDuration`).
-  endFromDuration?: true;
+  // The `Z` value on this side is an instant stored in that side's zone (`timeZone`, and for
+  // `end` its own or start's): a DURATION end in the second pass through a repeated hour
+  // (`parseICalDuration`), or an expanded listing row whose stored record names the zone
+  // (`applyStoredRecord`).
+  startOnZone?: true;
+  endOnZone?: true;
 }
 
 // `total` is how many matched before the page was cut, since a capped page read as the whole
@@ -1429,20 +1432,27 @@ function displayInstant(ms: number, zone: string): string {
 
 // What one stored side of an event is written in, as `presentCalendarEvent` shows it. `self` is
 // a value that names its own instant (`Z`) or has no time (date-only), or one this file cannot
-// read, which is shown as it came.
+// read, which is shown as it came. `unresolvedInstant` is an instant whose stored zone ICU
+// cannot resolve: the calendar server resolved it, so only the zone's clock is unknown.
 type DisplayFrame =
   | { kind: 'self' }
   | { kind: 'configured' }
   | { kind: 'floating' }
   | { kind: 'zoned'; name: string; zone: string }
-  | { kind: 'unresolved'; name: string };
+  | { kind: 'unresolved'; name: string }
+  | { kind: 'unresolvedInstant'; name: string };
 
-function displayFrame(value: string, storedZone: string | null | undefined, configuredZone: string): DisplayFrame {
-  if (!WALL_CLOCK_ISO_RE.test(value)) return { kind: 'self' };
+/** `onZone`: see `ParsedCalendarEvent.startOnZone`. */
+function displayFrame(value: string, storedZone: string | null | undefined, configuredZone: string, onZone: boolean): DisplayFrame {
+  const wallClock = WALL_CLOCK_ISO_RE.test(value);
+  if (!wallClock && !(onZone && typeof storedZone === 'string' && !DATE_ONLY_EVENT_VALUE.test(value.trim()))) {
+    return { kind: 'self' };
+  }
   if (storedZone === null) return { kind: 'floating' };
   if (storedZone === undefined || zoneNamesEqual(storedZone, configuredZone)) return { kind: 'configured' };
   const zone = normalizeZoneForComparison(storedZone);
-  return isUsableTimezone(zone) ? { kind: 'zoned', name: storedZone, zone } : { kind: 'unresolved', name: storedZone };
+  if (isUsableTimezone(zone)) return { kind: 'zoned', name: storedZone, zone };
+  return wallClock ? { kind: 'unresolved', name: storedZone } : { kind: 'unresolvedInstant', name: storedZone };
 }
 
 /** One side's shown value and, for a `zoned` frame, its clock in that zone. */
@@ -1465,28 +1475,29 @@ function displaySide(value: string, frame: DisplayFrame, configuredZone: string)
  * that UTC time, not a local one, and no `native` would carry it.
  */
 export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone: string): CalendarEvent {
-  const { timeZone, endTimeZone, endFromDuration, ...row } = event;
-  const startFrame = row.start === undefined ? undefined : displayFrame(row.start, timeZone, configuredZone);
+  const { timeZone, endTimeZone, startOnZone, endOnZone, ...row } = event;
+  const startFrame = row.start === undefined ? undefined : displayFrame(row.start, timeZone, configuredZone, !!startOnZone);
   // A bare end with no zone of its own shares start's (see `endTimeZone`).
-  let endFrame = row.end === undefined
+  const endFrame = row.end === undefined
     ? undefined
-    : displayFrame(row.end, endTimeZone === undefined ? timeZone : endTimeZone, configuredZone);
-  if (endFromDuration && endFrame?.kind === 'self' && startFrame?.kind === 'zoned') endFrame = startFrame;
+    : displayFrame(row.end, endTimeZone === undefined ? timeZone : endTimeZone, configuredZone, !!endOnZone);
   const utcMaster = (row.recurrenceRule !== undefined || row.recurrenceDates !== undefined)
     && startFrame?.kind === 'self' && !DATE_ONLY_EVENT_VALUE.test(row.start!.trim());
   const start = startFrame && !utcMaster ? displaySide(row.start!, startFrame, configuredZone) : undefined;
   const end = endFrame && !(utcMaster && endFrame.kind === 'self') ? displaySide(row.end!, endFrame, configuredZone) : undefined;
 
   const extras: Partial<CalendarEvent> = {};
-  if (startFrame?.kind === 'zoned' && start?.native !== undefined) {
-    const native: CalendarEventNative = { timeZone: startFrame.name, start: start.native };
-    if (endFrame?.kind === 'zoned' && end?.native !== undefined) {
-      native.end = end.native;
-      if (!zoneNamesEqual(startFrame.name, endFrame.name)) native.endTimeZone = endFrame.name;
-    }
+  const endNative = endFrame?.kind === 'zoned' && end?.native !== undefined ? { name: endFrame.name, clock: end.native } : undefined;
+  if ((startFrame?.kind === 'zoned' && start?.native !== undefined) || startFrame?.kind === 'unresolvedInstant') {
+    // An unresolvable start zone is still named on a listed row, without a clock.
+    const native: CalendarEventNative = { timeZone: startFrame.name };
+    if (startFrame.kind === 'zoned') native.start = start!.native;
+    if (endNative) native.end = endNative.clock;
+    const endZoneName = endNative?.name ?? (endFrame?.kind === 'unresolvedInstant' ? endFrame.name : undefined);
+    if (endZoneName !== undefined && !zoneNamesEqual(startFrame.name, endZoneName)) native.endTimeZone = endZoneName;
     extras.native = native;
-  } else if (endFrame?.kind === 'zoned' && end?.native !== undefined) {
-    extras.native = { timeZone: endFrame.name, end: end.native };
+  } else if (endNative) {
+    extras.native = { timeZone: endNative.name, end: endNative.clock };
   }
   if (startFrame?.kind === 'floating') extras.floating = true;
   else if (endFrame?.kind === 'floating') extras.endFloating = true;
@@ -1700,7 +1711,7 @@ function hasOwnICalProperty(block: string, key: string): boolean {
 /**
  * Whether an EXPANDED blob's block list proves the resource is a repeating series. A `false`
  * means "ask", not "one-off": a lone unmarked block may be a series' only in-window instance,
- * which `settleAmbiguousRecurrence` resolves. Position-aware, as the reads are.
+ * which `readStoredRecords` resolves. Position-aware, as the reads are.
  */
 function blockCountProvesSeries(blocks: string[]): boolean {
   return blocks.length > 1 || blocks.some(b => hasOwnICalProperty(b, 'RECURRENCE-ID'));
@@ -1762,7 +1773,7 @@ function parseVEvent(
           };
           // Start's zone only, never attachZoneFields: see its doc comment.
           attachStartZone(event, vevent, configuredZone);
-          event.endFromDuration = true;
+          event.endOnZone = true;
           attachTransparency(event, vevent, options?.includeDefaultTransparency);
           addRecurrenceToEvent(event, vevent);
           if (options?.includeParticipants) {
@@ -3272,65 +3283,178 @@ function multistatusClosesWhole(body: string): boolean {
   return closed;
 }
 
-/** One undecided resource: the href to ASK about, and the rows that resolving it would label. */
-interface UndecidedResource {
+/** One resource the listing re-reads: the href to ASK about, and its expanded blocks and rows. */
+interface StoredReadEntry {
   requestHref: string;
-  rows: CalendarEvent[];
+  blocks: string[];
+  rows: ParsedCalendarEvent[];
 }
 
 /**
- * Settle `isRecurring` for the listing rows an EXPANDED read cannot decide (#155).
- *
- * A series' first expanded instance with no sibling in the window is indistinguishable from a
- * one-off (see `parseCalendarObjects`); the STORED resource keeps its rule. One request per
- * calendar, covering nearly every row, since one-offs look the same.
+ * Read the STORED record of every resource a listing has to ask about (#155, #257), one request
+ * per calendar, before the window filter. The expansion strips what only the stored record still
+ * says: a series' first instance with no sibling in the window is indistinguishable from a
+ * one-off (see `parseCalendarObjects`), and every value comes back as a `Z` instant with its
+ * TZID or floating marker gone (`applyStoredRecord`).
  *
  * AN INCOMPLETE ANSWER FAILS THE WHOLE LISTING: an absent `isRecurring` claims the event does
- * not repeat. See docs/conventions.md.
+ * not repeat, and a time with no frame is shown on the wrong clock. See docs/conventions.md.
  */
-async function settleAmbiguousRecurrence(
+async function readStoredRecords(
   client: DAVClient,
   calendar: DAVCalendar,
-  undecided: Map<string, UndecidedResource>,
-): Promise<void> {
-  if (undecided.size === 0) return;
+  entries: Map<string, StoredReadEntry>,
+): Promise<Map<string, string>> {
+  const stored = new Map<string, string>();
+  if (entries.size === 0) return stored;
 
   const responses = await davCall(() => client.calendarMultiGet({
     url: calendar.url,
     props: { 'd:getetag': {}, 'c:calendar-data': {} },
-    objectUrls: [...undecided.values()].map(entry => entry.requestHref),
+    objectUrls: [...entries.values()].map(entry => entry.requestHref),
     depth: '1',
     fetch: checkedReadFetch(client, calendar),
   }));
 
-  const answered = new Set<string>();
   for (const res of responses) {
     const href = res.href;
     if (!href) continue;
     const url = resolveResponseHref(href, calendar.url);
-    const entry = undecided.get(url);
-    if (!entry) continue;
+    if (!entries.has(url) || stored.has(url)) continue;
     const ical = readCalendarData(res);
     if (ical === undefined) continue;
     // No readable VEVENT (an empty payload or VCALENDAR) has not answered: `readsAsRecurringSeries`
     // would return false, a positive "does not repeat".
     if (extractVEventBlocks(ical).length === 0) continue;
-    answered.add(url);
-    if (readsAsRecurringSeries(ical)) for (const row of entry.rows) row.isRecurring = true;
-    // The listing checked the server's expansion; this is the stored record (#237).
-    if (!walkICalComponents(ical)) for (const row of entry.rows) row.malformedStructure = true;
+    stored.set(url, ical);
   }
 
-  if (answered.size < undecided.size) {
+  if (stored.size < entries.size) {
     // The label is server-authored, not caller-authored, and still goes through the echo.
     throw new Error(
-      `Calendar "${echoCallerText(calendarLabel(calendar))}": the follow-up read that settles whether an ` +
-      `event repeats did not answer for ${undecided.size - answered.size} of the ${undecided.size} ` +
-      'resources it asked about, so this listing cannot say which of its rows repeat. It fails rather ' +
-      'than report those rows as one-off events on no evidence. Retry the call; a failure that persists ' +
-      'is the calendar server not answering a multiget it accepted.',
+      `Calendar "${echoCallerText(calendarLabel(calendar))}": the follow-up read of the stored events, ` +
+      `which settles whether an event repeats and what zone its times are in, did not answer for ` +
+      `${entries.size - stored.size} of the ${entries.size} resources it asked about, so this listing ` +
+      'cannot say which of its rows repeat or which clock their times are on. It fails rather than ' +
+      'report those rows on no evidence. Retry the call; a failure that persists is the calendar ' +
+      'server not answering a multiget it accepted.',
     );
   }
+  return stored;
+}
+
+/**
+ * Label a resource's listing rows from its stored record: `isRecurring` (#155),
+ * `malformedStructure` judged on the stored record (#237), and, for an expanded read, each
+ * row's stored frame (#257).
+ *
+ * The frame comes from the stored block an expanded block was made from: the override whose
+ * RECURRENCE-ID names the same occurrence, else the RDATE value that produced it, else the
+ * master. Cyrus's expansion (`expand_cb`, imap/http_caldav.c) converts every value to UTC and
+ * strips TZID; DERIVED from the Cyrus source and not measured, a floating value is relabelled
+ * as UTC without being shifted, so its `Z` value's clock IS the floating clock. The expanded
+ * end is on the start's frame (`get_mydtend`, imap/ical_support.c), except where the stored
+ * DTEND names its own zone beside a start that is not floating.
+ */
+function applyStoredRecord(entry: StoredReadEntry, ical: string, expanded: boolean, configuredZone: string): void {
+  if (readsAsRecurringSeries(ical)) for (const row of entry.rows) row.isRecurring = true;
+  if (!walkICalComponents(ical)) for (const row of entry.rows) row.malformedStructure = true;
+  // `parseVEventBlocks` makes one row per expanded block, in order.
+  if (!expanded || entry.rows.length !== entry.blocks.length) return;
+  const storedBlocks = extractVEventBlocks(ical);
+  entry.rows.forEach((row, i) => applyStoredFrame(row, entry.blocks[i], storedBlocks, configuredZone));
+}
+
+const UTC_EVENT_VALUE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+/** The first DTSTART/DTEND line of a block, classified; undefined when it has none. */
+function storedFrame(block: string, key: 'DTSTART' | 'DTEND'): DatePropertyFrame | undefined {
+  const line = parseAllICalProperties(block, key)[0];
+  return line === undefined ? undefined : describeDateProperty(line);
+}
+
+/**
+ * A key on which an expanded RECURRENCE-ID and a stored one, or an RDATE value, name the same
+ * occurrence: the instant, or the date for an all-day one. A floating value is keyed on its
+ * clock read as UTC, the relabelling the expansion applies. Undefined for a value in a zone
+ * ICU cannot resolve, which matches nothing.
+ */
+function occurrenceKey(frame: DatePropertyFrame): string | undefined {
+  const iso = formatICalDate(frame.value);
+  if (!iso) return undefined;
+  if (frame.frame === 'date') return `date:${iso}`;
+  let ms: number;
+  if (frame.frame === 'zoned') {
+    const zone = normalizeZoneForComparison(frame.tzid!);
+    if (!isUsableTimezone(zone)) return undefined;
+    ms = resolveCalendarInstantMs(iso, zone);
+  } else {
+    ms = Date.parse(frame.frame === 'floating' ? `${iso}Z` : iso);
+  }
+  return Number.isNaN(ms) ? undefined : `ms:${ms}`;
+}
+
+/** The frame each RDATE value of a master is written in, by occurrence key. */
+function rdateFrames(master: string): Map<string, DatePropertyFrame> {
+  const frames = new Map<string, DatePropertyFrame>();
+  for (const line of parseAllICalProperties(master, 'RDATE')) {
+    const unfolded = line.replace(/\r?\n[ \t]/g, '');
+    const boundary = findValueBoundary(unfolded);
+    if (boundary === -1) continue;
+    const params = unfolded.slice(0, boundary);
+    for (const value of unfolded.slice(boundary + 1).split(',')) {
+      // A PERIOD's occurrence starts at its first half.
+      const frame = describeDateProperty(`${params}:${value.split('/')[0].trim()}`);
+      const key = occurrenceKey(frame);
+      if (key !== undefined && !frames.has(key)) frames.set(key, frame);
+    }
+  }
+  return frames;
+}
+
+function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, storedBlocks: string[], configuredZone: string): void {
+  // A block whose start is not a `Z` value carries its own frame, and an all-day one has none.
+  if (!row.start || !UTC_EVENT_VALUE.test(row.start)) return;
+
+  const ridLine = parseAllICalProperties(expandedBlock, 'RECURRENCE-ID')[0];
+  const ridKey = ridLine === undefined ? undefined : occurrenceKey(describeDateProperty(ridLine));
+  let start: DatePropertyFrame | undefined;
+  let end: DatePropertyFrame | undefined;
+  const override = ridKey === undefined ? undefined : storedBlocks.find(b => {
+    const line = parseAllICalProperties(b, 'RECURRENCE-ID')[0];
+    return line !== undefined && occurrenceKey(describeDateProperty(line)) === ridKey;
+  });
+  const master = storedBlocks.find(b => !hasRecurrenceId(b));
+  if (override) {
+    start = storedFrame(override, 'DTSTART');
+    end = storedFrame(override, 'DTEND');
+  } else if (master) {
+    const rdate = ridKey === undefined ? undefined : rdateFrames(master).get(ridKey);
+    if (rdate) {
+      start = rdate;
+    } else {
+      start = storedFrame(master, 'DTSTART');
+      end = storedFrame(master, 'DTEND');
+    }
+  }
+  if (!start) return;
+
+  if (start.frame === 'floating') {
+    row.start = row.start.slice(0, -1);
+    row.timeZone = null;
+    if (row.end && UTC_EVENT_VALUE.test(row.end)) row.end = row.end.slice(0, -1);
+    return;
+  }
+  if (start.frame === 'zoned' && !zoneNamesEqual(start.tzid!, configuredZone)) {
+    row.timeZone = start.tzid!.trim();
+    row.startOnZone = true;
+  }
+  if (!row.end || !UTC_EVENT_VALUE.test(row.end)) return;
+  const startZone = start.frame === 'zoned' ? start.tzid! : configuredZone;
+  if (end?.frame === 'zoned' && !zoneNamesEqual(end.tzid!, startZone)) {
+    row.endTimeZone = end.tzid!.trim();
+  }
+  if (row.timeZone !== undefined || row.endTimeZone !== undefined) row.endOnZone = true;
 }
 
 /**
@@ -4427,8 +4551,9 @@ export class CalDAVCalendarClient {
         urlFilter: calendarResourceUrlFilter(cal.url),
         fetch: checkedReadFetch(client, cal),
       }));
-      // Settled in one request per calendar; see `settleAmbiguousRecurrence` (#155).
-      const undecided = new Map<string, UndecidedResource>();
+      // Read in one request per calendar, BEFORE the filter; see `readStoredRecords`.
+      const toRead = new Map<string, StoredReadEntry>();
+      const parsed: ParsedCalendarEvent[][] = [];
       for (const obj of objects) {
         // ONE structural extraction per resource, counted here and handed to the parser.
         // Not a string for an empty calendar-data element; see isReadableHit.
@@ -4452,27 +4577,32 @@ export class CalDAVCalendarClient {
           );
         }
         // `expanded` is passed rather than sniffed; see parseCalendarObjects.
-        const kept: ParsedCalendarEvent[] = [];
-        for (const event of parseCalendarObjects(obj, { expanded: !!fetchOptions.expand, configuredZone, blocks })) {
-          // A block still carrying RRULE or RDATE (#162) is never dropped on its dates: a master
-          // the server declined to expand shows its ORIGINAL DTSTART, and judging that would turn
-          // a wrongly-dated row into a missing one.
-          const provablyOutside = !event.recurrenceRule
-            && !event.recurrenceDates
-            && !eventIntersectsWindow(event, windowStartMs, windowEndMs, configuredZone);
-          if (provablyOutside) continue;
-          allEvents.push(event);
-          kept.push(event);
-        }
-        // Exactly the set `blockCountProvesSeries` cannot decide, among rows still kept.
-        if (blocks.length === 1 && kept.length > 0 && !kept.some(e => e.isRecurring) && obj.url) {
-          undecided.set(resolveResponseHref(obj.url, cal.url), {
+        const rows = parseCalendarObjects(obj, { expanded: !!fetchOptions.expand, configuredZone, blocks });
+        parsed.push(rows);
+        // A lone block is what `blockCountProvesSeries` cannot decide; a timed one has lost its
+        // zone. A resource with no url cannot be asked about and keeps what the expansion said.
+        const timed = rows.some(e => e.start?.includes('T') || e.end?.includes('T'));
+        if (obj.url && blocks.length > 0 && (blocks.length === 1 || timed)) {
+          toRead.set(resolveResponseHref(obj.url, cal.url), {
             requestHref: toRequestHref(obj.url, cal.url),
-            rows: kept,
+            blocks,
+            rows,
           });
         }
       }
-      await settleAmbiguousRecurrence(client, cal, undecided);
+      const stored = await readStoredRecords(client, cal, toRead);
+      for (const [url, entry] of toRead) {
+        applyStoredRecord(entry, stored.get(url)!, !!fetchOptions.expand, configuredZone);
+      }
+      for (const event of parsed.flat()) {
+        // A block still carrying RRULE or RDATE (#162) is never dropped on its dates: a master
+        // the server declined to expand shows its ORIGINAL DTSTART, and judging that would turn
+        // a wrongly-dated row into a missing one.
+        const provablyOutside = !event.recurrenceRule
+          && !event.recurrenceDates
+          && !eventIntersectsWindow(event, windowStartMs, windowEndMs, configuredZone);
+        if (!provablyOutside) allEvents.push(event);
+      }
       // No early exit on `limit`: the slice is only a genuine top-N across calendars once every
       // calendar is read (#100).
     }

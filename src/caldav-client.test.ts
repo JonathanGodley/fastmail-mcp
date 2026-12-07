@@ -14515,9 +14515,9 @@ describe('list_calendar_events settles isRecurring for an ambiguous expanded row
     assert.equal(sent.depth, '1');
   });
 
-  it('makes no follow-up read at all when nothing in the calendar is ambiguous', async () => {
-    // Two in-window occurrences: the block count alone proves the series, so there is nothing
-    // left to ask about and the extra round trip is not made.
+  it('asks about a series the block count already proves, for the zones the expansion stripped (#257)', async () => {
+    // Two in-window occurrences prove the series, but every timed value came back as a UTC
+    // instant with no TZID, so only the stored record says which clock it is on.
     const url = CAL + 'proven.ics';
     const { client, calendarMultiGet } = listingClient(
       [{
@@ -14528,42 +14528,39 @@ describe('list_calendar_events settles isRecurring for an ambiguous expanded row
           ['BEGIN:VEVENT', 'UID:p1@fm', 'RECURRENCE-ID:20260326T090000Z', 'DTSTART:20260326T090000Z', 'SUMMARY:Weekly standup', 'END:VEVENT'].join('\r\n'),
         ),
       }],
-      async () => assert.fail('no multiget should have been issued'),
+      async () => [multiGetResponse(url, master('p1@fm', '20260325T090000Z', 'RRULE:FREQ=DAILY'))],
     );
     const { events } = await client.getCalendarEvents(...WINDOW);
     assert.equal(events.length, 2);
     assert.ok(events.every(e => e.isRecurring === true));
-    assert.equal(calendarMultiGet.mock.calls.length, 0);
+    assert.equal(calendarMultiGet.mock.calls.length, 1);
   });
 
-  it('asks nothing about a lone block that carries its own RECURRENCE-ID', async () => {
-    // One block is not the test; one block with NO marker on it is. A lone override names the
-    // instance it is, so the blob has already answered and the resource is not asked about.
+  it('asks about a lone block that carries its own RECURRENCE-ID, for its zone (#257)', async () => {
+    // The lone override already proves the series; the read is for the frame it was stored in.
     const url = CAL + 'override.ics';
+    const override = ['BEGIN:VEVENT', 'UID:ov@fm', 'RECURRENCE-ID:20260325T090000Z',
+      'DTSTART:20260325T090000Z', 'SUMMARY:Weekly standup', 'END:VEVENT'].join('\r\n');
     const { client, calendarMultiGet } = listingClient(
-      [{
-        url,
-        data: expandedBlocks('ov@fm', ['BEGIN:VEVENT', 'UID:ov@fm', 'RECURRENCE-ID:20260325T090000Z',
-          'DTSTART:20260325T090000Z', 'SUMMARY:Weekly standup', 'END:VEVENT'].join('\r\n')),
-      }],
-      async () => assert.fail('no multiget should have been issued'),
+      [{ url, data: expandedBlocks('ov@fm', override) }],
+      async () => [multiGetResponse(url, expandedBlocks('ov@fm', override))],
     );
     const { events } = await client.getCalendarEvents(...WINDOW);
     assert.equal(events[0].isRecurring, true);
-    assert.equal(calendarMultiGet.mock.calls.length, 0);
+    assert.equal(calendarMultiGet.mock.calls.length, 1);
   });
 
-  it('asks nothing about a resource whose only row the window dropped', async () => {
-    // A row the window filter removed is not in the answer, so there is no field on it to
-    // settle. Asking anyway spends a round trip on a resource nothing will report.
+  it('asks about a resource whose only row the window then drops, since the read runs before the filter (#257)', async () => {
+    // The filter needs the stored frame: a floating time judged as the UTC instant the
+    // expansion made of it can land on the wrong day, so the read cannot wait for the filter.
     const url = CAL + 'elsewhere.ics';
     const { client, calendarMultiGet } = listingClient(
       [{ url, data: expandedBlocks('e1@fm', markerlessBlock('${UID}', '20260401T090000Z')) }],
-      async () => assert.fail('no multiget should have been issued'),
+      async () => [multiGetResponse(url, master('e1@fm', '20260401T090000Z'))],
     );
     const { events } = await client.getCalendarEvents(...WINDOW);
     assert.equal(events.length, 0);
-    assert.equal(calendarMultiGet.mock.calls.length, 0);
+    assert.deepEqual(calendarMultiGet.mock.calls[0].arguments[0].objectUrls, [url]);
   });
 
   it('asks nothing about a resource holding no VEVENT at all', async () => {
@@ -14697,10 +14694,11 @@ describe('list_calendar_events settles isRecurring for an ambiguous expanded row
     await assert.rejects(() => client.getCalendarEvents(...WINDOW), (err: Error) => {
       assert.equal(
         err.message,
-        'Calendar "Personal": the follow-up read that settles whether an event repeats did not answer '
-        + 'for 1 of the 2 resources it asked about, so this listing cannot say which of its rows repeat. '
-        + 'It fails rather than report those rows as one-off events on no evidence. Retry the call; a '
-        + 'failure that persists is the calendar server not answering a multiget it accepted.',
+        'Calendar "Personal": the follow-up read of the stored events, which settles whether an event '
+        + 'repeats and what zone its times are in, did not answer for 1 of the 2 resources it asked about, '
+        + 'so this listing cannot say which of its rows repeat or which clock their times are on. It fails '
+        + 'rather than report those rows on no evidence. Retry the call; a failure that persists is the '
+        + 'calendar server not answering a multiget it accepted.',
       );
       return true;
     });
@@ -14908,7 +14906,7 @@ describe('a tsdav rejection is rendered as an untrusted value at every call site
     withDav({ fetchCalendars: mock.fn(async () => [{ displayName: 'Personal', url: CAL }]), ...rest });
 
   const SITES: Array<[string, () => Promise<unknown>]> = [
-    ['calendarMultiGet in settleAmbiguousRecurrence', () =>
+    ['calendarMultiGet in readStoredRecords', () =>
       listing({ fetchCalendarObjects: mock.fn(storedObjects), calendarMultiGet: mock.fn(reject) })
         .getCalendarEvents(undefined, 50, '2026-03-24', '2026-03-27')],
     ['fetchCalendars in discoverCalendars', () =>
@@ -15025,7 +15023,8 @@ describe('list_calendar_events shows timed rows in the configured zone, never as
         'BEGIN:VEVENT', 'UID:site-1', 'DTSTART:20270307T200000Z', 'DTEND:20270308T050000Z', 'SUMMARY:Site visit', 'END:VEVENT',
         'BEGIN:VEVENT', 'UID:site-1', 'RECURRENCE-ID:20270321T200000Z', 'DTSTART:20270321T200000Z',
         'DTEND:20270322T050000Z', 'SUMMARY:Site visit', 'END:VEVENT') }],
-      {},
+      { [url]: vcal('BEGIN:VEVENT', 'UID:site-1', 'DTSTART;TZID=Australia/Sydney:20270308T070000',
+        'DTEND;TZID=Australia/Sydney:20270308T160000', 'RRULE:FREQ=WEEKLY;INTERVAL=2', 'SUMMARY:Site visit', 'END:VEVENT') },
     );
     const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-08', '2027-03-22');
     assert.deepEqual(events.map(e => [e.start, e.end]), [
@@ -15242,5 +15241,182 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
     const body = JSON.parse(toolJson(event));
     assert.equal(body.floating, true);
     assert.equal('timeZone' in body, false);
+  });
+});
+
+describe('a listed row takes its zone from the stored record the expansion stripped it from (#257)', () => {
+  // Every `expanded` fixture is Z-only with no TZID, as Cyrus's expansion sends it; `stored` is
+  // the record the follow-up multiget returns.
+  const CAL = '/cal/personal/';
+  before(() => setDefaultTimezone('Australia/Sydney'));
+  after(() => setDefaultTimezone(undefined));
+
+  const vcal = (...blocks: string[][]) =>
+    ['BEGIN:VCALENDAR', ...blocks.flatMap(b => ['BEGIN:VEVENT', ...b, 'SUMMARY:Planning', 'END:VEVENT']), 'END:VCALENDAR'].join('\r\n');
+
+  function listing(resources: Array<{ name: string; expanded: string; stored: string }>) {
+    const client = new CalDAVCalendarClient({ username: 'test', password: 'test' });
+    const stored = Object.fromEntries(resources.map(r => [CAL + r.name, r.stored]));
+    const calendarMultiGet = mock.fn(async (p: Parameters<DAVClient['calendarMultiGet']>[0]) =>
+      (p.objectUrls ?? []).map(href => ({
+        href, status: 200, ok: true, props: { getetag: '"e1"', calendarData: { _cdata: stored[href] } },
+      })));
+    (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: CAL }], {
+      fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) =>
+        withEtags(resources.map(r => ({ url: CAL + r.name, data: r.expanded })))),
+      calendarMultiGet,
+    });
+    return { client, calendarMultiGet };
+  }
+
+  it('shows a one-off stored in another zone with its own clock as `native`', async () => {
+    const { client } = listing([{
+      name: 'akl.ics',
+      expanded: vcal(['UID:akl', 'DTSTART:20270309T200000Z', 'DTEND:20270309T210000Z']),
+      stored: vcal(['UID:akl', 'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND;TZID=Pacific/Auckland:20270310T100000']),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-10');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].start, '2027-03-10T07:00:00');
+    assert.equal(events[0].end, '2027-03-10T08:00:00');
+    assert.deepEqual(events[0].native, { timeZone: 'Pacific/Auckland', start: '2027-03-10T09:00:00', end: '2027-03-10T10:00:00' });
+  });
+
+  it('names the end\'s own zone for a flight, with the end on that zone\'s clock', async () => {
+    // Departs Auckland 09:00 (20:00Z the day before), lands Tokyo 13:00 (04:00Z).
+    const { client } = listing([{
+      name: 'flight.ics',
+      expanded: vcal(['UID:flight', 'DTSTART:20270309T200000Z', 'DTEND:20270310T040000Z']),
+      stored: vcal(['UID:flight', 'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND;TZID=Asia/Tokyo:20270310T130000']),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-10');
+    assert.deepEqual(events[0].native, {
+      timeZone: 'Pacific/Auckland', start: '2027-03-10T09:00:00', end: '2027-03-10T13:00:00', endTimeZone: 'Asia/Tokyo',
+    });
+    assert.equal(events[0].end, '2027-03-10T15:00:00');
+  });
+
+  it('puts the end of a zoned start beside a floating DTEND on the start\'s zone, with no `endFloating`', async () => {
+    const { client } = listing([{
+      name: 'mixed.ics',
+      expanded: vcal(['UID:mixed', 'DTSTART:20270309T200000Z', 'DTEND:20270309T210000Z']),
+      stored: vcal(['UID:mixed', 'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND:20270310T100000']),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-10');
+    assert.equal(events[0].end, '2027-03-10T08:00:00');
+    assert.equal('endFloating' in events[0], false);
+    assert.deepEqual(events[0].native, { timeZone: 'Pacific/Auckland', start: '2027-03-10T09:00:00', end: '2027-03-10T10:00:00' });
+  });
+
+  it('shows a floating one-off at the clock it was written with, marked floating', async () => {
+    const { client } = listing([{
+      name: 'float.ics',
+      expanded: vcal(['UID:float', 'DTSTART:20270310T090000Z', 'DTEND:20270310T100000Z']),
+      stored: vcal(['UID:float', 'DTSTART:20270310T090000', 'DTEND:20270310T100000']),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-10');
+    assert.equal(events[0].start, '2027-03-10T09:00:00');
+    assert.equal(events[0].end, '2027-03-10T10:00:00');
+    assert.equal(events[0].floating, true);
+    assert.equal('native' in events[0], false);
+  });
+
+  it('judges a floating event on its own clock in the configured zone, not as a UTC instant', async () => {
+    // 23:30 floating on the 10th. Read as 23:30Z it is 10:30 on the 11th in Sydney, outside the
+    // window; on its clock it is inside.
+    const { client } = listing([{
+      name: 'late.ics',
+      expanded: vcal(['UID:late', 'DTSTART:20270310T233000Z', 'DTEND:20270310T234500Z']),
+      stored: vcal(['UID:late', 'DTSTART:20270310T233000', 'DTEND:20270310T234500']),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-10');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].start, '2027-03-10T23:30:00');
+  });
+
+  it('takes each occurrence\'s frame from the override that names it, else the master', async () => {
+    const { client } = listing([{
+      name: 'series.ics',
+      expanded: vcal(
+        ['UID:series', 'DTSTART:20270302T200000Z', 'DTEND:20270302T210000Z'],
+        ['UID:series', 'RECURRENCE-ID:20270309T200000Z', 'DTSTART:20270310T030000Z', 'DTEND:20270310T040000Z'],
+      ),
+      stored: vcal(
+        ['UID:series', 'DTSTART;TZID=Pacific/Auckland:20270303T090000', 'DTEND;TZID=Pacific/Auckland:20270303T100000', 'RRULE:FREQ=WEEKLY'],
+        ['UID:series', 'RECURRENCE-ID;TZID=Pacific/Auckland:20270310T090000',
+          'DTSTART;TZID=Asia/Tokyo:20270310T120000', 'DTEND;TZID=Asia/Tokyo:20270310T130000'],
+      ),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-03', '2027-03-10');
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[0].native, { timeZone: 'Pacific/Auckland', start: '2027-03-03T09:00:00', end: '2027-03-03T10:00:00' });
+    assert.equal(events[1].start, '2027-03-10T14:00:00');
+    assert.deepEqual(events[1].native, { timeZone: 'Asia/Tokyo', start: '2027-03-10T12:00:00', end: '2027-03-10T13:00:00' });
+  });
+
+  it('matches the override of a floating series by its floating clock', async () => {
+    const { client } = listing([{
+      name: 'float-series.ics',
+      expanded: vcal(
+        ['UID:fs', 'DTSTART:20270303T090000Z', 'DTEND:20270303T100000Z'],
+        ['UID:fs', 'RECURRENCE-ID:20270310T090000Z', 'DTSTART:20270309T220000Z', 'DTEND:20270309T230000Z'],
+      ),
+      stored: vcal(
+        ['UID:fs', 'DTSTART:20270303T090000', 'DTEND:20270303T100000', 'RRULE:FREQ=WEEKLY'],
+        ['UID:fs', 'RECURRENCE-ID:20270310T090000', 'DTSTART;TZID=Pacific/Auckland:20270310T110000',
+          'DTEND;TZID=Pacific/Auckland:20270310T120000'],
+      ),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-03', '2027-03-10');
+    assert.equal(events[0].start, '2027-03-03T09:00:00');
+    assert.equal(events[0].floating, true);
+    assert.equal(events[1].start, '2027-03-10T09:00:00');
+    assert.equal('floating' in events[1], false);
+    assert.deepEqual(events[1].native, { timeZone: 'Pacific/Auckland', start: '2027-03-10T11:00:00', end: '2027-03-10T12:00:00' });
+  });
+
+  it('gives an occurrence an RDATE produced the frame of that RDATE value', async () => {
+    const { client } = listing([{
+      name: 'rdate.ics',
+      expanded: vcal(
+        ['UID:rd', 'DTSTART:20270302T220000Z'],
+        ['UID:rd', 'RECURRENCE-ID:20270309T200000Z', 'DTSTART:20270309T200000Z'],
+      ),
+      stored: vcal(['UID:rd', 'DTSTART;TZID=Australia/Sydney:20270303T090000', 'RDATE;TZID=Pacific/Auckland:20270310T090000']),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-03', '2027-03-10');
+    assert.equal(events[0].start, '2027-03-03T09:00:00');
+    assert.equal('native' in events[0], false);
+    assert.equal(events[1].start, '2027-03-10T07:00:00');
+    assert.deepEqual(events[1].native, { timeZone: 'Pacific/Auckland', start: '2027-03-10T09:00:00' });
+  });
+
+  it('names a stored zone this server cannot resolve without a clock, the time being the server\'s instant', async () => {
+    const { client } = listing([{
+      name: 'vendor.ics',
+      expanded: vcal(['UID:vendor', 'DTSTART:20270309T230000Z', 'DTEND:20270310T000000Z']),
+      stored: vcal(['UID:vendor', 'DTSTART;TZID=Example Standard Time:20270310T090000',
+        'DTEND;TZID=Example Standard Time:20270310T100000']),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-10');
+    assert.equal(events[0].start, '2027-03-10T10:00:00');
+    assert.equal(events[0].end, '2027-03-10T11:00:00');
+    assert.deepEqual(events[0].native, { timeZone: 'Example Standard Time' });
+    assert.equal('unresolvedTimeZone' in events[0], false);
+  });
+
+  it('marks every row of a series whose stored record is malformed, even where the block count proves it', async () => {
+    const { client } = listing([{
+      name: 'broken.ics',
+      expanded: vcal(
+        ['UID:broken', 'DTSTART:20270302T220000Z'],
+        ['UID:broken', 'RECURRENCE-ID:20270309T220000Z', 'DTSTART:20270309T220000Z'],
+      ),
+      stored: ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:broken', 'DTSTART;TZID=Australia/Sydney:20270303T090000',
+        'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'BEGIN:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n'),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-03', '2027-03-10');
+    assert.equal(events.length, 2);
+    assert.ok(events.every(e => e.malformedStructure === true));
   });
 });

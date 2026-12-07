@@ -695,9 +695,9 @@ function zoneRejectionReason(zoneCandidate: string): ZoneRejectionReason | null 
  * write. `isUsableTimezone` alone is the WRONG gate: ICU resolves `"+10:00"` and similar, which
  * would bake an offset into a TZID. The rule and its order are `zoneRejectionReason`'s.
  *
- * Fails closed on `null` and blank rather than reading them as "write floating": the read side
- * emits `timeZone: null` for a floating event (#139), so an echoed `null` would decide that by
- * accident. Nothing here writes a zone-less time (docs/conventions.md).
+ * Fails closed on `null` and blank rather than reading them as "write floating": a read marks a
+ * floating event `floating: true` (#257), never `timeZone: null`, so a `null` here is not an
+ * echo of anything and names no zone. Nothing here writes a zone-less time (docs/conventions.md).
  *
  * A Windows zone id ("AUS Eastern Standard Time") rejects: ICU cannot resolve it, so there is
  * nothing to canonicalise against. A known round-trip limit, stated in both tools' descriptions.

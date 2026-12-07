@@ -1,12 +1,13 @@
 // The CalDAV client against tsdav's real request and parse code, behind a fake server answering
 // raw multistatus XML (src/testing/caldav-fake-server.ts). caldav-client.test.ts stubs what tsdav
 // returns; these tests cover what tsdav makes of the bytes a server sends.
-import { describe, it, mock } from 'node:test';
+import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CalDAVCalendarClient } from './caldav-client.js';
+import { setDefaultTimezone } from './email-formatter.js';
 import { buildUnusableCopiesNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
 import {
   dataProp,
@@ -564,12 +565,50 @@ describe('every calendar-object read passes the checked fetch (#239)', () => {
     assert.ok(calls.length > 0, 'the scan found no fetchCalendarObjects or calendarMultiGet call');
   });
 
-  // The listing, the UID query, the url fetch, settleAmbiguousRecurrence and the occurrence expansion.
+  // The listing, the UID query, the url fetch, readStoredRecords and the occurrence expansion.
   it('finds exactly the five read sites', () => {
     assert.equal(calls.length, 5, calls.join('\n\n'));
   });
 
   it('passes the checked fetch at every one', () => {
     assert.deepEqual(calls.filter(call => !/\bfetch: checkedReadFetch\(/.test(call)), []);
+  });
+});
+
+describe('a listed row learns its zone from the stored record, through tsdav (#257)', () => {
+  // `expandedData` is what Cyrus's expansion sends: every value a `Z` instant, no TZID, and a
+  // floating clock relabelled as UTC without being shifted (derived from the Cyrus source).
+  before(() => setDefaultTimezone('Australia/Sydney'));
+  after(() => setDefaultTimezone(undefined));
+
+  const vevent = (...lines: string[]) => ['BEGIN:VEVENT', ...lines, 'SUMMARY:Planning', 'END:VEVENT'];
+  const vcal = (...blocks: string[][]) => ['BEGIN:VCALENDAR', 'VERSION:2.0', ...blocks.flat(), 'END:VCALENDAR'].join('\r\n');
+
+  it('shows a floating series at its own clock and an event in another zone with its own clock beside', async () => {
+    const { client } = setup({
+      [PERSONAL]: [
+        {
+          href: `${PERSONAL}float.ics`,
+          data: vcal(vevent('UID:float@fm', 'DTSTART:20260401T090000', 'DTEND:20260401T100000', 'RRULE:FREQ=DAILY;COUNT=2')),
+          expandedData: vcal(
+            vevent('UID:float@fm', 'DTSTART:20260401T090000Z', 'DTEND:20260401T100000Z'),
+            vevent('UID:float@fm', 'RECURRENCE-ID:20260402T090000Z', 'DTSTART:20260402T090000Z', 'DTEND:20260402T100000Z'),
+          ),
+          etag: '"ef"',
+        },
+        {
+          href: `${PERSONAL}akl.ics`,
+          data: vcal(vevent('UID:akl@fm', 'DTSTART;TZID=Pacific/Auckland:20260401T090000', 'DTEND;TZID=Pacific/Auckland:20260401T100000')),
+          expandedData: vcal(vevent('UID:akl@fm', 'DTSTART:20260331T200000Z', 'DTEND:20260331T210000Z')),
+          etag: '"ea"',
+        },
+      ],
+    });
+    const { events } = await listWindow(client);
+    const float = events.filter(e => e.id === 'float@fm');
+    assert.deepEqual(float.map(e => [e.start, e.floating]), [['2026-04-01T09:00:00', true], ['2026-04-02T09:00:00', true]]);
+    const akl = events.find(e => e.id === 'akl@fm')!;
+    assert.equal(akl.start, '2026-04-01T07:00:00');
+    assert.deepEqual(akl.native, { timeZone: 'Pacific/Auckland', start: '2026-04-01T09:00:00', end: '2026-04-01T10:00:00' });
   });
 });

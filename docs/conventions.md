@@ -1950,8 +1950,8 @@ a single measurement never established a direction. Measured both ways:
 | Australia/Sydney (+10) | `2026-07-31T14:00Z .. 2026-08-31T14:00Z` | server returns it, exact filter trims it | server does not return it |
 | America/New_York (-4) | `2026-08-01T04:00Z .. 2026-09-01T04:00Z` | server does not return it | server returns it, exact filter trims it |
 
-**Two things the filter is still NOT allowed to judge.** First, **a block still carrying its
-own recurrence — `RRULE` *or* `RDATE`.** The windowed path runs this filter over blocks the
+**One thing the filter is still NOT allowed to judge: a block still carrying its own
+recurrence — `RRULE` *or* `RDATE`.** The windowed path runs this filter over blocks the
 server was asked to EXPAND. If a server declines to expand one, the master arrives with its
 recurrence intact and its ORIGINAL `DTSTART` — years before the window for a long-running
 weekly event — and judging that date deletes the row, turning a wrongly-dated event into a
@@ -1969,16 +1969,28 @@ written either as one comma-joined `RDATE` or as one property per line. The guar
 resilience: without it, a server that declines to expand would have its master rows deleted
 rather than kept.
 
-Second, **a floating timed value that has been through expansion.** The server rewrites it to
-`Z` and destroys the floating marker, so nothing in the expanded data can tell it apart from a
-genuine UTC instant: it is shown at that instant on the caller's clock (#257), not at the wall
-clock it was written with. It is judged on that instant and can land in the wrong day for an
-account far from UTC. That residual is DOCUMENTED rather than fixed: only the stored record
-still says it floats, and reading that for every series is open in #257. `create_calendar_event` never writes a floating
-value, and `update_calendar_event` writes one only on an event whose stored `DTSTART` is already
-floating (#157).
+**The filter judges a floating time on its clock, which only the stored record can say
+(#257).** Expansion rewrites every timed value to `Z` and strips TZID and the floating marker
+(`expand_cb`, imap/http_caldav.c), so nothing in the expanded data tells a floating value from
+a genuine UTC instant, or names the zone a zoned one was stored in. `getCalendarEvents`
+therefore reads the stored record of every timed or single-block resource BEFORE the filter, in
+the same one-multiget-per-calendar read that settles `isRecurring` (`readStoredRecords`), and
+`applyStoredRecord` gives each expanded block the frame of the stored block it came from: the
+override whose `RECURRENCE-ID` names the same occurrence (a floating one compared on its clock),
+else the `RDATE` value that produced it, else the master. A floating start drops its `Z` and
+keeps the clock, because the expansion relabels a floating time as UTC without shifting it;
+that is DERIVED from the Cyrus source (`icalcomponent_myforeach` is called with no floating
+zone, and `expand_cb` converts to `utc_zone`) and from libical behaviour not checked out here,
+not measured. The row is then judged, sorted and shown on that clock in the configured zone.
+The expanded end is on the start's frame (`get_mydtend`, imap/ical_support.c), so it follows
+the start's stored frame except where the stored `DTEND` names its own zone beside a start that
+is not floating. A resource whose stored record does not answer fails the listing, as the
+`isRecurring` settle always has; a resource with no url cannot be asked about and keeps what
+the expansion said. `create_calendar_event` never writes a floating value, and
+`update_calendar_event` writes one only on an event whose stored `DTSTART` is already floating
+(#157).
 
-**A third row is lost before this filter ever sees it, and it is not one of those two.** For a
+**A second row is lost before this filter ever sees it, and it is not the recurrence carrier.** For a
 resource whose recurrence is stated only as `RDATE` — no `RRULE` — Fastmail's `time-range`
 filter indexes just `DTSTART..DTSTART+DURATION`, so the listed occurrences are invisible to it:
 a window covering one of them but NOT the series `DTSTART` matches the resource not at all,
@@ -2511,18 +2523,20 @@ expanded block with neither marker is a one-off event AND a series whose only in
 instance is its first. Cyrus emits both identically. So `isRecurring` is set from the block
 list only where the list proves it — more than one block, or any RECURRENCE-ID — and the
 ambiguous remainder is closed off the payload instead, by reading the STORED resources
-(`settleAmbiguousRecurrence`): an unexpanded master still carries the rule the expansion
+(`readStoredRecords`): an unexpanded master still carries the rule the expansion
 stripped. Guessing in either direction was never available, because claiming `isRecurring` on
 every expanded row marks real one-off events as repeating.
 
 Two properties of that follow-up read are the load-bearing ones.
 
-It is **one request per calendar**, issued once the calendar has been walked and not at all
-when nothing in it was ambiguous — so round trips are bounded by the calendars in the window
-rather than by the rows. Bytes are not. The predicate that selects an ambiguous resource is "a
-single markerless block", which is exactly what an ordinary one-off event looks like, so on a
-normal calendar nearly every row qualifies and its stored payload is fetched a second time:
-budget for roughly double the data of the listing alone, in one extra request per calendar.
+It is **one request per calendar**, issued once the calendar has been walked and before the
+window filter — so round trips are bounded by the calendars in the window rather than by the
+rows. Bytes are not. It asks about every single-block resource (a single markerless block is
+exactly what an ordinary one-off event looks like) and, since the read also recovers the zone
+the expansion stripped (#257), every resource with a timed block; on a normal calendar nearly
+every resource qualifies and its stored payload is fetched a second time: budget for roughly
+double the data of the listing alone, in one extra request per calendar. Only a calendar of
+all-day series alone is not asked about.
 
 And an **incomplete answer fails the whole listing** rather than returning the rows with the
 field left off: absence of `isRecurring` is the tool's statement that an event does not
@@ -2571,9 +2585,10 @@ payload fails `walkICalComponents`, so the block-by-block read may have missed t
 an absence would deny. This is not the silent absence refused above: the row says so in its
 own field, and `buildMalformedStructureNote` states once, in a trailing note, what
 that field means, as `buildEtcGmtZoneNote` does for its rows. `parseCalendarObjects` checks
-the payload it parses; `settleAmbiguousRecurrence` checks the stored record it re-reads. A
-multi-block expansion of a series stored malformed is never re-read, so it is not marked on
-the listing; `get_calendar_event`, which reads the stored record, marks it.
+the payload it parses; `applyStoredRecord` checks the stored record it re-reads. Every
+resource the follow-up read asks about is judged on its stored record, so only a multi-block
+all-day series stored malformed, which is never re-read, goes unmarked on the listing;
+`get_calendar_event`, which reads the stored record, marks it.
 
 ## Local-time formatting and the U+202F trap
 
