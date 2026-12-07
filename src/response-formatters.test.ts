@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ARCHIVE_REFUSING_ROLES } from './jmap-client.js';
 import { AMBIGUOUS_COPY_LIST_CAP, BROKEN_COLLECTION_PHRASE } from './caldav-client.js';
 import { registerSecret } from './coerce.js';
+import { setDefaultTimezone } from './email-formatter.js';
 import { simplifyMailbox, simplifyIdentity, simplifyContact, formatQuerySummary, formatRawQueryResult, formatEmailQueryResult, formatContactQueryResult, formatDraftEmailResult, formatJoins, formatBodyEditsReceipt, formatEditDraftResult,formatSendDraftResult, formatInlineNotes, buildOmittedPartsNote, buildUnpathableMailboxNote, buildAttachmentListContent, formatArchiveResult, formatLabelRemoval, formatBulkEmailResult, buildCalendarWindowNote, buildBrokenCollectionNote, buildAmbiguousEventNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
 
 // A registered synthetic secret, long enough that placed after 41 characters it crosses the
@@ -1320,7 +1321,7 @@ describe('simplifyContact missing verbose fields', () => {
       updated: '2026-03-15T10:00:00Z',
     };
     const result = simplifyContact(raw, { verbose: true });
-    assert.equal(result.updated, '2026-03-15T10:00:00Z');
+    assert.ok(result.updated !== undefined, 'should include updated');
   });
 
   it('includes kind in verbose mode', () => {
@@ -1357,6 +1358,43 @@ describe('simplifyContact missing verbose fields', () => {
     };
     const result = simplifyContact(raw, { verbose: true });
     assert.equal(result.prodId, 'Fastmail');
+  });
+});
+
+// ---------- simplifyContact: created and updated in the configured zone (#257) ----------
+
+describe('simplifyContact verbose card times', () => {
+  it('shows created and updated in the configured zone with their offset', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const result = simplifyContact(
+        { id: 'ct-t1', created: '2027-01-10T03:15:00Z', updated: '2027-07-10T03:15:00.250Z' },
+        { verbose: true },
+      );
+      assert.equal(result.created, '2027-01-10T14:15:00+11:00');
+      assert.equal(result.updated, '2027-07-10T13:15:00+10:00');
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('passes through as stored a value that is not a UTC date-time', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      for (const value of ['not a date', '2027-13-45T03:15:00Z', '2027-01-10', '2027-01-10T03:15:00+05:00', 42, '']) {
+        const result = simplifyContact({ id: 'ct-t2', created: value, updated: value }, { verbose: true });
+        assert.equal(result.created, value, String(value));
+        assert.equal(result.updated, value, String(value));
+      }
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('leaves them out of the default view', () => {
+    const result = simplifyContact({ id: 'ct-t3', created: '2027-01-10T03:15:00Z', updated: '2027-01-10T03:15:00Z' });
+    assert.equal('created' in result, false);
+    assert.equal('updated' in result, false);
   });
 });
 

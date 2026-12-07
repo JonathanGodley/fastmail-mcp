@@ -1,4 +1,4 @@
-import { simplifyEmail } from './email-formatter.js';
+import { getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
 import { projectListEmail } from './field-projection.js';
 import { describeUntrusted, describeUntrustedAt, echoCallerText, parseAddress, toolJson } from './coerce.js';
 import { nonDefaultContactKind, simplifyEntryMap } from './contact-card.js';
@@ -792,6 +792,8 @@ function nameFromComponents(name: any): string {
     .join(' ');
 }
 
+const UTC_DATE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
+
 export function simplifyContact(raw: any, options?: { verbose?: boolean }): any {
   const result: any = { id: raw.id };
 
@@ -861,6 +863,12 @@ export function simplifyContact(raw: any, options?: { verbose?: boolean }): any 
       if (!handledKeys.has(key) && result[key] === undefined && raw[key] !== undefined) {
         result[key] = raw[key];
       }
+    }
+    // JSContact UTCDateTime values (RFC 9553 section 1.4.5), shown in the configured zone like an
+    // email's `date`; anything else is passed through as stored.
+    for (const key of ['created', 'updated']) {
+      const value = result[key];
+      if (typeof value === 'string' && UTC_DATE_TIME.test(value)) result[key] = toLocalIso(value, getDefaultTimezone());
     }
   }
 

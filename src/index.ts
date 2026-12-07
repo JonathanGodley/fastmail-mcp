@@ -747,7 +747,8 @@ const CONTACT_VERBOSE_PARAM_DESC =
   'refers to an organizations key), and still ' +
   'returns organization. Also returns kind on EVERY card, ' +
   'including the individual the default view omits — so under verbose the presence of kind ' +
-  'says nothing about what the card is; read its value. Not needed for most tasks.';
+  'says nothing about what the card is; read its value. The card\'s created and updated times are ' +
+  'shown in the configured time zone with their offset. Not needed for most tasks.';
 
 // The write tools state their success shape, because every one of them returns something a
 // caller has to parse rather than a sentence.
