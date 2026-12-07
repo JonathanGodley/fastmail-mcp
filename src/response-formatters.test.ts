@@ -1421,6 +1421,27 @@ describe('simplifyContact verbose card times', () => {
     }
   });
 
+  it("shows an anniversary's Timestamp date in the configured zone, without changing the stored card", () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const anniversaries = {
+        a1: { kind: 'wedding', date: { '@type': 'Timestamp', utc: '2027-03-10T03:00:00Z' } },
+        a2: { kind: 'birth', date: { '@type': 'PartialDate', year: 1990, month: 1, day: 15 } },
+        a3: { kind: 'death', date: { '@type': 'Timestamp', utc: '2027-02-30T03:00:00Z' } },
+        a4: { kind: 'birth', date: '1990-01-15' },
+        a5: null,
+      };
+      const raw = { id: 'ct-t6', anniversaries };
+      const stored = structuredClone(raw);
+      const result = simplifyContact(raw, { verbose: true });
+      assert.deepEqual(result.anniversaries, { ...stored.anniversaries, a1: { kind: 'wedding', date: '2027-03-10T14:00:00+11:00' } });
+      assert.deepEqual(raw, stored);
+      assert.deepEqual(simplifyContact({ id: 'ct-t7', anniversaries: [] }, { verbose: true }).anniversaries, []);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
   it('leaves them out of the default view', () => {
     const result = simplifyContact({ id: 'ct-t3', created: '2027-01-10T03:15:00Z', updated: '2027-01-10T03:15:00Z' });
     assert.equal('created' in result, false);
