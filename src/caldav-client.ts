@@ -2582,6 +2582,11 @@ function writeUpdatedTimes(
     kind: 'zone', tzid: configuredZone, zone: configuredZone, source: callerZone === undefined ? 'default' : 'configured',
   };
   const storedLine = (prop: 'DTSTART' | 'DTEND'): string | undefined => parseAllICalProperties(vevent, prop)[0];
+  const unresolvable = (prop: string, tzid: string, consequence: string) => new InvalidInputError(
+    `The stored ${prop} is in time zone "${describeUntrustedAt(tzid, ZONE_ECHO_LIMIT)}", which this server cannot resolve, ` +
+    `so ${consequence}. Pass both start and end with timeZone, which writes the event in that zone instead, ` +
+    'or both as date-only values.',
+  );
   const targets = new Map<'start' | 'end', WriteTarget>();
 
   const write = (label: 'start' | 'end', propName: 'DTSTART' | 'DTEND', value: string): WrittenSides[number] => {
@@ -2603,13 +2608,7 @@ function writeUpdatedTimes(
     const tzid = line === undefined || stored?.frame === 'utc' ? undefined : inheritableStoredTzid(ownProp, line);
     if (tzid !== undefined && stored?.frame === 'zoned') {
       const zone = normalizeZoneForComparison(stored.tzid!);
-      if (!isUsableTimezone(zone)) {
-        throw new InvalidInputError(
-          `The stored ${ownProp} is in time zone "${describeUntrustedAt(stored.tzid, ZONE_ECHO_LIMIT)}", which this server cannot resolve, ` +
-          `so the new ${label} cannot be converted into it. Pass both start and end with timeZone, which writes the event in that zone instead, ` +
-          'or both as date-only values.',
-        );
-      }
+      if (!isUsableTimezone(zone)) throw unresolvable(ownProp, stored.tzid!, `the new ${label} cannot be converted into it`);
       return put({ kind: 'zone', tzid, zone, source: 'stored' }, readZone);
     }
     if (stored?.frame === 'floating' && !/Z$/.test(validateAndFormatICalDate(value, propName))) {
@@ -2622,7 +2621,10 @@ function writeUpdatedTimes(
       const partner = partnerLine === undefined ? undefined : describeDateProperty(partnerLine);
       const partnerTzid = partner?.frame === 'zoned' ? inheritableStoredTzid(partnerProp, partnerLine!) : undefined;
       const partnerZone = partnerTzid === undefined ? undefined : normalizeZoneForComparison(partner!.tzid!);
-      if (partnerZone !== undefined && isUsableTimezone(partnerZone)) {
+      if (partnerZone !== undefined && !isUsableTimezone(partnerZone)) {
+        throw unresolvable(partnerProp, partner!.tzid!, `the new ${label} cannot be written in the same zone`);
+      }
+      if (partnerZone !== undefined) {
         return put({ kind: 'zone', tzid: partnerTzid!, zone: partnerZone, source: 'stored' }, readZone);
       }
     }
@@ -3893,8 +3895,9 @@ function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, store
     row.start = row.start.slice(0, -1);
     row.timeZone = null;
     if (!row.end || !UTC_EVENT_VALUE.test(row.end)) return;
-    // The expansion keeps an override's zoned DTEND as a true instant; a master's end is
+    // The expansion keeps an override's UTC or zoned DTEND as a true instant; a master's end is
     // derived from its relabelled start.
+    if (override && end?.frame === 'utc') return;
     if (override && end?.frame === 'zoned' && isUsableTimezone(normalizeZoneForComparison(end.tzid!))) {
       row.endTimeZone = end.tzid!.trim();
       row.endOnZone = true;

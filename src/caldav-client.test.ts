@@ -15771,6 +15771,23 @@ describe('a listed row takes its zone from the stored record the expansion strip
     assert.equal(events[1].end, '2027-03-11T10:00:00');
   });
 
+  it('keeps a UTC end of an override with a floating start as the instant the server sent', async () => {
+    const { client } = listing([{
+      name: 'float-utc-end.ics',
+      expanded: vcal(
+        ['UID:fu', 'DTSTART:20270304T090000Z', 'DTEND:20270304T093000Z'],
+        ['UID:fu', 'RECURRENCE-ID:20270311T090000Z', 'DTSTART:20270311T090000Z', 'DTEND:20270310T230000Z'],
+      ),
+      stored: vcal(
+        ['UID:fu', 'DTSTART:20270304T090000', 'DTEND:20270304T093000', 'RRULE:FREQ=WEEKLY'],
+        ['UID:fu', 'RECURRENCE-ID:20270311T090000', 'DTSTART:20270311T090000', 'DTEND:20270310T230000Z'],
+      ),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-04', '2027-03-11');
+    assert.equal(events[1].start, '2027-03-11T09:00:00');
+    assert.equal(events[1].end, '2027-03-11T10:00:00');
+  });
+
   it('gives an occurrence an RDATE produced the frame of that RDATE value', async () => {
     const { client } = listing([{
       name: 'rdate.ics',
@@ -16047,6 +16064,14 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
         { end: '2027-01-15T09:00:00' });
       assert.ok(endMoved.ical.includes('\r\nDTSTART;TZID=Pacific/Auckland:20270115T090000\r\n'), endMoved.ical);
       assert.ok(endMoved.ical.includes('\r\nDTEND;TZID=Pacific/Auckland:20270115T110000\r\n'), endMoved.ical);
+    });
+
+    it('refuses a passed UTC side beside a side left alone in a zone this server cannot resolve', async () => {
+      await assert.rejects(
+        () => update(stored('DTSTART:20270114T200000Z', 'DTEND;TZID=Custom/Nowhere:20270115T100000'), { start: '2027-01-15T06:00:00' }),
+        (err: Error) => /The stored DTEND is in time zone "Custom\/Nowhere", which this server cannot resolve.*Pass both start and end with timeZone/
+          .test(err.message) || assert.fail(err.message),
+      );
     });
 
     it('writes a passed UTC side into the zone the side left alone is stored in', async () => {

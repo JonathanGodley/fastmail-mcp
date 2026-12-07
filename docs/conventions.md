@@ -2054,8 +2054,9 @@ as that instant on the clock of the side's write target (`WriteTarget` in
    moved to a plain "06:00" on a `Australia/Sydney` account is written as 08:00
    `Pacific/Auckland`, and "06:00" with `timeZone: "Pacific/Auckland"` and one side is written as
    06:00 there: with one side, `timeZone` only says how to read it.
-   - A stored **UTC** line has no zone to keep, so the side is written in the configured zone.
-     When only one side is passed and the other is stored in UTC, that side is rewritten to the
+   - A stored **UTC** line has no zone to keep, so the side is written in the configured zone,
+     or, when only it is passed and the other side is stored in a named zone, in that zone; a
+     zone this server cannot resolve there is refused, as below. When only one side is passed and the other is stored in UTC, that side is rewritten to the
      same instant on the clock the passed side was written on (the configured zone, or the zone
      the passed side's own line names), so the pair keeps one form and one zone instead of
      being refused by the frame check.
