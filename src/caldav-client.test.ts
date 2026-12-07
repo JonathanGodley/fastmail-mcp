@@ -15314,6 +15314,15 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
       // Sydney repeats 02:00-03:00 on 4 April 2027; 16:30Z the day before is the second 02:30.
       assert.equal(await rdates('RDATE:20270403T163000Z'), '2027-04-04T02:30:00+10:00');
     });
+
+    it('lists no text from a line whose value it cannot find, and no empty or padded value', async () => {
+      assert.equal(await rdates('RDATE;TZID="Pacific/Auckland:20270311T090000', 'RDATE:20270316T200000Z'), '2027-03-17T07:00:00');
+      assert.equal(await rdates('RDATE:20270316T200000Z,,  20270323T200000Z'), '2027-03-17T07:00:00,2027-03-24T07:00:00');
+    });
+
+    it('strips only the quotes that enclose a TZID, leaving a zone named with inner quotes unresolved', async () => {
+      assert.equal(await rdates('RDATE;TZID=Pacific/Auck"la"nd:20270311T090000'), '2027-03-11T09:00:00');
+    });
   });
 
   describe('recurrenceRule, written out for the reader', () => {
@@ -15335,6 +15344,17 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
     it('spells every ordinal', async () => {
       assert.deepEqual((await read('RRULE:FREQ=YEARLY;BYDAY=3WE,11TH,21MO,22TU,23WE,-12FR,53SA')).rule?.byDay,
         ['3rd wednesday', '11th thursday', '21st monday', '22nd tuesday', '23rd wednesday', '12th-last friday', '53rd saturday']);
+      assert.deepEqual((await read('RRULE:FREQ=YEARLY;BYDAY=4MO,13TU')).rule?.byDay, ['4th monday', '13th tuesday']);
+    });
+
+    it('names every month', async () => {
+      assert.deepEqual((await read('RRULE:FREQ=YEARLY;BYMONTH=1,2,3,4,5,6,7,8,9,10,11,12')).rule?.byMonth, [
+        'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
+      ]);
+    });
+
+    it('reads an INTERVAL and a COUNT of more than one digit', async () => {
+      assert.deepEqual((await read('RRULE:FREQ=WEEKLY;INTERVAL=12;COUNT=10')).rule, { frequency: 'weekly', interval: 12, count: 10 });
     });
 
     it('carries every other part, with numbers as numbers', async () => {
@@ -15437,6 +15457,19 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
         ['an UNTIL on 30 February, timed', 'FREQ=DAILY;UNTIL=20270230T230000Z'],
         ['an UNTIL on 30 February, as a date', 'FREQ=DAILY;UNTIL=20270230'],
         ['an UNTIL at hour 24', 'FREQ=DAILY;UNTIL=20270310T240000Z'],
+        ['an INTERVAL in exponent form', 'FREQ=WEEKLY;INTERVAL=1e5'],
+        ['a BYMONTHDAY with a prefix', 'FREQ=MONTHLY;BYMONTHDAY=x5'],
+        ['a BYMONTHDAY with a suffix', 'FREQ=MONTHLY;BYMONTHDAY=5x'],
+        ['a BYDAY with a prefix', 'FREQ=WEEKLY;BYDAY=xMO'],
+        ['a BYDAY with a suffix', 'FREQ=WEEKLY;BYDAY=MOx'],
+        ['a BYMONTH with a prefix', 'FREQ=YEARLY;BYMONTH=x3'],
+        ['a BYMONTH with a suffix', 'FREQ=YEARLY;BYMONTH=3x'],
+        ['a BYMONTH of three digits', 'FREQ=YEARLY;BYMONTH=123'],
+        ['a BYMONTH that is no number, under another calendar', 'RSCALE=CHINESE;FREQ=YEARLY;BYMONTH=X'],
+        ['a signed BYMINUTE', 'FREQ=DAILY;BYMINUTE=-5'],
+        ['a signed BYSECOND', 'FREQ=DAILY;BYSECOND=-5'],
+        ['a SKIP with a prefix', 'RSCALE=CHINESE;FREQ=YEARLY;SKIP=XOMIT'],
+        ['a SKIP with a suffix', 'RSCALE=CHINESE;FREQ=YEARLY;SKIP=OMITX'],
       ] as const) {
         it(why, async () => {
           const { rule: parsed, unparsed, isRecurring } = await read(`RRULE:${rule}`);
