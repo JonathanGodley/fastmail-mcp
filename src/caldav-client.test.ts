@@ -15736,6 +15736,13 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
     // 09:00 at +05:00 is 04:00Z, 15:00 in Sydney (+11).
     assert.equal((await getOne('iso-1', 'DTSTART:2027-03-10T09:00:00+05:00')).start, '2027-03-10T15:00:00');
   });
+
+  it('shows a stored ISO value on a day its month lacks, or at hour 24, as stored, whatever follows its clock', async () => {
+    for (const value of ['2027-02-30T09:00:00+05:00', '2027-02-30T09:00:00.000+05:00', '2027-02-30T09:00:00.000Z',
+      '2027-02-30T09:00', '2027-03-10T24:00:00+05:00', '2027-03-10T24:00']) {
+      assert.equal((await getOne('iso-2', `DTSTART:${value}`)).start, value);
+    }
+  });
 });
 
 describe('a listed row takes its zone from the stored record the expansion stripped it from (#257)', () => {

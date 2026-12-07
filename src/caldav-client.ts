@@ -1461,12 +1461,13 @@ function formatWallClockIso(ms: number): string {
 
 /**
  * Whether a stored ISO value names a day its month does not have, or hour 24: a date parser
- * rolls either forward, so it is shown or refused as stored instead. Any other shape is false.
+ * rolls either forward, so it is shown or refused as stored instead. Whatever follows the clock
+ * (seconds' fraction, Z, offset) does not change that. A value not opening with a date is false.
  */
 function rollsOver(iso: string): boolean {
-  const m = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}:\d{2}))?Z?$/.exec(iso);
+  const m = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(iso);
   if (!m) return false;
-  const clock = `${m[1]}T${m[2] ?? '00:00:00'}`;
+  const clock = `${m[1]}T${m[2] ?? '00'}:${m[3] ?? '00'}:${m[4] ?? '00'}`;
   const ms = Date.parse(`${clock}Z`);
   return Number.isNaN(ms) || formatWallClockIso(ms) !== clock;
 }
