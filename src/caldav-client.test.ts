@@ -15722,8 +15722,8 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
   });
 
   it('gives a second-pass time in UTC when its offset is not a whole minute', async () => {
-    // Algiers left local mean time (+00:09:21) for +00:00 on 15 March 1891, repeating nine
-    // minutes; 23:48:48Z falls in the second pass, where the offset is not a whole minute.
+    // Algiers moved from local mean time (+00:12:12) to Paris Mean Time (+00:09:21) at 23:47:48Z on
+    // 15 March 1891, repeating 2 min 51 s; 23:48:48Z is in the second pass, off a whole minute.
     setDefaultTimezone('Africa/Algiers');
     try {
       assert.equal((await getOne('alg-1', 'DTSTART:18910315T234848Z')).start, '1891-03-15T23:48:48Z');
