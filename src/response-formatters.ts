@@ -794,8 +794,13 @@ function nameFromComponents(name: any): string {
 
 const UTC_DATE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
 
+// Date rolls an impossible date or hour over (Feb 30 to Mar 2, T24:00 to the next day), so the
+// parsed instant must read back as the same fields.
 function localUtcDateTime(value: unknown): unknown {
-  return typeof value === 'string' && UTC_DATE_TIME.test(value) ? toLocalIso(value, getDefaultTimezone()) : value;
+  if (typeof value !== 'string' || !UTC_DATE_TIME.test(value)) return value;
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 19) !== value.slice(0, 19)) return value;
+  return toLocalIso(value, getDefaultTimezone());
 }
 
 export function simplifyContact(raw: any, options?: { verbose?: boolean }): any {

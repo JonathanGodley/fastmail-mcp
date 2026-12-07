@@ -1387,7 +1387,7 @@ describe('simplifyContact verbose card times', () => {
   it('passes through as stored a value that is not a UTC date-time', () => {
     setDefaultTimezone('Australia/Sydney');
     try {
-      for (const value of ['not a date', '2027-13-45T03:15:00Z', '2027-01-10', '2027-01-10T03:15:00+05:00', 42, '']) {
+      for (const value of ['not a date', '2027-13-45T03:15:00Z', '2027-02-30T03:15:00Z', '2027-01-10T24:00:00Z','2027-01-10', '2027-01-10T03:15:00+05:00', 42, '']) {
         const result = simplifyContact({ id: 'ct-t2', created: value, updated: value }, { verbose: true });
         assert.equal(result.created, value, String(value));
         assert.equal(result.updated, value, String(value));
