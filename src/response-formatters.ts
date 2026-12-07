@@ -865,7 +865,7 @@ export function simplifyContact(raw: any, options?: { verbose?: boolean }): any 
       }
     }
     // JSContact UTCDateTime values (RFC 9553 section 1.4.5), shown in the configured zone like an
-    // email's `date`; anything else is passed through as stored.
+    // email's `date`.
     for (const key of ['created', 'updated']) {
       const value = result[key];
       if (typeof value === 'string' && UTC_DATE_TIME.test(value)) result[key] = toLocalIso(value, getDefaultTimezone());
