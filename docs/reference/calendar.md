@@ -120,7 +120,7 @@ Both read tools show a series' `RRULE` as `recurrenceRule`, written out for the 
 
 - `frequency` is the `FREQ` word in lowercase.
 - `byDay` names each weekday in full, with its ordinal where the rule gives one: `1st monday`, `2nd monday`, `last friday`, `2nd-last friday`.
-- `byMonth` names each month, a leap month (RFC 7529) as `march (leap)`.
+- `byMonth` names each month, a leap month (RFC 7529) as `march (leap)`. Under an `rscale` other than `gregorian` the months are that calendar's, so they are numbered instead, up to 13: `["13", "5 (leap)"]`.
 - `byMonthDay`, `byYearDay`, `byWeekNo`, `byHour`, `byMinute`, `bySecond` and `bySetPosition` are lists of numbers, a negative one counting from the end; `count` is a number.
 - `until` is shown like `start`: an instant on the configured zone's clock, a date as a date, a floating time as written.
 - `rscale` and `skip` (RFC 7529) are in lowercase.

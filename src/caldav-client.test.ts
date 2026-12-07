@@ -15356,12 +15356,12 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
         ['3rd wednesday', '11th thursday', '21st monday', '22nd tuesday', '23rd wednesday', '12th-last friday', '53rd saturday']);
     });
 
-    it('carries every other part, months by name and numbers as numbers', async () => {
+    it('carries every other part, with numbers as numbers', async () => {
       assert.deepEqual(
         (await read('RRULE:RSCALE=CHINESE;FREQ=YEARLY;BYMONTH=3,3L;BYMONTHDAY=1,-1;BYYEARDAY=100;BYWEEKNO=-53;BYHOUR=9;BYMINUTE=0,30;BYSECOND=60;BYSETPOS=-1;COUNT=5;SKIP=FORWARD')).rule,
         {
           frequency: 'yearly',
-          byMonth: ['march', 'march (leap)'],
+          byMonth: ['3', '3 (leap)'],
           byMonthDay: [1, -1],
           byYearDay: [100],
           byWeekNo: [-53],
@@ -15380,8 +15380,16 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
       assert.deepEqual((await read('RRULE:freq=Weekly;byday=mo,-1fr;wkst=su')).rule,
         { frequency: 'weekly', byDay: ['monday', 'last friday'], firstDayOfWeek: 'sunday' });
       assert.deepEqual((await read('RRULE:rscale=Chinese;freq=yearly;bymonth=3l;skip=Forward')).rule,
-        { frequency: 'yearly', byMonth: ['march (leap)'], rscale: 'chinese', skip: 'forward' });
+        { frequency: 'yearly', byMonth: ['3 (leap)'], rscale: 'chinese', skip: 'forward' });
       assert.equal((await read('RRULE:FREQ=DAILY;until=20270316t200000z')).rule?.until, '2027-03-17T07:00:00');
+    });
+
+    it('numbers the months of a calendar other than the Gregorian one, which may have a 13th', async () => {
+      assert.deepEqual((await read('RRULE:RSCALE=COPTIC;FREQ=YEARLY;BYMONTH=13')).rule?.byMonth, ['13']);
+      assert.deepEqual((await read('RRULE:RSCALE=HEBREW;FREQ=YEARLY;BYMONTH=5L,12')).rule?.byMonth, ['5 (leap)', '12']);
+      // A Gregorian rscale is the default calendar: months by name, and no 13th.
+      assert.deepEqual((await read('RRULE:RSCALE=Gregorian;FREQ=YEARLY;BYMONTH=3')).rule?.byMonth, ['march']);
+      assert.equal((await read('RRULE:RSCALE=GREGORIAN;FREQ=YEARLY;BYMONTH=13')).unparsed, 'RSCALE=GREGORIAN;FREQ=YEARLY;BYMONTH=13');
     });
 
     it('accepts every number at the ends of its range', async () => {

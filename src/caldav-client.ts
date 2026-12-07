@@ -109,8 +109,9 @@ export interface CalendarEvent {
  */
 /**
  * An RRULE written out for the reader (#257). Weekdays and months are named in full, an ordinal
- * weekday reads "2nd monday" or "2nd-last friday", a leap month "march (leap)". `interval` 1 and
- * `firstDayOfWeek` monday, the defaults, are left out. `until` follows the display rule.
+ * weekday reads "2nd monday" or "2nd-last friday", a leap month "march (leap)"; under an `rscale`
+ * other than gregorian the months are numbered, up to 13. `interval` 1 and `firstDayOfWeek`
+ * monday, the defaults, are left out. `until` follows the display rule.
  */
 export interface CalendarRecurrenceRule {
   frequency: string;
@@ -2098,11 +2099,14 @@ function parseRecurrenceRule(text: string, configuredZone: string): CalendarRecu
     return true;
   });
   read('BYMONTH', (value) => {
+    // Another calendar (RFC 7529) has its own months, up to 13, which a Gregorian name would misname.
+    const gregorian = (parts.get('RSCALE') ?? 'GREGORIAN').toUpperCase() === 'GREGORIAN';
     const months: string[] = [];
     for (const item of value.split(',')) {
       const m = /^(\d{1,2})(L?)$/i.exec(item);
-      if (!m || Number(m[1]) < 1 || Number(m[1]) > 12) return false;
-      months.push(`${RULE_MONTHS[Number(m[1]) - 1]}${m[2] ? ' (leap)' : ''}`);
+      const n = Number(m?.[1]);
+      if (!m || n < 1 || n > (gregorian ? 12 : 13)) return false;
+      months.push(`${gregorian ? RULE_MONTHS[n - 1] : String(n)}${m[2] ? ' (leap)' : ''}`);
     }
     rule.byMonth = months;
     return true;
