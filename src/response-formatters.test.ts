@@ -1410,6 +1410,17 @@ describe('simplifyContact verbose card times', () => {
     }
   });
 
+  it('passes a notes entry that is not an object through as stored', () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const notes = { n1: 'loose text', n2: { note: 'Dated', created: '2027-01-10T03:15:00Z' } };
+      const result = simplifyContact({ id: 'ct-t5', notes }, { verbose: true });
+      assert.deepEqual(result.notes, { n1: 'loose text', n2: { note: 'Dated', created: '2027-01-10T14:15:00+11:00' } });
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
   it('leaves them out of the default view', () => {
     const result = simplifyContact({ id: 'ct-t3', created: '2027-01-10T03:15:00Z', updated: '2027-01-10T03:15:00Z' });
     assert.equal('created' in result, false);
