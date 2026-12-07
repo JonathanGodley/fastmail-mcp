@@ -31,7 +31,8 @@
    # See the security note in "Sending attachments" in docs/reference/email.md.
    export FASTMAIL_ALLOW_BLOB_ATTACH="true"
    # Optional: IANA timezone (e.g. America/New_York) for email dates, verbose contact
-   # times, calendar window dates, and create_calendar_event's default zone. Defaults to the server host's zone.
+   # times, and every calendar time: the times reads show, window dates, the zone a plain
+   # time is read in on create, update and delete, and create's default zone. Defaults to the server host's zone.
    # If set, it must be a full IANA name (a region-qualifying slash, or UTC in any case);
    # a bare abbreviation, an alias or an unrecognised name stops the server from starting.
    export FASTMAIL_TIMEZONE="America/New_York"
@@ -90,7 +91,7 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
    | Attachment Download Directory | `FASTMAIL_DOWNLOAD_DIR` | Where `download_attachment` writes. Blank uses `~/Downloads/fastmail-mcp/`. |
    | Attachment Send Directory | `FASTMAIL_ATTACH_DIR` | Blank leaves **sending** attachments off entirely. Set it only if you want it. |
    | Allow Attaching Content Already In The Account | `FASTMAIL_ALLOW_BLOB_ATTACH` | A checkbox, **unchecked** by default. Ticking it lets outgoing mail attach a `blobId` or one part of an existing message. Separate gate from the send directory — see [Sending attachments](email.md#sending-attachments). |
-   | Email Date Timezone | `FASTMAIL_TIMEZONE` | Blank uses the host's zone. Also governs verbose contact times (a card's `created` and `updated`, a note's `created`, an anniversary's `Timestamp` date), calendar window dates and `create_calendar_event`'s default zone. A value that is not a full IANA zone name stops the server from starting; see [Writing calendar times](calendar.md#writing-calendar-times) for the rule. |
+   | Email Date Timezone | `FASTMAIL_TIMEZONE` | Blank uses the host's zone. Also governs verbose contact times (a card's `created` and `updated`, a note's `created`, an anniversary's `Timestamp` date), and every calendar time: the `start`, `end` and recurrence fields a read shows, calendar window dates, the zone a time with no `Z` or offset is read in on `create_calendar_event`, `update_calendar_event` and `delete_calendar_event`'s `occurrence`, and `create_calendar_event`'s default zone. A value that is not a full IANA zone name stops the server from starting; see [Writing calendar times](calendar.md#writing-calendar-times) for the rule. |
    | CalDAV Username / CalDAV App Password | `FASTMAIL_CALDAV_USERNAME` / `FASTMAIL_CALDAV_PASSWORD` | Both needed for the calendar tools; without them those tools report themselves unavailable and the rest are unaffected. |
    | Calendar Organizer Display Name | `FASTMAIL_CALDAV_DISPLAY_NAME` | Blank falls back to the CalDAV username. |
 

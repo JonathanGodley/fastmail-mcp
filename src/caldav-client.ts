@@ -104,10 +104,6 @@ export interface CalendarEvent {
 }
 
 /**
- * `timeZone` names the zone of `start`, or of `end` when only `end` is here; `endTimeZone`
- * appears only when both sides are here in different zones (a flight, #140).
- */
-/**
  * An RRULE written out for the reader (#257). Weekdays and months are named in full, an ordinal
  * weekday reads "2nd monday" or "2nd-last friday", a leap month "march (leap)"; under an `rscale`
  * other than gregorian the months are numbered, up to 13. `interval` 1 and `firstDayOfWeek`
@@ -132,6 +128,10 @@ export interface CalendarRecurrenceRule {
   skip?: string;
 }
 
+/**
+ * `timeZone` names the zone of `start`, or of `end` when only `end` is here; `endTimeZone`
+ * appears only when both sides are here in different zones (a flight, #140).
+ */
 export interface CalendarEventNative {
   timeZone: string;
   start?: string;
@@ -1451,6 +1451,18 @@ function formatWallClockIso(ms: number): string {
 }
 
 /**
+ * Whether a stored ISO value names a day its month does not have, or hour 24: a date parser
+ * rolls either forward, so it is shown or refused as stored instead. Any other shape is false.
+ */
+function rollsOver(iso: string): boolean {
+  const m = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}:\d{2}))?Z?$/.exec(iso);
+  if (!m) return false;
+  const clock = `${m[1]}T${m[2] ?? '00:00:00'}`;
+  const ms = Date.parse(`${clock}Z`);
+  return Number.isNaN(ms) || formatWallClockIso(ms) !== clock;
+}
+
+/**
  * THE DISPLAY RULE (#257), for every time a calendar tool shows: the instant as a plain
  * `YYYY-MM-DDTHH:MM:SS` on `zone`'s clock. A time in the second pass through an hour repeated
  * when daylight saving ends carries its offset, because a plain clock there reads as the first
@@ -1498,7 +1510,7 @@ function displayFrame(value: string, storedZone: string | null | undefined, conf
 
 /** One side's shown value and, for a `zoned` frame, its clock in that zone. */
 function displaySide(value: string, frame: DisplayFrame, configuredZone: string): { shown: string; native?: string } {
-  if (frame.kind === 'floating' || frame.kind === 'unresolved') return { shown: value };
+  if (frame.kind === 'floating' || frame.kind === 'unresolved' || rollsOver(value)) return { shown: value };
   if (frame.kind === 'self' && DATE_ONLY_EVENT_VALUE.test(value.trim())) return { shown: value };
   const ms = resolveCalendarInstantMs(value, frame.kind === 'zoned' ? frame.zone : configuredZone);
   if (Number.isNaN(ms)) return { shown: value };
@@ -2127,7 +2139,7 @@ function parseRecurrenceRule(text: string, configuredZone: string): CalendarRecu
   read('UNTIL', (value) => {
     if (!/^\d{8}(T\d{6}Z?)?$/i.test(value)) return false;
     const iso = formatICalDate(value.toUpperCase());
-    if (iso === undefined || Number.isNaN(Date.parse(iso.endsWith('Z') || iso.length === 10 ? iso : `${iso}Z`))) return false;
+    if (iso === undefined || rollsOver(iso) || Number.isNaN(Date.parse(iso.endsWith('Z') || iso.length === 10 ? iso : `${iso}Z`))) return false;
     rule.until = iso.endsWith('Z') ? displayInstant(Date.parse(iso), configuredZone) : iso;
     return true;
   });
@@ -3833,7 +3845,15 @@ function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, store
   if (start.frame === 'floating') {
     row.start = row.start.slice(0, -1);
     row.timeZone = null;
-    if (row.end && UTC_EVENT_VALUE.test(row.end)) row.end = row.end.slice(0, -1);
+    if (!row.end || !UTC_EVENT_VALUE.test(row.end)) return;
+    // The expansion keeps an override's zoned DTEND as a true instant; a master's end is
+    // derived from its relabelled start.
+    if (override && end?.frame === 'zoned' && isUsableTimezone(normalizeZoneForComparison(end.tzid!))) {
+      row.endTimeZone = end.tzid!.trim();
+      row.endOnZone = true;
+    } else {
+      row.end = row.end.slice(0, -1);
+    }
     return;
   }
   if (start.frame === 'zoned' && !zoneNamesEqual(start.tzid!, configuredZone)) {

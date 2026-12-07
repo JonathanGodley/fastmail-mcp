@@ -53,7 +53,7 @@ import {
   isBrokenCalendarHomeEntry,
   findBrokenCalendarHomeCollections,
 } from './caldav-client.js';
-import type { CalendarEvent, DeleteCalendarEventResult } from './caldav-client.js';
+import type { CalendarEvent, DeleteCalendarEventResult, ParsedCalendarEvent } from './caldav-client.js';
 // The assertion on the login refusal compares against this helper's OWN output rather than a
 // hand-written expectation, so the test cannot drift from the bound the helper enforces.
 import { describeUntrustedAt, registerSecret } from './coerce.js';
@@ -15215,6 +15215,15 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
     return event;
   }
 
+  it('passes a stored value that names no real clock through as stored, rather than rolling it forward (#257)', async () => {
+    const zoned = await getOne('feb30-1',
+      'DTSTART;TZID=Pacific/Auckland:20270230T090000', 'DTEND;TZID=Pacific/Auckland:20270310T100000');
+    assert.equal(zoned.start, '2027-02-30T09:00:00');
+    const listed = await getOne('feb30-2',
+      'DTSTART:20270301T090000Z', 'RDATE:20270230T090000Z,20270310T240000Z', 'DTEND:20270301T100000Z');
+    assert.equal(listed.recurrenceDates, '2027-02-30T09:00:00Z,2027-03-10T24:00:00Z');
+  });
+
   it('shows an event stored in another zone on the configured clock, with its own clock as `native`', async () => {
     // 09:00 in Auckland (+13) on 10 March 2027 is 07:00 in Sydney (+11).
     const event = await getOne('akl-1',
@@ -15403,6 +15412,10 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
         ['an unknown SKIP', 'RSCALE=CHINESE;FREQ=YEARLY;SKIP=SIDEWAYS'],
         ['an UNTIL of another shape', 'FREQ=DAILY;UNTIL=2027-03-17'],
         ['an UNTIL that is no real date', 'FREQ=DAILY;UNTIL=20271345T000000Z'],
+        // A day its month does not have, and hour 24, which a date parser rolls forward (#257).
+        ['an UNTIL on 30 February, timed', 'FREQ=DAILY;UNTIL=20270230T230000Z'],
+        ['an UNTIL on 30 February, as a date', 'FREQ=DAILY;UNTIL=20270230'],
+        ['an UNTIL at hour 24', 'FREQ=DAILY;UNTIL=20270310T240000Z'],
       ] as const) {
         it(why, async () => {
           const { rule: parsed, unparsed, isRecurring } = await read(`RRULE:${rule}`);
@@ -15462,7 +15475,48 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
     assert.equal(event.start, '2027-04-03T23:30:00');
     assert.equal(event.end, '2027-04-04T01:00:00');
     assert.deepEqual(event.native, { timeZone: 'Pacific/Auckland', start: '2027-04-04T01:30:00', end: '2027-04-04T02:00:00+12:00' });
-    assert.equal('endFromDuration' in event, false);
+  });
+
+  it('returns none of the keys a parsed row carries only for the filter and the sort, on a get row or a listed row', async () => {
+    // Every key a parsed row has and a returned one does not, by type: a new one does not compile
+    // until it is listed here.
+    const INTERNAL: Record<Exclude<keyof ParsedCalendarEvent, keyof CalendarEvent>, true> = {
+      timeZone: true, endTimeZone: true, startOnZone: true, endOnZone: true, recurrenceIdZone: true, recurrenceDateLines: true,
+    };
+    const absent = (row: object, where: string) => {
+      for (const key of Object.keys(INTERNAL)) assert.equal(key in row, false, `${key} on ${where}: ${JSON.stringify(row)}`);
+    };
+    const fixtures = {
+      // A DURATION end in the second pass, and a zoned RDATE.
+      'keys-1': ['DTSTART;TZID=Pacific/Auckland:20270404T013000', 'DURATION:PT1H30M', 'RDATE;TZID=Pacific/Auckland:20270410T013000'],
+      // An override alone: a zoned RECURRENCE-ID, and an end in another zone.
+      'keys-2': ['RECURRENCE-ID;TZID=Pacific/Auckland:20270310T090000', 'DTSTART;TZID=Pacific/Auckland:20270310T090000',
+        'DTEND;TZID=Asia/Tokyo:20270310T130000'],
+    };
+    const parsedKeys = new Set<string>();
+    for (const [uid, lines] of Object.entries(fixtures)) {
+      const parsed = parseCalendarObject({ data: vevent(uid, ...lines), url: '' }, { configuredZone: 'Australia/Sydney' });
+      for (const key of Object.keys(parsed)) parsedKeys.add(key);
+      absent(await getOne(uid, ...lines), `the get row ${uid}`);
+    }
+    // The floor: the get fixtures do carry these, so their absence above means something.
+    for (const key of ['timeZone', 'endTimeZone', 'endOnZone', 'recurrenceIdZone', 'recurrenceDateLines']) {
+      assert.ok(parsedKeys.has(key), `no get fixture carries ${key}`);
+    }
+
+    // A listed flight: the stored record gives the expanded row both zones and both on-zone marks.
+    const url = `${CAL}keys-3.ics`;
+    const client = readClient([{
+      url, data: vcal('BEGIN:VEVENT', 'UID:keys-3', 'DTSTART:20270309T200000Z', 'DTEND:20270310T040000Z', 'SUMMARY:F', 'END:VEVENT'),
+    }]);
+    (client as any).client.calendarMultiGet = mock.fn(async (p: Parameters<DAVClient['calendarMultiGet']>[0]) =>
+      (p.objectUrls ?? []).map(href => ({
+        href, status: 200, ok: true, props: { getetag: '"e1"', calendarData: { _cdata: vevent('keys-3',
+          'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'DTEND;TZID=Asia/Tokyo:20270310T130000') } },
+      })));
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-10');
+    assert.equal(events[0].native?.endTimeZone, 'Asia/Tokyo', JSON.stringify(events[0]));
+    absent(events[0], 'the listed row');
   });
 
   it('gives a second-pass time west of UTC its negative, half-hour offset', async () => {
@@ -15680,6 +15734,28 @@ describe('a listed row takes its zone from the stored record the expansion strip
     assert.equal(events[1].start, '2027-03-10T09:00:00');
     assert.equal('floating' in events[1], false);
     assert.deepEqual(events[1].native, { timeZone: 'Pacific/Auckland', start: '2027-03-10T11:00:00', end: '2027-03-10T12:00:00' });
+  });
+
+  it('keeps a zoned end of an override with a floating start as the instant the server sent', async () => {
+    // The expansion keeps an override's zoned DTEND as a true instant: Sydney 10:00 on the 11th
+    // is 23:00Z on the 10th. Only the floating start is a clock relabelled as Z.
+    const { client } = listing([{
+      name: 'float-end.ics',
+      expanded: vcal(
+        ['UID:fe', 'DTSTART:20270304T090000Z', 'DTEND:20270304T093000Z'],
+        ['UID:fe', 'RECURRENCE-ID:20270311T090000Z', 'DTSTART:20270311T090000Z', 'DTEND:20270310T230000Z'],
+      ),
+      stored: vcal(
+        ['UID:fe', 'DTSTART:20270304T090000', 'DTEND:20270304T093000', 'RRULE:FREQ=WEEKLY'],
+        ['UID:fe', 'RECURRENCE-ID:20270311T090000', 'DTSTART:20270311T090000',
+          'DTEND;TZID=Australia/Sydney:20270311T100000'],
+      ),
+    }]);
+    const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-04', '2027-03-11');
+    assert.equal(events.length, 2);
+    assert.equal(events[1].start, '2027-03-11T09:00:00');
+    assert.equal(events[1].floating, true);
+    assert.equal(events[1].end, '2027-03-11T10:00:00');
   });
 
   it('gives an occurrence an RDATE produced the frame of that RDATE value', async () => {

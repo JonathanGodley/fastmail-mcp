@@ -1861,11 +1861,12 @@ themselves. `endTimeZone` applies the identical rule to `end`, but compared agai
 own classification (falling back to the configured zone only when `start` itself is absent) —
 RFC 5545 §3.8.5.3 and `validateDateConsistency` both permit a start and an end in two different
 named zones, the flight-lands-elsewhere case (#140 — permitted, and ordered on instants). A
-`DURATION`-computed `end` has no raw `DTEND` line to classify, so `endTimeZone` is omitted and
-`endFromDuration` is set: a computed end shares `start`'s zone by construction. When the
-computed instant falls in the second pass through a repeated hour of `start`'s zone, no wall
-clock there names it (a repeated clock reads as its first occurrence), so it is a UTC `Z`
-value, which `endFromDuration` still places on `start`'s zone.
+`DURATION`-computed `end` has no raw `DTEND` line to classify, so `endTimeZone` is omitted: a
+computed end shares `start`'s zone by construction. When the computed instant falls in the
+second pass through a repeated hour of `start`'s zone, no wall clock there names it (a repeated
+clock reads as its first occurrence), so it is a UTC `Z` value, and `endOnZone` places it on
+`start`'s zone. `startOnZone`/`endOnZone` mark the same thing on a listed row: a `Z` value the
+expansion sent for a side its stored record names a zone for.
 
 **One: what a read shows ([#257](https://github.com/JonathanGodley/fastmail-mcp/issues/257)).**
 `presentCalendarEvent` turns a parsed row into what both read tools return, at their entry
