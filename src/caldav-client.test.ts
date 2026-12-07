@@ -16015,9 +16015,15 @@ describe('a listed row takes its zone from the stored record the expansion strip
             ['UID:mx', 'RECURRENCE-ID;VALUE=DATE:20270311', 'DTSTART:20270311T090000', 'DTEND:20270311T100000']),
         },
         { expanded: vcal(['UID:nourl', 'DTSTART:20270309T200000Z', 'DTEND:20270309T210000Z']) },
+        {
+          name: 'timed-series.ics',
+          expanded: vcal(['UID:ts', 'RECURRENCE-ID:20270309T200000Z', 'DTSTART:20270309T200000Z'],
+            ['UID:ts', 'RECURRENCE-ID:20270310T200000Z', 'DTSTART:20270310T200000Z']),
+          stored: vcal(['UID:ts', 'DTSTART;TZID=Pacific/Auckland:20270310T090000', 'RRULE:FREQ=DAILY;COUNT=2']),
+        },
       ]);
       const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-12');
-      assert.deepEqual(asked().sort(), [CAL + 'date-one.ics', CAL + 'mixed.ics']);
+      assert.deepEqual(asked().sort(), [CAL + 'date-one.ics', CAL + 'mixed.ics', CAL + 'timed-series.ics']);
       assert.equal(events.filter(e => e.id === 'ds').length, 2);
       assert.equal(events.find(e => e.id === 'nourl')?.start, '2027-03-10T07:00:00');
       const mixedTimed = events.find(e => e.id === 'mx' && e.start?.includes('T'))!;
