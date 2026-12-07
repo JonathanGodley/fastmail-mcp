@@ -3034,8 +3034,8 @@ describe('extractTzidParam', () => {
 });
 
 describe('formatDateTimeProperty (#157, #257)', () => {
-  // #102: every consumer of tzidSource branches only on `=== 'default'`, so this is the only
-  // place 'stored' (as opposed to 'caller' or 'default') is checked.
+  // #102: every consumer of tzidSource branches only on 'default' and 'configured', so this is
+  // the only place 'stored' (as opposed to 'caller') is checked.
   const PARIS = { kind: 'zone', tzid: 'Europe/Paris', zone: 'Europe/Paris', source: 'stored' } as const;
 
   it('writes the target zone\'s TZID and reports where it came from', () => {
@@ -7596,11 +7596,19 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     assert.ok(written.includes('DTEND;TZID=UTC:20260320T094500'), written);
   });
 
-  it('rejects a UTC start against a stored floating end', async () => {
+  it('rejects a UTC start against a stored floating end, naming the pair that resolves it', async () => {
     const { client } = mockClient(FLOATING_EVENT);
     await assert.rejects(
       () => client.updateCalendarEvent('flt@fm', { start: '2026-03-20T08:00:00Z' }),
-      /same date\/time form/
+      /same date\/time form.*Pass start and end together, both date-only \(2026-03-20\) or both with no Z or offset \(2026-03-20T09:30:00\) and with timeZone, which writes the event in that zone\.$/s
+    );
+    // That advice taken: the event moves to the zone named.
+    const { client: retry, mockDAVClient } = mockClient(FLOATING_EVENT);
+    await retry.updateCalendarEvent('flt@fm', { start: '2026-03-20T09:00:00', end: '2026-03-20T10:00:00', timeZone: 'Europe/Rome' });
+    const written = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data;
+    assert.ok(
+      written.includes('DTSTART;TZID=Europe/Rome:20260320T090000') && written.includes('DTEND;TZID=Europe/Rome:20260320T100000'),
+      written,
     );
   });
 
@@ -9214,7 +9222,7 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
     for (const stored of [SPILLED, HIDDEN]) {
       const err = await refusalFor(stored, { start: '2026-04-02T08:00:00Z', end: '2026-04-02T09:00:00Z' });
       assert.match(err.message, /^The stored DTSTART is malformed/);
-      assert.match(err.message, /Pass both start and end with timeZone, or both as date-only values\.$/);
+      assert.match(err.message, /Pass both start and end with no Z or offset and with timeZone, or both as date-only values\.$/);
     }
   });
 
@@ -15925,8 +15933,13 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
         create({ start: '2027-04-03T16:30:00Z', end: '2027-04-04T04:00:00' }),
         (err: Error) => err instanceof InvalidInputError
           && err.message.includes('start "2027-04-03T16:30:00Z", read as 2027-04-04T02:30:00+10:00 in time zone "Australia/Sydney", falls in the second pass')
-          && err.message.includes('zone "Australia/Sydney"'),
+          && err.message.includes('zone "Australia/Sydney"')
+          && err.message.endsWith('Pass start and end with no Z or offset and with a timeZone whose clock does (e.g. "UTC"), '
+            + 'or both with Z or a UTC offset, which are then written in UTC.'),
       );
+      // The timeZone escape taken; the Z-pair one is the test above.
+      const zoned = await create({ start: '2027-04-03T16:30:00', end: '2027-04-03T18:00:00', timeZone: 'UTC' });
+      assert.ok(zoned.ical.includes('\r\nDTSTART;TZID=UTC:20270403T163000\r\n'), zoned.ical);
     });
 
     it('refuses a time whose year leaves 0001-9999 on the clock it is written in', async () => {
@@ -16009,7 +16022,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
         update(vendor, { start: '2027-03-17T08:00:00' }),
         (err: Error) => err instanceof InvalidInputError
           && err.message.startsWith('The stored DTSTART is in time zone "AUS Eastern Standard Time", which this server cannot resolve')
-          && err.message.includes('Pass both start and end with timeZone'),
+          && err.message.includes('Pass both start and end with no Z or offset and with timeZone'),
       );
       const { ical } = await update(vendor, { start: '2027-03-17T08:00:00', end: '2027-03-17T09:00:00', timeZone: 'Australia/Sydney' });
       assert.ok(ical.includes('\r\nDTSTART;TZID=Australia/Sydney:20270317T080000\r\n'), ical);
@@ -16069,7 +16082,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
     it('refuses a passed UTC side beside a side left alone in a zone this server cannot resolve', async () => {
       await assert.rejects(
         () => update(stored('DTSTART:20270114T200000Z', 'DTEND;TZID=Custom/Nowhere:20270115T100000'), { start: '2027-01-15T06:00:00' }),
-        (err: Error) => /The stored DTEND is in time zone "Custom\/Nowhere", which this server cannot resolve.*Pass both start and end with timeZone/
+        (err: Error) => /The stored DTEND is in time zone "Custom\/Nowhere", which this server cannot resolve.*Pass both start and end with no Z or offset and with timeZone/
           .test(err.message) || assert.fail(err.message),
       );
     });
@@ -16091,7 +16104,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
         await assert.rejects(
           () => update(stored(bad, 'DTEND;TZID=Pacific/Auckland:20270610T100000'), { end: '2027-06-10T05:00:00' }),
           (err: Error) => {
-            assert.match(err.message, /^The stored DTSTART is malformed: .*Pass both start and end with timeZone, or both as date-only values\.$/);
+            assert.match(err.message, /^The stored DTSTART is malformed: .*Pass both start and end with no Z or offset and with timeZone, or both as date-only values\.$/);
             assert.ok(!err.message.includes('no time zone'), err.message);
             return true;
           },

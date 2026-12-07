@@ -946,7 +946,8 @@ function inheritableStoredTzid(storedProp: string, line: string): string | undef
   }
   throw new InvalidInputError(
     `The stored ${storedProp} is malformed: ${reason}${echoed}, so its time zone cannot be carried ` +
-    `over to the new value. Pass both start and end with timeZone, or both as date-only values.`
+    `over to the new value. Pass both start and end with no Z or offset and with timeZone, ` +
+    `or both as date-only values.`
   );
 }
 
@@ -1527,10 +1528,9 @@ function displaySide(value: string, frame: DisplayFrame, configuredZone: string)
 }
 
 /**
- * A parsed row as a read returns it (#257): `start`, `end` and `recurrenceId` by `displayInstant`
- * in the configured zone, and `native`, `floating`, `endFloating`, `unresolvedTimeZone` and
- * `unresolvedEndTimeZone` where they apply (see `CalendarEvent`). Runs at the read entry points only, after the window
- * filter and the sort, which read the zone metadata this drops.
+ * A parsed row as a read returns it (#257), with the zone fields `CalendarEvent` defines. Runs
+ * at the read entry points only, after the window filter and the sort, which read the zone
+ * metadata this drops.
  *
  * A series master stored in UTC keeps its `Z` start, and a `Z` end beside it: its rule repeats
  * that UTC time, not a local one, and no `native` would carry it.
@@ -2063,11 +2063,9 @@ function ruleNumbers(value: string, min: number, max: number, signed: boolean): 
 }
 
 /**
- * An RRULE value as a read shows it (#257): named fields with weekdays and months written out,
- * ordinals as "2nd monday" and "2nd-last friday", a leap month as "march (leap)", and `until`
- * by the display rule. INTERVAL=1 and WKST=MO, the defaults, are left out. Undefined for any
- * rule this cannot carry whole (a part RFC 5545 and RFC 7529 do not define, a bad value, a
- * repeated part, no FREQ, or both COUNT and UNTIL), which the read returns as stored instead.
+ * An RRULE value as a read shows it (`CalendarRecurrenceRule`). Undefined for any rule this
+ * cannot carry whole (a part RFC 5545 and RFC 7529 do not define, a bad value, a repeated part,
+ * no FREQ, or both COUNT and UNTIL), which the read returns as stored instead.
  */
 function parseRecurrenceRule(text: string, configuredZone: string): CalendarRecurrenceRule | undefined {
   const parts = new Map<string, string>();
@@ -2554,7 +2552,7 @@ function settleSecondPass(
   throw new InvalidInputError(
     `${stranded.label} "${echoCallerText(stranded.formatted.input ?? '')}", read as ${stranded.formatted.readAs}, falls in the second pass ` +
     `through the hour repeated when daylight saving ends in zone "${describeUntrustedAt(zone, ZONE_ECHO_LIMIT)}"${etcGmtOffsetNote(zone)}, ` +
-    'so no clock in that zone names it. Pass start and end with a timeZone whose clock does (e.g. "UTC"), or both with Z or a UTC offset, which are then written in UTC.',
+    'so no clock in that zone names it. Pass start and end with no Z or offset and with a timeZone whose clock does (e.g. "UTC"), or both with Z or a UTC offset, which are then written in UTC.',
   );
 }
 
@@ -2584,7 +2582,8 @@ function writeUpdatedTimes(
   const storedLine = (prop: 'DTSTART' | 'DTEND'): string | undefined => parseAllICalProperties(vevent, prop)[0];
   const unresolvable = (prop: string, tzid: string, consequence: string) => new InvalidInputError(
     `The stored ${prop} is in time zone "${describeUntrustedAt(tzid, ZONE_ECHO_LIMIT)}", which this server cannot resolve, ` +
-    `so ${consequence}. Pass both start and end with timeZone, which writes the event in that zone instead, ` +
+    `so ${consequence}. Pass both start and end with no Z or offset and with timeZone, ` +
+    'which writes the event in that zone instead, ' +
     'or both as date-only values.',
   );
   const targets = new Map<'start' | 'end', WriteTarget>();
@@ -2647,9 +2646,9 @@ function writeUpdatedTimes(
     if (otherLine !== undefined && (other?.frame === 'zoned' || other?.frame === 'floating')) {
       inheritableStoredTzid(otherProp, otherLine);
     }
-    // A date-only value has no instant, and an unreadable stored value names none; the frame
-    // check then refuses the pair.
-    // It goes into the zone the passed side was written in, so the pair keeps one zone.
+    // A stored UTC side goes into the zone the passed side was written in, so the pair keeps one
+    // zone. A date-only value has no instant, and an unreadable stored value names none; the
+    // frame check then refuses the pair.
     const into = targets.get(only.label);
     if (other?.frame === 'utc' && /^\d{8}T\d{6}Z$/.test(other.value) && only.formatted.ms !== undefined
       && into?.kind === 'zone') {
@@ -2774,7 +2773,8 @@ function describeFrame(d: DatePropertyFrame): string {
     case 'floating': return 'a date-time with no time zone';
     case 'utc': return 'a UTC date-time';
     case 'zoned':
-      // A `default` TZID (#157) was filled in by this server; do not word it as the caller's.
+      // A `default` or `configured` TZID (#157) was chosen by this server; never word it as the
+      // caller's.
       if (d.tzidSource === 'default' || d.tzidSource === 'configured') {
         return `a date-time in the account's configured time zone (${describeUntrustedAt(d.tzid!, ZONE_ECHO_LIMIT)}${etcGmtOffsetNote(d.tzid!)}), `
           + (d.tzidSource === 'default' ? 'applied because you named none' : 'where this event is written');
@@ -2801,8 +2801,8 @@ function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFram
       `DTSTART and DTEND must use the same date/time form per RFC 5545 §3.6.1 — ` +
       `${describeSideValue('start', start)} is ${start.input === undefined ? '' : 'written as '}${describeFrame(start)} ` +
       `but ${describeSideValue('end', end)} is ${end.input === undefined ? '' : 'written as '}${describeFrame(end)}. ` +
-      `Pass start and end in the same form: both date-only (2026-03-20), both with a zone designator ` +
-      `(2026-03-20T09:30:00Z or 2026-03-20T09:30:00+10:00), or both without one (2026-03-20T09:30:00).`
+      `Pass start and end together, both date-only (2026-03-20) or both with no Z or offset ` +
+      `(2026-03-20T09:30:00) and with timeZone, which writes the event in that zone.`
     );
   }
 
@@ -5289,8 +5289,8 @@ export class CalDAVCalendarClient {
     participants?: Array<{ email: string; name?: string }>;
     /**
      * IANA zone name a designator-less `start`/`end` is read in and the event written in (#157).
-     * Omitted, the configured zone, never floating (docs/conventions.md). `null` and blank are rejected, not read as
-     * "floating".
+     * Omitted, the configured zone, never floating (docs/conventions.md). `null` and blank are
+     * rejected, not read as "floating".
      */
     timeZone?: string | null;
     /** Free/busy (#194); overrides the all-day default. See the TRANSP block below. */

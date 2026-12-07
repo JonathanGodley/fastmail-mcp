@@ -1444,10 +1444,10 @@ ellipsis. Any future echo helper meant to be passed by reference takes no second
 parameter, for the same reason.
 
 **That sweep is not repeatable by a guard.** A surviving `'…'` span is not a defect waiting to
-be found: it holds a mode enum `readMode` has already validated, a field name a coercion refuses by, the
-ICU-canonical zone `validateCallerTimezone` produces. Untrustedness is a property of where a value came from, so deciding it
-means tracing an origin; nothing lexical distinguishes the two, and a guard over every
-`'${…}'` would need a per-site suppression list — the artifact this file already says goes
+be found: it holds a mode enum `readMode` has already validated, a field name a coercion
+refuses by, the ICU-canonical zone `validateCallerTimezone` produces. Untrustedness is a
+property of where a value came from, so deciding it means tracing an origin; nothing lexical
+distinguishes the two, and a guard over every `'${…}'` would need a per-site suppression list — the artifact this file already says goes
 stale while reading as a completed audit. So this half is a trace, done at the value you are
 adding, and what makes it stick is a pin per message rather than a scan. Each newly-echoed
 refusal has one, next to the harness that reaches it — `jmap-client-echo.test.ts` for the
@@ -1887,8 +1887,8 @@ it the value `delete_calendar_event` reads back as `occurrence`: a plain time th
 the configured clock, the series' own frame serving only to write the `EXDATE` and to refuse an
 occurrence that frame cannot name. The read descriptions share one constant for this
 (`CALENDAR_READ_TIMES` in `src/index.ts`), which states that an event in the configured zone
-carries nothing more. The row is rebuilt without the parse metadata, because `formatCalendarEventList` and
-`calendarEventBody` serialise the event object whole.
+carries nothing more. The row is rebuilt without the parse metadata, because
+`formatCalendarEventList` and `calendarEventBody` serialise the event object whole.
 
 **Two: results are ORDERED by a resolved instant, in the event's OWN zone when it resolves.**
 `sortEventsByStart` reads `event.timeZone`; when it is a `tzid` `isUsableTimezone` can
@@ -1963,9 +1963,9 @@ proof that `DTSTART` is not the only date the event has, so `getCalendarEvents` 
 block whatever its dates say. **Both carriers count**: a series that lists its occurrences as
 `RDATE`s states no rule at all, so an `RRULE`-only guard would read it as an ordinary one-off
 and drop it. The parsed event carries `recurrenceDates` (the RDATE values, joined; a read
-shows each in its own line's frame by the display rule, #257) beside `recurrenceRule` so the guard and the caller can read the same fact. The guard reads the
-RRULE text as stored, so a rule a read returns as `unparsedRecurrenceRule` still counts.
-Both halves are known unreachable against Fastmail today, and both are MEASURED:
+shows each in its own line's frame by the display rule, #257) beside `recurrenceRule` so the
+guard and the caller can read the same fact. The guard reads the RRULE text as stored, so a
+rule a read returns as `unparsedRecurrenceRule` still counts. Both halves are known unreachable against Fastmail today, and both are MEASURED:
 `calendar-expand.probe.mjs` measured that Cyrus strips `RRULE` from an expanded block, and
 `calendar-rdate-expand.probe.mjs` measured the same for `RDATE` — an `RDATE`-only series comes
 back from `<C:expand>` as one VEVENT per occurrence with no `RDATE` line on any of them,
@@ -1983,8 +1983,7 @@ the same one-multiget-per-calendar read that settles `isRecurring` (`readStoredR
 override whose `RECURRENCE-ID` names the same occurrence (a floating one compared on its clock),
 else the `RDATE` value that produced it, else the master. A floating start, and a floating
 `RECURRENCE-ID`, drops its `Z` and keeps the clock, because the expansion relabels a floating
-time as UTC without shifting it;
-that is DERIVED from the Cyrus source (`icalcomponent_myforeach` is called with no floating
+time as UTC without shifting it; that is DERIVED from the Cyrus source (`icalcomponent_myforeach` is called with no floating
 zone, and `expand_cb` converts to `utc_zone`) and from libical behaviour not checked out here,
 not measured. The row is then judged, sorted and shown on that clock in the configured zone.
 The expanded end is on the start's frame (`get_mydtend`, imap/ical_support.c), so it follows
@@ -2056,10 +2055,10 @@ as that instant on the clock of the side's write target (`WriteTarget` in
    06:00 there: with one side, `timeZone` only says how to read it.
    - A stored **UTC** line has no zone to keep, so the side is written in the configured zone,
      or, when only it is passed and the other side is stored in a named zone, in that zone; a
-     zone this server cannot resolve there is refused, as below. When only one side is passed and the other is stored in UTC, that side is rewritten to the
-     same instant on the clock the passed side was written on (the configured zone, or the zone
-     the passed side's own line names), so the pair keeps one form and one zone instead of
-     being refused by the frame check.
+     zone this server cannot resolve there is refused, as below. When only one side is passed
+     and the other is stored in UTC, that side is rewritten to the same instant on the clock the
+     passed side was written on (the configured zone, or the zone the passed side's own line
+     names), so the pair keeps one form and one zone instead of being refused by the frame check.
    - A stored **floating** line keeps a plain value floating. Read with no `timeZone`, the
      clock is written as given; read with `timeZone`, it is written as the configured zone's
      clock of that instant. A `Z`/offset value on a floating event is written in the configured
@@ -2068,7 +2067,8 @@ as that instant on the clock of the side's write target (`WriteTarget` in
      list hides its zone, the order check would stand down, and so the update is refused.
    - A stored `TZID` this server cannot resolve (a Windows id such as
      `AUS Eastern Standard Time`, a vendor-prefixed name) has no clock to convert into, so the
-     update is refused, naming both escapes: both sides with `timeZone`, or both date-only.
+     update is refused, naming both escapes: both sides with no `Z` or offset and with
+     `timeZone`, or both date-only.
    - A date-only value is written as a date wherever it goes.
 
 **Clocks a zone skips or repeats.** `wallClockToUtcMs` (`src/coerce.ts`) resolves a wall clock
@@ -2078,9 +2078,9 @@ when it ends to its first pass. An instant in the second pass therefore has no p
 its own in that zone. Such a side is written in UTC when every side of the event names an
 instant (both carry `Z`/an offset, or the other is stored in UTC); beside a wall clock it is
 refused, since the pair would otherwise be in two forms. On update, a stored UTC side whose
-rewrite would land in that second pass keeps the pair in UTC. A write moves a skipped clock forward and its
-refusals say so, but `delete_calendar_event` refuses a plain `occurrence` in the gap: read
-forward, it would name the next occurrence, and the exclusion cannot be undone.
+rewrite would land in that second pass keeps the pair in UTC. A write moves a skipped clock
+forward and its refusals say so, but `delete_calendar_event` refuses a plain `occurrence` in the
+gap: read forward, it would name the next occurrence, and the exclusion cannot be undone.
 
 **The write is canonicalised; the read is not, and that is a real round-trip asymmetry.** A
 `timeZone` argument is written as `validateCallerTimezone`'s canonical spelling, as is the
