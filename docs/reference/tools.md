@@ -4,7 +4,7 @@
 
 ### Email Tools
 
-> **Draft-first compose:** `draft_email` saves a draft in every mode, and **`send_draft` is the only tool that transmits a composed message**. To compose and send: `draft_email` → `send_draft`. Gating `send_draft` does **not** gate all outbound mail: see [Calendar invitations send mail](calendar.md#calendar-invitations-send-mail).
+> **Draft-first compose:** `draft_email` saves a draft in every mode, and **`send_draft` is the only tool that transmits a composed message**. To compose and send: `draft_email` → `send_draft`. Gating `send_draft` does **not** gate all outbound mail: see [Calendar invitations send mail](calendar.md#calendar-invitations-send-mail). To have Claude Code's permission prompt show what is being sent or deleted, see [Readable permission prompts](configuration.md#readable-permission-prompts-in-claude-code).
 >
 > **Recipient format:** every recipient field (`to`/`cc`/`bcc`/`replyTo` on `draft_email` and `edit_draft`) accepts each entry as either a bare address (`a@x.example`) or the RFC 5322 `"Name <email>"` form (`Alice <a@x.example>`), which is parsed into a display name + address. The SMTP envelope always uses the bare address. All four **fail closed**: a whole value that cannot be read as a list is refused naming the parameter, and a non-string or blank entry is refused by index, rather than either being dropped and read as a field you never passed (see [Parameter validation](responses.md#parameter-validation), which also covers what an empty value means on each tool).
 >

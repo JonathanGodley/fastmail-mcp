@@ -3473,6 +3473,22 @@ export class JmapClient {
     return Array.isArray(email.messageId) ? email.messageId : [];
   }
 
+  /** Sender, subject and date only. An id the account does not hold is absent from the result. */
+  async getEmailSummaries(ids: string[]): Promise<any[]> {
+    const session = await this.getSession();
+    const response = await this.makeRequest({
+      using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
+      methodCalls: [
+        ['Email/get', {
+          accountId: session.accountId,
+          ids,
+          properties: ['id', 'from', 'subject', 'receivedAt'],
+        }, 'getEmailSummaries'],
+      ],
+    });
+    return this.getListResult(response, 0);
+  }
+
   async markEmailRead(emailId: string, read: boolean = true): Promise<void> {
     const session = await this.getSession();
 

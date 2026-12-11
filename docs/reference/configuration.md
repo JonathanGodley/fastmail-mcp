@@ -114,3 +114,41 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
    ```
 
 When these variables are set, all calendar tools are available. When they are not set, calendar tools will return an error with setup instructions.
+
+## Readable permission prompts in Claude Code
+
+If you have Claude Code ask before it sends or deletes, its prompt shows only the tool's input, such as `emailId: "Sabc123"`. With this hook the prompt also shows the recipients, subject and opening words, or the item being deleted. Add it to `~/.claude/settings.json`, alongside your `ask` rules:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^mcp__fastmail__(send_draft|delete_email|bulk_delete|delete_contact|delete_calendar_event|delete_mailbox)$",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "fastmail",
+            "tool": "approval_preview",
+            "input": { "tool": "${tool_name}", "input": "${tool_input}" },
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Claude Code asks about every tool the `matcher` names, so list the ones you want to be asked about, from the table below. Replace `fastmail` in `matcher` and `server` if you registered the server under another name.
+
+| Tool | Added to the prompt |
+|---|---|
+| `send_draft` | to, cc, bcc, subject, attachments, from, reply-to, and the first 300 characters of the body's text |
+| `delete_email`, `bulk_delete`, `move_email`, `bulk_move` | how many emails and where they go, then the sender, subject and date of the first five |
+| `delete_contact`, `update_contact` | the contact's current name and email addresses |
+| `create_calendar_event` | the calendar's name, and the attendees who will be emailed |
+| `delete_calendar_event`, `update_calendar_event` | the event's current title and time, and its attendees and organizer, who may be emailed |
+| `delete_mailbox` | the mailbox's full path |
+
+The tool looks the item up again before it acts, and refuses if the details you were shown no longer match. If the item cannot be looked up, the prompt says so. The hook only adds details and asks; it never approves a call. Keep the `ask` rules: they still prompt, without the details, if the hook cannot run.

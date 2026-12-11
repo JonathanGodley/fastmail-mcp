@@ -60,6 +60,20 @@ function stubMakeRequest(client: JmapClient, response: any) {
   stubRequests(client, async () => response);
 }
 
+describe('getEmailSummaries', () => {
+  it('asks for the named emails and returns what the server holds', async () => {
+    const client = makeClient();
+    const held = [{ id: 'e2', subject: 'Hi' }];
+    const requests = stubRequests(client, async () => ({ methodResponses: [['Email/get', { list: held, notFound: ['e1'] }, 'g']] }));
+    assert.deepEqual(await client.getEmailSummaries(['e1', 'e2']), held);
+    const { using, methodCalls } = requests.mock.calls[0].arguments[0];
+    assert.deepEqual(using, ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail']);
+    const [method, args] = methodCalls[0];
+    assert.equal(method, 'Email/get');
+    assert.deepEqual(args, { accountId: ACCOUNT_ID, ids: ['e1', 'e2'], properties: ['id', 'from', 'subject', 'receivedAt'] });
+  });
+});
+
 function stubMailboxes(client: JmapClient, mailboxes: any[] = DEFAULT_MAILBOXES) {
   mock.method(client, 'getMailboxes', async () => mailboxes);
 }

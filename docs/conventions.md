@@ -432,6 +432,39 @@ mailbox).
 - A per-tool `additionalProperties: true` opts that tool out.
 - Like coercion, this is unreachable through the normal harness (a compliant client
   cannot send an undeclared key), so verify it with the same raw-JSON-RPC harness.
+- One exception: the numbered fields of the approval preview, below.
+
+## A tool call a person approves says what it affects (the approval preview)
+
+An id is the right input for a model and tells a person approving the call nothing. A client
+that asks a person shows them the call's input, so the readable details have to be in the
+input. `src/approval-preview.ts` puts them there
+([#265](https://github.com/JonathanGodley/fastmail-mcp/issues/265)):
+
+1. A client hook calls `approval_preview`, which looks the item up and returns the call's
+   input with numbered fields added (`1_to`, `4_subject`). It is left out of the tool list,
+   because a hook calls it and a model has no use for it.
+2. The tool accepts those fields, looks the item up again, and refuses the call before doing
+   anything if they differ. A call without them runs as it always did.
+
+- **The fields are numbered** because Claude's mobile app sorts a call's input by name and shows
+  about seven lines of it: the number keeps the recipient at the top. No declared parameter may
+  start with a digit.
+- **They are undeclared** so a model has no reason to write them. If one does, the hook replaces
+  them, and where no hook ran the second lookup refuses anything untrue.
+- **A failed lookup still asks.** The prompt then carries one fixed sentence saying so, and the
+  tool accepts that sentence only word for word, because it is the one field it cannot check.
+- **This is not the confirmation handshake ruled out for flags**
+  ([below](#writing-a-record-the-tool-can-only-partly-see)). It does not try to stop a model
+  from acting; it keeps what a person reads true.
+- **Text a recipient may not see is still shown.** The opening is read from the html, hidden text
+  included, so a long hidden preheader can fill it. An address the clean-up changed is marked,
+  since the mail goes to the stored one.
+
+A new tool that sends, deletes or moves by id, or that mails anyone, gets an entry in `PREVIEWS`.
+Four existing tools have none on purpose. `edit_draft` sends nothing, its input carries the new
+content, and `send_draft` shows the result. `archive_email`, `snooze_email` and `unsnooze_email`
+only take mail out of the Inbox or back to it, to a place the tool's name already gives.
 
 ## Writing a record the tool can only partly see
 

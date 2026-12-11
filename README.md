@@ -123,6 +123,7 @@ The experimental snooze tools are off by default and not counted above. See [Exp
 
 - **Calendar invitations send mail.** Naming attendees on an event emails them an invitation, and a later delete emails them a cancellation, with no `send_draft` call. Gating `send_draft` does not gate all outbound mail; see [Calendar invitations send mail](docs/reference/calendar.md#calendar-invitations-send-mail).
 - **The snooze tools run on a whole web login.** `FASTMAIL_WEB_COOKIE` is the session cookie of a logged-in Fastmail web login, not a scoped token: it carries everything that login can do. See [Experimental: snooze](docs/reference/tools.md#experimental-snooze).
+- **A permission prompt shows ids unless you add a hook.** In Claude Code, one hook makes the prompt for a send or a delete show the recipients, subject or item. See [Readable permission prompts](docs/reference/configuration.md#readable-permission-prompts-in-claude-code).
 
 ## Reference
 

@@ -27,6 +27,8 @@ import { listCalendarEventsTool } from './calendar-list-handler.js';
 import { listEmailsTool, searchEmailsTool } from './email-list-handler.js';
 import { getEmailTool } from './email-get-handler.js';
 import { SNOOZE_TOOLS, WebSessionTransport, listSnoozedEmails, snoozeEmail, unsnoozeEmail } from './snooze.js';
+import { APPROVAL_PREVIEW_TOOL, approvalPreview, assertPreviewMatches, splitPreview } from './approval-preview.js';
+import type { PreviewSources } from './approval-preview.js';
 import createDebug from 'debug';
 import { getBasicAuthHeaders } from 'tsdav';
 
@@ -2090,6 +2092,16 @@ const TOOL_SCHEMAS = new Map(
   ])
 );
 
+const PREVIEW_SOURCES: PreviewSources = {
+  mail: initializeClient,
+  contacts: initializeContactsCalendarClient,
+  calendar: () => {
+    const davClient = initializeCalDAVClient();
+    if (!davClient) throw new InvalidInputError('CalDAV not configured.');
+    return davClient;
+  },
+};
+
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   return { tools: ACTIVE_TOOLS };
 });
@@ -2098,9 +2110,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   // `arguments` is optional in MCP; absent reads as {}, so each handler's own required-parameter
   // check answers rather than a TypeError from destructuring undefined.
   const { name } = request.params;
-  const args = request.params.arguments ?? {};
+  const { args, preview } = splitPreview(name, request.params.arguments ?? {});
 
   try {
+    // Called by a client hook, never by the model, so it is left out of the tool list (#265).
+    if (name === APPROVAL_PREVIEW_TOOL) {
+      return { content: await approvalPreview(args, PREVIEW_SOURCES) };
+    }
+
     // Reject unknown/misspelled parameters before touching credentials, so the
     // error doesn't depend on the client being initialized. Key-strictness only;
     // value coercion (coerceBool/coerceStringArray/...) is unaffected. (#11)
@@ -2118,6 +2135,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           return { content: await unsnoozeEmail(args, initializeSnoozeTransport()) };
       }
     }
+
+    if (preview) await assertPreviewMatches(name, args, preview, PREVIEW_SOURCES);
 
     const client = initializeClient();
 

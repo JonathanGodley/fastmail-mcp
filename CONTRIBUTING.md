@@ -195,6 +195,7 @@ that span several tools, or that describe the JMAP/Fastmail platform, live in
   each screen and what each action actually does, measured rather than
   inferred.
 - `docs/conventions.md`: the sending-identity model, lenient input coercion,
+  the approval preview a client hook adds to a send or a delete,
   mailbox-query scoping, result serialisation, untrusted values in messages,
   calendar window bounds, free/busy handling, the quote sanitiser, and
   dependency and build notes.

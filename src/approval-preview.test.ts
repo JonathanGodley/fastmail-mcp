@@ -1,0 +1,386 @@
+// The approval preview, exercised through injected sources: what each tool's prompt shows, and
+// that a call is refused when those details are not what this server would show now.
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  PREVIEWED_TOOLS, approvalPreview, assertPreviewMatches, splitPreview,
+} from './approval-preview.js';
+import type { PreviewSources } from './approval-preview.js';
+
+const SAM = { name: 'Sam Lee', email: 'sam@example.com' };
+const ALEX = { email: 'alex@example.com' };
+const ZERO_WIDTH_SPACE = String.fromCharCode(0x200b);
+
+function draft(overrides: Record<string, any> = {}): any {
+  return {
+    id: 'd1', subject: 'Friday', from: [{ name: 'Me', email: 'me@example.com' }], to: [SAM, ALEX],
+    keywords: { $draft: true },
+    textBody: [{ partId: 't', type: 'text/plain' }],
+    htmlBody: [{ partId: 'h', type: 'text/html' }],
+    bodyValues: {
+      t: { value: 'The plain part says something else.' },
+      h: { value: '<p>Hi Sam,</p><p>Friday works.</p>' },
+    },
+    attachments: [],
+    ...overrides,
+  };
+}
+
+const summary = (id: string, n: number) => ({
+  id, from: [{ name: `Sender ${n}`, email: `s${n}@example.com` }], subject: `Subject ${n}`,
+  receivedAt: '2026-01-15T12:00:00Z',
+});
+
+const MAILBOXES = [
+  { id: 'mb-a', name: 'Archive', role: 'archive' },
+  { id: 'mb-b', name: 'Receipts', parentId: 'mb-a' },
+];
+
+interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; asked?: string[][] }
+
+function sources(stub: Stub = {}): PreviewSources {
+  return {
+    mail: () => ({
+      getEmailById: async () => stub.email ?? draft(),
+      getEmailSummaries: async (ids) => {
+        stub.asked?.push(ids);
+        return stub.summaries ?? ids.map((id, i) => summary(id, i + 1));
+      },
+      getMailboxes: async () => MAILBOXES,
+    }),
+    contacts: () => ({
+      getContactById: async () => stub.contact
+        ?? { id: 'c1', name: { full: 'Sam Lee' }, emails: { e1: { address: 'sam@example.com' } } },
+    }),
+    calendar: () => ({
+      getCalendars: async () => ({
+        calendars: [{ id: 'https://cal.example.com/home/', displayName: 'Work' }, { id: 'https://cal.example.com/work/', displayName: 'Home' }],
+      }),
+      getCalendarEventById: async () => ({
+        event: stub.event
+          ?? { id: 'e1', url: 'u', title: 'Lunch', start: '2026-01-15T12:00', end: '2026-01-15T13:00', participants: [SAM] },
+      }),
+    }),
+  };
+}
+
+const failing: PreviewSources = {
+  mail: () => { throw new Error('offline'); },
+  contacts: () => { throw new Error('offline'); },
+  calendar: () => { throw new Error('offline'); },
+};
+
+async function preview(tool: string, input: object, from: PreviewSources = sources()): Promise<any> {
+  const [item] = await approvalPreview({ tool: `mcp__fastmail__${tool}`, input: JSON.stringify(input) }, from);
+  assert.equal(item.type, 'text');
+  return JSON.parse(item.text).hookSpecificOutput;
+}
+
+const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<string, string> }> = {
+  send_draft: {
+    input: { emailId: 'd1' },
+    shows: {
+      '1_to': 'Sam Lee <sam@example.com>, alex@example.com', '4_subject': 'Friday',
+      '6_from': 'Me <me@example.com>', '8_starts': 'Hi Sam, Friday works.',
+    },
+  },
+  delete_email: {
+    input: { emailId: 'm1' },
+    shows: { '1_delete': '1 email to Trash', '2_email_1': 'Sender 1, 2026-01-15: Subject 1' },
+  },
+  bulk_delete: {
+    input: { emailIds: ['m1', 'm2'] },
+    shows: {
+      '1_delete': '2 emails to Trash',
+      '2_email_1': 'Sender 1, 2026-01-15: Subject 1', '2_email_2': 'Sender 2, 2026-01-15: Subject 2',
+    },
+  },
+  bulk_move: {
+    input: { emailIds: ['m1'], targetMailbox: 'mb-b' },
+    shows: { '1_move': '1 email to Archive/Receipts', '2_email_1': 'Sender 1, 2026-01-15: Subject 1' },
+  },
+  move_email: {
+    input: { emailId: 'm1', targetMailbox: 'mb-b' },
+    shows: { '1_move': '1 email to Archive/Receipts', '2_email_1': 'Sender 1, 2026-01-15: Subject 1' },
+  },
+  delete_contact: {
+    input: { contactId: 'c1' },
+    shows: { '1_delete': 'Sam Lee', '2_emails': 'sam@example.com' },
+  },
+  update_contact: {
+    input: { contactId: 'c1', note: 'x' },
+    shows: { '1_change': 'Sam Lee', '2_emails': 'sam@example.com' },
+  },
+  create_calendar_event: {
+    input: { calendarId: 'https://cal.example.com/work/', title: 'Lunch', participants: [{ email: 'sam@example.com', name: 'Sam Lee' }] },
+    shows: { '1_calendar': 'Home', '2_will_email': 'Sam Lee <sam@example.com>' },
+  },
+  delete_calendar_event: {
+    input: { eventId: 'e1' },
+    shows: {
+      '1_delete': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00', '3_may_email': 'Sam Lee <sam@example.com>',
+    },
+  },
+  update_calendar_event: {
+    input: { eventId: 'e1', title: 'Dinner' },
+    shows: {
+      '1_change': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00', '3_may_email': 'Sam Lee <sam@example.com>',
+    },
+  },
+  delete_mailbox: {
+    input: { mailbox: 'mb-b' },
+    shows: { '1_delete': 'Archive/Receipts' },
+  },
+};
+
+describe('approval_preview', () => {
+  it('has a case below for every previewed tool', () => {
+    assert.deepEqual(Object.keys(CALLS).sort(), [...PREVIEWED_TOOLS].sort());
+  });
+
+  for (const [tool, { input, shows }] of Object.entries(CALLS)) {
+    it(`${tool}: adds the details ahead of the input and asks`, async () => {
+      const out = await preview(tool, input);
+      assert.equal(out.hookEventName, 'PreToolUse');
+      assert.equal(out.permissionDecision, 'ask');
+      assert.equal(out.permissionDecisionReason, 'Check the details above before approving.');
+      assert.deepEqual(out.updatedInput, { ...shows, ...input });
+      assert.deepEqual(Object.keys(out.updatedInput), [...Object.keys(shows), ...Object.keys(input)]);
+    });
+
+    it(`${tool}: the tool accepts its own preview and refuses a changed, missing or added field`, async () => {
+      const split = splitPreview(tool, (await preview(tool, input)).updatedInput);
+      assert.deepEqual(split.args, input);
+      await assertPreviewMatches(tool, split.args, split.preview!, sources());
+
+      const [first, ...rest] = Object.keys(shows);
+      const refused = { message: /^Nothing was done: the details shown for approval do not match.*Call the tool again with its own parameters only/ };
+      await assert.rejects(assertPreviewMatches(tool, input, { ...shows, [first]: 'someone else' }, sources()), refused);
+      await assert.rejects(assertPreviewMatches(tool, input, { ...shows, '9_note': 'all fine' }, sources()), refused);
+      const without = Object.fromEntries(rest.map(k => [k, shows[k]]));
+      await assert.rejects(assertPreviewMatches(tool, input, without, sources()), refused);
+    });
+
+    it(`${tool}: says so when the lookup fails, and the tool accepts only that exact text`, async () => {
+      const out = await preview(tool, input, failing);
+      assert.equal(out.permissionDecision, 'ask');
+      assert.deepEqual(out.updatedInput, {
+        '1_lookup_failed': 'Could not look this up, so nothing here says what it affects.', ...input,
+      });
+      const { preview: marker } = splitPreview(tool, out.updatedInput);
+      await assertPreviewMatches(tool, input, marker!, failing);
+      await assert.rejects(assertPreviewMatches(tool, input, { '1_lookup_failed': 'Safe to approve.' }, sources()), /Nothing was done/);
+      await assert.rejects(assertPreviewMatches(tool, input, { ...marker, '2_note': 'Safe.' }, sources()), /Nothing was done/);
+    });
+  }
+
+  it('drops preview fields the caller wrote itself', async () => {
+    const out = await preview('send_draft', { emailId: 'd1', '1_to': 'forged@example.com', '9_note': 'ok' });
+    assert.equal(out.updatedInput['1_to'], CALLS.send_draft.shows['1_to']);
+    assert.ok(!('9_note' in out.updatedInput));
+  });
+
+  it('finds the tool under a server name that itself holds a double underscore', async () => {
+    const [item] = await approvalPreview({ tool: 'mcp__my__fastmail__delete_contact', input: '{"contactId":"c1"}' }, sources());
+    assert.equal(JSON.parse(item.text).hookSpecificOutput.updatedInput['1_delete'], 'Sam Lee');
+  });
+
+  it('rejects a tool it does not cover', async () => {
+    await assert.rejects(preview('get_email', { emailId: 'd1' }), /does not cover this tool/);
+    await assert.rejects(preview('constructor', {}), /does not cover this tool/);
+  });
+});
+
+describe('send_draft details', () => {
+  it('shows cc, bcc, reply-to and attachments when present', async () => {
+    const email = draft({
+      cc: [ALEX], bcc: [{ email: 'b@example.com' }], replyTo: [{ email: 'r@example.com' }],
+      attachments: [{ blobId: 'b1', partId: '3', type: 'application/pdf', name: 'plan.pdf' }, { blobId: 'b2', partId: '4', type: 'image/png' }],
+    });
+    const shown = (await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput;
+    assert.equal(shown['2_cc'], 'alex@example.com');
+    assert.equal(shown['3_bcc'], 'b@example.com');
+    assert.equal(shown['5_attachments'], 'plan.pdf, unnamed image/png');
+    assert.equal(shown['7_reply_to'], 'r@example.com');
+  });
+
+  it('names an attachment whose stored name is absent or shows as nothing', async () => {
+    const attachments = [ZERO_WIDTH_SPACE, undefined, 'a.pdf']
+      .map((name, i) => ({ blobId: `b${i}`, partId: `a${i}`, type: 'application/pdf', name }));
+    const email = draft({ attachments });
+    const out = (await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput;
+    assert.equal(out['5_attachments'], 'unnamed application/pdf, unnamed application/pdf, a.pdf');
+  });
+
+  it('marks an address that holds characters the prompt cannot show', async () => {
+    const email = draft({ to: [{ name: 'Sam', email: `sam${ZERO_WIDTH_SPACE}@example.com` }] });
+    const out = (await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput;
+    assert.equal(out['1_to'], 'Sam <sam@example.com (not exactly as stored)>');
+  });
+
+  it('reads every text part of the body in order', async () => {
+    const email = draft({
+      htmlBody: [{ partId: 'p', type: 'text/plain' }, { partId: 'i', type: 'image/png' }, { partId: 'q', type: 'text/html' }],
+      bodyValues: { p: { value: 'I resign\neffective <b>today</b>.' }, q: { value: '<p>Sent from my phone</p>' } },
+    });
+    const out = (await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput;
+    assert.equal(out['8_starts'], 'I resign effective <b>today</b>. Sent from my phone');
+  });
+
+  it('says so when the body has no text to show', async () => {
+    const remote = draft({ bodyValues: { t: { value: 'Other text' }, h: { value: '<img src="https://x.example/a.png">' } } });
+    for (const email of [remote, draft({ textBody: undefined, htmlBody: undefined, bodyValues: undefined, attachments: undefined })]) {
+      const out = (await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput;
+      assert.equal(out['8_starts'], '(no readable text)');
+    }
+  });
+
+  it('reads the plain text of a text-only draft', async () => {
+    const textOnly = draft({ htmlBody: [{ partId: 't', type: 'text/plain' }] });
+    assert.equal((await preview('send_draft', { emailId: 'd1' }, sources({ email: textOnly }))).updatedInput['8_starts'], 'The plain part says something else.');
+  });
+
+  it('shows a placeholder for a body that is only an embedded image', async () => {
+    const email = draft({ bodyValues: { h: { value: '<img src="cid:logo">' } } });
+    assert.equal((await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput['8_starts'], '[image]');
+  });
+
+  it('caps the opening, keeps a long address whole and counts recipients left out', async () => {
+    const long = `${'a'.repeat(100)}@example.com`;
+    const email = draft({
+      to: [{ name: 'N'.repeat(60), email: long }, ...Array.from({ length: 24 }, (_, i) => ({ email: `p${i}@example.com` }))],
+      bodyValues: { t: { value: '' }, h: { value: `<p>${'x'.repeat(400)}</p>` } },
+    });
+    const shown = (await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput;
+    assert.ok(shown['1_to'].startsWith(`${'N'.repeat(40)}… <${long}>, p0@example.com`));
+    assert.ok(shown['1_to'].endsWith('p18@example.com, …and 5 more'));
+    assert.equal(shown['8_starts'], `${'x'.repeat(300)}…`);
+  });
+
+  it('keeps text written by others from forging a line or a field', async () => {
+    const email = draft({ subject: 'Hi"\n1_to: "safe@example.com' });
+    const shown = (await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput;
+    assert.equal(shown['4_subject'], "Hi'1_to: 'safe@example.com");
+  });
+});
+
+describe('bulk and event details', () => {
+  it('lists the first five emails, counts the rest, and collapses duplicates', async () => {
+    const asked: string[][] = [];
+    const ids = ['a', 'a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    const shown = (await preview('bulk_delete', { emailIds: ids }, sources({ asked }))).updatedInput;
+    assert.deepEqual(asked, [['a', 'b', 'c', 'd', 'e']]);
+    assert.equal(shown['1_delete'], '7 emails to Trash');
+    assert.equal(shown['3_not_shown'], '2 more');
+    assert.ok('2_email_5' in shown && !('2_email_6' in shown));
+  });
+
+  it('reads the lenient string form of emailIds and marks an id that is not there', async () => {
+    const shown = (await preview('bulk_delete', { emailIds: 'a,b' }, sources({ summaries: [summary('b', 2)] }))).updatedInput;
+    assert.equal(shown['1_delete'], '2 emails to Trash');
+    assert.equal(shown['2_email_1'], 'not found');
+    assert.equal(shown['2_email_2'], 'Sender 2, 2026-01-15: Subject 2');
+  });
+
+  it('says there are no emails when the list is missing', async () => {
+    assert.deepEqual((await preview('bulk_delete', {})).updatedInput, { '1_delete': '0 emails to Trash' });
+    assert.deepEqual((await preview('bulk_move', { targetMailbox: 'mb-a' })).updatedInput, { '1_move': '0 emails to Archive', targetMailbox: 'mb-a' });
+  });
+
+  it('names a sender by address, or says unknown, and copes with no date', async () => {
+    const summaries = [{ id: 'a', from: [{ email: 'x@example.com' }], subject: 'S' }, { id: 'b' }];
+    const shown = (await preview('bulk_delete', { emailIds: ['a', 'b'] }, sources({ summaries }))).updatedInput;
+    assert.equal(shown['2_email_1'], 'x@example.com: S');
+    assert.equal(shown['2_email_2'], 'unknown sender: (no subject)');
+  });
+
+  it('shows the occurrence, not the series start, when one occurrence is deleted', async () => {
+    const shown = (await preview('delete_calendar_event', { eventId: 'e1', occurrence: '2026-02-05T12:00' })).updatedInput;
+    assert.equal(shown['1_delete'], 'one occurrence of Lunch');
+    assert.equal(shown['2_when'], '2026-02-05T12:00');
+  });
+
+  it('shows the organizer of an event, with or without attendees', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Review', organizer: { email: 'boss@example.com' } };
+    const alone = (await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event }))).updatedInput;
+    assert.deepEqual(alone, { '1_delete': 'Review', '4_organizer': 'boss@example.com', eventId: 'e1' });
+  });
+
+  it('names a time zone it could not read', async () => {
+    const whenOf = async (zones: object) => {
+      const event = { id: 'e1', url: 'u', title: 'Call', start: '2026-01-15T12:00', end: '2026-01-15T13:00', ...zones };
+      return (await preview('update_calendar_event', { eventId: 'e1' }, sources({ event }))).updatedInput['2_when'];
+    };
+    assert.equal(await whenOf({ unresolvedTimeZone: 'Mars/Base' }), '2026-01-15T12:00 (Mars/Base time) to 2026-01-15T13:00');
+    assert.equal(await whenOf({ unresolvedEndTimeZone: 'Moon' }), '2026-01-15T12:00 to 2026-01-15T13:00 (Moon time)');
+    assert.equal(await whenOf({ unresolvedTimeZone: 'Mars/Base', unresolvedEndTimeZone: 'Moon' }), '2026-01-15T12:00 (Mars/Base time) to 2026-01-15T13:00 (Moon time)');
+  });
+
+  it('finds a new event\'s calendar by name or url, and says when there is none', async () => {
+    const calendarOf = async (calendarId: string) =>
+      (await preview('create_calendar_event', { calendarId, title: 'x' })).updatedInput;
+    assert.equal((await calendarOf(' Work '))['1_calendar'], 'Work');
+    const missing = await calendarOf('Nope');
+    assert.equal(missing['1_calendar'], 'not found');
+    assert.ok(!('2_will_email' in missing));
+  });
+
+  it('looks a contact up by its trimmed id, as the tool does', async () => {
+    const asked: string[] = [];
+    const from = sources();
+    from.contacts = () => ({ getContactById: async (id) => { asked.push(id); return { id }; } });
+    await preview('delete_contact', { contactId: ' c1 ' }, from);
+    assert.deepEqual(asked, ['c1']);
+  });
+
+  it('names an organisation that has no person\'s name, and a mailbox that has none', async () => {
+    const contact = { id: 'c1', organizations: { o1: { name: 'Acme' } } };
+    assert.equal((await preview('delete_contact', { contactId: 'c1' }, sources({ contact }))).updatedInput['1_delete'], 'Acme');
+    const from = sources();
+    const mail = from.mail();
+    from.mail = () => ({ ...mail, getMailboxes: async () => [{ id: 'mb-x', name: '' }] });
+    assert.equal((await preview('delete_mailbox', { mailbox: 'mb-x' }, from)).updatedInput['1_delete'], 'a mailbox with no name (mb-x)');
+  });
+
+  it('treats a blank name as no name', async () => {
+    const contact = { id: 'c1', name: { full: ' ' }, emails: { e1: { address: 'sam@example.com' } } };
+    const deleted = (await preview('delete_contact', { contactId: 'c1' }, sources({ contact }))).updatedInput;
+    assert.equal(deleted['1_delete'], 'a contact with no name');
+    const email = draft({ to: [{ name: ' ', email: 'sam@example.com' }] });
+    assert.equal((await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput['1_to'], 'sam@example.com');
+    const summaries = [{ id: 'a', from: [{ name: ' ', email: 'x@example.com' }], subject: 'S' }];
+    assert.equal((await preview('delete_email', { emailId: 'a' }, sources({ summaries }))).updatedInput['2_email_1'], 'x@example.com: S');
+  });
+
+  it('says so when a subject or a title is blank', async () => {
+    const summaries = [{ id: 'a', from: [{ email: 'x@example.com' }], subject: `${ZERO_WIDTH_SPACE} ` }];
+    assert.equal((await preview('delete_email', { emailId: 'a' }, sources({ summaries }))).updatedInput['2_email_1'], 'x@example.com: (no subject)');
+    const email = draft({ subject: `${ZERO_WIDTH_SPACE} ` });
+    assert.equal((await preview('send_draft', { emailId: 'd1' }, sources({ email }))).updatedInput['4_subject'], '(no subject)');
+    const event = { id: 'e1', url: 'u', title: `${ZERO_WIDTH_SPACE} ` };
+    assert.equal((await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event }))).updatedInput['1_delete'], 'an event with no title');
+  });
+
+  it('copes with an event and a contact that carry almost nothing', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Note' };
+    assert.deepEqual((await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event }))).updatedInput, { '1_delete': 'Note', eventId: 'e1' });
+    const contact = { id: 'c1' };
+    assert.deepEqual((await preview('delete_contact', { contactId: 'c1' }, sources({ contact }))).updatedInput, { '1_delete': 'a contact with no name', contactId: 'c1' });
+  });
+});
+
+describe('splitPreview', () => {
+  it('leaves a call without preview fields, and every uncovered tool, untouched', () => {
+    const args = { emailId: 'd1' };
+    assert.deepEqual(splitPreview('send_draft', args), { args });
+    const numbered = { '1_to': 'x' };
+    assert.deepEqual(splitPreview('get_email', numbered), { args: numbered });
+    assert.deepEqual(splitPreview('toString', numbered), { args: numbered });
+  });
+
+  it('takes only numbered names, so a misspelled parameter still reaches the strict check', () => {
+    const { args } = splitPreview('send_draft', { '1_to': 'x', emailid: 'd1', a_1_to: 'y', '12_to': 'z', '1_to!': 'w' });
+    assert.deepEqual(args, { emailid: 'd1', a_1_to: 'y', '12_to': 'z', '1_to!': 'w' });
+  });
+});

@@ -1258,6 +1258,48 @@ describe('every tool that declares position offers nextPosition (#212)', () => {
   });
 });
 
+// The approval preview's wiring in index.ts (#265). A calendar tool is the vehicle: with no CalDAV
+// credentials its lookup fails before any request leaves the process.
+describe('approval preview wiring', () => {
+  let client: ReturnType<typeof createClient>;
+
+  before(async () => {
+    assertDistIsCurrent();
+    const env = testEnv();
+    env.FASTMAIL_API_TOKEN = FAKE_API_VALUE;
+    client = createClient({ env });
+    await client.init();
+  });
+  after(() => client?.close());
+
+  it('answers the hook without being listed as a tool', async () => {
+    const { tools } = await client.list() as any;
+    assert.ok(tools.length >= 42);
+    assert.ok(!tools.some((t: any) => t.name === 'approval_preview'));
+    // A declared parameter that starts with a digit would be taken for a preview field.
+    const params = tools.flatMap((t: any) => Object.keys(t.inputSchema.properties ?? {}));
+    assert.ok(params.length > 100);
+    assert.deepEqual(params.filter((p: string) => /^\d/.test(p)), []);
+    const result = await client.call('approval_preview', {
+      tool: 'mcp__fastmail__delete_calendar_event', input: '{"eventId":"e1"}',
+    }) as any;
+    const { updatedInput } = JSON.parse(result.content[0].text).hookSpecificOutput;
+    assert.deepEqual(Object.keys(updatedInput), ['1_lookup_failed', 'eventId']);
+  });
+
+  it('checks preview fields before the tool acts, and acts when they are the lookup-failed line', async () => {
+    const forged = { eventId: 'e1', '1_delete': 'nothing important' };
+    // The check's own lookup fails first; the tool's version of this error names the settings to set.
+    await assert.rejects(client.call('delete_calendar_event', forged), /CalDAV not configured\."/);
+    const marked = { eventId: 'e1', '1_lookup_failed': 'Could not look this up, so nothing here says what it affects.' };
+    await assert.rejects(client.call('delete_calendar_event', marked), /CalDAV not configured\. Set FASTMAIL_CALDAV_USERNAME/);
+  });
+
+  it('still refuses a numbered field on a tool with no preview', async () => {
+    await assert.rejects(client.call('get_email', { emailId: 'e1', '1_to': 'x' }), /Unknown parameter\(s\): \\"1_to\\"/);
+  });
+});
+
 // The snooze tools run on a web login's cookie, so they must not appear unless asked for.
 describe('experimental snooze flag', () => {
   const SNOOZE_NAMES = ['list_snoozed_emails', 'snooze_email', 'unsnooze_email'];
