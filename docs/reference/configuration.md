@@ -140,6 +140,8 @@ If you have Claude Code ask before it sends or deletes, its prompt shows only th
 }
 ```
 
+`approval_preview` is a read-only lookup in this server. It turns the ID into the details shown in the prompt. It isn't in the tool list, because only the hook uses it.
+
 Claude Code asks about every tool the `matcher` names, so list the ones you want to be asked about, from the table below. Replace `fastmail` in `matcher` and `server` if you registered the server under another name.
 
 | Tool | Added to the prompt |
