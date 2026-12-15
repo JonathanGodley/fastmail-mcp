@@ -1937,7 +1937,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_mark_read',
-        description: 'Mark several emails as read or unread in one write, by setting or removing each one\'s $seen keyword; nothing else about the messages changes. It acts on exactly the ids given, not their whole conversations. If the server does not update every id, the call fails with an error that says how many succeeded and why the rest failed; the ids it did update stay updated.',
+        description: 'Mark several emails as read or unread in one write, by setting or removing each one\'s $seen keyword; nothing else about the messages changes. It acts on exactly the ids given, not their whole conversations. If the server rejects some ids, the call fails with an error that says how many succeeded and why the rest failed, and the ids it did update stay updated; if it rejects the whole write, the call fails with the server\'s error and nothing changes.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1957,7 +1957,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_pin',
-        description: 'Pin or unpin several emails in one write, by setting or removing each one\'s $flagged keyword (what the isPinned filter matches); nothing else about the messages changes. It acts on exactly the ids given, not their whole conversations. If the server does not update every id, the call fails with an error that says how many succeeded and why the rest failed; the ids it did update stay updated.',
+        description: 'Pin or unpin several emails in one write, by setting or removing each one\'s $flagged keyword (what the isPinned filter matches); nothing else about the messages changes. It acts on exactly the ids given, not their whole conversations. If the server rejects some ids, the call fails with an error that says how many succeeded and why the rest failed, and the ids it did update stay updated; if it rejects the whole write, the call fails with the server\'s error and nothing changes.',
         inputSchema: {
           type: 'object',
           properties: {

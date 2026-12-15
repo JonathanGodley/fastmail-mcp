@@ -83,9 +83,9 @@
 
 ### Bulk Operations
 
-- **bulk_mark_read**: Mark several emails as read or unread in one write (`$seen`). If the server does not update every id, the call fails with an error saying how many succeeded and why the rest failed; the ids it did update stay updated.
+- **bulk_mark_read**: Mark several emails as read or unread in one write (`$seen`). If the server rejects some ids, the call fails with an error saying how many succeeded and why the rest failed, and the ids it did update stay updated; if it rejects the whole write, the call fails with the server's error and nothing changes.
   - Parameters: `emailIds` (required array; duplicates are collapsed), `read` (default: true)
-- **bulk_pin**: Pin or unpin several emails in one write (`$flagged`). If the server does not update every id, the call fails with an error saying how many succeeded and why the rest failed; the ids it did update stay updated.
+- **bulk_pin**: Pin or unpin several emails in one write (`$flagged`). If the server rejects some ids, the call fails with an error saying how many succeeded and why the rest failed, and the ids it did update stay updated; if it rejects the whole write, the call fails with the server's error and nothing changes.
   - Parameters: `emailIds` (required array; duplicates are collapsed), `pinned` (default: true)
 - **bulk_move**: Move multiple emails to a mailbox. **Replaces each message's entire mailbox membership** - every other label or folder each one was filed under is removed. To file them somewhere while keeping those, use `bulk_add_labels` - which takes the Inbox and the account's own labels only, so a folder is reachable by moving alone (archiving is the exception: `archive_email` keeps the rest of the filing). No keyword is written, but the reported read state can still flip to read (see [archiving](email.md#archiving-does-what-the-fastmail-client-does)).
   - Parameters: `emailIds` (required array; duplicates are collapsed), `targetMailbox` (required — [id, role, name, or path](email.md#naming-a-mailbox))
