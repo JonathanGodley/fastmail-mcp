@@ -81,15 +81,17 @@ dropped (#123).
 
 ### Bumping the version
 
-The version string is hand-edited in three places:
+The version string is hand-edited in four places:
 
 - `package.json`
 - `manifest.json`
 - the `Server` constructor in `src/index.ts`
+- the `npx` pin example in `README.md` (`github:JonathanGodley/fastmail-mcp@v…`),
+  set to the tag the release will push
 
 Then run `npm install --package-lock-only` to carry it into
 `package-lock.json`, which holds it twice. Never hand-edit the lockfile. The
-`version sync` test asserts all four agree.
+`version sync` tests assert that all of these agree.
 
 ### Building and testing
 
