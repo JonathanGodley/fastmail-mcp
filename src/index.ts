@@ -1708,7 +1708,7 @@ const TOOLS = [
       },
       {
         name: 'mark_email_read',
-        description: 'Mark an email as read or unread',
+        description: 'Mark one email as read or unread by setting or removing its $seen keyword; nothing else about the message changes. It acts on exactly this message, not the rest of its conversation (get_thread lists the rest). Returns a one-line confirmation; if the server does not update the message, the call fails with an error. For several messages use bulk_mark_read.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1727,7 +1727,7 @@ const TOOLS = [
       },
       {
         name: 'pin_email',
-        description: 'Pin or unpin an email',
+        description: 'Pin or unpin one email by setting or removing its $flagged keyword (what the isPinned filter matches); nothing else about the message changes. It acts on exactly this message, not the rest of its conversation. Returns a one-line confirmation; if the server does not update the message, the call fails with an error. For several messages use bulk_pin.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1937,7 +1937,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_mark_read',
-        description: 'Mark multiple emails as read/unread',
+        description: 'Mark several emails as read or unread in one write, by setting or removing each one\'s $seen keyword; nothing else about the messages changes. It acts on exactly the ids given, not their whole conversations. If the server does not update every id, the call fails with an error that says how many succeeded and why the rest failed; the ids it did update stay updated.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1957,7 +1957,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_pin',
-        description: 'Pin or unpin multiple emails',
+        description: 'Pin or unpin several emails in one write, by setting or removing each one\'s $flagged keyword (what the isPinned filter matches); nothing else about the messages changes. It acts on exactly the ids given, not their whole conversations. If the server does not update every id, the call fails with an error that says how many succeeded and why the rest failed; the ids it did update stay updated.',
         inputSchema: {
           type: 'object',
           properties: {

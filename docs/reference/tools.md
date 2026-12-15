@@ -46,9 +46,9 @@
   - **`requiredMailboxes` / `excludeMailboxes`** scope across several mailboxes at once, and are the only place this server does — see [Scoping across several mailboxes](email.md#scoping-across-several-mailboxes) for what exclusion actually means here (it is weaker than the name suggests).
   - **`hasAttachment` filters on the server's own heuristic**, compared directly (RFC 8621 §4.4.1) — it is the same value the results report, not a count of parts. It answers "is there content attached", so a message whose only image is a small embedded one is filtered *out* by `hasAttachment: true`. There is no server-side filter for embedded images: narrow with the other filters, then read the parts with `get_email`.
   - **Date bounds (`after` / `before`).** Both accept a plain date (`2026-07-20`) or a full datetime (`2026-07-20T14:30:00Z`, or with an offset such as `2026-07-20T14:30:00+01:00`); a datetime with no zone is read in the **configured time zone** (see [Calendar window dates](calendar.md#calendar-window-dates); the tool descriptions name the zone in use). A date-only value means **midnight at the start of that day in that zone**, so `after:"2026-07-20"` includes all of your July 20 while `before:"2026-07-20"` (the bound is exclusive) excludes it — pass `before:"2026-07-21"` to search up to and including July 20. Only those two shapes are accepted: an unpadded or slash-separated date (`2026-7-20`, `2026/07/20`), free text (`20 July 2026`), a partial date (`2026-07`), a day that doesn't exist in its month, and an empty string are all **rejected** with a message naming the parameter — omit the parameter to search without that bound. The strictness is deliberate: the loose forms would be read by a fallback parser as host-local midnight rather than in the configured zone, which would silently move the search window ([#70](https://github.com/JonathanGodley/fastmail-mcp/issues/70)).
-- **mark_email_read**: Mark an email as read or unread
+- **mark_email_read**: Mark one email as read or unread by setting or removing its `$seen` keyword; nothing else changes, and only this message is touched, not the rest of its conversation. If the server does not update it, the call fails with an error.
   - Parameters: `emailId` (required), `read` (default: true)
-- **pin_email**: Pin or unpin an email
+- **pin_email**: Pin or unpin one email by setting or removing its `$flagged` keyword; nothing else changes, and only this message is touched. If the server does not update it, the call fails with an error.
   - Parameters: `emailId` (required), `pinned` (default: true)
 - **delete_email**: Delete an email (move to trash). The move to Trash writes `mailboxIds` whole-value, replacing the entire membership, so it **drops the message's other labels** and the Trash copy cannot show you what they were ([#123](https://github.com/JonathanGodley/fastmail-mcp/issues/123)). No keyword is written, but the reported read state can still flip to read (see [archiving](email.md#archiving-does-what-the-fastmail-client-does)).
   - Parameters: `emailId` (required)
@@ -83,9 +83,9 @@
 
 ### Bulk Operations
 
-- **bulk_mark_read**: Mark multiple emails as read/unread
+- **bulk_mark_read**: Mark several emails as read or unread in one write (`$seen`). If the server does not update every id, the call fails with an error saying how many succeeded and why the rest failed; the ids it did update stay updated.
   - Parameters: `emailIds` (required array; duplicates are collapsed), `read` (default: true)
-- **bulk_pin**: Pin or unpin multiple emails
+- **bulk_pin**: Pin or unpin several emails in one write (`$flagged`). If the server does not update every id, the call fails with an error saying how many succeeded and why the rest failed; the ids it did update stay updated.
   - Parameters: `emailIds` (required array; duplicates are collapsed), `pinned` (default: true)
 - **bulk_move**: Move multiple emails to a mailbox. **Replaces each message's entire mailbox membership** - every other label or folder each one was filed under is removed. To file them somewhere while keeping those, use `bulk_add_labels` - which takes the Inbox and the account's own labels only, so a folder is reachable by moving alone (archiving is the exception: `archive_email` keeps the rest of the filing). No keyword is written, but the reported read state can still flip to read (see [archiving](email.md#archiving-does-what-the-fastmail-client-does)).
   - Parameters: `emailIds` (required array; duplicates are collapsed), `targetMailbox` (required — [id, role, name, or path](email.md#naming-a-mailbox))
