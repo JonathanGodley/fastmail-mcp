@@ -128,6 +128,10 @@ const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<stri
       '1_change': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00', '3_may_email': 'Sam Lee <sam@example.com>',
     },
   },
+  respond_to_calendar_event: {
+    input: { eventId: 'e1', response: 'Tentative' },
+    shows: { '1_answer': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00', '3_sending': 'tentative' },
+  },
   delete_mailbox: {
     input: { mailbox: 'mb-b' },
     shows: { '1_delete': 'Archive/Receipts' },
@@ -305,6 +309,19 @@ describe('bulk and event details', () => {
     const event = { id: 'e1', url: 'u', title: 'Review', organizer: { email: 'boss@example.com' } };
     const alone = (await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event }))).updatedInput;
     assert.deepEqual(alone, { '1_delete': 'Review', '4_organizer': 'boss@example.com', eventId: 'e1' });
+  });
+
+  it('leaves the answer out of the prompt when the call carries none', async () => {
+    const shown = (await preview('respond_to_calendar_event', { eventId: 'e1' })).updatedInput;
+    assert.equal('3_sending' in shown, false);
+  });
+
+  it('lists only the organizer as who an answer emails, never the other attendees', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Review', participants: [SAM, ALEX], organizer: { name: 'Boss', email: 'boss@example.com' } };
+    const shown = (await preview('respond_to_calendar_event', { eventId: 'e1', response: 'declined' }, sources({ event }))).updatedInput;
+    assert.deepEqual(shown, {
+      '1_answer': 'Review', '3_sending': 'declined', '4_would_email': 'Boss <boss@example.com>', eventId: 'e1', response: 'declined',
+    });
   });
 
   it('names a time zone it could not read', async () => {

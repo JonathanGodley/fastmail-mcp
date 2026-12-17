@@ -118,22 +118,38 @@ async function emailFields(
   return fields;
 }
 
+const eventTitle = (event: CalendarEvent) => shown(event.title, TEXT_MAX) || 'an event with no title';
+
+function eventWhen(event: CalendarEvent): string {
+  const clock = (time: string | undefined, unresolvedZone: string | undefined) =>
+    time && shown(time) + (unresolvedZone ? ` (${shown(unresolvedZone)} time)` : '');
+  const { start, end, unresolvedTimeZone, unresolvedEndTimeZone } = event;
+  // The event does not say whether an unlabelled end shares the start's unresolved zone.
+  return [clock(start, unresolvedTimeZone), clock(end, unresolvedEndTimeZone)].filter(Boolean).join(' to ');
+}
+
 async function eventFields(
   verb: string, args: any, sources: PreviewSources,
 ): Promise<Record<string, string | undefined>> {
   const { event } = await sources.calendar().getCalendarEventById(args.eventId);
   const one = args.occurrence != null;
-  const clock = (time: string | undefined, unresolvedZone: string | undefined) =>
-    time && shown(time) + (unresolvedZone ? ` (${shown(unresolvedZone)} time)` : '');
-  const { start, end, unresolvedTimeZone, unresolvedEndTimeZone } = event;
-  // The event does not say whether an unlabelled end shares the start's unresolved zone.
-  const when = [clock(start, unresolvedTimeZone), clock(end, unresolvedEndTimeZone)];
   return {
-    [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${shown(event.title, TEXT_MAX) || 'an event with no title'}`,
-    '2_when': one ? shown(args.occurrence) : when.filter(Boolean).join(' to '),
+    [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${eventTitle(event)}`,
+    '2_when': one ? shown(args.occurrence) : eventWhen(event),
     '3_may_email': people(event.participants),
     // Removing yourself from someone else's event can send them a reply.
     '4_organizer': event.organizer && person(event.organizer),
+  };
+}
+
+/** An answer mails the organizer alone, and only if it is written: a refusal or a no-op mails nobody. */
+async function respondFields(args: any, sources: PreviewSources): Promise<Record<string, string | undefined>> {
+  const { event } = await sources.calendar().getCalendarEventById(args.eventId);
+  return {
+    '1_answer': eventTitle(event),
+    '2_when': eventWhen(event),
+    '3_sending': shown(String(args.response ?? '').toLowerCase()),
+    '4_would_email': event.organizer && person(event.organizer),
   };
 }
 
@@ -179,6 +195,7 @@ const PREVIEWS: Record<string, (args: any, sources: PreviewSources) => Promise<R
   create_calendar_event: newEventFields,
   delete_calendar_event: (args, sources) => eventFields('delete', args, sources),
   update_calendar_event: (args, sources) => eventFields('change', args, sources),
+  respond_to_calendar_event: respondFields,
   delete_mailbox: async (args, sources) => (
     { '1_delete': mailboxPath(await sources.mail().getMailboxes(), args.mailbox) }
   ),

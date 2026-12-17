@@ -313,12 +313,12 @@ export function buildAmbiguousEventNote(
       + `${describeEventCopies(otherCopies)}. The event above is the record AT that url, not one `
       + (addressCollision
         ? 'picked from the set. Because the listing shows another record under this same id, '
-          + 'update_calendar_event and delete_calendar_event REFUSE this id. '
+          + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE this id. '
           + (addressCollision.addressedUid
             ? 'Pass the event\'s own `id` (its UID) to act on the event above, or'
             : 'No event id reaches the event above alone through this server;')
           + ' pass the `url` of one of the others to act on that one.'
-        : 'picked from the set, and update_calendar_event and delete_calendar_event act on that '
+        : 'picked from the set, and update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that '
           + 'same record when given this id. To reach one of the others, pass its own `url`.')
     );
   }
@@ -326,7 +326,7 @@ export function buildAmbiguousEventNote(
     `\n\nNote: this event id names ${total} records in this account. The event above is the FIRST `
     + 'copy this server finds, not a chosen one, and its `url` field names that copy alone. The id '
     + `also names ${others}: ${describeEventCopies(otherCopies)}. `
-    + 'update_calendar_event and delete_calendar_event REFUSE an id that names more than one '
+    + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE an id that names more than one '
     + 'record — pass the `url` of the copy you mean in place of the id, which they accept '
     + 'wherever they accept an id and which ADDRESSES exactly one record.'
   );
@@ -360,7 +360,7 @@ export function buildUnusableCopiesNote(unreadableCopies?: UnusableCopy[]): stri
   const one = unreadableCopies.length === 1;
   return `\n\nNote: this event id also matched ${one ? 'a record' : `${unreadableCopies.length} records`} this server `
     + `could not use as this event: ${describeUnusableCopies(unreadableCopies)}. The event above is a record it could use. `
-    + 'update_calendar_event and delete_calendar_event refuse this id while '
+    + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id while '
     + `${one ? 'that record cannot' : 'those records cannot'} be used.`;
 }
 

@@ -578,6 +578,33 @@ Three things follow.
 - **The web client.** This row is the mobile app only. Whether the web client prefills the same way
   was not looked at.
 
+## The platform: answering an invitation
+
+`respond_to_calendar_event` (#198) answers an invitation by changing only this account's `PARTSTAT`
+and writing the event back with a plain CalDAV `PUT`. Whether Fastmail's scheduling layer turns that
+write into a reply to the organizer is the fact it rests on.
+
+**Measured on 17 December 2026** by `scripts/probes/calendar-rsvp-reply.probe.mjs`, one account. A
+temporary calendar collection held one event organised by an address at `.invalid`, with the
+account's first calendar-user address as a `NEEDS-ACTION` attendee. After a `PUT` that changed that
+`PARTSTAT` to `ACCEPTED` (sent with `If-Match` when the read before it returned an etag), the `ORGANIZER` line carried `SCHEDULE-STATUS=1.1`, and
+the bounce from the `.invalid` organizer carried an attached original with `METHOD:REPLY` and
+`PARTSTAT=ACCEPTED`. Before the `PUT` there was no `SCHEDULE-STATUS`.
+
+**Unmeasured.**
+
+- **`DECLINED` and `TENTATIVE`** through a `PARTSTAT` `PUT`, inferred from the `ACCEPTED` case. (The
+  probe's cleanup deleted the collection, and that delete sent a reply with `PARTSTAT=DECLINED`; that is
+  a different write.)
+- **An address in the set other than the first.** The probe answered as the first address only; that an
+  invitation to an alias in the set is answered the same way is inferred from the set's role.
+- **When the server stays silent.** That it sends nothing for an address outside the scheduling
+  address set, for an `ORGANIZER` or attendee line carrying a `SCHEDULE-AGENT` other than `SERVER`, for
+  an event with no organizer address, for a cancelled event, or for an event past its historical
+  cut-off (by default 7 days after it ends) is derived from upstream Cyrus's source, not measured here.
+  `respond_to_calendar_event` refuses an event as soon as it has ended, which is stricter than that
+  cut-off.
+
 ## Extending this file
 
 Add a row by **measuring the view**, never by inferring from a role's name. A role that has not been

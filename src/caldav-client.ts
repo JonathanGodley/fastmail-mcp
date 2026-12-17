@@ -468,23 +468,38 @@ function calendarObjectTitle(icalData: string | null | undefined, eventId: strin
   return summary ? unescapeICalText(summary) : eventId;
 }
 
+/** What a write refusal says this server will not do; `respond` answers an invitation (#198). */
+export type EventWriteAction = 'update' | 'delete' | 'respond';
+
+const actionVerb = (action: EventWriteAction) => (action === 'respond' ? 'answer' : action);
+
 /**
- * The refusal update and delete raise on a whole repeating event. It refuses outright because
+ * The refusal update, delete and respond raise on a whole repeating event. It refuses outright because
  * `create_calendar_event` cannot make a repeating event, so this server must not destroy or
  * rewrite one (CONTRIBUTING.md, "A destroy must not remove what the server cannot recreate").
  * There is deliberately NO override parameter, and the message says so, or an LLM caller spends
  * turns hunting for one. Delete's message offers `occurrence` only when `assessOccurrenceSeries`
  * would accept the series, so a caller is never sent to a parameter the next call refuses
- * (#146); otherwise it gives that function's reason.
+ * (#146); otherwise it gives that function's reason. Respond refuses for its own reason: an
+ * answer would answer every occurrence, and one occurrence cannot be answered here.
  */
 export function recurringSeriesRefusal(
-  action: 'update' | 'delete',
+  action: EventWriteAction,
   title: string,
   occurrenceRefusal?: string,
 ): InvalidInputError {
   // The unescaped title is attacker-choosable text (docs/conventions.md, untrusted values in
   // prose), so it goes through the shared echo inside its double quotes.
   const name = `"${echoCallerText(title)}"`;
+  if (action === 'respond') {
+    return new InvalidInputError(
+      `${name} is a repeating event, and this server will not answer it. `
+      + 'Answering it here would answer every occurrence at once, and this server cannot answer one occurrence on its own. '
+      + 'There is no parameter, flag or confirmation that overrides this, so do not look for one. '
+      + 'Answer a repeating invitation, or one occurrence of it, in the Fastmail web interface. '
+      + 'get_calendar_event still works on this id and is read-only.',
+    );
+  }
   const cannotCreate = 'this server cannot CREATE a repeating event (create_calendar_event writes single events only), '
     + 'so it will not destroy or rewrite one it has no way to put back. ';
   const readOnly = 'get_calendar_event still works on this id and is read-only.';
@@ -590,15 +605,15 @@ function walkICalComponents(icalData: string, onProperty: (line: string, stack: 
 }
 
 /**
- * The refusal update and whole-event delete raise on a stored resource `walkICalComponents`
- * rejects: every gate they run reads the resource block by block, so such a layout can hide an
- * RRULE or an ATTENDEE from them (#237).
+ * The refusal update, respond and whole-event delete raise on a stored resource
+ * `walkICalComponents` rejects: every gate they run reads the resource block by block, so such a
+ * layout can hide an RRULE or an ATTENDEE from them (#237).
  */
-function hiddenLayoutRefusal(action: 'update' | 'delete', title: string): InvalidInputError {
+function hiddenLayoutRefusal(action: EventWriteAction, title: string): InvalidInputError {
   return new InvalidInputError(
     `"${echoCallerText(title)}" is stored with an event nested inside another component, a component closed out of order, `
     + 'or a BEGIN or END line carrying parameters, '
-    + `and this server will not ${action === 'update' ? 'write to' : 'delete'} an event stored that way. Nothing was changed.`,
+    + `and this server will not ${action === 'update' ? 'write to' : actionVerb(action)} an event stored that way. Nothing was changed.`,
   );
 }
 
@@ -1281,6 +1296,181 @@ export function removeAllICalProperties(icalData: string, key: string): string {
   }
 
   return lines.join(lineEnding);
+}
+
+// ---- answering an invitation (#198) ----
+
+/** A VEVENT-level property as stored: its unfolded text, and the span of its physical lines. */
+interface StoredProperty {
+  text: string;
+  start: number;
+  end: number;
+  /** The ending after the property's first physical line, which a refold reuses. */
+  ending: string;
+}
+
+/**
+ * Every property of the given name directly inside a VEVENT, never inside its VALARM (there an
+ * ATTENDEE is the alarm's recipient), with the offsets of the physical lines it spans. The name
+ * is matched on the unfolded line, so a fold inside it hides nothing. Assumes a layout
+ * `walkICalComponents` accepts.
+ */
+function veventProperties(data: string, name: string): StoredProperty[] {
+  const lines = icalContentLines(data);
+  const test = new RegExp(`^${name}[;:]`, 'i');
+  const stack: string[] = [];
+  const out: StoredProperty[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const marker = markerLine(lines[i].text);
+    if (marker === null) continue;
+    const begin = /^BEGIN:(.+)$/.exec(marker);
+    if (begin) { stack.push(begin[1]); continue; }
+    if (marker.startsWith('END:')) { stack.pop(); continue; }
+    let j = i + 1;
+    while (j < lines.length && isFoldedContinuation(lines[j].text)) j++;
+    const text = lines[i].text + lines.slice(i + 1, j).map(l => l.text.slice(1)).join('');
+    const first = i;
+    i = j - 1;
+    if (stack[stack.length - 1] !== 'VEVENT' || !test.test(text)) continue;
+    const after = lines[first].end;
+    out.push({
+      text,
+      start: lines[first].start,
+      end: lines[j - 1].end,
+      ending: data.startsWith('\r\n', after) ? '\r\n' : data[after] === '\n' ? '\n' : detectLineEnding(data),
+    });
+  }
+  return out;
+}
+
+/** A property line split at its unquoted semicolons up to the value: `head` is [name, ...params]. */
+function splitPropertyLine(text: string): { head: string[]; value: string } | undefined {
+  const boundary = findValueBoundary(text);
+  if (boundary === -1) return undefined;
+  const head: string[] = [];
+  let current = '';
+  let inQuote = false;
+  for (const ch of text.slice(0, boundary)) {
+    if (ch === '"') inQuote = !inQuote;
+    if (ch === ';' && !inQuote) {
+      head.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  head.push(current);
+  return { head, value: text.slice(boundary + 1) };
+}
+
+const paramName = (param: string) => param.split('=', 1)[0].trim().toUpperCase();
+
+function paramValue(param: string): string {
+  const value = param.slice(param.indexOf('=') + 1);
+  return value.length >= 2 && value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value;
+}
+
+const hasMailto = (value: string) => /^mailto:/i.test(value);
+
+/**
+ * A calendar address as upstream Cyrus compares it (derived from upstream Cyrus), as a byte
+ * string (one char per byte): `mailto:` stripped only at offset 0, never trimmed, then
+ * percent-decoded byte by byte as libxml2's `xmlURIUnescapeString` does (each valid `%XX` becomes
+ * its byte, `%00` included, and anything else is copied as written), then cut at the first NUL,
+ * where Cyrus's C string compare stops. A look-alike or a stray space is therefore not this
+ * account's address, as Cyrus would not schedule for it.
+ */
+function calendarAddress(value: string): string {
+  const raw = Buffer.from(hasMailto(value) ? value.slice('mailto:'.length) : value, 'utf8');
+  const hex = (byte: number) => /[0-9A-Fa-f]/.test(String.fromCharCode(byte));
+  const bytes: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === 0x25 && i + 2 < raw.length && hex(raw[i + 1]) && hex(raw[i + 2])) {
+      bytes.push(parseInt(String.fromCharCode(raw[i + 1], raw[i + 2]), 16));
+      i += 2;
+    } else {
+      bytes.push(raw[i]);
+    }
+  }
+  const nul = bytes.indexOf(0);
+  return Buffer.from(nul === -1 ? bytes : bytes.slice(0, nul)).toString('latin1');
+}
+
+/** A `calendarAddress` byte string as text, for a result. */
+const addressText = (bytes: string) => Buffer.from(bytes, 'latin1').toString('utf8');
+
+/** ASCII A-Z case folding only, as Cyrus's strcasecmp: Unicode lowercasing maps the Kelvin sign to k. */
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, c => String.fromCharCode(c.charCodeAt(0) + 32));
+
+const calendarAddressKey = (value: string) => asciiLower(calendarAddress(value));
+
+/**
+ * The address an ORGANIZER value names, or undefined where it names none: an empty value,
+ * `mailto:` alone, another kind of URI, or an address without text on both sides of an `@`.
+ * Cyrus counts the first two as no organizer; refusing the others, which no reply could reach,
+ * is stricter than Cyrus.
+ */
+function organizerAddress(value: string): string | undefined {
+  if (!hasMailto(value) && value.includes(':')) return undefined;
+  const address = calendarAddress(value);
+  const at = address.lastIndexOf('@');
+  return at > 0 && at < address.length - 1 ? address : undefined;
+}
+
+function nonServerAgent(params: string[]): string | undefined {
+  return params.filter(p => paramName(p) === 'SCHEDULE-AGENT').map(paramValue)
+    .find(value => asciiLower(value) !== 'server');
+}
+
+interface OwnAttendeeLine extends StoredProperty {
+  head: string[];
+  value: string;
+  address: string;
+}
+
+function ownAttendeeLines(icalData: string, isOwn: (address: string) => boolean): OwnAttendeeLine[] {
+  return veventProperties(icalData, 'ATTENDEE').flatMap((property) => {
+    const split = splitPropertyLine(property.text);
+    const address = split && calendarAddressKey(split.value);
+    return split && address && isOwn(address) ? [{ ...property, ...split, address }] : [];
+  });
+}
+
+/** Whether a line's first PARTSTAT, the one Cyrus reads, is `partstat`. */
+const carriesPartstat = (line: OwnAttendeeLine, partstat: string) =>
+  asciiLower(paramValue(line.head.slice(1).find(p => paramName(p) === 'PARTSTAT') ?? 'PARTSTAT=NEEDS-ACTION')) === asciiLower(partstat);
+
+/**
+ * Set PARTSTAT on every VEVENT-level ATTENDEE line whose address `isOwn` accepts (addresses are
+ * passed as `calendarAddressKey` makes them). An address is judged by its FIRST line, the one
+ * Cyrus reads: when that line already carries the answer, none of its lines is touched, since
+ * rewriting a later one would mail nobody. Only the rewritten lines' spans are replaced, each
+ * refolded with its own line ending, so every other byte is as stored: an attendee may change
+ * only its own PARTSTAT. `answered` holds each address rewritten.
+ */
+export function setAttendeePartstat(
+  icalData: string,
+  isOwn: (address: string) => boolean,
+  partstat: string,
+): { data: string; answered: string[] } {
+  const lines = ownAttendeeLines(icalData, isOwn);
+  const settled = new Set(lines.filter((line, i) =>
+    lines.findIndex(l => l.address === line.address) === i && carriesPartstat(line, partstat)).map(l => l.address));
+  const answered: string[] = [];
+  let data = '';
+  let at = 0;
+  for (const line of lines) {
+    if (settled.has(line.address) || carriesPartstat(line, partstat)) continue;
+    const params = line.head.slice(1);
+    const stored = params.filter(p => paramName(p) === 'PARTSTAT');
+    const head = stored.length > 0
+      ? [line.head[0], ...params.map(p => (paramName(p) === 'PARTSTAT' ? `${p.split('=', 1)[0]}=${partstat}` : p))]
+      : [...line.head, `PARTSTAT=${partstat}`];
+    data += icalData.slice(at, line.start) + foldICalLine(`${head.join(';')}:${line.value}`, line.ending);
+    at = line.end;
+    if (!answered.includes(line.address)) answered.push(line.address);
+  }
+  return { data: data + icalData.slice(at), answered };
 }
 
 /**
@@ -4397,8 +4587,8 @@ export function describeEventCopies(copies: CalendarEventCopy[]): string {
 }
 
 /**
- * The refusal `update_calendar_event` and `delete_calendar_event` raise when an id names more
- * than one record (#101), written once so the two read as a single rule.
+ * The refusal the calendar write tools raise when an id names more than one record (#101),
+ * written once so they read as a single rule.
  *
  * A UID is unique per COLLECTION, not per account; acting on the first copy found would patch or
  * destroy a record the caller did not choose.
@@ -4412,14 +4602,14 @@ export function describeEventCopies(copies: CalendarEventCopy[]): string {
  */
 export function ambiguousEventIdError(
   eventId: string,
-  action: 'update' | 'delete',
+  action: EventWriteAction,
   copies: CalendarEventCopy[],
   broken?: BrokenCollections,
 ): InvalidInputError {
   return new InvalidInputError(
     // Bounded as eventNotFoundError bounds the same value.
     `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}" names ${copies.length} records `
-    + `in this account, and this server will not ${action} one of them without being told which. `
+    + `in this account, and this server will not ${actionVerb(action)} one of them without being told which. `
     + `The copies are: ${describeEventCopies(copies)}. `
     + 'Pass the `url` of the copy you mean as eventId instead — a resource url ADDRESSES exactly '
     + 'one record, and this tool accepts it wherever it accepts an id. '
@@ -4430,7 +4620,7 @@ export function ambiguousEventIdError(
 }
 
 /**
- * The refusal update and delete raise on `CalendarObjectLookup.unreadable` (#239): the first
+ * The refusal update, delete and respond raise on `CalendarObjectLookup.unreadable` (#239): the first
  * check either makes on the lookup's result, so the handlers' argument checks, the eventId's own
  * checks and any failed request come first. An InvalidInputError where it offers a handle that
  * reaches a readable record; a plain Error, asking for a retry, otherwise.
@@ -4441,7 +4631,7 @@ export function ambiguousEventIdError(
  * alone. A record the caller's url addresses that did not come back whole gets no handle: no other
  * record is a way to it.
  */
-function refuseUnreadableMatches(eventId: string, action: 'update' | 'delete', lookup: CalendarObjectLookup): void {
+function refuseUnreadableMatches(eventId: string, action: EventWriteAction, lookup: CalendarObjectLookup): void {
   const { unreadable, matches, addressed, addressedUid, brokenCollections } = lookup;
   if (unreadable.length === 0) return;
   const records = (hits: UnreadableHit[]) => hits.filter(h => !h.wholeAnswer);
@@ -4466,7 +4656,7 @@ function refuseUnreadableMatches(eventId: string, action: 'update' | 'delete', l
   if (answers(byUid).length > 0) {
     parts.push(`The answer from ${describeCalendars(answers(byUid))} to the search for it could not be read.`);
   }
-  const lead = `This server will not ${action} anything for the event id `
+  const lead = `This server will not ${actionVerb(action)} anything for the event id `
     + `"${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}". Nothing was changed. ${parts.join(' ')}`;
   const broken = describeBrokenCollections(brokenCollections);
   if (atUrl.length === 0 && !addressed && matches.length > 0) {
@@ -4483,7 +4673,7 @@ function refuseUnreadableMatches(eventId: string, action: 'update' | 'delete', l
     );
   }
   throw new Error(`${lead} Retry the call: this refusal lifts if what was missing comes back. A record stored `
-    + `without it cannot be updated or deleted through this server.${broken}`);
+    + `without it cannot be ${action === 'respond' ? 'answered' : 'updated or deleted'} through this server.${broken}`);
 }
 
 /** The calendars whose answer is described, each echoed as `describeEventCopies` echoes one. */
@@ -4496,12 +4686,12 @@ function describeCalendars(hits: UnreadableHit[]): string {
 }
 
 /**
- * The refusal update and delete raise on `CalendarObjectLookup.collision`. The url cannot be the
+ * The refusal update, delete and respond raise on `CalendarObjectLookup.collision`. The url cannot be the
  * way out here, so each record is named with the handle that reaches it alone, if any.
  */
 export function addressCollisionError(
   eventId: string,
-  action: 'update' | 'delete',
+  action: EventWriteAction,
   copies: CalendarEventCopy[],
   addressedUid: string | undefined,
   broken?: BrokenCollections,
@@ -4512,7 +4702,7 @@ export function addressCollisionError(
     : 'no event id reaches that record alone through this server';
   return new InvalidInputError(
     `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}" is the url of one record and the UID of `
-    + `another, and this server will not ${action} either without being told which. `
+    + `another, and this server will not ${actionVerb(action)} either without being told which. `
     + `The record at that url is ${describeEventCopies([addressed])}; ${reach}. `
     + `Other records it names: ${describeEventCopies(others)}; pass the url of the one you mean as eventId.`
     + describeBrokenCollections(broken),
@@ -4606,6 +4796,88 @@ export interface UpdateCalendarEventResult {
   end?: CalendarZoneWriteInfo;
   /** Collections that failed to list, so were not searched for another copy (#136). */
   brokenCollections?: BrokenCollections;
+}
+
+export interface RespondToCalendarEventResult {
+  /** This account's addresses whose status was written, as its address set spells them. */
+  answered?: string[];
+  /** Every own line already carried the answer, so nothing was written and no mail went. */
+  unchanged?: true;
+  /** Collections that failed to list, so were not searched for another copy (#136). */
+  brokenCollections?: BrokenCollections;
+}
+
+const asList = (value: unknown): any[] => (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]);
+
+/** An href as compared with the collection's url: resolved against it, decoded, trailing slash dropped. */
+function collectionHrefKey(href: string, collectionUrl: string): string {
+  const base = resolveCollectionUrl(collectionUrl, CALDAV_URL_MATCH_BASE)?.href ?? CALDAV_URL_MATCH_BASE;
+  const url = resolveCollectionUrl(href, base);
+  if (url === undefined) return href;
+  let path = url.pathname;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // compared as written
+  }
+  return `${url.origin}${path.replace(/\/+$/, '')}`;
+}
+
+/**
+ * The collection's own calendar-user-address-set from a Depth-0 PROPFIND answer: its hrefs when
+ * the collection's response holds the property in a 200 propstat, 'absent' when it holds it in a
+ * 404 propstat, and undefined for any other answer, which the caller refuses. Read off the parse
+ * tsdav keeps in `raw`, because its `props` drop a failed propstat whatever its status, and its
+ * `ok` reflects the HTTP status, so a 2xx it could not parse still reads as ok.
+ */
+function collectionAddressSet(responses: unknown, collectionUrl: string): string[] | 'absent' | undefined {
+  const list = asList(responses);
+  if (list.length === 0 || list.some(r => !r?.ok)) return undefined;
+  const wanted = collectionHrefKey(collectionUrl, collectionUrl);
+  const ours = asList(list[0]?.raw?.multistatus?.response)
+    .filter(r => typeof r?.href === 'string' && collectionHrefKey(r.href, collectionUrl) === wanted);
+  if (ours.length !== 1) return undefined;
+  const holding = asList(ours[0].propstat)
+    .filter(ps => ps?.prop !== null && typeof ps?.prop === 'object' && 'calendarUserAddressSet' in ps.prop);
+  if (holding.length !== 1) return undefined;
+  const status = /^\S+\s+(\d{3})/.exec(String(holding[0].status ?? ''))?.[1];
+  if (status === '404') return 'absent';
+  if (status !== '200') return undefined;
+  // An href element tsdav did not keep as text (a number, an empty one) stays as '', so a set of
+  // only those is refused as holding no mail address rather than read as absent.
+  return asList(holding[0].prop.calendarUserAddressSet?.href).map(h => (typeof h === 'string' ? h : ''));
+}
+
+/**
+ * When an event ends, by the read path's rules (`eventIntersectsWindow`), or undefined where its
+ * start, or an end it states, cannot be read: such an event cannot be judged ended or not.
+ */
+function eventEndMs(event: Pick<ParsedCalendarEvent, 'start' | 'end' | 'timeZone' | 'endTimeZone'>, zone: string): number | undefined {
+  if (!event.start) return undefined;
+  const startZone = zoneForValue(event.timeZone, zone);
+  const endZone = event.endTimeZone === undefined ? startZone : zoneForValue(event.endTimeZone, zone);
+  const startMs = resolveCalendarInstantMs(event.start, startZone);
+  if (Number.isNaN(startMs)) return undefined;
+  if (event.end) {
+    const endMs = resolveCalendarInstantMs(event.end, endZone);
+    return Number.isNaN(endMs) ? undefined : Math.max(endMs, startMs);
+  }
+  if (DATE_ONLY_EVENT_VALUE.test(event.start.trim())) {
+    const nextMidnight = resolveCalendarInstantMs(nextDateOnly(event.start.trim()), startZone);
+    return Number.isNaN(nextMidnight) ? startMs + 24 * 60 * 60 * 1000 : nextMidnight;
+  }
+  return startMs;
+}
+
+const RESPONSE_PARTSTATS: Record<string, string> ={ accepted: 'ACCEPTED', declined: 'DECLINED', tentative: 'TENTATIVE' };
+
+function respondPartstat(response: unknown): string {
+  const key = typeof response === 'string' ? response.trim().toLowerCase() : undefined;
+  if (key === undefined || !Object.hasOwn(RESPONSE_PARTSTATS, key)) {
+    const received = typeof response === 'string' ? `"${echoCallerText(response)}"` : response === null ? 'null' : typeof response;
+    throw new InvalidInputError(`response must be one of accepted, declined or tentative; received ${received}. Nothing was changed.`);
+  }
+  return RESPONSE_PARTSTATS[key];
 }
 
 function classifyWrittenLine(line: string, configuredZone: string): CalendarZoneWriteInfo {
@@ -5679,6 +5951,152 @@ export class CalDAVCalendarClient {
       end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
+  }
+
+  /**
+   * Answer an invitation (#198): set PARTSTAT on this account's own ATTENDEE lines and PUT the
+   * resource back otherwise as stored, which makes Fastmail's calendar server mail the organiser
+   * an iTIP REPLY (measured, docs/fastmail-action-availability.md). An attendee may change only
+   * its own PARTSTAT, so nothing else is touched: no SEQUENCE, DTSTAMP or LAST-MODIFIED.
+   *
+   * An answer always sends mail (JG's ruling), so every case in which the server would mail
+   * nobody is refused (derived from upstream Cyrus): an address outside the scheduling address
+   * set, no usable ORGANIZER, a SCHEDULE-AGENT other than SERVER on our line or the ORGANIZER,
+   * and a cancelled event. An event that has ended, or cannot be placed in time, is refused too,
+   * by JG's ruling; that is stricter than Cyrus, which by default replies until 7 days after the end.
+   */
+  async respondToCalendarEvent(eventId: string, response: unknown): Promise<RespondToCalendarEventResult> {
+    const partstat = respondPartstat(response);
+    const client = await this.getClient();
+    const lookup = await this.findCalendarObjectByUID(eventId);
+    // First: it is what guarantees the PUT carries If-Match, since tsdav drops a falsy etag.
+    refuseUnreadableMatches(eventId, 'respond', lookup);
+    const { matches, addressed, collision, brokenCollections } = lookup;
+    const match = matches[0];
+    const obj = match?.object;
+    if (!obj) {
+      throw eventNotFoundError(eventId, brokenCollections);
+    }
+    const copies = matchesToCopies(matches);
+    if (!addressed && copies.length > 1) {
+      throw ambiguousEventIdError(eventId, 'respond', copies, brokenCollections);
+    }
+    if (collision) {
+      throw addressCollisionError(eventId, 'respond', copies, collision.addressedUid, brokenCollections);
+    }
+    // UNREACHABLE DEFENCE, as on update.
+    if (!obj.data || extractVEventBlocks(obj.data).length === 0) {
+      throw new Error('Cannot answer event: no iCal data found');
+    }
+    const title = calendarObjectTitle(obj.data, eventId);
+    if (!walkICalComponents(obj.data)) {
+      throw hiddenLayoutRefusal('respond', title);
+    }
+    if (isRecurringSeriesResource(obj.data)) {
+      throw recurringSeriesRefusal('respond', title);
+    }
+
+    const addresses = await this.schedulingAddresses(client, match.calendar.url);
+    const isOwn = (address: string) => addresses.has(address);
+    const name = `"${echoCallerText(title)}"`;
+    const refuse = (why: string) => new InvalidInputError(`${name} ${why} Nothing was changed.`);
+    const organizers = veventProperties(obj.data, 'ORGANIZER').map((property) => {
+      const split = splitPropertyLine(property.text);
+      const address = split && organizerAddress(split.value);
+      return { params: split?.head.slice(1) ?? [], key: address === undefined ? undefined : asciiLower(address) };
+    });
+    // The first ORGANIZER is the one Cyrus reads; an own address on any of them is refused below.
+    if (organizers[0]?.key === undefined) {
+      throw refuse('has no organizer, so it is not an invitation and there is nobody to send an answer to.');
+    }
+    if (organizers.some(o => o.key !== undefined && isOwn(o.key))) {
+      throw refuse('is your own event: its organizer is one of this account\'s addresses, so there is no invitation to answer.');
+    }
+    const own = ownAttendeeLines(obj.data, isOwn);
+    if (own.length === 0) {
+      throw new InvalidInputError(
+        `This account is not invited on this copy of ${name}: none of its attendees is one of this account's calendar addresses, `
+        + 'so there is nothing to answer. Nothing was changed.',
+      );
+    }
+    for (const line of own) {
+      const agent = nonServerAgent(line.head.slice(1));
+      if (agent !== undefined) {
+        throw refuse(`lists you with SCHEDULE-AGENT="${echoCallerText(agent)}", which tells the calendar server to leave your replies `
+          + 'to another client, so an answer written here would email nobody.');
+      }
+    }
+    for (const organizer of organizers) {
+      const agent = nonServerAgent(organizer.params);
+      if (agent !== undefined) {
+        throw refuse(`has an organizer with SCHEDULE-AGENT="${echoCallerText(agent)}", which tells the calendar server to leave replies `
+          + 'to the organizer to another client, so an answer written here would email nobody.');
+      }
+    }
+    if (veventProperties(obj.data, 'STATUS').some(p => asciiLower((splitPropertyLine(p.text)?.value ?? '').trim()) === 'cancelled')) {
+      throw refuse('has been cancelled by its organizer, and the calendar server sends no reply to a cancelled event, '
+        + 'so an answer written here would email nobody.');
+    }
+    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+    const endMs = eventEndMs(parseCalendarObject(obj, { configuredZone }), configuredZone);
+    if (endMs === undefined) {
+      throw refuse('cannot be placed in time: its start or its end cannot be read, so this server cannot tell whether it has ended.');
+    }
+    if (endMs <= Date.now()) {
+      throw refuse('has already ended, and this server does not answer an event that has ended.');
+    }
+
+    const { data, answered } = setAttendeePartstat(obj.data, isOwn, partstat);
+    if (answered.length === 0) {
+      return { unchanged: true, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    }
+    const resp = await davCall(() => client.updateCalendarObject({ calendarObject: { ...obj, data } }));
+    assertDavOk(resp, 'answer calendar event');
+    return {
+      answered: answered.map(address => addresses.get(address)!),
+      brokenCollections: asBrokenCollectionsField(brokenCollections),
+    };
+  }
+
+  /**
+   * This account's scheduling addresses, keyed by `calendarAddressKey`: the event collection's
+   * own calendar-user-address-set when it carries one, the principal's otherwise, which is the
+   * order upstream Cyrus takes them in. Cyrus schedules only for this set when it is non-empty
+   * (derived from upstream Cyrus, calsched_support.c), so the login name is never added: an
+   * answer under an address outside the set would write a status and mail nobody. Fails closed.
+   */
+  private async schedulingAddresses(client: DAVClient, collectionUrl: string): Promise<Map<string, string>> {
+    const unreadable = () => new Error(
+      "Cannot answer: this server could not read this account's calendar addresses (the CalDAV "
+      + 'calendar-user-address-set), so it cannot tell which attendee is you. Nothing was changed. Retry the call.',
+    );
+    let hrefs: string[] | undefined;
+    try {
+      const collection = collectionAddressSet(
+        await client.propfind({ url: collectionUrl, props: { 'c:calendar-user-address-set': {} }, depth: '0' }),
+        collectionUrl,
+      );
+      if (collection === undefined) throw unreadable();
+      hrefs = collection === 'absent' || collection.length === 0 ? undefined : collection;
+      if (hrefs === undefined) {
+        if (!client.account) throw unreadable();
+        // tsdav throws by itself on a non-ok answer here.
+        hrefs = await client.fetchCalendarUserAddresses({ account: client.account });
+      }
+    } catch {
+      throw unreadable();
+    }
+    const addresses = new Map<string, string>();
+    for (const href of hrefs.filter(hasMailto)) {
+      const address = calendarAddress(href);
+      if (address && !addresses.has(asciiLower(address))) addresses.set(asciiLower(address), addressText(address));
+    }
+    if (addresses.size === 0) {
+      throw new Error(
+        "Cannot answer: this account's calendar address set holds no mail address, so no attendee line can be yours. Nothing was changed.",
+      );
+    }
+    return addresses;
   }
 
   /**

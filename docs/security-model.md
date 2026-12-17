@@ -267,8 +267,11 @@ send nothing for that attendee. Whether Fastmail honours it has not been measure
 holds that measurement and the decision on gating. So today the control is disclosure: the tool
 description says plainly that naming an attendee emails them, and the parameter is optional
 — an event written without `participants` notifies nobody. An operator who needs the
-guarantee that nothing leaves the account has to deny `create_calendar_event` and
-`update_calendar_event` alongside `send_draft`.
+guarantee that nothing leaves the account has to deny `create_calendar_event`,
+`update_calendar_event`, `delete_calendar_event` and `respond_to_calendar_event` alongside
+`send_draft`. `respond_to_calendar_event` exists to send: answering an invitation mails the
+organizer a reply, again server-side, and its only recipient is the organizer the invitation
+names.
 
 ## Attaching in-account content is its own opt-in (`FASTMAIL_ALLOW_BLOB_ATTACH`)
 

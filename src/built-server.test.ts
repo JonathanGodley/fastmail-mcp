@@ -547,7 +547,7 @@ describe('array-side schema drift guard (#98)', () => {
     return out;
   }
 
-  it('sees all 42 tools on the wire', () => {
+  it('sees all 43 tools on the wire', () => {
     // Checked first, so a boot/list failure caught in before() reads as this test's failure
     // rather than every test below blaming an empty tool set on the wrong thing.
     assert.equal(
@@ -563,10 +563,16 @@ describe('array-side schema drift guard (#98)', () => {
     // added tool, so raise this floor in the same change that adds one, or it loses
     // single-removal sensitivity.
     assert.ok(
-      tools.length >= 42,
-      `found only ${tools.length} tools (expected 42); either tools/list stopped returning the ` +
+      tools.length >= 43,
+      `found only ${tools.length} tools (expected 43); either tools/list stopped returning the ` +
         'real surface, or a tool was removed with this floor not yet lowered to match',
     );
+  });
+
+  it('keeps respond_to_calendar_event\'s description inside the 4,096 characters Claude Code loads upfront', () => {
+    const tool = tools.find((t: any) => t.name === 'respond_to_calendar_event');
+    assert.ok(tool, 'respond_to_calendar_event is not in tools/list');
+    assert.ok(tool.description.length < 4096, `the description runs to ${tool.description.length} characters`);
   });
 
   it('never advertises array without also admitting string', () => {
@@ -1274,7 +1280,7 @@ describe('approval preview wiring', () => {
 
   it('answers the hook without being listed as a tool', async () => {
     const { tools } = await client.list() as any;
-    assert.ok(tools.length >= 42);
+    assert.ok(tools.length >= 43);
     assert.ok(!tools.some((t: any) => t.name === 'approval_preview'));
     // A declared parameter that starts with a digit would be taken for a preview field.
     const params = tools.flatMap((t: any) => Object.keys(t.inputSchema.properties ?? {}));
@@ -1322,7 +1328,7 @@ describe('experimental snooze flag', () => {
   it('hides the snooze tools when the flag is unset or not "1"', async () => {
     for (const flag of [undefined, 'true']) {
       const names: string[] = await withServer(flag, listed);
-      assert.ok(names.length >= 42, `tools/list returned only ${names.length} tools`);
+      assert.ok(names.length >= 43, `tools/list returned only ${names.length} tools`);
       assert.deepEqual(names.filter((n) => SNOOZE_NAMES.includes(n)), [], `flag ${flag}`);
     }
   });
