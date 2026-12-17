@@ -578,7 +578,7 @@ const labelMailboxesDesc = (verb: 'add' | 'remove') =>
 
 // Shared by every tool that changes a message's filing, delete included.
 const SEEN_AGGREGATE_DESC =
-  'The read state can flip to read: a message shows as read only when every mailbox copy of it is, so dropping an unread copy (typically the Inbox one) makes it read.';
+  'The read state can flip to read: a message shows as read only when every mailbox copy of it is, so dropping an unread copy (typically the Inbox one) can make it read.';
 
 // Shared by all four label tools (#133): the namespace, which a caller cannot infer from
 // "label" alone.
@@ -1759,7 +1759,7 @@ const TOOLS = [
           'A message already out of the Inbox is left untouched, which counts as success. One out of the Inbox and in Trash, Spam, Drafts, Scheduled, Sent or Snoozed is refused, saying why; one still in the Inbox is archived even if it is also in one of those, though a message also in Scheduled may come back as failed. ' +
           'Returns `{ counts, results }` beside a summary: each distinct id is movedToArchive, removedFromInbox, notInInbox, refused, notFound or failed. ' +
           'Each entry\'s mailboxes/roles are the filing after the write for the two writing outcomes and as read otherwise; read roles for "archive", not the outcome name, to tell whether it is in Archive. Both are absent on notFound and on a failed entry whose filing could not be read; roles is absent when no mailbox it is in has a role, and unresolvedMailboxIds lists ids that could not be named, whose roles are unknown. ' +
-          'A per-message problem never throws. An account-wide problem found before writing throws an error ending "Nothing was archived."; if the write itself fails, the outcome is unknown, so re-read the messages. ' +
+          'A per-message problem never throws. An account-wide problem found before writing throws an error saying "Nothing was archived."; if the write itself fails, the outcome is unknown, so re-read the messages. ' +
           SEEN_AGGREGATE_DESC,
         inputSchema: {
           type: 'object',

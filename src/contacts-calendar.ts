@@ -424,7 +424,7 @@ export class ContactsCalendarClient extends JmapClient {
     }
     // Same conflict rule as edit_draft: a field cannot be both supplied and cleared in one
     // call, and only the fields in the runtime set are clearable. `name` is deliberately not
-    // in that set — see the tool description.
+    // in that set — see docs/reference/contacts.md, "Writing contacts".
     validateClearFields(clearFields, CLEARABLE_CONTACT_FIELDS, provided);
 
     // An empty array is refused rather than treated as "remove them all". JMAP would accept

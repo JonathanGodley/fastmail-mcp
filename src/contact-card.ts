@@ -182,7 +182,7 @@ export function mergeEntryMap(
       // Written only when it CHANGES what the read shape showed: a round-tripped label usually
       // came from `contexts`, and writing a scalar `label` would mutate an unchanged card.
       // A real relabel writes the scalar, which then disagrees with `contexts` for other
-      // clients; a deliberate residual, stated in the tool description.
+      // clients; a deliberate residual, stated in update_contact's `emails` description.
       if (item.label !== undefined && item.label !== resolveEntryLabel(stored)) {
         merged.label = item.label;
       }
