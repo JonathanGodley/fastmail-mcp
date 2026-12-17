@@ -26,6 +26,8 @@ Every parameter that names a mailbox - `mailbox` on the read tools, `targetMailb
 3. **Exact folder name**, case-insensitively.
 4. **Root-anchored path**, `/`-separated with no leading or trailing slash, each segment matched case-insensitively.
 
+Because a role is matched before a name, a folder you named after a role (`Archive`, say) is not what that name reaches while the account has a mailbox with that role: reach it by its id, or by its path if it is nested. A top-level folder's path is its name, so its id is the only way. On an account with no mailbox carrying the role, the name matches the folder.
+
 There is no substring matching at any step. A folder name matching exactly one mailbox wins over reading the same text as a path, so a folder whose own name contains a `/` stays reachable by that name. That tie rule applies only where nothing else answers to the same text: if a top-level folder is literally named `Archive/2026` **and** a real `Archive` > `2026` nesting also exists, the reference is rejected as ambiguous rather than filed into the flat folder.
 
 A `mailboxes`, `requiredMailboxes` or `excludeMailboxes` list given as one string splits on every comma, so a mailbox whose name or path contains a comma has to be passed in an array (or a JSON-encoded array).

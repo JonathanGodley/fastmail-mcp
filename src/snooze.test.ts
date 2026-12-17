@@ -246,7 +246,7 @@ describe('list_snoozed_emails', () => {
     assert.ok(raw, 'list_snoozed_emails declares no raw parameter');
     assert.equal(
       raw.description,
-      'Return original JMAP response instead of simplified format. Also accepts "true"/"false" in any case and 1/0 (as a number or a string); any other value is rejected, naming the parameter.',
+      'Return original JMAP response instead of simplified format. Also takes "true"/"false" or 1/0.',
     );
   });
 });

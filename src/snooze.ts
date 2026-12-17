@@ -235,12 +235,12 @@ export async function unsnoozeEmail(args: any, t: SnoozeTransport): Promise<Tool
 }
 
 const EXPERIMENTAL_NOTE =
-  ' EXPERIMENTAL: runs on the Fastmail web login\'s session cookie (FASTMAIL_WEB_COOKIE), not the API token, because Fastmail refuses snooze to API tokens. It stops working when that browser login ends.';
+  ' EXPERIMENTAL: runs on the Fastmail web login\'s session cookie (FASTMAIL_WEB_COOKIE), since Fastmail refuses snooze to API tokens, and stops working when that login ends.';
 
 export const SNOOZE_TOOLS = [
   {
     name: 'list_snoozed_emails',
-    description: 'List the messages in the Snoozed mailbox, soonest wake time first. Returns { total, emails }; total is omitted when Fastmail does not return it, and then a full page may not be every snoozed message. Each email is the simplified shape list_emails returns (metadata + preview, no bodies; date in local time with a UTC offset; sentAt left out, as on list_emails, and carried by raw=true), plus wakeAt (local time with a UTC offset, like date: when Fastmail returns it to wakeInto, normally the Inbox, marked unread). Use raw=true for the original JMAP objects, whose `snoozed` property carries the wake time in UTC.' + EXPERIMENTAL_NOTE,
+    description: 'List the messages in the Snoozed mailbox, soonest wake time first. Returns { total, emails }; total is omitted when Fastmail does not return it, and then a full page may not be every snoozed message. Each email is a summary (metadata and preview, no body, no sentAt; date in local time with a UTC offset) plus wakeAt, in the same form: when Fastmail returns it, unread, to wakeInto, normally the Inbox. raw=true returns the JMAP objects, sentAt included, with the wake time in UTC under `snoozed`.' + EXPERIMENTAL_NOTE,
     inputSchema: {
       type: 'object',
       properties: {
@@ -251,7 +251,7 @@ export const SNOOZE_TOOLS = [
   },
   {
     name: 'snooze_email',
-    description: 'Snooze a message until a time: it leaves the Inbox for Snoozed and Fastmail returns it to the Inbox, unread, at that time, as the Fastmail app does. Other labels are kept. Only an Inbox message can be snoozed; on a message already snoozed this changes the wake time. Returns { emailId, wakeAt, wakeInto }, plus previousWakeAt on a message that was already in Snoozed (null when it had no wake time); wakeAt and previousWakeAt are local time with a UTC offset.' + EXPERIMENTAL_NOTE,
+    description: 'Snooze an Inbox message until a time: it leaves the Inbox for Snoozed, keeping its other labels, and Fastmail returns it to the Inbox, unread, at that time. On a message already snoozed this changes the wake time. Returns { emailId, wakeAt, wakeInto }, plus previousWakeAt on a message already in Snoozed (null when it had no wake time); both times are local with a UTC offset.' + EXPERIMENTAL_NOTE,
     inputSchema: {
       type: 'object',
       properties: {

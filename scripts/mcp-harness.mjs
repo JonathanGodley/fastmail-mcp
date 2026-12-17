@@ -181,6 +181,39 @@ export function createClient({ env, inheritHome = false } = {}) {
   };
 }
 
+// The settings `--sizes` runs the server with. The tool surface depends on them (the
+// configured zone is quoted; the snooze tools exist only when enabled), so fixing them
+// makes the figures repeat on any machine.
+const SIZES_SETTINGS = { FASTMAIL_TIMEZONE: 'Australia/Sydney', FASTMAIL_EXPERIMENTAL_SNOOZE: '1' };
+
+async function printSizes() {
+  // Only what spawning node needs, plus the fixed settings: nothing from the
+  // developer's environment, and an empty temp home (inheritHome false).
+  const env = { ...SIZES_SETTINGS };
+  for (const k of ['PATH', 'Path', 'SystemRoot']) if (process.env[k] !== undefined) env[k] = process.env[k];
+  const client = createClient({ env });
+  try {
+    await client.init();
+    const { tools } = await client.list();
+    const bytes = (v) => Buffer.byteLength(JSON.stringify(v), 'utf8');
+    const rows = tools.map((t) => ({
+      name: t.name,
+      json: bytes(t),
+      desc: (t.description ?? '').length,
+      schema: bytes(t.inputSchema ?? {}),
+    }));
+    rows.sort((a, b) => b.json - a.json || a.name.localeCompare(b.name));
+    console.log(Object.entries(SIZES_SETTINGS).map(([k, v]) => `${k}=${v}`).join(' '));
+    console.log('tool\tjson bytes\tdescription chars\tinputSchema bytes');
+    for (const r of rows) console.log(`${r.name}\t${r.json}\t${r.desc}\t${r.schema}`);
+    const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
+    console.log(`TOTAL (${rows.length} tools)\t${sum('json')}\t${sum('desc')}\t${sum('schema')}`);
+    console.log(`tools array, compact JSON: ${bytes(tools)} bytes`);
+  } finally {
+    client.close();
+  }
+}
+
 // CLI entry: `node scripts/mcp-harness.mjs <tool> [jsonArgs]`. Defaults to the
 // read-only list_mailboxes smoke call.
 const INVOKED_DIRECTLY = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
@@ -191,8 +224,18 @@ if (INVOKED_DIRECTLY) {
     console.log('Usage: FASTMAIL_API_TOKEN=… node scripts/mcp-harness.mjs <tool> [jsonArgs]');
     console.log('Example (read-only): FASTMAIL_API_TOKEN=… node scripts/mcp-harness.mjs list_mailboxes');
     console.log('Dump the advertised tool surface (no account access): node scripts/mcp-harness.mjs --list');
+    console.log('Size each tool, heaviest first (no account access, fixed settings): node scripts/mcp-harness.mjs --sizes');
     console.log('Build first: npm run build');
     process.exit(0);
+  }
+  if (toolName === '--sizes') {
+    try {
+      await printSizes();
+    } catch (err) {
+      console.error(`harness error: ${err.message}`);
+      process.exitCode = 1;
+    }
+    process.exit();
   }
   let args;
   try {

@@ -488,13 +488,12 @@ const SEARCH_SCOPE_RELIABILITY_CONTRACT =
   ' requiredMailboxes is an explicit scope too and turns the default exclusion and its note off the same way; excludeMailboxes does NOT — the default exclusion and its note stay on, minus any Trash/Spam role you excluded yourself.';
 
 // The forms every mailbox-taking parameter accepts, scalar and array alike. They resolve
-// through a single matcher, so they are written once; the path form is specified here and
-// nowhere else in the schemas.
+// through a single matcher, so they are written once. The role sentence is the one silent
+// case: every other misreading is refused by an error that names the fix.
 const MAILBOX_REF_FORMS =
-  'Accepts an id, a role (inbox, archive, sent, drafts, trash, junk), a folder name (e.g. Receipts), or a root-anchored path (e.g. Archive/2026/Receipts): "/"-separated, no leading or trailing slash, segments matched case-insensitively. ' +
-  'A folder name matching exactly one mailbox wins over reading the same text as a path, so a folder whose own name contains "/" stays reachable by that name — unless the same text ALSO reaches a different mailbox as a path (a folder named "A/B" alongside a real A > B nesting), which is rejected as ambiguous and answered with the id of each, since no path can tell those two apart. ' +
-  'A name shared by several mailboxes is rejected as ambiguous, listing their full paths — retry with one of those, or with the id. An unknown mailbox is rejected with the valid list. ' +
-  'list_mailboxes returns each mailbox\'s path, and a path it returns can be pasted straight back into this parameter.';
+  'An id, a role (inbox, archive, sent, drafts, trash, junk), a folder name, or a "/"-separated path such as Archive/2026/Receipts, as list_mailboxes shows it; names and paths ignore case. ' +
+  'A role wins over a folder of the same name, which is then reached by its id, or by its path if nested. ' +
+  'An unknown or ambiguous value is refused, saying what to use.';
 
 // Anything specific to the multi-mailbox arrays belongs in SEARCH_MAILBOX_PARAM_DESC.
 const MAILBOX_PARAM_DESC =
@@ -535,17 +534,16 @@ const DRAFT_MAILBOX_PARAM_DESC =
   'draft you are parking, not one you are about to send. ' + MAILBOX_REF_FORMS;
 
 const STATS_MAILBOX_PARAM_DESC =
-  'Mailbox to report on (optional, defaults to all mailboxes; a blank value is rejected, so omit it for all). ' + MAILBOX_REF_FORMS;
+  'Mailbox to report on; omit it for every mailbox. ' + MAILBOX_REF_FORMS;
 
 const LIST_PARENT_PARAM_DESC =
-  'Restrict the listing to the DIRECT children of this mailbox (grandchildren are not included). Omit to list every mailbox; a blank value is rejected rather than read as every mailbox. Cannot be combined with topLevelOnly. ' + MAILBOX_REF_FORMS;
+  'List only the direct children of this mailbox, not grandchildren; omit it for every mailbox. Not with topLevelOnly. ' + MAILBOX_REF_FORMS;
 
 const CREATE_PARENT_PARAM_DESC =
-  'Parent mailbox to nest the new mailbox under. Omit to create it at the top level. ' + MAILBOX_REF_FORMS;
+  'Mailbox to nest the new one under; omit it for the top level. ' + MAILBOX_REF_FORMS;
 
 const DELETE_MAILBOX_PARAM_DESC =
-  'The mailbox to delete. ' + MAILBOX_REF_FORMS +
-  ' A role matches before a folder name, so a folder you named after a role (e.g. "Archive") is reached by its id or path, not that name. A blank value is rejected.';
+  'The mailbox to delete. ' + MAILBOX_REF_FORMS;
 
 // The string forms a lenient list parameter accepts, appended to its description: the
 // widened type says a string is accepted but not WHICH strings (#98). The OBJECT-item lists
@@ -566,7 +564,7 @@ const LENIENT_LIST_DESC =
   ' Accepts an array, or a single value, comma-separated string or JSON-encoded array as one string.';
 
 const MAILBOX_LIST_COMMA_DESC =
-  ' The string form splits on every comma, so a mailbox whose name or path contains a comma has to be passed in an array (or a JSON-encoded array).';
+  ' A string splits on every comma, so a name or path containing one must go in an array.';
 
 // The recipient lists (to/cc/bcc/replyTo on draft_email and edit_draft) FAIL CLOSED through
 // coerceStringArrayStrict. Said on the surface because a dropped recipient field turns into
@@ -585,29 +583,26 @@ const LENIENT_OBJECT_LIST_DESC =
   ' Accepts an array, or a JSON-encoded array as one string; a comma-joined string is NOT accepted.';
 
 const labelMailboxesDesc = (verb: 'add' | 'remove') =>
-  `Array of mailboxes to ${verb} as labels. Each entry resolves the same way: ` + MAILBOX_REF_FORMS +
-  ' Any entry that fails to resolve rejects the whole call, and the error names every failing entry at once. So does any entry that resolves to a FOLDER rather than a label (see the tool description): the check runs after resolution, so naming one by name or path is rejected exactly as naming it by role is.' +
+  `Mailboxes to ${verb} as labels. Each entry: ` + MAILBOX_REF_FORMS + ' One failing entry refuses the whole call.' +
   LENIENT_LIST_DESC + MAILBOX_LIST_COMMA_DESC;
 
 // Shared by every tool that changes a message's filing, delete included.
 const SEEN_AGGREGATE_DESC =
-  'No keyword is written, but that is not the same as the read state being untouched: $seen is reported only when every one of a message\'s per-mailbox copies carries it, so dropping an unread copy (an unread Inbox copy, typically) can flip a message to read.';
+  'The read state can flip to read: a message shows as read only when every mailbox copy of it is, so dropping an unread copy (typically the Inbox one) makes it read.';
 
 // Shared by all four label tools (#133): the namespace, which a caller cannot infer from
 // "label" alone.
 const LABEL_NAMESPACE_DESC =
-  ' Labels here means the Inbox and the account\'s own user labels ONLY. A mailbox with any other JMAP role (archive, trash, junk/Spam, drafts, sent, snoozed, scheduled) is a FOLDER in Fastmail\'s model, not a label — Fastmail\'s label picker does not offer it — so naming one rejects the whole call before anything is written; use move_email or bulk_move to put a message in a folder. The Inbox is the one mailbox in both namespaces: removing the inbox label archives a message the way archive_email does, and adding it is how a message is put back in the Inbox.';
+  ' Labels are the Inbox and your own labels; naming a folder (any other role mailbox) is refused. The Inbox counts as a label: removing it archives the message, and adding it puts the message back in the Inbox.';
 
 // Shared by remove_labels and bulk_remove_labels: where a message lands when its last
 // mailbox is removed, which a caller cannot otherwise predict.
 // The Scheduled re-assert caveat is the same hazard as #130 (filed for archive_email);
 // unmeasured on this path.
 const LABEL_REMOVAL_RESCUE_DESC =
-  ' If removing these labels would take away the LAST mailbox holding the message, the archive-role mailbox is added in the same write (found by ROLE — a folder merely NAMED "Archive" is not it), so removing a message\'s only label archives it rather than deleting it. One case is rejected instead of served: the account has no archive-role mailbox at all, so there is no fallback to reach for. It says so and points at move_email/bulk_move or delete_email/bulk_delete. (Removing Archive itself never reaches that question — Archive is a folder, so the namespace rule above rejects it whatever the message is filed under.)' +
-  ' Naming a label the message does not carry changes nothing for that message.' +
-  ' A removal acts on exactly the messages named, not their whole conversation (get_thread lists the rest). ' + SEEN_AGGREGATE_DESC +
-  ' Every rejection here, and a message whose current filing the server does not report, aborts the WHOLE call before anything is written — the message says so.' +
-  ' Surviving mailboxes are re-asserted in the same write, which is what stops the removal emptying the message; one consequence is that a message also in Scheduled may come back as a failure, because the server appears to reject re-asserting a scheduled membership outside a send request.';
+  ' Removing the last mailbox a message is in files it in Archive (found by role) instead. A label the message does not carry changes nothing for it.' +
+  ' It acts on exactly the messages named, not their conversations. ' + SEEN_AGGREGATE_DESC +
+  ' A message also in Scheduled may come back as a failure.';
 
 // The simplified location + status fields, shared by every read tool. The rare
 // unresolvedMailboxIds field is intentionally NOT here (docs/reference/responses.md only, not this per-call
@@ -650,15 +645,14 @@ function fieldsSchemaProperty() {
 // Paging: one sentence in each tool description, the full contract in the parameter
 // description. (#51)
 const POSITION_TOOL_DESC =
-  'Results are ONE PAGE: the summary line always states the total number of matches, and when more remain it carries a `nextPosition` to pass back as `position`. No `nextPosition` means you have seen every match — do not re-run to check.';
+  'Results are one page: the summary line gives the total number of matches and, while more remain, a `nextPosition` to pass back as `position`. No `nextPosition` means you have seen every match.';
 
 const POSITION_PARAM_DESC =
   'Skip this many results before returning the page — a 0-based offset into the full match set, and the way to read past this tool\'s `limit` cap (e.g. limit:50, then position:50, position:100). Take the value from the previous response\'s `nextPosition` rather than computing it: it is the position the server actually served plus what it actually returned, so a short final page ends the listing instead of advertising another one. Every response states the total match count; `nextPosition` appears only while more results remain. All filters (including the default Trash/Spam exclusion) are applied server-side to every page, so paging never changes what matches; pass the same filters, sortBy and ascending on every page, since the offset counts into the order they define. The Trash/Spam withheld-count note describes the WHOLE match set, not the page: the same count repeats on every page, so never add up the notes across pages. Omit it, or pass 0, for the first page. A position past the end is not an error — it returns an empty page alongside the real total, so you can see you overshot. Must be a whole number, 0 or greater: a negative value is rejected (JMAP would read it as counting back from the end; to read from the other end use ascending:true) and so is a fraction.';
 
-// The contacts version: the same contract, without the email-only Trash/Spam and
-// `ascending` sentences, plus the order a page follows (measured: #94).
+// The contacts version of POSITION_PARAM_DESC, with the order a page follows (measured: #94).
 const CONTACT_POSITION_PARAM_DESC =
-  'Skip this many contacts before returning the page — a 0-based offset into the full match set, and the way to read past this tool\'s `limit` cap (e.g. limit:50, then position:50, position:100). Take the value from the previous response\'s `nextPosition` rather than computing it: it is the position the server actually served plus what it actually returned, so a short final page ends the listing instead of advertising another one. Every response states the total match count; `nextPosition` appears only while more results remain. Pages follow one fixed order — first name, then surname, then the card\'s uid as a tiebreak — so an offset points at the same place on every call while the address book is unchanged. Names are compared byte by byte, so the order is case-sensitive: an unaccented capital sorts before every lowercase letter, and accented letters sort after both. Cards with no first name come first. Omit it, or pass 0, for the first page. A position past the end is not an error — it returns an empty page alongside the real total, so you can see you overshot. Must be a whole number, 0 or greater: a negative value is rejected, and so is a fraction.';
+  'Contacts to skip (0-based); omit it for the first page. Pass the previous response\'s `nextPosition`. Pages follow first name, then surname, then uid, compared byte by byte (capitals before lowercase, accented letters last), cards with no first name first. Past the end you get an empty page and the real total.';
 
 function positionSchemaProperty() {
   return {
@@ -707,14 +701,7 @@ const STRIP_QUOTED_DESC =
   'Applies to `bodyText` only — a `bodyHtml` returned alongside it is NOT stripped. Cannot be combined with raw (raw is unmodified JMAP). ' +
   'Stripping can also over-reach, because these markers are conventions rather than syntax: a leading ">" is equally a markdown blockquote or a pasted shell prompt, a pasted email header block (From: with an address, plus To:/Sent:/Subject:) is treated as a quoted section and cuts to the end of the message, and a FORWARDED message\'s content sits below the same "-----Original Message-----" marker, leaving only the covering note. So treat a `quotedBytesStripped` that looks too large for the message as the cue to re-read that message without the flag.';
 
-// The destination parameter shared by move_email and bulk_move. The delete tool is a
-// PARAMETER because a bulk caller sent to the single-email `delete_email` would find it
-// rejects their `emailIds`; `archive_email` takes an array and serves both.
-const targetMailboxParamDesc = (deleteTool: 'delete_email' | 'bulk_delete') =>
-  'Destination mailbox. ' + MAILBOX_REF_FORMS +
-  ' A role name resolves to the mailbox carrying that ROLE whenever the account has one, so a user-created folder of the same name does not capture it. That folder is then reachable by its id, or by its full path if it is nested — a TOP-LEVEL folder sharing a role name has a path identical to its name, and the path form is only tried for an input containing a separator, so its id is the only way to reach it. But the role branch is tried FIRST, not exclusively — on an account with no mailbox carrying the role, the name branch runs and a folder of that name is what you get. ' +
-  `The dedicated verbs do not have that fall-through: archive_email and ${deleteTool} resolve by role and nothing else, so they never fall back to a folder of that name. ` +
-  'For ARCHIVE there is a second reason: moving to the archive role replaces the whole membership and drops every other label, which is not what archiving means — archive_email patches the Inbox membership away and keeps the rest. Deleting has no such difference: delete_email and bulk_delete replace the whole membership too, exactly as moving to trash does, because that is what Fastmail\'s own Delete does.';
+const TARGET_MAILBOX_PARAM_DESC = 'Destination mailbox. ' + MAILBOX_REF_FORMS;
 
 // The membership-replacement warning shared by move_email and bulk_move.
 //
@@ -722,61 +709,43 @@ const targetMailboxParamDesc = (deleteTool: 'delete_email' | 'bulk_delete') =>
 // too (#123). This is the warning for the two tools where the caller NAMES a destination
 // and an additive alternative exists, which is what makes it actionable. archive_email and
 // send_draft's file-into-Sent both PATCH membership, so neither belongs here. The additive tool
-// is a parameter for the same bulk-vs-single reason as targetMailboxParamDesc.
+// is a parameter because a bulk caller sent to the single-email tool would find it rejects
+// their `emailIds`.
 const membershipReplaceDesc = (additiveTool: 'add_labels' | 'bulk_add_labels') =>
-  'This REPLACES the message\'s entire mailbox membership: every other label/folder it was filed under is removed. ' +
-  `To file it somewhere while KEEPING its existing labels, use ${additiveTool} instead — with one limit: the label tools take the Inbox and the account's own labels only, so a folder (any other role mailbox: Archive, Trash, Spam, Drafts, Sent, Snoozed, Scheduled) is reachable only by moving. Archiving is the exception, and archive_email is the tool for it: it drops the Inbox membership and keeps every other label.`;
+  'This REPLACES the whole mailbox membership, removing every other label and folder. ' +
+  `To keep them, use ${additiveTool} (it takes the Inbox and your own labels only), or archive_email to archive, which drops only the Inbox.`;
 
 // Shared by delete_email and bulk_delete (#123).
 const TRASH_REPLACES_MEMBERSHIP_DESC =
-  ' The move to Trash is a whole-value write that replaces the message\'s entire mailbox membership, so it drops the message\'s other labels, and the Trash copy cannot show you what they were.';
+  ' This replaces the whole mailbox membership with Trash, so other labels are dropped and the Trash copy does not show what they were.';
 
 // What the three contacts READ tools return.
 const CONTACT_SHAPE_DESC =
-  'Returns simplified format by default: id, name, emails, phones, organization, notes, and kind. ' +
-  'In the DEFAULT view kind appears only when the card is NOT an ordinary person, so no kind ' +
-  'field there means an individual — which is nearly every card. kind:"group" is a contact ' +
-  'group, which update_contact and delete_contact both REFUSE (this server has no kind or ' +
-  'members parameter, so it cannot make one or put one back); other values (org, location, ' +
-  'device, application, …) are not people either. Check it before planning an edit or a cleanup ' +
-  'rather than discovering it from a refused write. ' +
-  'Each emails/phones entry is EITHER a bare string (the address / the number, when the entry ' +
-  'carries no label) OR an {address, label} / {number, label} object — so handle both shapes. ' +
-  'Use verbose=true for the whole entry objects (contexts, pref, …), addresses, photos and ' +
-  'anniversaries, every organization, title and note whole in its keyed map (a title\'s ' +
-  'organizationId refers to an organizations key), the links and onlineServices maps that hold ' +
-  'URLs, and kind on EVERY card (individual included, so the "no field means ' +
-  'individual" reading above applies to the default view only). Use raw=true for the original ' +
-  'JMAP response, which also carries kind on every card.';
+  'Returns id, name, emails, phones, organization and notes, plus kind only when the card is not ' +
+  'a person: no kind means an individual. A non-individual card (kind "group", "org" and others) ' +
+  'is refused by update_contact and delete_contact. Each emails/phones entry is either a bare ' +
+  'string or an {address, label} / {number, label} object, so handle both. verbose=true adds ' +
+  'fields (see verbose); raw=true returns the JMAP cards, with kind on every card.';
 
 const CONTACT_VERBOSE_PARAM_DESC =
-  'Return each emails/phones entry whole (contexts, pref and any other stored field) instead ' +
-  'of the bare-string-or-{value,label} shape, and include the extra contact fields ' +
-  '(addresses, photos, anniversaries, and the links and onlineServices maps that hold URLs). ' +
-  'Returns organizations, titles and notes whole as keyed maps (a title\'s organizationId ' +
-  'refers to an organizations key), and still ' +
-  'returns organization. Also returns kind on EVERY card, ' +
-  'including the individual the default view omits — so under verbose the presence of kind ' +
-  'says nothing about what the card is; read its value. The card\'s created and updated and each ' +
-  'note\'s created are shown in the configured time zone with their offset, and so is an ' +
-  'anniversary\'s Timestamp date, as that string in place of the object. Not needed for most tasks.';
+  'Return each emails/phones entry whole (contexts, pref and the rest) and add addresses, ' +
+  'photos, anniversaries, the links and onlineServices maps (URLs), and organizations, titles ' +
+  'and notes as keyed maps (a title\'s organizationId is an organizations key); organization ' +
+  'is still returned. kind then appears on every card, individuals included, so read its ' +
+  'value. created, updated, note times and an anniversary\'s Timestamp date are strings in ' +
+  'the configured zone with their offset.';
 
 // The write tools state their success shape, because every one of them returns something a
 // caller has to parse rather than a sentence.
 const CONTACT_ECHO_DESC =
-  'The echo is the ORIGINAL JMAP card in full, never the simplified shape and never affected ' +
-  'by verbose/raw: it exists so that whatever a write took away is still visible afterwards, ' +
-  'including the per-entry fields (contexts, pref) the simplified shape folds away. Keeping ' +
-  'the card is not the same as being able to put it back — this server can rewrite a name, ' +
-  'emails, phones, addresses and the note, and nothing else, so photos, titles, ' +
+  'The echo is the original JMAP card in full, whatever verbose/raw say. It is not a restore: ' +
+  'this server writes only a name, emails, phones, addresses and a note, so photos, titles, ' +
   'organizations, nicknames, URLs, anniversaries, group membership, uid and per-entry ' +
-  'contexts/pref cannot be restored by this server.';
+  'contexts/pref cannot be put back.';
 
 const CONTACT_STATE_GUARD_DESC =
-  ' The write goes through only if the address book is unchanged since the tool read the card; ' +
-  'otherwise it is refused with "changed since it was read" and nothing is written. Fastmail ' +
-  'tracks that state per account, not per card, so a change to ANY contact in between also ' +
-  'refuses; retrying the same call re-reads and succeeds. If the read reports no state, the write is refused rather than sent unguarded.';
+  ' Nothing is written if any contact in the account changed since the tool read the card ' +
+  '(retry the call) or the server reports no state; the call fails saying so.';
 
 // The tool catalog, at module scope so the CallTool handler can derive each tool's
 // declared parameter set for the unknown-parameter guard (#11).
@@ -786,7 +755,7 @@ const TOOLS = [
         // No `properties` projection parameter, deliberately (upstream has one): a narrowed
         // set that dropped id/name/role/parentId would silently break the path column and
         // every path-form lookup. A large-account trim would be a feature to design.
-        description: 'List the mailboxes in the Fastmail account. Returns simplified format by default with core fields (name, path, role, counts). Each mailbox carries `path`, its root-anchored "/"-separated location (e.g. Archive/2026/Receipts), which can be passed straight back to any mailbox parameter. Use parent to list one folder\'s direct children, or topLevelOnly=true to list only the mailboxes at the top level. Use verbose=true only if you need extra fields like sortOrder or myRights. Use raw=true for original JMAP response (no path — raw is untransformed JMAP).',
+        description: 'List the mailboxes, each with name, path, role and counts. `path` is the "/"-separated location from the top (e.g. Archive/2026/Receipts), which any mailbox parameter accepts. raw=true output has no path.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -796,11 +765,11 @@ const TOOLS = [
             },
             topLevelOnly: {
               type: ['boolean', 'string'],
-              description: lenientBool('List only the mailboxes that have no parent (the Inbox\'s children are not included; parent: "inbox" lists them). Cannot be combined with parent.'),
+              description: lenientBool('List only the mailboxes with no parent, so not the Inbox\'s children (parent:"inbox" lists those). Not with parent.'),
             },
             verbose: {
               type: ['boolean', 'string'],
-              description: lenientBool('Include extra mailbox fields (sortOrder, isSubscribed, myRights). Not needed for most tasks.'),
+              description: lenientBool('Add the other JMAP mailbox fields (sortOrder, isSubscribed, myRights...).'),
             },
             raw: {
               type: ['boolean', 'string'],
@@ -811,13 +780,13 @@ const TOOLS = [
       },
       {
         name: 'create_mailbox',
-        description: 'Create a mailbox (a Fastmail folder, which is also what a label is). Returns the created mailbox in the same shape list_mailboxes returns, including its `path`, so it can be used as a move destination or a label immediately with no follow-up lookup. `name` is a LEAF name: it must not contain "/", and nesting is expressed with parent. Use raw=true for the original JMAP object, verbose=true for the extra mailbox fields.',
+        description: 'Create a mailbox (a Fastmail folder, which is also what a label is). Returns it with its name, path, role and counts, ready to use as a destination or label.',
         inputSchema: {
           type: 'object',
           properties: {
             name: {
               type: 'string',
-              description: 'Name of the new mailbox, as a single leaf name (e.g. "Receipts"). Must not contain "/" — to nest it, pass the parent parameter.',
+              description: 'A single leaf name such as "Receipts", without "/"; nest it with parent.',
             },
             parent: {
               type: 'string',
@@ -825,7 +794,7 @@ const TOOLS = [
             },
             verbose: {
               type: ['boolean', 'string'],
-              description: lenientBool('Include extra mailbox fields (sortOrder, isSubscribed, myRights). Not needed for most tasks.'),
+              description: lenientBool('Add the other JMAP mailbox fields (sortOrder, isSubscribed, myRights...).'),
             },
             raw: {
               type: ['boolean', 'string'],
@@ -838,11 +807,10 @@ const TOOLS = [
       {
         name: 'delete_mailbox',
         description:
-          'Delete one mailbox (a Fastmail folder or label). Returns {deleted, deletedMailbox}: the id of the mailbox deleted, and the original JMAP mailbox object as it stood when it was destroyed. ' +
-          'Only an ordinary, empty mailbox with no children is deleted, and mail is NEVER deleted. REFUSED: a mailbox with any role (inbox, archive, sent, drafts, trash, junk and the rest), since create_mailbox cannot make one; ' +
-          'a mailbox the account is not permitted to delete; a mailbox that still holds mail (the refusal gives the count; move the mail out with move_email/bulk_move or take the label off with remove_labels/bulk_remove_labels, then retry); a mailbox with child mailboxes (the refusal gives the count; list_mailboxes with parent shows them); and a reference that is one mailbox\'s id and another\'s role, name or path (the refusal names both). ' +
-          'Because the mailbox holds no mail and has no children, no message is lost. create_mailbox with the echo\'s name, and its parentId as parent, rebuilds the name and placement and nothing else: the mailbox gets a new id, and its sortOrder, isSubscribed, Fastmail\'s per-folder settings and anything referring to it by id are not restored. A name containing "/" cannot be recreated, since create_mailbox refuses one. ' +
-          'The delete is refused with "changed since they were read", and nothing is deleted, if the mailboxes changed since the tool read them. That may include unrelated changes such as new mail arriving; retry the same call. If the server reports the mailbox destroyed while its echo shows mail in it or a role, a WARNING says so, since its mail may have gone with it. There is deliberately no confirmation parameter.',
+          'Delete one empty mailbox (a folder or label) with no children and no role; mail is never deleted. Returns {deleted, deletedMailbox}: the id and the JMAP mailbox as it was. ' +
+          'Refused, saying why: a role mailbox, one the account may not delete, one holding mail or with children, and a reference that is one mailbox\'s id and another\'s name, role or path. ' +
+          'create_mailbox with the echo\'s name and its parentId as parent rebuilds the name and place only: a new id, and no sortOrder, isSubscribed, per-folder settings or references by id. ' +
+          'If the mailboxes changed since the tool read them (new mail arriving counts), nothing is deleted; retry. A WARNING says so if the server destroyed the mailbox while it held mail or had a role.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1232,13 +1200,13 @@ const TOOLS = [
       },
       {
         name: 'list_contacts',
-        description: 'List contacts from the address book, ordered by first name and then surname (see position). ' + CONTACT_SHAPE_DESC + ' ' + POSITION_TOOL_DESC,
+        description: 'List contacts, ordered by first name and then surname (see position). ' + CONTACT_SHAPE_DESC + ' ' + POSITION_TOOL_DESC,
         inputSchema: {
           type: 'object',
           properties: {
             limit: {
               type: ['number', 'string'],
-              description: 'Maximum number of contacts to return (default: 20, max: 100). A larger value is silently reduced to 100; read further with position.',
+              description: 'Most contacts to return (default: 20, max: 100). A larger value is quietly cut to 100; read on with position.',
               default: 20,
             },
             position: {
@@ -1258,7 +1226,7 @@ const TOOLS = [
       },
       {
         name: 'get_contact',
-        description: 'Get a specific contact by ID. ' + CONTACT_SHAPE_DESC,
+        description: 'Get one contact by ID. ' + CONTACT_SHAPE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1290,7 +1258,7 @@ const TOOLS = [
             },
             limit: {
               type: ['number', 'string'],
-              description: 'Maximum number of results (default: 20, max: 100). A larger value is silently reduced to 100; read further with position.',
+              description: 'Most results to return (default: 20, max: 100). A larger value is quietly cut to 100; read on with position.',
               default: 20,
             },
             position: {
@@ -1311,7 +1279,7 @@ const TOOLS = [
       },
       {
         name: 'create_contact',
-        description: 'Create a contact in the address book. Needs at least a name or one email address. Returns the created card, read back after the write, in the same shape get_contact returns (verbose/raw apply); if only that read-back fails, the contact still exists and the result is its id with a note saying so - do not create it again. Every entry array accepts both a bare string and an object: emails ["a@b.example"] or [{address, label}], phones ["+1…"] or [{number, label}]; addresses take objects only. An empty array, or a blank string, is rejected in every one of them — omit the field instead, the same rule update_contact applies. An unknown per-item key, or a key of the wrong type, is rejected naming its position (e.g. emails[2]).',
+        description: 'Create a contact; it needs a name or at least one email. Returns the card read back after the write, simplified unless verbose/raw say otherwise. If only that read-back fails, the result is the id with a note: the contact exists, so do not create it again. An empty array or blank string in any field is refused: omit the field instead.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1333,7 +1301,7 @@ const TOOLS = [
                   label: { type: 'string', description: 'What this address is for, e.g. "work" or "home".' },
                 },
               },
-              description: 'Email addresses. Each entry is a bare address string or {address, label?}. Each address may appear once. [] or a blank string is rejected — omit the field instead.' + LENIENT_OBJECT_LIST_DESC,
+              description: 'Email addresses, each a bare address or {address, label?}, none repeated.' + LENIENT_OBJECT_LIST_DESC,
             },
             phones: {
               type: ['array', 'string'],
@@ -1344,7 +1312,7 @@ const TOOLS = [
                   label: { type: 'string', description: 'What this number is for, e.g. "mobile" or "work".' },
                 },
               },
-              description: 'Phone numbers. Each entry is a bare number string or {number, label?}. Each number may appear once. [] or a blank string is rejected — omit the field instead.' + LENIENT_OBJECT_LIST_DESC,
+              description: 'Phone numbers, each a bare number or {number, label?}, none repeated.' + LENIENT_OBJECT_LIST_DESC,
             },
             addresses: {
               type: ['array', 'string'],
@@ -1355,11 +1323,11 @@ const TOOLS = [
                   label: { type: 'string', description: 'What this address is for, e.g. "home".' },
                 },
               },
-              description: 'Postal addresses, as {full, label?} objects. A bare string is NOT accepted here. [] or a blank string is rejected — omit the field instead.' + LENIENT_OBJECT_LIST_DESC,
+              description: 'Postal addresses, as {full, label?} objects only.' + LENIENT_OBJECT_LIST_DESC,
             },
             notes: {
               type: 'string',
-              description: 'A free-text note on the contact. An empty string is rejected — omit the field instead.',
+              description: 'A free-text note on the contact.',
             },
             addressBookId: {
               type: 'string',
@@ -1379,10 +1347,10 @@ const TOOLS = [
       {
         name: 'update_contact',
         description:
-          'Update a contact, MERGING per entry rather than overwriting the card. Returns {contact, previousCard}: the updated card (verbose/raw apply to it) and the card exactly as it stood before the write. ' +
+          'Update a contact, merging rather than overwriting: only the fields you pass change, and emails/phones entries keep the hidden fields of the stored entries they match. Returns {contact, previousCard}: the updated card (verbose/raw apply) and the card as it stood before. ' +
           CONTACT_ECHO_DESC +
           CONTACT_STATE_GUARD_DESC +
-          ' Only the fields you pass are touched; omit a field to leave it alone. emails/phones merge by value: an entry whose address/number matches one already stored keeps everything the simplified output does not show (contexts, pref, and any other stored field), and only what you supply is written over it. Resending an entry exactly as you read it changes nothing, and a stored entry you could not have named is kept as it is: one with an empty address/number (which the default view does not show), or a stored duplicate of an address/number you sent. To remove one, clear the array with clearFields and then write it again. LABELS ARE ADD-AND-OVERRIDE, NOT A CLEAN REWRITE: a label that differs from the one you read is written as this card\'s `label` property, which then wins here — but Fastmail\'s own apps commonly store the label as a `contexts` set instead, and that set is left as it was, so the two can end up disagreeing outside this server. A label cannot currently be removed at all. A single call that BOTH drops a stored entry AND adds one the card does not have is rejected as ambiguous, and the rejection prints the dropped entries in full (up to 50; past that it says how many more and to read them with get_contact verbose:true) so you can resend them losslessly; pass allowEntryReplace:true to go ahead anyway, which rewrites every entry of THAT array from what you supplied and does NOT carry those hidden fields (arrays in the same call that merged cleanly are unaffected). addresses do NOT merge (an address entry has no matchable key) — supplying them replaces the whole set. name merges into the stored structured name: a bare string sets the full name and keeps the given/surname components, and {given}/{surname} update just that part. An empty array (emails: []) or a blank string is rejected — use clearFields. notes sets a single note, so a card storing more than one is rejected rather than collapsed. A card whose kind is anything but individual (a contact group, an org, a location, ...) cannot be updated by this tool.',
+          ' A card whose kind is not individual (a group, an org, a location...) is refused. An empty array or blank string is refused: use clearFields.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1392,7 +1360,7 @@ const TOOLS = [
             },
             name: {
               type: ['object', 'string'],
-              description: 'New name, MERGED into the stored one: a full-name string sets the full name and keeps the stored given/surname components; an object {given?, surname?, full?} updates only the parts it names. Cannot be cleared.',
+              description: 'New name, merged into the stored one: a string sets the full name and keeps the stored given/surname; {given?, surname?, full?} changes only the parts it names. Cannot be cleared.',
               properties: {
                 given: { type: 'string', description: 'Given (first) name.' },
                 surname: { type: 'string', description: 'Surname (family name).' },
@@ -1408,7 +1376,7 @@ const TOOLS = [
                   label: { type: 'string', description: 'What this address is for, e.g. "work" or "home".' },
                 },
               },
-              description: 'The complete set of email addresses the contact should end up with, each a bare address string or {address, label?}. Matched against the stored entries by address, so a repeated address keeps its hidden fields. Send an entry back with the label you read and nothing changes; send a DIFFERENT label and it is added as this card\'s `label` property while any `contexts` set the entry already carried stays put, so the label can only be changed or added, never removed. Each address may appear once. [] or a blank string is rejected — use clearFields.' + LENIENT_OBJECT_LIST_DESC,
+              description: 'The full set of addresses the card should end with, each a bare address or {address, label?}, none repeated. An entry matching a stored address keeps its hidden fields (contexts, pref). A stored entry you could not have named (an empty address, a stored duplicate) is kept; to remove one, clear the array with clearFields, then write it again. A different label is written as the entry\'s `label` while any `contexts` set stays, so other apps may still show the old one; a label cannot be removed. Dropping a stored entry and adding a new one in the same call is refused, listing the dropped entries to resend (or see allowEntryReplace).' + LENIENT_OBJECT_LIST_DESC,
             },
             phones: {
               type: ['array', 'string'],
@@ -1419,7 +1387,7 @@ const TOOLS = [
                   label: { type: 'string', description: 'What this number is for, e.g. "mobile" or "work".' },
                 },
               },
-              description: 'The complete set of phone numbers the contact should end up with, each a bare number string or {number, label?}. Matched against the stored entries by number, so a repeated number keeps its hidden fields. Labels behave as they do for emails: resending the label you read changes nothing, a different label is added as this card\'s `label` property alongside any existing `contexts` set, and a label cannot be removed. Each number may appear once. [] or a blank string is rejected — use clearFields.' + LENIENT_OBJECT_LIST_DESC,
+              description: 'The full set of numbers the card should end with, each a bare number or {number, label?}, none repeated; matched by number and merged exactly as `emails` is.' + LENIENT_OBJECT_LIST_DESC,
             },
             addresses: {
               type: ['array', 'string'],
@@ -1430,28 +1398,28 @@ const TOOLS = [
                   label: { type: 'string', description: 'What this address is for, e.g. "home".' },
                 },
               },
-              description: 'Postal addresses, as {full, label?} objects. These REPLACE the stored set outright — a postal entry has no matchable key, so nothing is merged and any field the stored entries carried is lost. A bare string is NOT accepted here. [] or a blank string is rejected — use clearFields.' + LENIENT_OBJECT_LIST_DESC,
+              description: 'Postal addresses, as {full, label?} objects only. They REPLACE the stored set: nothing merges, and any field the stored entries carried is lost.' + LENIENT_OBJECT_LIST_DESC,
             },
             notes: {
               type: 'string',
-              description: 'Replacement note text. An empty string is rejected — use clearFields:[\'notes\'].',
+              description: 'Replacement note text. A card storing several notes is refused.',
             },
             clearFields: {
               type: ['array', 'string'],
               items: { type: 'string', enum: ['emails', 'phones', 'addresses', 'notes'] },
-              description: 'Field names to deliberately empty. Allowed: emails, phones, addresses, notes. `name` cannot be cleared — it is how the contact is identified in every listing, so delete and recreate the card instead. Passing a field as a value AND in clearFields in the same call is rejected. A value that cannot be read as a list (a number, an object), or a non-string or blank entry, is rejected rather than ignored.' + LENIENT_LIST_DESC,
+              description: 'Fields to empty: emails, phones, addresses, notes. Not also as a value in the same call.' + LENIENT_LIST_DESC,
             },
             allowEntryReplace: {
               type: ['boolean', 'string'],
-              description: lenientBool('Proceed with an emails/phones edit that both drops a stored entry and adds an unknown one, which is otherwise rejected as ambiguous. Scoped to the array that was actually ambiguous: every entry of THAT array is then written fresh from what you supplied, so contexts, pref and any other field the simplified output does not show are NOT carried over — while another array in the same call that merged cleanly still merges. previousCard in the response is what makes that recoverable. On an array that merges cleanly the flag changes nothing, so a stored entry you could not have named (an empty address/number, or a stored duplicate) is still kept.'),
+              description: lenientBool('Go ahead with an emails/phones edit that both drops a stored entry and adds a new one. That one array is then rewritten from what you sent, losing hidden fields (contexts, pref); previousCard still has them. Another array that merges cleanly still merges, and keeps what it would have kept.'),
             },
             verbose: {
               type: ['boolean', 'string'],
-              description: lenientBool(CONTACT_VERBOSE_PARAM_DESC + ' Applies to `contact` only; `previousCard` is always the raw card.'),
+              description: lenientBool(CONTACT_VERBOSE_PARAM_DESC + ' Applies to `contact` only.'),
             },
             raw: {
               type: ['boolean', 'string'],
-              description: lenientBool('Return the original JMAP card as `contact` instead of the simplified format. `previousCard` is the raw card either way, and the {contact, previousCard} envelope is returned in every mode.'),
+              description: lenientBool('Return `contact` as the original JMAP card.'),
             },
           },
           required: ['contactId'],
@@ -1460,10 +1428,10 @@ const TOOLS = [
       {
         name: 'delete_contact',
         description:
-          'Delete a contact. Returns {deleted, deletedCard} — the id, and the full card as it stood immediately before the destroy. ' +
+          'Delete a contact. IRREVERSIBLE: a contact does not go to Trash. Returns {deleted, deletedCard}: the id, and the card as it stood just before, which is the only copy left. ' +
           CONTACT_ECHO_DESC +
           CONTACT_STATE_GUARD_DESC +
-          ' This is IRREVERSIBLE: unlike an email, a deleted contact does not go to Trash, so the echoed card is the only copy left — keep it if there is any chance the delete was wrong. create_contact can rebuild the name, emails, phones, addresses and note from it, but NOT the rest of the card (photos, titles, organizations, nicknames, URLs, anniversaries, group membership, the uid, or the per-entry contexts/pref), so recreating gives you a similar contact rather than the one that was deleted. A card whose kind is anything but individual (a contact group, an org, a location, a device, an application) is REFUSED: create_contact has no kind or members parameter, so this server can make only individual cards and will not destroy one it could never put back. (That refusal is about the kind of record, not about fields create_contact cannot set: an individual card carrying titles or organizations still deletes.) There is deliberately no confirmation parameter.',
+          ' A card whose kind is not individual (a group, an org, a location, a device, an application) is refused, since this server cannot create one.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1708,7 +1676,7 @@ const TOOLS = [
       },
       {
         name: 'mark_email_read',
-        description: 'Mark one email as read or unread by setting or removing its $seen keyword; nothing else about the message changes. It acts on exactly this message, not the rest of its conversation (get_thread lists the rest). Returns a one-line confirmation; if the server does not update the message, the call fails with an error. For several messages use bulk_mark_read.',
+        description: 'Mark one email read or unread (its $seen keyword); nothing else changes, and the rest of its conversation is not touched. Returns a one-line confirmation, or an error if the server does not update it. For several messages use bulk_mark_read.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1727,7 +1695,7 @@ const TOOLS = [
       },
       {
         name: 'pin_email',
-        description: 'Pin or unpin one email by setting or removing its $flagged keyword (what the isPinned filter matches); nothing else about the message changes. It acts on exactly this message, not the rest of its conversation. Returns a one-line confirmation; if the server does not update the message, the call fails with an error. For several messages use bulk_pin.',
+        description: 'Pin or unpin one email (its $flagged keyword); nothing else changes, and the rest of its conversation is not touched. Returns a one-line confirmation, or an error if the server does not update it. For several messages use bulk_pin.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1746,7 +1714,7 @@ const TOOLS = [
       },
       {
         name: 'delete_email',
-        description: 'Delete an email (move to trash).' + TRASH_REPLACES_MEMBERSHIP_DESC + ' ' + SEEN_AGGREGATE_DESC,
+        description: 'Delete an email by moving it to Trash.' + TRASH_REPLACES_MEMBERSHIP_DESC + ' ' + SEEN_AGGREGATE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1760,7 +1728,7 @@ const TOOLS = [
       },
       {
         name: 'move_email',
-        description: 'Move an email to a different mailbox. ' + membershipReplaceDesc('add_labels') + ' The destination accepts an id, role, name, or path; an unknown or ambiguous destination is rejected with the valid list. ' + SEEN_AGGREGATE_DESC,
+        description: 'Move an email to another mailbox. ' + membershipReplaceDesc('add_labels') + ' ' + SEEN_AGGREGATE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1770,7 +1738,7 @@ const TOOLS = [
             },
             targetMailbox: {
               type: 'string',
-              description: targetMailboxParamDesc('delete_email'),
+              description: TARGET_MAILBOX_PARAM_DESC,
             },
           },
           required: ['emailId', 'targetMailbox'],
@@ -1779,18 +1747,13 @@ const TOOLS = [
       {
         name: 'archive_email',
         description:
-          'Archive one or more emails the way the Fastmail client does. Takes an ARRAY (`emailIds`), so it handles one message or a batch — there is no separate bulk_archive. ' +
-          'It archives exactly the messages you name and nothing else. Fastmail\'s own Archive button acts on a single message or on the whole conversation depending on a per-user display setting this server cannot see, so to archive a CONVERSATION pass every message id in it (get_thread lists them) rather than just one; passing one leaves the rest of the thread in the Inbox. ' +
-          'What it actually does: it REMOVES the message from the Inbox and leaves every other folder and label in place, adding the Archive folder only when removing the Inbox would otherwise leave the message filed nowhere. ' +
-          'So a message filed in the Inbox plus a label keeps the label and does NOT go to Archive; a message filed only in the Inbox moves to Archive; a message that already left the Inbox is left completely untouched. ' +
-          'A no-op is a legitimate, successful outcome here, not a failure. ' +
-          'Once a message has LEFT the Inbox, it REFUSES one in Trash, Spam, Drafts, Scheduled, Sent or Snoozed, because the Fastmail client offers no Archive action there either; the refusal says why, and names an alternative in this server where one exists (for a scheduled send or a snooze there is none, and it says so). The Inbox is tested first, so a message somehow in the Inbox AND one of those is archived rather than refused, keeping that membership and gaining nothing — except that a message also in Scheduled may come back as `failed`, because the server appears to reject re-asserting a scheduled membership outside a send request. ' +
-          'Never throws on a partial failure: the result reports each id separately as movedToArchive, removedFromInbox, notInInbox, refused, notFound or failed, with counts that sum to the number of distinct ids you passed (duplicates are collapsed). The JSON beside the summary is `{ counts, results }`, so both the per-id detail and the counts are parseable. ' +
-          'Each entry\'s `mailboxes`/`roles` are the PROJECTED filing for the two branches that wrote, the OBSERVED unchanged filing for notInInbox and refused (which write nothing), and for failed either the filing as OBSERVED BEFORE the write was attempted or, when no write was attempted for it, nothing at all; read roles for "archive" to tell whether a message is in Archive, since the branch name alone will not say. Both fields are ABSENT on a notFound entry (there is no filing to report) and on the failed sub-case where the current filing could not be READ (the server returned no mailboxIds object, or an empty one, which is not a filing a message can have; its filing was never observed, which is why it failed), and `roles` is absent whenever nothing the message is filed in has a role. A `unresolvedMailboxIds` on an entry means a mailbox id could not be resolved to a name, so `mailboxes`/`roles` are incomplete for that message and those raw ids are the remainder — which is also what tells you how to read an absent `roles`: absent with no `unresolvedMailboxIds` means no role mailboxes, absent WITH them means the roles are unknown for the ids listed there. ' +
-          'The Archive destination is found by JMAP role, never by folder name, so a folder merely NAMED "archive" is not it, and there is no destination parameter — use move_email to file into anything else. ' +
-          'The whole call throws, rather than reporting per message, in four account-wide cases. Three happen BEFORE anything is written, so nothing was archived and the message says so: a read that failed or came back incomplete, an account with no inbox-role mailbox, and an account with no archive-role mailbox when a message actually needed Archive (use move_email instead). The fourth is the write itself failing, which happens AFTER it was dispatched — there the outcome of the batch is unknown and you should re-read the messages rather than assume nothing changed. A per-message problem never throws. ' +
-          SEEN_AGGREGATE_DESC + ' ' +
-          'This describes an account in LABELS mode. In folders mode a message has a single membership, so every archive is the move-to-Archive case.',
+          'Archive emails the way the Fastmail client does: remove each from the Inbox and keep its other labels, adding the Archive folder (found by role, not name) only when the message would otherwise be filed nowhere. ' +
+          'It acts on exactly the ids given: to archive a conversation, pass every message id in it (get_thread lists them). ' +
+          'A message already out of the Inbox is left untouched, which counts as success. One out of the Inbox and in Trash, Spam, Drafts, Scheduled, Sent or Snoozed is refused, saying why; one still in the Inbox is archived even if it is also in one of those, though a message also in Scheduled may come back as failed. ' +
+          'Returns `{ counts, results }` beside a summary: each distinct id is movedToArchive, removedFromInbox, notInInbox, refused, notFound or failed. ' +
+          'Each entry\'s mailboxes/roles are the filing after the write for the two writing outcomes and as read otherwise; read roles for "archive", not the outcome name, to tell whether it is in Archive. Both are absent on notFound and on a failed entry whose filing could not be read; roles is absent when no mailbox it is in has a role, and unresolvedMailboxIds lists ids that could not be named, whose roles are unknown. ' +
+          'A per-message problem never throws. An account-wide problem found before writing throws an error ending "Nothing was archived."; if the write itself fails, the outcome is unknown, so re-read the messages. ' +
+          SEEN_AGGREGATE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1799,7 +1762,7 @@ const TOOLS = [
               // stringified form before the lenient coercion runs (#98).
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'IDs of the emails to archive — message ids, NOT thread ids. Pass an array even for a single message; duplicates are collapsed. To archive a whole conversation, pass every message id in the thread.' + LENIENT_LIST_DESC,
+              description: 'Message ids (not thread ids) to archive; duplicates are collapsed.' + LENIENT_LIST_DESC,
             },
           },
           required: ['emailIds'],
@@ -1807,7 +1770,7 @@ const TOOLS = [
       },
       {
         name: 'add_labels',
-        description: 'Add labels (mailboxes) to an email without removing existing ones. Each label mailbox may be given by id, role (e.g. inbox), name, or path; an unknown or ambiguous mailbox rejects the whole call with the valid list.' + LABEL_NAMESPACE_DESC,
+        description: 'Add labels (mailboxes) to an email, keeping the ones it has.' + LABEL_NAMESPACE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1826,7 +1789,7 @@ const TOOLS = [
       },
       {
         name: 'remove_labels',
-        description: 'Remove specific labels (mailboxes) from an email. Each label mailbox may be given by id, role (e.g. inbox), name, or path; an unknown or ambiguous mailbox rejects the whole call with the valid list.' + LABEL_NAMESPACE_DESC + LABEL_REMOVAL_RESCUE_DESC,
+        description: 'Remove labels (mailboxes) from an email.' + LABEL_NAMESPACE_DESC + LABEL_REMOVAL_RESCUE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1916,7 +1879,7 @@ const TOOLS = [
       },
       {
         name: 'get_mailbox_stats',
-        description: 'Get statistics for a mailbox (unread count, total emails, etc.). Pass mailbox as an id, role, name, or path; omit it for stats across all mailboxes. An unknown or ambiguous mailbox is rejected with the valid list.',
+        description: 'Get a mailbox\'s id, name, role and its total and unread email and thread counts, or every mailbox\'s when none is named.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1929,7 +1892,7 @@ const TOOLS = [
       },
       {
         name: 'get_account_summary',
-        description: 'Get overall account summary with statistics: mailbox and identity counts, and the totalEmails/unreadEmails of each mailbox. The top-level totalEmails, unreadEmails, totalThreads and unreadThreads are the SUM of the own counts of every mailbox, Trash and Spam included, so a message filed in several mailboxes (a label) is counted once per mailbox: they are not the number of distinct messages or threads in the account.',
+        description: 'Get an account summary: mailbox and identity counts, and each mailbox\'s totalEmails/unreadEmails. The top-level totalEmails, unreadEmails, totalThreads and unreadThreads add up every mailbox\'s own counts, Trash and Spam included, so a message in several mailboxes counts once per mailbox: they are not distinct message or thread counts.',
         inputSchema: {
           type: 'object',
           properties: {},
@@ -1937,7 +1900,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_mark_read',
-        description: 'Mark several emails as read or unread in one write, by setting or removing each one\'s $seen keyword; nothing else about the messages changes. It acts on exactly the ids given, not their whole conversations. If the server rejects some ids, the call fails with an error that says how many succeeded and why the rest failed, and the ids it did update stay updated; if it rejects the whole write, the call fails with the server\'s error and nothing changes.',
+        description: 'Mark several emails read or unread in one write (their $seen keyword); nothing else changes, and only the ids given, not their conversations. If the server rejects some ids, the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1957,7 +1920,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_pin',
-        description: 'Pin or unpin several emails in one write, by setting or removing each one\'s $flagged keyword (what the isPinned filter matches); nothing else about the messages changes. It acts on exactly the ids given, not their whole conversations. If the server rejects some ids, the call fails with an error that says how many succeeded and why the rest failed, and the ids it did update stay updated; if it rejects the whole write, the call fails with the server\'s error and nothing changes.',
+        description: 'Pin or unpin several emails in one write (their $flagged keyword); nothing else changes, and only the ids given, not their conversations. If the server rejects some ids, the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1977,7 +1940,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_move',
-        description: 'Move multiple emails to a mailbox. ' + membershipReplaceDesc('bulk_add_labels') + ' The destination accepts an id, role, name, or path; an unknown or ambiguous destination is rejected with the valid list. ' + SEEN_AGGREGATE_DESC,
+        description: 'Move several emails to a mailbox. ' + membershipReplaceDesc('bulk_add_labels') + ' ' + SEEN_AGGREGATE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1988,7 +1951,7 @@ const TOOLS = [
             },
             targetMailbox: {
               type: 'string',
-              description: targetMailboxParamDesc('bulk_delete'),
+              description: TARGET_MAILBOX_PARAM_DESC,
             },
           },
           required: ['emailIds', 'targetMailbox'],
@@ -1996,7 +1959,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_delete',
-        description: 'Delete multiple emails (move to trash).' + TRASH_REPLACES_MEMBERSHIP_DESC + ' ' + SEEN_AGGREGATE_DESC,
+        description: 'Delete several emails by moving them to Trash.' + TRASH_REPLACES_MEMBERSHIP_DESC + ' ' + SEEN_AGGREGATE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -2011,7 +1974,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_add_labels',
-        description: 'Add labels to multiple emails simultaneously. Each label mailbox may be given by id, role (e.g. inbox), name, or path; an unknown or ambiguous mailbox rejects the whole call with the valid list.' + LABEL_NAMESPACE_DESC,
+        description: 'Add labels (mailboxes) to several emails, keeping the ones they have.' + LABEL_NAMESPACE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -2031,7 +1994,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_remove_labels',
-        description: 'Remove labels from multiple emails simultaneously. Each label mailbox may be given by id, role (e.g. inbox), name, or path; an unknown or ambiguous mailbox rejects the whole call with the valid list.' + LABEL_NAMESPACE_DESC + LABEL_REMOVAL_RESCUE_DESC + ' The rescue is decided per message, so a batch can archive some and merely unlabel others. The rejections above are NOT decided per message: a folder or unknown mailbox named as a label, a message whose filing the server does not report, or a message that would need an Archive the account lacks rejects the whole batch before anything is written. An unknown email id or a server-side per-message failure does not: the rest of the batch is written and the error names the failures and says how many messages were written. When some messages succeed and others fail at the server, the error still names any message the call filed in Archive and how many of the rest carried none of these labels to begin with.',
+        description: 'Remove labels (mailboxes) from several emails.' + LABEL_NAMESPACE_DESC + LABEL_REMOVAL_RESCUE_DESC + ' The Archive fallback is decided per message, so a batch can archive some and only unlabel others. An unknown email id or a per-message server failure does not stop the batch: the rest is written, and the error names the failures, how many were written, any message filed in Archive, and how many carried none of these labels.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -2051,7 +2014,7 @@ const TOOLS = [
       },
       {
         name: 'check_function_availability',
-        description: 'Check which MCP functions are available based on account permissions. Calendar tools run over CalDAV, so calendar is reported available only when CalDAV credentials are configured, regardless of the JMAP calendar capability. Contacts is reported available only when the session has both the JMAP contacts capability and a primary account for it.',
+        description: 'Check which functions this account can use. Calendar is reported available only when CalDAV credentials are configured; contacts only when the session has the JMAP contacts capability and a primary account for it.',
         inputSchema: {
           type: 'object',
           properties: {},
@@ -2059,13 +2022,13 @@ const TOOLS = [
       },
       {
         name: 'test_bulk_operations',
-        description: 'Test bulk_mark_read on up to 10 recent Inbox messages. The default dry run writes nothing and lists the messages with their current read state. With dryRun:false it WRITES to those real messages: it marks them all read, then marks unread again only the ones that were unread before, so each ends in its own prior state. A message whose read state was not reported is left out of both steps and listed as excluded. If the second step fails, messages that were unread can be left read; the result reports each step. Its times (`receivedAt`, each step\'s `timestamp`) are in the configured zone with their offset, like an email `date`.',
+        description: 'Test bulk_mark_read on up to 10 recent Inbox messages. The default dry run writes nothing and lists them with their read state. dryRun:false WRITES to those real messages: it marks them all read, then marks unread again the ones that were unread, so each ends as it was; one whose read state was not reported is left out and listed as excluded. If the second step fails, some can be left read; the result reports each step. receivedAt and each step\'s timestamp are in the configured zone with their offset.',
         inputSchema: {
           type: 'object',
           properties: {
             dryRun: {
               type: ['boolean', 'string'],
-              description: lenientBool('If true, only shows what would be done without making changes (default: true)'),
+              description: lenientBool('true (the default) only shows what would be done.'),
               default: true,
             },
             limit: {
