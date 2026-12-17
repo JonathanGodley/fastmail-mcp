@@ -52,6 +52,8 @@ const EMAIL_FIELD_MAP: Record<keyof SimplifiedEmail, true> = {
   blobId: true,
   size: true,
   keywords: true,
+  memo: true,
+  memoUnresolved: true,
   attachments: true,
 };
 
@@ -169,6 +171,8 @@ export function projectEmail(
   ) {
     projected.unresolvedMailboxIds = email.unresolvedMailboxIds;
   }
+  // The same for memo: without it, a message whose memo could not be found reads as having none.
+  if (fields.has('memo') && email.memoUnresolved) projected.memoUnresolved = true;
 
   if (fields.has('bodyText')) {
     for (const signal of BODY_TEXT_SIGNALS) {

@@ -13,6 +13,7 @@ import type { SnoozeTransport } from './snooze.js';
 import { setDefaultTimezone, simplifyEmail } from './email-formatter.js';
 import { EMAIL_PROPERTIES_COMPACT } from './jmap-client.js';
 import { projectListEmail } from './field-projection.js';
+import { fakeMemoAccess } from './testing/memo-access.js';
 
 const NOW = new Date('2026-11-02T09:00:00Z');
 const MAILBOXES = [
@@ -341,5 +342,41 @@ describe('snooze tool surface', () => {
         .filter(([, prop]: [string, any]) => prop.type === 'boolean' || (Array.isArray(prop.type) && prop.type.includes('boolean')))
         .map(([p]) => `${t.name}.${p}`));
     assert.deepEqual(booleanTyped.sort(), expected.sort(), 'a snooze tool declares a boolean parameter this test does not pin');
+  });
+});
+
+describe('list_snoozed_emails memo (#266)', () => {
+  const MARKED = {
+    a: { subject: 'A', blobId: 'B1', messageId: ['m1@example.invalid'], threadId: 'T1', keywords: { $hasmemo: true }, mailboxIds: { 'mb-snoozed': true }, snoozed: { until: '2026-11-03T00:00:00Z' } },
+  };
+  // The snooze account answers the list; the memo account answers the lookup, on the same transport.
+  function joined() {
+    const { t } = fakeAccount(structuredClone(MARKED));
+    const memos = fakeMemoAccess([{ id: 'N1', forId: 'a', threadId: 'T1', blobId: 'B1', messageId: 'm1@example.invalid', text: 'Wake note' }]);
+    const isLookup = (mc: any[]) => mc.some(([m, a]: any) => m === 'Thread/get' || a?.fetchTextBodyValues || a?.properties?.includes('header:X-ME-Memo-For:asText'));
+    const transport: SnoozeTransport = { accountId: t.accountId, call: mc => (isLookup(mc) ? memos.access.call(mc) : t.call(mc)) };
+    return { transport, memos };
+  }
+
+  it('shows the memo through the snooze transport', async () => {
+    const { transport, memos } = joined();
+    assert.equal(out(await listSnoozedEmails({}, transport, 50)).emails[0].memo, 'Wake note');
+    assert.equal(memos.calls.length, 3);
+  });
+
+  it('looks nothing up under raw', async () => {
+    const { transport, memos } = joined();
+    await listSnoozedEmails({ raw: true }, transport, 50);
+    assert.equal(memos.calls.length, 0);
+  });
+});
+
+describe('list_snoozed_emails description (#266)', () => {
+  it('opens with what the tool lists, carries the memo clause, and still says what raw returns', async () => {
+    const { MEMO_FIELD_DESC } = await import('./memo.js');
+    const description = SNOOZE_TOOLS.find(t => t.name === 'list_snoozed_emails')!.description;
+    assert.ok(description.startsWith('List the messages in the Snoozed mailbox, soonest wake time first.'));
+    assert.match(MEMO_FIELD_DESC, /^A message with a Fastmail memo carries its text as memo, or memoUnresolved: true/);
+    assert.ok(description.includes(` ${MEMO_FIELD_DESC} Use raw=true for the original JMAP objects, whose \`snoozed\` property carries the wake time in UTC.`));
   });
 });

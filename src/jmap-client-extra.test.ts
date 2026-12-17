@@ -7048,3 +7048,62 @@ describe('single-id Email/set writes with no reported outcome', () => {
     await assert.rejects(() => client.markEmailRead('e1'), /outcomeUnknown/);
   });
 });
+
+// set_email_memo's From is the session's username, so it must survive getSession and reach
+// memoAccess; every memo.test.ts case injects it directly.
+describe('memoAccess (#266)', () => {
+  function sessionFetch(username: unknown, ...given: [unknown?]) {
+    const capabilities = given.length ? given[0] : { 'urn:ietf:params:jmap:core': { maxObjectsInGet: 20 } };
+    return mock.method(globalThis, 'fetch', async (_url: string, init: any) => new Response(
+      init?.method === 'POST'
+        ? JSON.stringify({ methodResponses: [['Mailbox/get', { list: [] }, 'm']], sessionState: 's' })
+        : JSON.stringify({
+          apiUrl: 'https://api.fastmail.com/jmap/api/',
+          primaryAccounts: { 'urn:ietf:params:jmap:mail': ACCOUNT_ID },
+          accounts: { [ACCOUNT_ID]: {} },
+          capabilities,
+          username,
+        }),
+      { status: 200 },
+    ));
+  }
+
+  it('carries the session username, account and maxObjectsInGet, and returns the methodResponses of a call', async () => {
+    const fetchMock = sessionFetch('me@example.com');
+    try {
+      const access = await new JmapClient(new FastmailAuth({ apiToken: 'fake-token' })).memoAccess();
+      assert.equal(access.username, 'me@example.com');
+      assert.equal(access.accountId, ACCOUNT_ID);
+      assert.equal(access.maxObjectsInGet, 20, 'the lookup chunks its member fetch by this');
+      assert.deepEqual(await access.call([['Mailbox/get', {}, 'm']]), [['Mailbox/get', { list: [] }, 'm']]);
+      const [, post] = fetchMock.mock.calls[1].arguments as [string, any];
+      assert.deepEqual(JSON.parse(post.body), {
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'], methodCalls: [['Mailbox/get', {}, 'm']],
+      });
+    } finally {
+      fetchMock.mock.restore();
+    }
+  });
+
+  it('reports no maxObjectsInGet when the session has no core capability, or no capabilities', async () => {
+    for (const capabilities of [{}, undefined]) {
+      const fetchMock = sessionFetch('me@example.com', capabilities);
+      try {
+        const access = await new JmapClient(new FastmailAuth({ apiToken: 'fake-token' })).memoAccess();
+        assert.equal(access.maxObjectsInGet, undefined, String(JSON.stringify(capabilities)));
+      } finally {
+        fetchMock.mock.restore();
+      }
+    }
+  });
+
+  it('drops a username that is not a string', async () => {
+    const fetchMock = sessionFetch(42);
+    try {
+      const access = await new JmapClient(new FastmailAuth({ apiToken: 'fake-token' })).memoAccess();
+      assert.equal(access.username, undefined);
+    } finally {
+      fetchMock.mock.restore();
+    }
+  });
+});

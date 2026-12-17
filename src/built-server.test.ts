@@ -38,6 +38,7 @@ import { listEmailsTool, searchEmailsTool } from './email-list-handler.js';
 import type { EmailListClient } from './email-list-handler.js';
 import type { QueryResult } from './jmap-client.js';
 import { EMAIL_SORT_VALUES } from './jmap-client.js';
+import { MEMO_FIELD_DESC } from './memo.js';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(SRC_DIR, '..');
@@ -547,7 +548,7 @@ describe('array-side schema drift guard (#98)', () => {
     return out;
   }
 
-  it('sees all 43 tools on the wire', () => {
+  it('sees all 44 tools on the wire', () => {
     // Checked first, so a boot/list failure caught in before() reads as this test's failure
     // rather than every test below blaming an empty tool set on the wrong thing.
     assert.equal(
@@ -563,17 +564,19 @@ describe('array-side schema drift guard (#98)', () => {
     // added tool, so raise this floor in the same change that adds one, or it loses
     // single-removal sensitivity.
     assert.ok(
-      tools.length >= 43,
-      `found only ${tools.length} tools (expected 43); either tools/list stopped returning the ` +
+      tools.length >= 44,
+      `found only ${tools.length} tools (expected 44); either tools/list stopped returning the ` +
         'real surface, or a tool was removed with this floor not yet lowered to match',
     );
   });
 
-  it('keeps respond_to_calendar_event\'s description inside the 4,096 characters Claude Code loads upfront', () => {
-    const tool = tools.find((t: any) => t.name === 'respond_to_calendar_event');
-    assert.ok(tool, 'respond_to_calendar_event is not in tools/list');
-    assert.ok(tool.description.length < 4096, `the description runs to ${tool.description.length} characters`);
-  });
+  for (const name of ['respond_to_calendar_event', 'set_email_memo']) {
+    it(`keeps ${name}'s description inside the 4,096 characters Claude Code loads upfront`, () => {
+      const tool = tools.find((t: any) => t.name === name);
+      assert.ok(tool, `${name} is not in tools/list`);
+      assert.ok(tool.description.length < 4096, `the description runs to ${tool.description.length} characters`);
+    });
+  }
 
   it('never advertises array without also admitting string', () => {
     const params = topLevelParams();
@@ -1161,7 +1164,8 @@ const TOTAL = 10;
 
 function emailClient(position: number): EmailListClient {
   const page = (): QueryResult => ({ items: [{ id: 'M1' }, { id: 'M2' }], total: TOTAL, position });
-  return { getEmails: async () => page(), searchEmails: async () => page() };
+  // No item carries $hasmemo, so the memo lookup is never asked for.
+  return { getEmails: async () => page(), searchEmails: async () => page(), memoAccess: async () => { throw new Error('unexpected memo lookup'); } };
 }
 
 function contactsClient(position: number): ContactsReadClient {
@@ -1280,7 +1284,7 @@ describe('approval preview wiring', () => {
 
   it('answers the hook without being listed as a tool', async () => {
     const { tools } = await client.list() as any;
-    assert.ok(tools.length >= 43);
+    assert.ok(tools.length >= 44);
     assert.ok(!tools.some((t: any) => t.name === 'approval_preview'));
     // A declared parameter that starts with a digit would be taken for a preview field.
     const params = tools.flatMap((t: any) => Object.keys(t.inputSchema.properties ?? {}));
@@ -1328,9 +1332,22 @@ describe('experimental snooze flag', () => {
   it('hides the snooze tools when the flag is unset or not "1"', async () => {
     for (const flag of [undefined, 'true']) {
       const names: string[] = await withServer(flag, listed);
-      assert.ok(names.length >= 43, `tools/list returned only ${names.length} tools`);
+      assert.ok(names.length >= 44, `tools/list returned only ${names.length} tools`);
       assert.deepEqual(names.filter((n) => SNOOZE_NAMES.includes(n)), [], `flag ${flag}`);
     }
+  });
+
+  // Claude Code cuts a description loaded upfront at 4,096 characters, and four of these run past it.
+  it('ends the memo clause within the first 4,096 characters of every read tool\'s description', async () => {
+    await withServer('1', async (client) => {
+      const { tools } = await client.list();
+      for (const name of ['get_email', 'list_emails', 'search_emails', 'get_thread', 'list_snoozed_emails']) {
+        const description: string = tools.find((t: any) => t.name === name)?.description ?? '';
+        const at = description.indexOf(MEMO_FIELD_DESC);
+        assert.ok(at >= 0, `${name} does not carry the memo clause`);
+        assert.ok(at + MEMO_FIELD_DESC.length <= 4096, `${name}'s memo clause ends at character ${at + MEMO_FIELD_DESC.length}`);
+      }
+    });
   });
 
   it('lists them with the flag, and asks for the cookie when it is missing', async () => {

@@ -11,6 +11,7 @@ import { coerceBool, coerceUtcDate, describeUntrusted, InvalidInputError, LENIEN
 import { getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
 import { EMAIL_PROPERTIES_COMPACT, attachMailboxInfo, buildMailboxInfoMap } from './jmap-client.js';
 import { projectListEmail } from './field-projection.js';
+import { MEMO_FIELD_DESC, attachMemos } from './memo.js';
 import type { ToolContent } from './mailbox-handler.js';
 
 export const SNOOZE_CAPABILITY = 'https://www.fastmail.com/dev/mail';
@@ -178,6 +179,7 @@ export async function listSnoozedEmails(args: any, t: SnoozeTransport, limit: nu
   const total = typeof query.total === 'number' ? { total: query.total } : {};
   if (raw) return [{ type: 'text', text: toolJson({ ...total, emails: list }) }];
   attachMailboxInfo(list, buildMailboxInfoMap([...mb.byId.values()]));
+  await attachMemos(list, async () => ({ accountId, call: methodCalls => t.call(methodCalls) }));
   const items = list.map((e: any) => {
     const dest = e.snoozed?.moveToMailboxId;
     return {
@@ -240,7 +242,7 @@ const EXPERIMENTAL_NOTE =
 export const SNOOZE_TOOLS = [
   {
     name: 'list_snoozed_emails',
-    description: 'List the messages in the Snoozed mailbox, soonest wake time first. Returns { total, emails }; total is omitted when Fastmail does not return it, and then a full page may not be every snoozed message. Each email is the simplified shape list_emails returns (metadata + preview, no bodies; date in local time with a UTC offset; sentAt left out, as on list_emails, and carried by raw=true), plus wakeAt (local time with a UTC offset, like date: when Fastmail returns it to wakeInto, normally the Inbox, marked unread). Use raw=true for the original JMAP objects, whose `snoozed` property carries the wake time in UTC.' + EXPERIMENTAL_NOTE,
+    description: 'List the messages in the Snoozed mailbox, soonest wake time first. Returns { total, emails }; total is omitted when Fastmail does not return it, and then a full page may not be every snoozed message. Each email is the simplified shape list_emails returns (metadata + preview, no bodies; date in local time with a UTC offset; sentAt left out, as on list_emails, and carried by raw=true), plus wakeAt (local time with a UTC offset, like date: when Fastmail returns it to wakeInto, normally the Inbox, marked unread). ' + MEMO_FIELD_DESC + ' Use raw=true for the original JMAP objects, whose `snoozed` property carries the wake time in UTC.' + EXPERIMENTAL_NOTE,
     inputSchema: {
       type: 'object',
       properties: {

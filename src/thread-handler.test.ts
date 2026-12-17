@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readThread, assertThreadBodiesWithinCap, THREAD_BODY_BYTE_CAP } from './thread-handler.js';
 import type { ThreadClient } from './thread-handler.js';
 import { InvalidInputError } from './coerce.js';
+import { fakeMemoAccess } from './testing/memo-access.js';
 
 // A raw-JMAP-shaped thread message with a plain-text body, as Email/get returns it under
 // includeBodies (text values fetched, html values deliberately not).
@@ -37,13 +38,14 @@ function makeHtmlOnlyEmail(id: string, html = '<p>Hello</p>', over: any = {}) {
 
 interface Call { threadId: string; includeDrafts?: boolean; includeBodies?: boolean; fetchMissingHtml?: boolean }
 
-function makeClient(emails: any[], hiddenDraftCount = 0): { client: ThreadClient; calls: Call[] } {
+function makeClient(emails: any[], hiddenDraftCount = 0, memos = fakeMemoAccess()): { client: ThreadClient; calls: Call[] } {
   const calls: Call[] = [];
   const client: ThreadClient = {
     async getThread(threadId, includeDrafts, includeBodies, fetchMissingHtml) {
       calls.push({ threadId, includeDrafts, includeBodies, fetchMissingHtml });
       return { emails, hiddenDraftCount };
     },
+    memoAccess: memos.memoAccess,
   };
   return { client, calls };
 }
@@ -484,5 +486,29 @@ describe('get_thread boolean flags', () => {
     await assert.rejects(() => readThread({ threadId: 't1', includeDrafts: 'yes' }, {} as any), /includeDrafts must be true or false/);
     await assert.rejects(() => readThread({ threadId: 't1', includeBodies: 'yes' }, {} as any), /includeBodies must be true or false/);
     await assert.rejects(() => readThread({ threadId: 't1', stripQuoted: 'yes' }, {} as any), /stripQuoted must be true or false/);
+  });
+});
+
+describe('readThread memo (#266)', () => {
+  const marked = () => makeEmail('e1', 'hello', { blobId: 'B1', messageId: ['m1@example.invalid'], threadId: 't1', keywords: { $hasmemo: true } });
+  const memos = () => fakeMemoAccess([{ id: 'N1', forId: 'e1', threadId: 't1', blobId: 'B1', messageId: 'm1@example.invalid', text: 'Call back' }]);
+
+  it('shows the memo, and lists the memo message itself when the thread holds it', async () => {
+    const m = memos();
+    const memoMessage = makeEmail('N1', 'Call back', { threadId: 't1', keywords: { $memo: true } });
+    const { client } = makeClient([marked(), memoMessage], 0, m);
+    const [msg, listed] = parseMessages(await readThread({ threadId: 't1' }, client));
+    assert.equal(msg.memo, 'Call back');
+    assert.equal(listed.id, 'N1', 'the memo message itself is still listed');
+    assert.equal(m.calls.length, 3);
+  });
+
+  it('looks nothing up under raw, or under fields that name no memo field', async () => {
+    for (const args of [{ raw: true }, { fields: ['subject'] }]) {
+      const m = memos();
+      const { client } = makeClient([marked()], 0, m);
+      await readThread({ threadId: 't1', ...args }, client);
+      assert.equal(m.calls.length, 0, JSON.stringify(args));
+    }
   });
 });

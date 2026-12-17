@@ -605,6 +605,28 @@ the bounce from the `.invalid` organizer carried an attached original with `METH
   `respond_to_calendar_event` refuses an event as soon as it has ended, which is stricter than that
   cut-off.
 
+## Authoring: what the client writes for a memo
+
+A Fastmail memo is a message of its own in the `memos` mailbox, linked to the message it annotates.
+`set_email_memo` (#266) writes the same shape and makes the same changes the web client makes.
+
+**Measured on 17 December 2026** in the web client and with Fastmail's official MCP server, against a
+synthetic fixture:
+
+- **Create.** The shape `scripts/probes/memo-write.probe.mjs` writes: keywords `$memo`, `$seen` and
+  `$x-me-annot-2`; one `text/plain` part; `In-Reply-To` set to the annotated message's Message-ID; the
+  annotated message's own subject; headers `X-ME-Memo-For` (its `blobId`) and `X-ThreadId` (its
+  `threadId`); and `$hasmemo` set on the annotated message.
+- **Edit.** The client destroyed the old memo message and created a new one in the same shape, with a
+  new id and a new Message-ID. `$hasmemo` stayed.
+- **Clear.** The client destroyed the memo message and removed `$hasmemo`. `$x-me-annot-2` stayed on
+  the annotated message.
+- **The official MCP server** shows the memo on the annotated message, and still lists the memo
+  message itself in its search and thread results.
+
+**Not measured.** The probe's From was a sending identity; `set_email_memo` writes the account's
+login address (the JMAP session's `username`) instead, which needs no submission scope.
+
 ## Extending this file
 
 Add a row by **measuring the view**, never by inferring from a role's name. A role that has not been

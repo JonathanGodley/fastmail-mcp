@@ -124,7 +124,7 @@ If you have Claude Code ask before it sends or deletes, its prompt shows only th
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^mcp__fastmail__(send_draft|delete_email|bulk_delete|delete_contact|delete_calendar_event|respond_to_calendar_event|delete_mailbox)$",
+        "matcher": "^mcp__fastmail__(send_draft|delete_email|bulk_delete|delete_contact|delete_calendar_event|respond_to_calendar_event|set_email_memo|delete_mailbox)$",
         "hooks": [
           {
             "type": "mcp_tool",
@@ -152,6 +152,7 @@ Claude Code asks about every tool the `matcher` names, so list the ones you want
 | `create_calendar_event` | the calendar's name, and the attendees who will be emailed |
 | `delete_calendar_event`, `update_calendar_event` | the event's current title and time, and its attendees and organizer, who may be emailed |
 | `respond_to_calendar_event` | the event's title and time, the answer being sent, and the organizer, who would be emailed |
+| `set_email_memo` | the message's sender, date and subject, each memo the call would remove (the first five, 300 characters each, and how many more), and the new memo's text or "clear the memo" |
 | `delete_mailbox` | the mailbox's full path |
 
 The tool looks the item up again before it acts, and refuses if the details you were shown no longer match. If the item cannot be looked up, the prompt says so. The hook only adds details and asks; it never approves a call. Keep the `ask` rules: they still prompt, without the details, if the hook cannot run.

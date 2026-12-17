@@ -8,6 +8,8 @@ import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
 import type { CalendarEvent } from './caldav-client.js';
+import { memoCallState } from './memo.js';
+import type { MemoAccess } from './memo.js';
 
 export const APPROVAL_PREVIEW_TOOL = 'approval_preview';
 
@@ -19,6 +21,7 @@ export interface PreviewSources {
     getEmailById(id: string): Promise<any>;
     getEmailSummaries(ids: string[]): Promise<any[]>;
     getMailboxes(): Promise<any[]>;
+    memoAccess(): Promise<MemoAccess>;
   };
   contacts(): { getContactById(id: string): Promise<any> };
   calendar(): {
@@ -153,6 +156,26 @@ async function respondFields(args: any, sources: PreviewSources): Promise<Record
   };
 }
 
+/** Every memo the call would remove, as set_email_memo's own lookup finds them, or why it would refuse. */
+async function memoFields(args: any, sources: PreviewSources): Promise<PreviewFields> {
+  const text = typeof args.text === 'string' ? args.text : '';
+  const state = await memoCallState(await sources.mail().memoAccess(), String(args.emailId).trim(), text);
+  const memoText = (value: string) => shown(value.replace(/\s/g, ' '), OPENING_MAX) || '(no text)';
+  const fields: PreviewFields = { '1_memo_on': emailLine(state.target) };
+  if (state.refusal !== undefined) {
+    fields['2_refused'] = shown(state.refusal, OPENING_MAX);
+    return fields;
+  }
+  const { memos } = state;
+  if (memos.length === 0) fields['2_removes'] = 'no memo';
+  memos.slice(0, LISTED_EMAILS).forEach((m, i) => {
+    fields[`2_removes_${i + 1}`] = memoText(m.text);
+  });
+  if (memos.length > LISTED_EMAILS) fields['3_not_shown'] = `${memos.length - LISTED_EMAILS} more`;
+  fields['4_new_memo'] = text.trim() === '' ? 'clear the memo' : memoText(text);
+  return fields;
+}
+
 async function newEventFields(args: any, sources: PreviewSources): Promise<Record<string, string | undefined>> {
   const { calendars } = await sources.calendar().getCalendars();
   const wanted = String(args.calendarId).trim();
@@ -196,6 +219,7 @@ const PREVIEWS: Record<string, (args: any, sources: PreviewSources) => Promise<R
   delete_calendar_event: (args, sources) => eventFields('delete', args, sources),
   update_calendar_event: (args, sources) => eventFields('change', args, sources),
   respond_to_calendar_event: respondFields,
+  set_email_memo: memoFields,
   delete_mailbox: async (args, sources) => (
     { '1_delete': mailboxPath(await sources.mail().getMailboxes(), args.mailbox) }
   ),

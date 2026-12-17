@@ -72,6 +72,9 @@ export interface SimplifiedEmail {
   blobId?: string;
   size?: number;
   keywords?: Record<string, boolean>;
+  // Fastmail memo (#266), attached by the read handlers; see attachMemos in src/memo.ts.
+  memo?: string;
+  memoUnresolved?: true;
   // The message's parts: the JMAP `attachments` array plus the media parts the server
   // routed into the body lists (see buildUnionParts). Present only on the read paths
   // that fetch `attachments` — list/search results carry `hasAttachment` instead.
@@ -396,6 +399,9 @@ export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEm
       result.keywords = nonStandard;
     }
   }
+  // An empty memo is omitted, as every empty field is.
+  if (raw._memo) result.memo = raw._memo;
+  if (raw._memoUnresolved === true) result.memoUnresolved = true;
 
   const plainText = extractBody(raw.textBody, raw.bodyValues, 'text/plain');
   const bodyHtml = extractBody(raw.htmlBody, raw.bodyValues, 'text/html');

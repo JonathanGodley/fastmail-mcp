@@ -4,6 +4,7 @@ import { getEmailTool } from './email-get-handler.js';
 import type { EmailGetClient } from './email-get-handler.js';
 import { InvalidInputError, toolJson } from './coerce.js';
 import { callArguments } from './testing/mock-calls.js';
+import { fakeMemoAccess } from './testing/memo-access.js';
 
 const QUOTED_BODY = 'Thanks, that works.\n\n> Can you make Tuesday?\n> It is the only free slot.\n';
 
@@ -26,9 +27,9 @@ function message(overrides: Record<string, any> = {}): any {
 // Text-only, so a default read shows the whole body and can be issued a hash.
 const draft = () => message({ keywords: { $draft: true }, htmlBody: [], bodyValues: { t1: { value: QUOTED_BODY } } });
 
-function stubClient(email: any = message()) {
+function stubClient(email: any = message(), memos = fakeMemoAccess()) {
   const getEmailById = mock.fn(async (_id: string) => email);
-  return { client: { getEmailById } satisfies EmailGetClient, getEmailById };
+  return { client: { getEmailById, memoAccess: memos.memoAccess } satisfies EmailGetClient, getEmailById, memos };
 }
 
 async function read(args: any, email?: any): Promise<Record<string, any>> {
@@ -216,5 +217,27 @@ describe('getEmailTool', () => {
     const result = await read({ emailId: 'M1' });
     assert.equal(result.bodyHash, undefined);
     assert.equal(result.bodyHashWithheld, undefined);
+  });
+});
+
+describe('getEmailTool memo (#266)', () => {
+  const withMemo = () => message({ blobId: 'B1', messageId: ['m1@example.invalid'], keywords: { $seen: true, $hasmemo: true } });
+  const memo = () => fakeMemoAccess([{ id: 'N1', forId: 'M1', threadId: 'T1', blobId: 'B1', messageId: 'm1@example.invalid', text: 'Call Ann' }]);
+
+  it('shows the memo of a $hasmemo message, with one lookup', async () => {
+    const memos = memo();
+    const { client } = stubClient(withMemo(), memos);
+    assert.equal(JSON.parse((await getEmailTool({ emailId: 'M1' }, client))[0].text).memo, 'Call Ann');
+    assert.equal(memos.calls.length, 3, 'the thread, its members, and the body');
+  });
+
+  it('looks nothing up under raw, or under fields that name no memo field', async () => {
+    for (const args of [{ raw: true }, { fields: ['subject'] }]) {
+      const memos = memo();
+      const { client } = stubClient(withMemo(), memos);
+      const text = (await getEmailTool({ emailId: 'M1', ...args }, client))[0].text;
+      assert.equal(memos.calls.length, 0, JSON.stringify(args));
+      assert.doesNotMatch(text, /"memo(Unresolved)?"/);
+    }
   });
 });
