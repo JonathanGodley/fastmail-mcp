@@ -277,7 +277,7 @@ function attachmentsDescription(forEdit: boolean): string {
 // How an `attachmentId` names a part, shared by download_attachment and an attachments
 // item because one resolver serves both; the one difference (entry numbers) is stated here.
 const ATTACHMENT_REF_DESC =
-  'Four forms, tried in this order against every part: (1) a partId from get_email_attachments; (2) a blobId; (3) cid:<value> for an embedded image, with the cid from get_email (only the first "cid:" is stripped); (4) an entry number counting from 0 in the get_email_attachments listing. So digits match a partId first, since partIds are digit strings. ' +
+  'Which part to use: one of four forms, tried in this order against every part: (1) a partId from get_email_attachments; (2) a blobId; (3) cid:<value> for an embedded image, with the cid from get_email (only the first "cid:" is stripped); (4) an entry number counting from 0 in the get_email_attachments listing. So digits match a partId first, since partIds are digit strings. ' +
   'A value matching several parts, or a number with anything else in it, is refused. Entry numbers shift with the listing: download_attachment accepts one, but attaching to outgoing mail refuses a reference that resolved only as an entry number. Prefer a partId or blobId wherever you reuse it.';
 
 // The item schema is FLAT, with the exactly-one-source rule stated in prose: item-level
@@ -294,7 +294,7 @@ function attachmentsSchemaProperty(forEdit: boolean, leadIn = '') {
         path: { type: 'string', description: 'SOURCE file to read off this machine and upload: within FASTMAIL_ATTACH_DIR, absolute or relative to it. (download_attachment\'s `path` is the opposite: a destination.) One of the three sources.' },
         blobId: { type: 'string', description: 'A blob already in this account, referenced rather than uploaded (needs FASTMAIL_ALLOW_BLOB_ATTACH). It has no filename, so `name` is required; contentType is inferred from it. One of the three sources.' },
         emailId: { type: 'string', description: 'Message whose part to attach, together with attachmentId (needs FASTMAIL_ALLOW_BLOB_ATTACH): the way to forward some of another message\'s attachments. Name and type default to the part\'s own. One of the three sources.' },
-        attachmentId: { type: 'string', description: 'Which part of emailId to attach. ' + ATTACHMENT_REF_DESC },
+        attachmentId: { type: 'string', description: 'The part of emailId to attach. ' + ATTACHMENT_REF_DESC },
         name: { type: 'string', description: "Filename recipients see: defaults to the file's basename or the part's name; required with blobId." },
         contentType: { type: 'string', description: 'MIME type, e.g. application/pdf. Defaults from the file extension, from `name` (blobId), or from the part itself.' },
         cid: { type: 'string', description: 'Content-ID to embed this item under, referenced from htmlBody as <img src="cid:THE_CID">: up to 64 letters, digits, dots, dashes or underscores, distinct per item ("cid:logo" and "<logo>" are normalised). ii-<hex>@inline.invalid is reserved for this server.' },
@@ -605,8 +605,8 @@ const LOCATION_FIELDS_DESC =
 const PREVIEW_SIZE_DESC =
   '`preview` is a truncated snippet (~256 chars max), NOT the full body. `bodyTextSize` is the full body size in bytes (it includes quoted history, so treat it as an upper bound). A message with no plain-text part carries `bodyHtmlSize` instead, the HTML\'s size in bytes; get_email reads that HTML as converted text, except on a draft, whose HTML it returns as HTML. When bodyTextSize or bodyHtmlSize is much larger than the preview, fetch get_email before concluding content is absent. `size` is the whole-message size including attachments and inline images, so it is NOT a body-length proxy.';
 
-// Shared by draft_email's inReplyTo and references, so the hand-rolled threading hazard is
-// stated on whichever one the caller reaches for. The splinter behaviour was observed (#68).
+// The hand-rolled threading hazard, stated on draft_email's inReplyTo; references points to
+// it. The splinter behaviour was observed (#68).
 const THREAD_SPLINTER_DESC =
   'THREADING HAZARD: Fastmail also threads by subject. A draft carrying these headers under a subject that does not match the thread\'s gets a new thread, later drafts replying to the same message join that one even with the right subject, and deleting the drafts does not undo it. It shows only in the Fastmail UI (recipients thread normally, and sending resolves it). To reply on a thread, prefer mode:\'reply\'.';
 
@@ -1072,7 +1072,7 @@ const TOOLS = [
               // which raises the same named rejection over the coerced array.
               type: ['array', 'string'],
               items: { type: 'string', enum: ['to', 'cc', 'bcc', 'replyTo', 'subject', 'textBody', 'htmlBody', 'attachments', 'forwardedMessageId'] },
-              description: LENIENT_LIST_DESC.trimStart() + " Fields to clear: to, cc, bcc, replyTo, subject, textBody, htmlBody, attachments, forwardedMessageId (not from), none also passed as a value. Clearing a body needs bodyHash. attachments takes off every part, embedded images included. forwardedMessageId DE-FORWARDS the draft, so send_draft will not mark the original forwarded (on a forward draft its recorded sourceEmailId goes too); it leaves the forwarded block in the body, and deleting that block alone does not de-forward.",
+              description: LENIENT_LIST_DESC.trimStart() + " Fields to clear: to, cc, bcc, replyTo, subject, textBody, htmlBody, attachments, forwardedMessageId (not from), none also passed as a value. Clearing a body needs bodyHash. attachments takes off every part, embedded images included, and is refused while the surviving body still shows one. forwardedMessageId DE-FORWARDS the draft, so send_draft will not mark the original forwarded (on a forward draft its recorded sourceEmailId goes too); it leaves the forwarded block in the body, and deleting that block alone does not de-forward.",
             },
           },
           required: ['emailId'],
