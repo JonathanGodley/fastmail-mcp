@@ -229,7 +229,7 @@ export function coerceStringArrayStrict(value: unknown, paramName: string): stri
 // STRICT, because a dropped recipient reads as a legitimate outcome on both tools: on a
 // draft_email reply an omitted `to` means reply-all (carrying the original's Bcc), and on
 // edit_draft it means "leave unchanged" while the edit reports success. `''` and `[]` still
-// coerce to the empty list, which the bcc description documents as "treated as omitted".
+// coerce to the empty list, which draft_email's `to` documents as omitted on every recipient field.
 export function coerceRecipients(args: { to?: unknown; cc?: unknown; bcc?: unknown; replyTo?: unknown }): {
   to?: string[]; cc?: string[]; bcc?: string[]; replyTo?: string[];
 } {

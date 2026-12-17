@@ -277,8 +277,8 @@ function attachmentsDescription(forEdit: boolean): string {
 // How an `attachmentId` names a part, shared by download_attachment and an attachments
 // item because one resolver serves both; the one difference (entry numbers) is stated here.
 const ATTACHMENT_REF_DESC =
-  'Which part to use: one of four forms, tried in this order against every part: (1) a partId from get_email_attachments; (2) a blobId; (3) cid:<value> for an embedded image, with the cid from get_email (only the first "cid:" is stripped); (4) an entry number counting from 0 in the get_email_attachments listing. So digits match a partId first, since partIds are digit strings. ' +
-  'A value matching several parts, or a number with anything else in it, is refused. Entry numbers shift with the listing: download_attachment accepts one, but attaching to outgoing mail refuses a reference that resolved only as an entry number. Prefer a partId or blobId wherever you reuse it.';
+  'One of four forms, tried in this order against every part: (1) a partId from get_email_attachments; (2) a blobId; (3) cid:<value> for an embedded image, with the cid from get_email (only the first "cid:" is stripped); (4) an entry number counting from 0 in the get_email_attachments listing. So digits match a partId first, since partIds are digit strings. ' +
+  'A cid: value matching several parts, or a number with anything else in it, is refused. Entry numbers shift with the listing: download_attachment accepts one, but attaching to outgoing mail refuses a reference that resolved only as an entry number. Prefer a partId or blobId wherever you reuse it.';
 
 // The item schema is FLAT, with the exactly-one-source rule stated in prose: item-level
 // `oneOf` branches would hide the key list for no enforcement gain, since the SDK does not
@@ -909,7 +909,7 @@ const TOOLS = [
           'Put tokens between elements: the scan is raw text, so a token inside an attribute, comment or non-text element expands THERE. Put each token in both parts, or supply one part: an htmlBody alone gets a text alternative derived from it, a textBody alone ships no HTML. {{ quote }} with inner spaces is the token, and {quote} with single braces is plain text; a near-miss spelling or a repeated token is refused. To write the braces as text, escape them ("\\\\{{" in JSON); the backslash is consumed only before signature, quote or forward. A stripQuoted read of a forward hides any prose placed below {{forward}}; below {{quote}} it survives. ' +
           'A REPLY IS REPLY-ALL BY DEFAULT and also carries the original\'s Bcc; naming to or cc turns both carries off (see to, cc and bcc). The result reports the to, cc and bcc stored. ' +
           'On send, send_draft marks exactly the copy given as originalEmailId answered or forwarded; a forward of an original with no usable Message-ID cannot be marked, and the result says so. ' +
-          'Quoted and forwarded HTML is sanitised (scripts, styles and event handlers removed) and re-sent under your From. IMAGES THE ORIGINAL DISPLAYED ARE RE-SENT to this draft\'s recipients, so a reply or forward can send image data you never attached. ' + CARRIED_IMAGE_BOUND_DESC +
+          'Quoted and forwarded HTML is sanitised (scripts, styles and event handlers removed; remote images kept) and re-sent under your From. IMAGES THE ORIGINAL DISPLAYED ARE RE-SENT to this draft\'s recipients, so a reply or forward can send image data you never attached. ' + CARRIED_IMAGE_BOUND_DESC +
           ' They ride in the block only when htmlBody is non-blank and holds the history token; otherwise a reply drops them and a forward attaches them (not with includeOriginalAttachments:false), and the result says how many. Omit {{quote}} and nothing of the original is re-sent. To embed an image of your own, give an attachments item a cid. An identity signature showing an embedded (cid:) image is refused in an html body unless an attachments item supplies that cid.',
         inputSchema: {
           type: 'object',
@@ -931,12 +931,12 @@ const TOOLS = [
             cc: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'CC. On a reply it defaults to REPLY-ALL: the original\'s To and CC, minus your own identities and anyone already in to, deduplicated, and left out when nobody remains. That default runs only when you name neither to nor cc; naming cc turns off the cc and Bcc carry, while an absent to still defaults. Entries as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'CC. On a reply it defaults to REPLY-ALL: the original\'s To and CC, minus your own identities and anyone already in to, deduplicated, and left out when nobody remains. That default runs only when you name neither to nor cc; naming cc turns off the cc and Bcc carry, while an absent to still defaults. Entries, and an empty value, as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
             },
             bcc: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'BCC. On a reply it defaults to the original\'s own Bcc list, whole and in order (your identities and anyone in to or cc are not removed), whenever the original carries a Bcc header, wherever it came from. Received mail normally has none, so this is usually your own sent copy: read the BCC the result reports. That default runs only when you name neither to nor cc; naming bcc replaces the carried list and leaves the to and cc defaults running. Entries as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'BCC. On a reply it defaults to the original\'s own Bcc list, whole and in order (your identities and anyone in to or cc are not removed), whenever the original carries a Bcc header, wherever it came from. Received mail normally has none, so this is usually your own sent copy: read the BCC the result reports. That default runs only when you name neither to nor cc; naming bcc replaces the carried list and leaves the to and cc defaults running. Entries, and an empty value, as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
             },
             from: {
               type: 'string',
@@ -945,7 +945,7 @@ const TOOLS = [
             replyTo: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'Reply-To addresses (replies go here instead of to the sender). Entries as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'Reply-To addresses (replies go here instead of to the sender). Entries, and an empty value, as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
             },
             mailbox: {
               type: 'string',
@@ -1019,7 +1019,7 @@ const TOOLS = [
             },
             from: {
               type: 'string',
-              description: 'Replacement sender: a bare address or "Name <email>", the address matching one of your verified identities (the name is not checked). A name you write wins; a bare address keeps the draft\'s stored name, or, for an address the draft holds no name for, writes that identity\'s. A display name can be replaced, never removed. Omitting from keeps the draft\'s address and name, wildcard identity or not; only a draft with no From while the default identity is a wildcard ("*@example.com") is refused, and so is passing the pattern itself: give a concrete address in its domain.',
+              description: 'Replacement sender: a bare address or "Name <email>", the address matching one of your verified identities (the name is not checked). A name you write wins; a bare address keeps the draft\'s stored name, or, for an address the draft holds no name for, writes that identity\'s. A display name can be replaced, never removed. Omitting from keeps the draft\'s address and its name (or writes that identity\'s name where the draft holds none), wildcard identity or not; only a draft with no From while the default identity is a wildcard ("*@example.com") is refused, and so is passing the pattern itself: give a concrete address in its domain.',
             },
             subject: {
               type: 'string',
@@ -1843,7 +1843,7 @@ const TOOLS = [
             },
             attachmentId: {
               type: 'string',
-              description: ATTACHMENT_REF_DESC,
+              description: 'Which part to use. ' + ATTACHMENT_REF_DESC,
             },
             path: {
               type: 'string',

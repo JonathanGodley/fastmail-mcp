@@ -133,7 +133,7 @@ most tools, so the helpers are centralised in `src/coerce.ts`:
   no recipient field can reach `.map(parseAddress)` as a bare string. **Strict**, on all
   four fields and both compose tools, for the reason set out under `coerceStringArrayStrict`
   above. The whole-value spellings: `null`/`undefined` read as absent, `""` and `[]` coerce to the empty list (which
-  `draft_email`'s `bcc` documents as "treated as omitted"), and a comma-separated string
+  `draft_email`'s `to` documents as omitted on every recipient field), and a comma-separated string
   still splits, but only on a comma outside double quotes and `<…>`, so a quoted display
   name may carry one, and a quote or `<` left open refuses the whole value. In either form,
   each entry's address must be one addr-spec (one `@` with text either side, no whitespace,
