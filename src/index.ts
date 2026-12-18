@@ -407,10 +407,10 @@ const CONFIGURED_TIMEZONE = (() => {
 
 // search_emails' after/before (#269); list_calendar_events and snooze_email word their own.
 const RELATIVE_DATE_PARAM_DESC =
-  'A relative date is read as the local date it names, as a date-only value is: today, yesterday, tomorrow, or a ' +
-  'whole number up to 9999 then d, w, m or y (7d, 2w, 3m, 1y) counted BACK from today in that zone; a leading + ' +
-  'counts ahead (+7d), a leading - is the same as none, and months and years step the calendar, clamped to the ' +
-  'month\'s last day. A trailing "Note:" line gives the instant each relative bound resolved to.';
+  'A relative date is the local date it names, read like a date: today, yesterday, tomorrow, or a whole number ' +
+  'up to 9999 then d, w, m or y (7d, 2w, 3m, 1y) counted BACK from today in that zone; + counts ahead (+7d) and - ' +
+  'is the same as none. Months and years step the calendar, clamped to the month\'s last day. A trailing "Note:" ' +
+  'line gives the instant each relative bound resolved to.';
 
 // How both calendar reads show an RRULE (#257); `parseRecurrenceRule` in caldav-client.ts.
 const CALENDAR_RECURRENCE_RULE =
@@ -436,33 +436,34 @@ function lenientBool(description: string): string {
 // search_emails has. Do not fold a search-only clause back into a base constant, or it
 // starts describing parameters list_emails doesn't have.
 const EXCLUDE_DRAFTS_DESC =
-  lenientBool('Drafts are included by default; set true to omit them from results (and from the total count). (Note: get_thread differs on BOTH axes — it uses includeDrafts AND excludes drafts by default.)');
+  lenientBool('Drafts are included by default; true omits them from the results and the total.');
 // What "excluded" means: JMAP's only exclusion operator, inMailboxOtherThan, is SOLELY-IN.
 // Said plainly because the flag names ("include Trash") imply the opposite reading, under
-// which a caller would conclude a cross-filed message must be missing and re-run.
+// which a caller would conclude a cross-filed message must be missing and re-run. Stated
+// once in each tool description, not on the flags.
 const SOLELY_IN_CAVEAT =
-  'Exclusion is "solely in": a message is withheld only when EVERY mailbox it is filed in is excluded, so one filed in both Trash and a normal folder is never withheld — it is already in the results and the withheld-count note does not count it.';
+  'Exclusion is "solely in": a message is withheld only when EVERY mailbox it is filed in is excluded, so one in both Trash and another folder is returned and is not in the withheld count.';
 const INCLUDE_TRASH_DESC =
-  lenientBool('Trash is excluded by default; set true to also include Trash in the results. ' + SOLELY_IN_CAVEAT);
+  lenientBool('Trash is excluded by default; true includes it.');
 const INCLUDE_SPAM_DESC =
-  lenientBool('The Spam/Junk folder is excluded by default; set true to also include it in the results. ' + SOLELY_IN_CAVEAT);
+  lenientBool('Spam (the junk folder) is excluded by default; true includes it.');
 
 const ASCENDING_DESC =
-  lenientBool('Sort ascending instead of descending (default: false). The default is newest first for date/sentAt, largest first for size, and Z to A for from/to/subject; true reverses it. Messages with an equal key stay newest first either way.');
+  lenientBool('Reverse the default order (newest, largest or Z to A first). Messages with an equal key stay newest first either way.');
 
 // Shared by list_emails and search_emails. Both tool descriptions must carry
 // KEYWORD_MARK_CAVEAT, because the isAnswered/isForwarded descriptions point to it.
 const IS_UNREAD_DESC = lenientBool('true = only unread; false = only read');
 const IS_PINNED_DESC = lenientBool('true = only pinned/flagged; false = only un-pinned');
 const IS_ANSWERED_DESC =
-  lenientBool('true = only messages marked replied-to ($answered); false = only messages without that mark. false is not "awaiting my reply": it also matches your own sent mail, drafts and newsletters, so pair it with mailbox:"inbox". The mark is per stored copy (see the tool description).');
+  lenientBool('true = only messages marked replied-to ($answered); false = only those without. false is not "awaiting my reply": it also matches your sent mail, drafts and newsletters, so pair it with mailbox:"inbox". The mark is per stored copy (see the tool description).');
 const IS_FORWARDED_DESC =
-  lenientBool('true = only messages marked forwarded ($forwarded); false = only messages without that mark. The mark is per stored copy (see the tool description).');
+  lenientBool('true = only messages marked forwarded ($forwarded); false = only those without. The mark is per stored copy (see the tool description).');
 const KEYWORD_MARK_CAVEAT =
-  'isAnswered/isForwarded test a mark kept per stored copy: replying marks only the copy replied to, so other copies of that message (a duplicate delivery, a copy in another folder) and earlier messages in the thread still match isAnswered:false, and a reply sent by something that never sets the mark on this mailbox is not recorded (any client on this account that sets IMAP \\Answered does set it).';
+  'isAnswered/isForwarded test a mark kept per stored copy: replying marks only the copy replied to, so other copies (a duplicate delivery, a copy in another folder) and earlier messages in the thread still match isAnswered:false, and a reply sent by a client that never sets the mark is not recorded.';
 
 const SORT_BY_DESC =
-  'What to order results by (default: "date", the received time shown as `date`). "sentAt" is the send time the sender claims; it is returned only when named in fields. "size" is the whole message in bytes. "from"/"to" compare the first address\'s display name, or the address when it has none, ignoring case. "subject" uses the server\'s own subject ordering, which ignores leading Re:/Fwd:; the exact collation is the server\'s. A message with no From, To or Subject sorts as empty for that sort. Direction comes from ascending.';
+  'Order by (default "date", the received time). "sentAt" is the send time the sender claims, "size" the whole message in bytes, "from"/"to" the first address\'s display name (else the address), ignoring case, and "subject" the server\'s subject order, which ignores leading Re:/Fwd:. A missing From, To or Subject sorts as empty. Direction comes from ascending.';
 
 // The reliability contract that makes silence trustworthy. The no-note guarantee leads as
 // its own sentence (a skimming model must hit "no note => trustworthy" first).
@@ -473,21 +474,21 @@ const SORT_BY_DESC =
 // lead sentence differs between the tools, because on search_emails the caller can have
 // withheld messages itself.
 const SCOPE_NOTE_ACTIONS =
-  `A note saying "${excludedCountPhrase('Trash/Spam')}" means re-run (includeTrash:true / includeSpam:true, or mailbox:"trash"/"junk") to see those matches. ` +
-  `A note saying "${UNCONFIRMED_COUNT_PHRASE}" or "${NOT_EXCLUDED_PHRASE}" means re-run to be sure. ` +
-  'Setting mailbox searches only that folder (no note, by definition).';
+  `A note saying "${excludedCountPhrase('Trash/Spam')}" means re-run with includeTrash:true / includeSpam:true, or mailbox:"trash"/"junk", to see those matches; ` +
+  `one saying "${UNCONFIRMED_COUNT_PHRASE}" or "${NOT_EXCLUDED_PHRASE}" means re-run to be sure. ` +
+  'With mailbox set, only that folder is searched and no note appears.';
 
 const SCOPE_RELIABILITY_CONTRACT =
-  'When you search the default scope (no mailbox set): NO note means nothing was withheld — no message filed ONLY in Trash/Spam matched this search, so do not re-run with includeTrash/includeSpam just to re-check the same query. ' +
+  'With no mailbox set, NO note means nothing was withheld: no message filed ONLY in Trash/Spam matched, so do not re-run with includeTrash/includeSpam to check. ' +
   SCOPE_NOTE_ACTIONS;
 
 // search_emails' scope arrays land on opposite sides of the disable rule, which a caller
 // would guess wrong from symmetry. The lead sentence is qualified because excluding
 // Trash/Spam through excludeMailboxes makes the unqualified promise literally false.
 const SEARCH_SCOPE_RELIABILITY_CONTRACT =
-  'When you search the default scope (no mailbox and no requiredMailboxes set): NO note means nothing was withheld beyond what you excluded yourself — no message filed ONLY in Trash/Spam matched this search, other than any Trash/Spam you named in excludeMailboxes, so do not re-run with includeTrash/includeSpam just to re-check the same query. ' +
+  'With no mailbox or requiredMailboxes set, NO note means nothing was withheld beyond what you excluded yourself: no message filed ONLY in Trash/Spam matched, apart from any Trash/Spam you named in excludeMailboxes, so do not re-run with includeTrash/includeSpam to check. ' +
   SCOPE_NOTE_ACTIONS +
-  ' requiredMailboxes is an explicit scope too and turns the default exclusion and its note off the same way; excludeMailboxes does NOT — the default exclusion and its note stay on, minus any Trash/Spam role you excluded yourself.';
+  ' requiredMailboxes, like mailbox, turns the default exclusion and its note off; excludeMailboxes does NOT, though any Trash/Spam role you name there leaves the default set.';
 
 // The forms every mailbox-taking parameter accepts, scalar and array alike. They resolve
 // through a single matcher, so they are written once. The role sentence is the one silent
@@ -500,29 +501,29 @@ const MAILBOX_REF_FORMS =
 // Anything specific to the multi-mailbox arrays belongs in SEARCH_MAILBOX_PARAM_DESC.
 const MAILBOX_PARAM_DESC =
   'Mailbox to scope to. ' + MAILBOX_REF_FORMS +
-  ' Setting it searches exactly that mailbox (incl. Trash/Spam) and ignores the default Trash/Spam exclusion. A blank value is rejected rather than read as every mailbox; omit the parameter for that.';
+  ' Setting it searches exactly that mailbox, Trash or Spam included, with no default exclusion. A blank value is refused; omit it for every mailbox.';
 
 // search_emails' `mailbox`, which is the one-element case of requiredMailboxes.
 const SEARCH_MAILBOX_PARAM_DESC =
   MAILBOX_PARAM_DESC +
-  ' It is exactly the single-mailbox shorthand for requiredMailboxes: mailbox:"X" and requiredMailboxes:["X"] are the same query, with no hidden difference. Passing both is allowed — they fold into one intersection (the message must be in all of them).';
+  ' mailbox:"X" is the same query as requiredMailboxes:["X"]; given both, a message must be in all of them.';
 
 // The two multi-mailbox scope arrays (#26).
 const SCOPE_ARRAY_REJECT_DESC =
-  ' Any entry that fails to resolve rejects the whole call (no widened search runs), and the error names every failing entry at once. Every entry must be a string; a non-string entry is rejected by index.';
+  ' An entry that fails to resolve refuses the whole call, naming every failing entry; a non-string entry is refused by index.';
 
 const REQUIRED_MAILBOXES_PARAM_DESC =
-  'Mailboxes the message must be filed in — ALL of them (they intersect: each entry is a separate condition, so a message in only some of them does not match). ' +
-  'Use it to find mail carrying several labels at once. Each entry: ' + MAILBOX_REF_FORMS + SCOPE_ARRAY_REJECT_DESC +
-  ' Setting this is an explicit scope, so like mailbox it turns OFF the default Trash/Spam exclusion and its note — the folders you named are the scope. mailbox is its single-mailbox shorthand, and passing both intersects them.';
+  'Mailboxes the message must be filed in, ALL of them (e.g. mail carrying several labels at once). ' +
+  'Each entry is a mailbox reference. ' + MAILBOX_REF_FORMS + SCOPE_ARRAY_REJECT_DESC +
+  ' Like mailbox, this is an explicit scope: the default Trash/Spam exclusion and its note are off.';
 
 const EXCLUDE_MAILBOXES_PARAM_DESC =
-  'Mailboxes to exclude — but read this first: it maps to JMAP\'s inMailboxOtherThan, which is SOLELY-IN. A message is hidden only when EVERY mailbox it is filed in is in this list, so a message in Inbox plus an excluded label is still returned. ' +
-  'Nothing here offers strict exclusion: JMAP has no filter for "not in this mailbox", so absolute exclusion means filtering the returned results yourself. ' +
-  'Each entry: ' + MAILBOX_REF_FORMS + SCOPE_ARRAY_REJECT_DESC +
-  ' These entries are UNIONED with the default Trash/Spam exclusion into one excluded set rather than applied as a second, separate condition. That is deliberate and strictly stronger: a message filed in {Trash, an excluded label} is hidden by the union, though neither exclusion on its own would hide it. ' +
-  'Excluding mailboxes does NOT disable the default Trash/Spam exclusion or its note (unlike mailbox and requiredMailboxes) — except that naming Trash or Spam here takes that role out of the default set, so the note stops prescribing includeTrash/includeSpam, which could not override your own exclusion. ' +
-  'May be combined with requiredMailboxes: the query then reads "in every required mailbox, and in at least one mailbox outside the excluded set".';
+  'Mailboxes to exclude, SOLELY-IN (JMAP inMailboxOtherThan): a message is hidden only when EVERY mailbox it is filed in is excluded, so one in the Inbox plus an excluded label is still returned. ' +
+  'Nothing offers strict exclusion; for that, filter the results yourself. ' +
+  'Each entry is a mailbox reference. ' + MAILBOX_REF_FORMS + SCOPE_ARRAY_REJECT_DESC +
+  ' The entries join the default Trash/Spam exclusion as one set, so a message in Trash and an excluded label is hidden though neither exclusion alone would hide it. ' +
+  'The default exclusion and its note stay on, except that naming Trash or Spam here takes that role out of the default set, and the note stops suggesting includeTrash/includeSpam. ' +
+  'With requiredMailboxes, a message must be in every required mailbox and in at least one outside the excluded set.';
 
 // The mailbox a draft is filed into, shared by nothing else: draft_email's mode:'new' is
 // the only place that picks a save destination without moving anything.
@@ -606,12 +607,12 @@ const LABEL_REMOVAL_RESCUE_DESC =
 // unresolvedMailboxIds field is intentionally NOT here (docs/reference/responses.md only, not this per-call
 // surface). (#49)
 const LOCATION_FIELDS_DESC =
-  'Use `roles` to tell where a message is filed — stable lowercase JMAP roles: inbox, archive, sent, drafts, trash, junk (junk is the role of the folder shown as "Spam"; there is no "spam" role). `mailboxes` holds folder display names, which the user can rename, so do not identify a folder by a `mailboxes` name (a custom folder can even be named "Trash"). `roles` and `mailboxes` describe the SAME set of mailboxes the message is in (a message can be in several at once) but are NOT positionally aligned — a custom folder appears in `mailboxes` with no `roles` entry — so test membership (roles.includes("trash")), never roles[0] or roles[i] vs mailboxes[i]. Separately, the is* flags (isRead/isFlagged/isDraft/isAnswered/isForwarded) are status, not location: isDraft and a drafts role normally agree, and when they diverge (a draft filed in Trash gives isDraft:true with roles:["trash"]) both are still correct. isAnswered/isForwarded appear only when true. Simplified-only — raw=true returns the underlying JMAP keywords and opaque mailboxIds.';
+  '`roles` says where a message is filed, as JMAP roles: inbox, archive, sent, drafts, trash, junk (the folder shown as "Spam"; there is no "spam" role). `mailboxes` holds folder names, which the user can rename, so never identify a folder by one. The two are the same set (a message can be in several) but NOT aligned by position, since a custom folder has no role: test membership, e.g. roles.includes("trash"). The is* flags are status, not location: a draft in Trash reads isDraft:true with roles:["trash"]. isAnswered/isForwarded appear only when true.';
 
 // Shared by the compact-listing read tools. Names the trap behind #59: concluding from a
 // `preview` and a large `size` that the body's content was absent, without get_email.
 const PREVIEW_SIZE_DESC =
-  '`preview` is a truncated snippet (~256 chars max), NOT the full body. `bodyTextSize` is the full body size in bytes (it includes quoted history, so treat it as an upper bound). A message with no plain-text part carries `bodyHtmlSize` instead, the HTML\'s size in bytes; get_email reads that HTML as converted text, except on a draft, whose HTML it returns as HTML. When bodyTextSize or bodyHtmlSize is much larger than the preview, fetch get_email before concluding content is absent. `size` is the whole-message size including attachments and inline images, so it is NOT a body-length proxy.';
+  '`preview` is a snippet of about 256 characters, NOT the body. `bodyTextSize` is the whole text body in bytes, quoted history included; a message with no plain-text part carries `bodyHtmlSize` instead. When either is much larger than the preview, read get_email before concluding something is absent. `size` is the whole message with attachments and images, NOT a body length.';
 
 // The hand-rolled threading hazard, stated on draft_email's inReplyTo; references points to
 // it. The splinter behaviour was observed (#68).
@@ -621,22 +622,31 @@ const THREAD_SPLINTER_DESC =
 // The `fields` projection: one sentence in the tool description (why you would reach for
 // it), the full contract in the parameter description. (#69, #79)
 const FIELDS_TOOL_DESC =
-  'Use `fields` to return ONLY the fields you need (e.g. fields:["id","subject","from","date","threadId"]) when the default shape would be too large for one response.';
+  '`fields` returns ONLY the fields you name, for when the default shape is too large for one response.';
 
 const SENT_AT_DESC =
-  'sentAt is the send time the SENDER claims, taken from the message\'s Date header and rendered like date; the server does not verify it, so it can be wrong or forged. date is when Fastmail received the message.';
+  'sentAt is the send time the SENDER claims (its Date header), rendered like date and unverified, so it can be wrong or forged; date is when Fastmail received the message.';
 
 const LIST_SENT_AT_DESC =
-  SENT_AT_DESC + ' On this tool the simplified output carries sentAt only when named in fields, e.g. fields:["id","date","sentAt"].';
+  SENT_AT_DESC + ' Here sentAt appears only when named in fields, e.g. fields:["id","date","sentAt"].';
 
+// The part of the `fields` contract every read tool shares; what a tool fills, or keeps
+// alongside a projected body, is said by the tool's own suffix.
 const FIELDS_PARAM_DESC =
-  'Return ONLY these simplified fields, e.g. ["id","subject","from","date","threadId"] for a headers-only sweep. Response size otherwise depends on what is in the mailbox (thread references and previews dominate a wide listing), so this is the way to keep a many-message read inside one response instead of splitting it into several. Names must match the simplified field names EXACTLY (camelCase); an unknown name is rejected with the full valid list rather than silently returning nothing. Omit the parameter for the default shape - an empty array is rejected. Cannot be combined with raw:true (raw returns untransformed JMAP, whose field names differ). A field a message does not have is simply absent, so a narrow projection can come back as {}. Any field needing the full-message fetch (bodyText, bodyTextFromHtml, bodyHtml, attachments, forwardedMessageId, sourceEmailId) is a valid name on list_emails/search_emails but is never populated there — those results carry hasAttachment, isForwarded and bodyTextSize (bodyHtmlSize on a message with no plain-text part, which a projected bodyTextSize brings along there and on a default get_thread) instead; fetch get_email for the rest. sentAt is left out of simplified list_emails/search_emails results unless named here. Selecting `mailboxes` or `roles` also emits `unresolvedMailboxIds` in the rare case an id could not be resolved, so a partial location is never hidden. On get_thread, `bodyText` IS populated when includeBodies:true (`bodyHtml` never is). On get_email and get_thread, a projected bodyText keeps its signals (bodyTextFromHtml/quotedBytesStripped/quotedStripSkipped/bodyTextUnavailable) uninvited — without them a stripped body would read as verbatim — and beside bodyTextFromHtml or bodyTextUnavailable it keeps bodyHtmlSize too.';
+  'Return ONLY these simplified fields, e.g. ["id","subject","from","date","threadId"], to keep a many-message read inside one response. Names must match the simplified field names exactly (camelCase); an unknown name is refused with the valid list. An empty array is refused; omit it for the default shape. Not with raw:true. A field a message lacks is absent, so a projection can come back as {}. Naming mailboxes or roles also brings unresolvedMailboxIds when an id could not be resolved.';
 
-function fieldsSchemaProperty() {
+// Shared by get_email and get_thread: without these a stripped body would read as verbatim.
+const FIELDS_BODY_SIGNALS_DESC =
+  ' A projected bodyText keeps its signals (bodyTextFromHtml, quotedBytesStripped, quotedStripSkipped, bodyTextUnavailable) unasked, and bodyHtmlSize beside bodyTextFromHtml or bodyTextUnavailable.';
+
+const FIELDS_LIST_DESC =
+  ' bodyText, bodyTextFromHtml, bodyHtml, attachments, forwardedMessageId and sourceEmailId are accepted but never filled here: use hasAttachment, isForwarded and bodyTextSize (a projected bodyTextSize brings bodyHtmlSize along on a message with no plain-text part), or read get_email.';
+
+function fieldsSchemaProperty(suffix: string) {
   return {
     type: ['array', 'string'],
     items: { type: 'string' },
-    description: FIELDS_PARAM_DESC + LENIENT_LIST_DESC,
+    description: FIELDS_PARAM_DESC + suffix + LENIENT_LIST_DESC,
   };
 }
 
@@ -646,7 +656,7 @@ const POSITION_TOOL_DESC =
   'Results are one page: the summary line gives the total number of matches and, while more remain, a `nextPosition` to pass back as `position`. No `nextPosition` means you have seen every match.';
 
 const POSITION_PARAM_DESC =
-  'Skip this many results before returning the page — a 0-based offset into the full match set, and the way to read past this tool\'s `limit` cap (e.g. limit:50, then position:50, position:100). Take the value from the previous response\'s `nextPosition` rather than computing it: it is the position the server actually served plus what it actually returned, so a short final page ends the listing instead of advertising another one. Every response states the total match count; `nextPosition` appears only while more results remain. All filters (including the default Trash/Spam exclusion) are applied server-side to every page, so paging never changes what matches; pass the same filters, sortBy and ascending on every page, since the offset counts into the order they define. The Trash/Spam withheld-count note describes the WHOLE match set, not the page: the same count repeats on every page, so never add up the notes across pages. Omit it, or pass 0, for the first page. A position past the end is not an error — it returns an empty page alongside the real total, so you can see you overshot. Must be a whole number, 0 or greater: a negative value is rejected (JMAP would read it as counting back from the end; to read from the other end use ascending:true) and so is a fraction.';
+  'Results to skip: a 0-based offset into the full match set, and the way past `limit` (limit:50, then position:50, position:100). Pass the previous response\'s `nextPosition` rather than computing it, and keep the same filters, sortBy and ascending on every page. The Trash/Spam withheld-count note covers the WHOLE match set and repeats on every page, so never add notes up across pages. A position past the end returns an empty page with the real total. A whole number, 0 or more.';
 
 // The contacts version of POSITION_PARAM_DESC, with the order a page follows (measured: #94).
 const CONTACT_POSITION_PARAM_DESC =
@@ -666,13 +676,13 @@ const UNION_SCOPE_DESC =
 // The two keys a simplified attachment entry gains for embedded images. Deliberately NOT
 // on get_email_attachments: it returns raw JMAP parts, which have no derived flag. (#13)
 const INLINE_PAIR_DESC =
-  'Attachment entries carry two extra keys for embedded images. isInline:true means EITHER the server routed the part into the message body OR the sender marked it Content-Disposition: inline — so it covers body-displayed images, and also an ordinary file the sender merely labelled inline. `cid` is that part\'s Content-ID: the value a cid: reference in the HTML body points at, and the handle download_attachment accepts as cid:<value>; a part the body actually references has one. Both keys are omitted when they do not apply (isInline never appears as false). Both are SENDER-DECLARED metadata, exactly like `name` and `contentType`: a sender chooses whether a part is marked inline and what it is called, so isInline is a rendering hint, never a reason to treat a part as harmless or to skip inspecting it.';
+  'Entries for embedded images carry two more keys. isInline:true means the server routed the part into the body OR the sender marked it inline, so it also covers an ordinary file labelled inline. `cid` is its Content-ID, what a cid: reference in the HTML points at and what download_attachment takes as cid:<value>. Both are omitted when they do not apply (isInline is never false), and both are SENDER-DECLARED like `name` and `contentType`: never a reason to treat a part as harmless.';
 
 // Shared by every tool that shows a caller a Content-ID this server manages (get_email,
 // get_email_attachments). The value looks stable within one response, which is why it
 // needs saying. (#13)
 const MINTED_CID_NONDURABILITY =
-  'Server-managed identifiers for quoted images belong to one stored message: they survive edits that keep referencing them, but a fresh reply or forward of the same original mints different ones — so pass an identifier back only from the message you just read, and never author one.';
+  'An identifier this server minted for a quoted image belongs to one stored message: a new reply or forward of the same original mints others, so pass one back only from the message you just read, and never author one.';
 
 // The bound on what a quoted or forwarded body pulls along with it, stated on draft_email
 // because it is a bytes-out disclosure. Reply and forward differ only in the escape hatch
@@ -689,15 +699,13 @@ const JOIN_RESULT_DESC =
 // Shared by the reads that fetch no attachment parts (list_emails, search_emails, default
 // get_thread). Without it, hasAttachment:false reads as "no images". (#13)
 const COMPACT_ATTACHMENT_DESC =
-  'These results carry hasAttachment but never the attachment entries themselves, and hasAttachment is a server heuristic that deliberately ignores small decorative images — so a message whose only picture is embedded in its body can read as hasAttachment:false here. Fetch get_email (or get_thread with includeBodies) to see the actual parts.';
+  'These results carry hasAttachment but no attachment entries, and hasAttachment is a server heuristic that ignores small decorative images, so a message whose only picture is embedded in its body can read hasAttachment:false. Read get_email (or get_thread with includeBodies) for the parts.';
 
-// Shared by get_email and get_thread (#73).
+// Shared by get_email and get_thread (#73); each puts its own lead in front.
 const STRIP_QUOTED_DESC =
-  'Remove quoted reply history from bodyText, including one converted from HTML, so a long thread is not re-read at every quote depth. Opt-in; the default output is verbatim. ' +
-  'Detection is deliberately conservative and covers the conventional markers only: leading ">" quote runs (including nested ">>"), an "On <date>, <someone> wrote:" attribution directly above such a run, an Outlook From:/Sent:/To:/Subject: header block, and "-----Original Message-----". An unrecognised shape is returned UNCHANGED rather than guessed at. ' +
-  'Read the result from the signals: `quotedBytesStripped` is how many bytes went, and 0 means no marker matched and the body is whole (do not re-fetch to check); `quotedStripSkipped` instead means there was no text body to strip (bodyTextUnavailable says why). ' +
-  'Applies to `bodyText` only — a `bodyHtml` returned alongside it is NOT stripped. Cannot be combined with raw (raw is unmodified JMAP). ' +
-  'Stripping can also over-reach, because these markers are conventions rather than syntax: a leading ">" is equally a markdown blockquote or a pasted shell prompt, a pasted email header block (From: with an address, plus To:/Sent:/Subject:) is treated as a quoted section and cuts to the end of the message, and a FORWARDED message\'s content sits below the same "-----Original Message-----" marker, leaving only the covering note. So treat a `quotedBytesStripped` that looks too large for the message as the cue to re-read that message without the flag.';
+  'It catches the usual markers only: leading ">" runs (">>" too), an "On <date>, <someone> wrote:" line above one, an Outlook From:/Sent:/To:/Subject: block, and "-----Original Message-----"; anything else is left UNCHANGED. ' +
+  '`quotedBytesStripped` is how many bytes went, and 0 means the body is whole; `quotedStripSkipped` means there was no text body (bodyTextUnavailable says why). A bodyHtml returned beside it is NOT stripped. Not with raw. ' +
+  'It can over-reach: a ">" may be a markdown quote or a shell prompt, a pasted header block cuts to the end of the message, and a FORWARDED message below "-----Original Message-----" is cut, leaving only the covering note. If quotedBytesStripped looks too large for the message, re-read without the flag.';
 
 const TARGET_MAILBOX_PARAM_DESC = 'Destination mailbox. ' + MAILBOX_REF_FORMS;
 
@@ -822,7 +830,7 @@ const TOOLS = [
       },
       {
         name: 'list_emails',
-        description: 'List recent emails across all mailboxes (or one, via mailbox). Trash and Spam are excluded by default (set includeTrash/includeSpam to include them); drafts are included (set excludeDrafts to omit them). Set mailbox to scope to a single mailbox (incl. Trash/Spam), which ignores the default exclusion. isUnread, isPinned, isAnswered and isForwarded narrow the results to mail with or without those marks, as on search_emails; each is ANDed with mailbox and with the default exclusion, so the withheld-count note counts only matching mail. ' + MEMO_FIELD_DESC + ' ' + KEYWORD_MARK_CAVEAT + ' ' + SCOPE_RELIABILITY_CONTRACT + ' One mailbox is all this tool scopes to: to intersect several mailboxes or exclude some, use search_emails (requiredMailboxes / excludeMailboxes) with no query. Pass a small limit (e.g. 10) for a quick "what\'s new" look; a larger one to work through a folder. Results come newest first; sortBy orders them by sentAt, size, from, to or subject instead, e.g. sortBy:"size" with a mailbox for the largest messages in that folder. This is not an arrivals feed: "all mailboxes" means every folder except Trash and Spam, so Sent copies, drafts and custom folders come back alongside newly received mail — pass mailbox:"inbox" for delivered mail only. Returns simplified format (metadata + preview, no bodies). Use raw=true for original JMAP response. For email bodies, use get_email. The date field is rendered in local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00), not UTC; raw=true returns the canonical JMAP UTC time. ' + LIST_SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' ' + COMPACT_ATTACHMENT_DESC + ' ' + FIELDS_TOOL_DESC + ' ' + POSITION_TOOL_DESC,
+        description: 'List recent emails across all mailboxes, or one via mailbox. Trash and Spam are excluded by default (includeTrash/includeSpam bring them in) and drafts are included (excludeDrafts drops them); mailbox searches exactly that mailbox, Trash or Spam included, with no default exclusion. ' + SOLELY_IN_CAVEAT + ' "All mailboxes" means every folder but Trash and Spam, so Sent copies, drafts and custom folders come back beside received mail: pass mailbox:"inbox" for delivered mail only. isUnread, isPinned, isAnswered and isForwarded narrow the results, ANDed with mailbox and the default exclusion, so the withheld-count note counts only matching mail. ' + MEMO_FIELD_DESC + ' ' + KEYWORD_MARK_CAVEAT + ' ' + SCOPE_RELIABILITY_CONTRACT + ' To intersect or exclude several mailboxes, use search_emails with no query. Newest first by default; sortBy and ascending change the order. Returns metadata and preview, no bodies: get_email reads a body, and raw=true returns the JMAP objects. date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + LIST_SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' ' + COMPACT_ATTACHMENT_DESC + ' ' + FIELDS_TOOL_DESC + ' ' + POSITION_TOOL_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -873,7 +881,7 @@ const TOOLS = [
               type: ['boolean', 'string'],
               description: INCLUDE_SPAM_DESC,
             },
-            fields: fieldsSchemaProperty(),
+            fields: fieldsSchemaProperty(FIELDS_LIST_DESC),
             raw: {
               type: ['boolean', 'string'],
               description: lenientBool('Return original JMAP response instead of simplified format'),
@@ -883,7 +891,9 @@ const TOOLS = [
       },
       {
         name: 'get_email',
-        description: 'Get a specific email by ID. Returns simplified format with plain text body (HTML omitted, bodyHtmlSize hint provided, in bytes). A message with no non-empty plain-text body is read as its HTML converted to text, links kept as "text [address]". bodyTextFromHtml: true means this server converted the HTML to text; the original HTML (bodyHtmlSize bytes) is available with fields:["bodyHtml"]. When no bodyText can be returned, bodyTextUnavailable is a sentence saying why (HTML with no readable text, a draft with no plain-text body, or no body at all), which a projected bodyText keeps. Drafts are never converted: an HTML-only draft returns its HTML as bodyHtml, even without verbose. Only use verbose=true if you specifically need the HTML body — it can be very large for marketing emails. Use raw=true for original JMAP response. ' + MEMO_FIELD_DESC + ' Set stripQuoted=true to drop quoted reply history from bodyText when reading a message deep in a long thread (the quoted tail is duplicated from earlier messages). The date field is rendered in local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00), not UTC; raw=true returns the canonical JMAP UTC time. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + MINTED_CID_NONDURABILITY + ' READING A DRAFT ALSO RETURNS bodyHash, the token edit_draft requires before it will write or clear that draft\'s body. This is the only READ that issues one — the draft_email result and a successful body edit\'s result also hand back the hash for your next edit of the same draft, so a run of edits does not need a read between each pair. When a hash cannot be issued the read returns bodyHashWithheld saying why — never silence. Two of the reasons name the read that would issue one, because the response simply did not show the whole stored body: a read that did not return every body part the draft carries, or stripQuoted:true (which returns a shortened body). The first includes a DEFAULT read of a draft with both a text and an HTML part, since the default returns bodyText alone; read it with fields:["bodyText","bodyHtml","bodyHash"] or verbose:true. The other three say to recreate the draft instead, because a hash for it could never be spent: a part the server returned truncated or with an encoding problem, a body part no read returns at all (one whose declared type does not match the body list it sits in), and a body that puts two parts of the same text type in one list — a layout edit_draft refuses every edit of. raw:true returns neither field, and get_thread never issues one, so read the draft here before editing it unless you hold the hash a draft_email or edit_draft result handed back. ' + FIELDS_TOOL_DESC + ' On this tool fields:["bodyHtml"] returns the HTML body ALONE (no verbose needed, no metadata, no plain-text copy) — the way to read a large HTML draft without the rest of the message pushing the response past the output limit. A projection that names a body field, or bodyHash itself, brings bodyHash/bodyHashWithheld along unasked, so a projected body never arrives with the token silently missing. It is the withheld reason that arrives when the projection is too narrow to return the whole body — a draft this server wrote stores a plain-text fallback alongside its HTML, so fields:["bodyHtml"] on one of those withholds and names fields:["bodyText","bodyHtml","bodyHash"] as the read to make instead.',
+        description: 'Get one email by ID, with its plain-text body; the HTML is left out and bodyHtmlSize gives its size in bytes. A message with no non-empty plain-text body is read as its HTML converted to text, links kept as "text [address]", and flagged bodyTextFromHtml:true; fields:["bodyHtml"] returns the original. When no bodyText can be returned, bodyTextUnavailable says why. A draft is never converted: an HTML-only draft returns its HTML as bodyHtml. verbose=true adds the HTML body, which can be very large; raw=true returns the JMAP object. ' + MEMO_FIELD_DESC + ' stripQuoted drops quoted reply history from bodyText. date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + MINTED_CID_NONDURABILITY +
+          ' READING A DRAFT ALSO RETURNS bodyHash, which edit_draft needs to write or clear its body. This is the only read that issues one (draft_email and edit_draft results carry one too); get_thread never does, and raw:true returns neither field. When it cannot be issued, bodyHashWithheld says why, never silence. Two reasons name the read to make, because this one did not show the whole body: a read that left out a body part the draft carries (a DEFAULT read of a draft with text and HTML parts among them: read fields:["bodyText","bodyHtml","bodyHash"] or verbose:true), and stripQuoted:true. The others say to recreate the draft, since no hash could be spent on it: a part returned truncated or with an encoding problem, a body part no read returns, or two parts of one text type in a list. ' +
+          FIELDS_TOOL_DESC + ' Here fields:["bodyHtml"] returns the HTML body ALONE, the way to read a large HTML draft within the output limit. A projection naming a body field or bodyHash brings bodyHash or bodyHashWithheld along; on a draft this server wrote, which stores a text part beside its HTML, fields:["bodyHtml"] withholds it and names the read to make.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -893,12 +903,12 @@ const TOOLS = [
             },
             verbose: {
               type: ['boolean', 'string'],
-              description: lenientBool('Include HTML body in response. WARNING: can produce very large responses (50K+ chars) for marketing/rich emails. Only use when HTML content is specifically needed.'),
+              description: lenientBool('Include the HTML body. It can run past 50K characters on a marketing or rich email, so use it only when you need the HTML.'),
             },
-            fields: fieldsSchemaProperty(),
+            fields: fieldsSchemaProperty(FIELDS_BODY_SIGNALS_DESC),
             stripQuoted: {
               type: ['boolean', 'string'],
-              description: lenientBool(STRIP_QUOTED_DESC),
+              description: lenientBool('Remove quoted reply history from bodyText (one converted from HTML included), for a message deep in a long thread; off by default. ' + STRIP_QUOTED_DESC),
             },
             raw: {
               type: ['boolean', 'string'],
@@ -1106,13 +1116,13 @@ const TOOLS = [
       {
         name: 'search_emails',
         // A new search filter is a parameter on this tool, not a new search tool.
-        description: 'Search emails. Provide a free-text query matched across subject, body, and participants (plain words — NOT operator syntax: "from:alice" is matched literally; for structured matching use this tool\'s own from/to/cc/bcc/subject params). All filters combine with AND. Trash and Spam are excluded by default (deleted mail lives in Trash; set includeTrash/includeSpam to include them); drafts are included. Set mailbox (incl. Trash/Spam) to search exactly that mailbox, which ignores the default exclusion; requiredMailboxes/excludeMailboxes scope across several mailboxes at once. ' + MEMO_FIELD_DESC + ' ' + KEYWORD_MARK_CAVEAT + ' ' + SEARCH_SCOPE_RELIABILITY_CONTRACT + ` Recovery example: if a search returns a "2 ${excludedCountPhrase('Trash/Spam')}" note, re-run with includeTrash:true (or mailbox:"trash") to find the deleted message.` + ' Returns simplified format (metadata + preview, no bodies); use raw=true for original JMAP, get_email for bodies. The date field is local time with a UTC offset (raw=true returns canonical JMAP UTC). ' + LIST_SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' ' + COMPACT_ATTACHMENT_DESC + ' query is optional: search_emails with no query returns recent mail matching only the structural filters (for a plain folder listing use list_emails). Results come newest first; sortBy orders them by sentAt, size, from, to or subject instead, e.g. sortBy:"size" for the largest messages first. limit default 20, max 100. ' + FIELDS_TOOL_DESC + ' ' + POSITION_TOOL_DESC,
+        description: 'Search emails by free text (query) and filters, all combined with AND. query is optional: with none, this returns recent mail matching the other filters. Trash and Spam are excluded by default (deleted mail lives in Trash; includeTrash/includeSpam bring them in) and drafts are included. mailbox searches exactly that mailbox, Trash or Spam included, with no default exclusion; requiredMailboxes and excludeMailboxes scope across several. ' + SOLELY_IN_CAVEAT + ' ' + MEMO_FIELD_DESC + ' ' + KEYWORD_MARK_CAVEAT + ' ' + SEARCH_SCOPE_RELIABILITY_CONTRACT + ' Newest first by default; sortBy and ascending change the order. Returns metadata and preview, no bodies: get_email reads a body, and raw=true returns the JMAP objects. date is local time with a UTC offset; raw=true gives JMAP\'s UTC. ' + LIST_SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' ' + COMPACT_ATTACHMENT_DESC + ' ' + FIELDS_TOOL_DESC + ' ' + POSITION_TOOL_DESC,
         inputSchema: {
           type: 'object',
           properties: {
             query: {
               type: 'string',
-              description: 'Free-text terms matched across subject, body, and participants. Operator syntax like "from:"/"to:"/"subject:" (or boolean AND/OR) is matched literally, not parsed — use the dedicated from/to/cc/bcc/subject params for those. Optional.',
+              description: 'Free text matched across subject, body and participants. Operator syntax ("from:", "subject:", AND/OR) is matched literally, not parsed; use the from/to/cc/bcc/subject parameters for those.',
             },
             from: {
               type: 'string',
@@ -1136,7 +1146,7 @@ const TOOLS = [
             },
             hasAttachment: {
               type: ['boolean', 'string'],
-              description: lenientBool('Filter emails with attachments. This is the server\'s own hasAttachment property, compared directly (RFC 8621 §4.4.1) — the same heuristic value the results report, not a count of parts. It answers "is there content attached", so a message whose only image is a small embedded one (a signature logo) is filtered OUT by hasAttachment:true. There is no server-side filter for embedded images; to find those, fetch candidates with get_email and read the attachment entries.'),
+              description: lenientBool('Filter on the server\'s hasAttachment property, the same heuristic the results show, not a count of parts: a message whose only image is a small embedded one (a signature logo) is filtered OUT by true. No filter finds embedded images; read candidates with get_email and check their attachment entries.'),
             },
             isUnread: {
               type: ['boolean', 'string'],
@@ -1172,11 +1182,11 @@ const TOOLS = [
             },
             after: {
               type: 'string',
-              description: `Only emails received at or after this time. Accepts a date ("2026-07-20"), a full datetime ("2026-07-20T14:30:00Z", or with an offset such as "2026-07-20T14:30:00+01:00") or a relative date (below) - no other format, so no unpadded/slash-separated dates and no free text like "20 July 2026". A date-only value means midnight at the start of that day in the configured time zone (${CONFIGURED_TIMEZONE}; FASTMAIL_TIMEZONE, the zone the calendar tools and the rendered date use), so it includes the whole of that local day; a datetime with no Z and no offset is read in that zone too. ${RELATIVE_DATE_PARAM_DESC} An empty string is rejected; omit the parameter to search without a start bound.`,
+              description: `Only mail received at or after this. A date ("2026-07-20"), a datetime ("2026-07-20T14:30:00Z", or with an offset such as +01:00) or a relative date, and nothing else. A date means midnight at its start in the configured zone (${CONFIGURED_TIMEZONE}; FASTMAIL_TIMEZONE), so the whole local day is included; a datetime with no Z or offset is read in that zone too. ${RELATIVE_DATE_PARAM_DESC} An empty string is refused; omit it for no start bound.`,
             },
             before: {
               type: 'string',
-              description: `Only emails received before this time (exclusive). Accepts a date ("2026-07-20"), a full datetime ("2026-07-20T14:30:00Z", or with an offset) or a relative date (below) - no other format, so no unpadded/slash-separated dates and no free text like "20 July 2026". A date-only value means midnight at the start of that day in the configured time zone (${CONFIGURED_TIMEZONE}; FASTMAIL_TIMEZONE, the zone the calendar tools and the rendered date use), so it excludes that whole local day; pass the following date to include it. A datetime with no Z and no offset is read in that zone too. ${RELATIVE_DATE_PARAM_DESC} An empty string is rejected; omit the parameter to search without an end bound.`,
+              description: `Only mail received before this (exclusive). Forms, zone and relative dates as after. A date means midnight at its start, so that whole local day is excluded: pass the next date to include it. An empty string is refused; omit it for no end bound.`,
             },
             limit: {
               type: ['number', 'string'],
@@ -1205,7 +1215,7 @@ const TOOLS = [
               type: ['boolean', 'string'],
               description: INCLUDE_SPAM_DESC,
             },
-            fields: fieldsSchemaProperty(),
+            fields: fieldsSchemaProperty(FIELDS_LIST_DESC),
             raw: {
               type: ['boolean', 'string'],
               description: lenientBool('Return original JMAP response instead of simplified format'),
@@ -1767,11 +1777,11 @@ const TOOLS = [
       {
         name: 'set_email_memo',
         description:
-          'Set, replace or clear the Fastmail memo on one message: the private note Fastmail\'s apps show on it. Non-blank text sets the memo, replacing any it has; empty or blank text clears it.' +
-          ' The memo is written as Fastmail\'s web client writes one: a message of its own in the Memos mailbox, linked to this exact copy of the message, with $hasmemo set on the message. A replace writes the new memo before it removes the old ones, so a failure never loses the memo. Only memo messages linked to this copy are ever removed; another copy of the same message keeps its own memo.' +
-          ' REFUSED, with nothing written: a draft (editing a draft gives it a new Message-ID, which would cut the memo loose), a message with no Message-ID, a message that is itself a memo, a set on an account with no Memos mailbox, text with no visible characters, and any write when the lookup of the current memo fails. A memo is only removed when its removal can be echoed exactly, so a write is also refused when a current memo is filed in another mailbox as well, is not a single text/plain part, or came back truncated or with an encoding problem, or when the server leaves its text out.' +
-          ' Returns { memoId } for a set, plus previousMemos when it replaced one. previousMemos lists the text of every memo removed, so a removed memo can be set again. A clear returns { previousMemos }; { noMemoFound: true } when the message was marked as having a memo but none was found (the mark is removed); or { unchanged: true } when it had neither. When part of the write did not go through, failed says which part and what was left; when a removal got no usable answer, possiblyRemovedMemos holds the text of the memos it tried to remove. Nothing is retried.' +
-          ' Memo messages themselves still appear in list, search and thread results. A memo the server filed in another thread is not found: a set then leaves two memos, and a clear leaves that one in place.',
+          'Set, replace or clear the Fastmail memo on one message, the private note Fastmail\'s apps show on it: non-blank text sets it, replacing any memo, and blank text clears it.' +
+          ' It is written as Fastmail\'s web client writes one: a message in the Memos mailbox linked to this exact copy, with $hasmemo set on the message. A replace writes the new memo before removing the old, and only memos linked to this copy are removed; another copy keeps its own.' +
+          ' REFUSED, with nothing written: a draft (an edit gives it a new Message-ID, cutting the memo loose), a message with no Message-ID, a memo itself, a set with no Memos mailbox, text with no visible characters, any write when the current memo cannot be looked up, and any write whose current memo cannot be echoed exactly (filed in another mailbox too, not one text/plain part, truncated, badly encoded, or its text left out).' +
+          ' Returns { memoId } for a set, plus previousMemos, the text of every memo removed, when it replaced one. A clear returns { previousMemos }, { noMemoFound: true } when the message was marked but no memo was found (the mark is removed), or { unchanged: true }. failed says which part of a write did not go through and what was left; possiblyRemovedMemos holds the text of memos whose removal got no usable answer. Nothing is retried.' +
+          ' Memo messages still appear in list, search and thread results. A memo the server filed in another thread is not found: a set then leaves two memos, and a clear leaves that one.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1781,7 +1791,7 @@ const TOOLS = [
             },
             text: {
               type: 'string',
-              description: 'The memo\'s text, as plain text; "" or only whitespace clears the memo',
+              description: 'The memo as plain text; "" or only whitespace clears it',
             },
           },
           required: ['emailId', 'text'],
@@ -1883,7 +1893,7 @@ const TOOLS = [
       },
       {
         name: 'get_email_attachments',
-        description: 'List an email\'s parts, as raw JMAP part objects (partId, blobId, type, size, name, disposition, cid) rather than the simplified shape the read tools return. An emailId that matches no message is refused, not answered with an empty list. ' + UNION_SCOPE_DESC + ' A body-embedded part usually reports disposition:null rather than "inline", and nothing in this raw listing tells it apart from a genuinely attached file — the derived isInline flag lives only in get_email (and get_thread with includeBodies), so cross-check there before acting on an entry, e.g. before handing its blobId to edit_draft removeAttachments, which would strip an image the body still displays. ' + MINTED_CID_NONDURABILITY + ' This listing is where an attachmentId comes from: pass back an entry\'s partId or blobId — those are the durable handles, to download_attachment and to an attachments item that attaches this part to a new message (emailId + attachmentId, which needs FASTMAIL_ALLOW_BLOB_ATTACH). This listing is also what download_attachment\'s entry numbers count from: its first entry is attachmentId "0". Entry numbers are read-only and positional — they shift whenever the listing does, and attaching a part to outgoing mail rejects one.',
+        description: 'List an email\'s parts as raw JMAP part objects (partId, blobId, type, size, name, disposition, cid), not the simplified shape. An unknown emailId is refused, not answered with an empty list. ' + UNION_SCOPE_DESC + ' A body-embedded part usually has disposition:null, and nothing here tells it from an attached file: the isInline flag is only on get_email (and get_thread with includeBodies), so check there before acting on an entry, e.g. before passing its blobId to edit_draft removeAttachments, which would strip an image the body still shows. ' + MINTED_CID_NONDURABILITY + ' An entry\'s partId or blobId is the durable attachmentId, for download_attachment and for an attachments item (emailId + attachmentId, which needs FASTMAIL_ALLOW_BLOB_ATTACH). download_attachment\'s entry numbers count from this listing, the first entry being "0"; they shift whenever the listing does, and attaching a part to outgoing mail refuses one.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1893,7 +1903,7 @@ const TOOLS = [
             },
             raw: {
               type: ['boolean', 'string'],
-              description: lenientBool('Return the JMAP attachments array alone. This is a SET escape, not a shape escape: the entries here are already raw JMAP objects, so raw changes only WHICH parts are listed — it drops the body-embedded parts that the JMAP attachments array does not contain. How many were withheld is reported as a separate second message, so the JSON itself stays parseable. download_attachment entry numbers always count from the full listing, so a raw listing is not an index basis.'),
+              description: lenientBool('Return the JMAP attachments array alone. The entries are raw either way, so raw changes only WHICH parts are listed: it drops the body-embedded ones. How many were withheld comes as a separate second message. download_attachment entry numbers always count from the full listing, never from this one.'),
             },
           },
           required: ['emailId'],
@@ -1901,7 +1911,7 @@ const TOOLS = [
       },
       {
         name: 'download_attachment',
-        description: 'Download an email attachment. If path is provided, saves the file to disk and returns the file path and size. A file already at that path is OVERWRITTEN without asking, and the result then says it replaced an existing file. Otherwise returns a download URL.',
+        description: 'Download an email attachment. With path, saves it to disk and returns the path and size; a file already there is OVERWRITTEN without asking, and the result says it replaced an existing file. Without path, returns a download URL.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1915,7 +1925,7 @@ const TOOLS = [
             },
             path: {
               type: 'string',
-              description: `DESTINATION file path to WRITE the attachment to. This is the opposite direction from the compose tools' attachments[].path, which is a SOURCE file read under FASTMAIL_ATTACH_DIR; this one is written under FASTMAIL_DOWNLOAD_DIR. May be absolute or relative; relative paths resolve against ${getDownloadDir() || '~/Downloads/fastmail-mcp/'} (configurable via FASTMAIL_DOWNLOAD_DIR), so a bare filename lands there in one step. Absolute paths must fall within that directory; traversal or symlink escape outside it is rejected for security. To save directly into your own location, set FASTMAIL_DOWNLOAD_DIR to that root. Parent directories will be created automatically.`,
+              description: `DESTINATION file path to WRITE the attachment to, never a file to read. Absolute or relative; a relative path resolves against ${getDownloadDir() || '~/Downloads/fastmail-mcp/'} (FASTMAIL_DOWNLOAD_DIR), so a bare filename lands there. A path outside that directory, by traversal or symlink, is refused; to save elsewhere, set FASTMAIL_DOWNLOAD_DIR to that root. Parent directories are created.`,
             },
           },
           required: ['emailId', 'attachmentId'],
@@ -1923,7 +1933,7 @@ const TOOLS = [
       },
       {
         name: 'get_thread',
-        description: 'Get all emails in a conversation thread. Returns simplified format (metadata + preview, no bodies) unless you set includeBodies=true, which returns each message\'s text body in the SAME call — use it (ideally with stripQuoted=true) to read or transcribe a whole conversation instead of issuing one get_email per message. Use raw=true for original JMAP response. ' + MEMO_FIELD_DESC + ' The date field is rendered in local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00), not UTC; raw=true returns the canonical JMAP UTC time. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' Drafts are excluded by default (asymmetric by design — a draft reply is noise when reading a conversation); when any are present a note reports how many are hidden so you can tell a draft reply already exists (not under raw=true, whose output stays pure JSON, so there drafts are hidden silently unless you pass includeDrafts). A draft that now lives only in Trash is neither shown nor counted (it is not an active draft). Set includeDrafts=true to include them. By default this tool fetches no attachment parts. ' + COMPACT_ATTACHMENT_DESC + ' Under includeBodies each message gains its attachment entries too. ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + FIELDS_TOOL_DESC,
+        description: 'Get every email in a conversation thread: metadata and preview, no bodies, unless includeBodies=true, which returns each message\'s text body in the SAME call. Use that (ideally with stripQuoted) to read a whole conversation rather than one get_email per message. raw=true returns the JMAP objects. ' + MEMO_FIELD_DESC + ' date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' Drafts are excluded by default; a note says how many are hidden, so you can tell a draft reply exists, except under raw=true, where they are hidden silently. A draft only in Trash is neither shown nor counted. includeDrafts=true includes them. ' + COMPACT_ATTACHMENT_DESC + ' Under includeBodies each message also carries its attachment entries. ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + FIELDS_TOOL_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1933,17 +1943,17 @@ const TOOLS = [
             },
             includeDrafts: {
               type: ['boolean', 'string'],
-              description: lenientBool('Include draft messages in the thread (default: false, drafts excluded; a note still reports how many were hidden, except under raw). Note: search_emails/list_emails differ on BOTH axes — they use excludeDrafts AND include drafts by default.'),
+              description: lenientBool('Include draft messages (default false).'),
             },
             includeBodies: {
               type: ['boolean', 'string'],
-              description: lenientBool('Return each message\'s text body (bodyText) alongside its metadata, turning an N-message conversation read into one call. HTML bodies are not returned here (that is where the size risk lives; only raw=true carries an HTML-only message\'s HTML). A message with no non-empty plain-text part comes back as its HTML converted to text, flagged bodyTextFromHtml:true with its bodyHtmlSize, and that text counts toward the cap like any body. When no bodyText can be returned, bodyTextUnavailable is a sentence saying why and what to read instead. Drafts (with includeDrafts) are never converted. Hidden drafts are excluded before bodies are read, so an in-progress reply never lands in a transcription. The combined bodies are capped at 100000 bytes: over that the call fails with a message naming the largest messages and telling you to add stripQuoted=true or fetch them individually, rather than silently truncating a body. This mode also adds each message\'s attachment entries, which are extra payload the cap does NOT measure — it counts bodies only. Attachment bytes are never inlined, but the entries themselves carry sender-supplied names and Content-IDs of unbounded length, so on a thread with many attachment-heavy messages project them away with fields (e.g. fields:["id","from","date","bodyText"]).'),
+              description: lenientBool('Return each message\'s bodyText with its metadata, in one call. HTML is not returned (raw=true carries an HTML-only message\'s HTML). A message with no non-empty plain-text part comes back as its HTML converted to text, flagged bodyTextFromHtml:true with bodyHtmlSize; when there is no bodyText, bodyTextUnavailable says why and what to read instead. Drafts are never converted, and hidden drafts are dropped before bodies are read. The bodies together are capped at 100000 bytes: over that the call fails, naming the largest messages, rather than truncating one. Each message\'s attachment entries come too and are NOT counted in the cap; their sender-supplied names and Content-IDs can be long, so on an attachment-heavy thread project them away with fields (e.g. fields:["id","from","date","bodyText"]).'),
             },
             stripQuoted: {
               type: ['boolean', 'string'],
-              description: lenientBool('Requires includeBodies. Strips quoted history from every returned body, so the response is each message\'s new text only — the shape most read-a-conversation tasks want. Quotes stripped from the oldest message may be the only copy of earlier mail; re-read it without stripQuoted if needed. ' + STRIP_QUOTED_DESC),
+              description: lenientBool('Requires includeBodies. Removes quoted history from every returned bodyText, leaving each message\'s new text. Quotes stripped from the oldest message may be the only copy of earlier mail. ' + STRIP_QUOTED_DESC),
             },
-            fields: fieldsSchemaProperty(),
+            fields: fieldsSchemaProperty(' bodyText is filled only under includeBodies, and bodyHtml never; a projected bodyTextSize brings bodyHtmlSize along on a message with no plain-text part.' + FIELDS_BODY_SIGNALS_DESC),
             raw: {
               type: ['boolean', 'string'],
               description: lenientBool('Return original JMAP response instead of simplified format'),
