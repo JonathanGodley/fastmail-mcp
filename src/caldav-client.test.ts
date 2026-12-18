@@ -1051,9 +1051,32 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
         end: '2026-09-01T04:00:00Z',
       });
       assert.deepEqual(result.relativeDates, [
-        { param: 'startDate', form: 'yesterday', resolved: '2026-08-22T14:00:00Z' },
-        { param: 'endDate', form: '+1w', resolved: '2026-08-31T14:00:00Z' },
+        { param: 'startDate', form: 'yesterday', date: '2026-08-23', resolved: '2026-08-22T14:00:00Z' },
+        { param: 'endDate', form: '+1w', date: '2026-08-31', resolved: '2026-08-31T14:00:00Z', wholeDay: true },
       ]);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('carries the saturated instant for a relative bound past the last expressible date (#269)', async () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const client = new CalDAVCalendarClient({
+        username: 'test',
+        password: 'test',
+        // 07:00 on 31 December in New York (-5): the end of 9999-12-31 there is past year 9999 in UTC.
+        now: () => Date.parse('2026-12-31T12:00:00Z'),
+      });
+      const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+        fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) => []),
+      });
+      (client as any).client = mockDAVClient;
+
+      const result = await client.getCalendarEvents(undefined, 50, 'today', '+7973y');
+
+      assert.deepEqual(result.relativeDates?.[1],
+        { param: 'endDate', form: '+7973y', date: '9999-12-31', resolved: '9999-12-31T23:59:59Z', wholeDay: true });
     } finally {
       setDefaultTimezone(undefined);
     }

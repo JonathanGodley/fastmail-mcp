@@ -4984,7 +4984,7 @@ export class JmapClient {
       mailboxes,
       position: filters.position,
     });
-    const relativeDates = relativeDateResolutions([['after', filters.after, after], ['before', filters.before, before]]);
+    const relativeDates = relativeDateResolutions([['after', filters.after, after], ['before', filters.before, before]], nowMs, zone);
     if (relativeDates) result.relativeDates = relativeDates;
     return result;
   }

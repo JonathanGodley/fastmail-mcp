@@ -89,6 +89,15 @@ describe('parseWakeTime', () => {
     assert.equal(parseWakeTime('tomorrow', NOW, 'Australia/Sydney'), '2026-11-02T13:00:00Z');
     assert.equal(parseWakeTime('+1w', NOW, 'Australia/Sydney'), '2026-11-08T13:00:00Z');
   });
+  it('names until in a refusal of a value that is not a date', () => {
+    assert.throws(() => parseWakeTime('soon', NOW), (e: any) => e instanceof InvalidInputError && e.message.startsWith('until is not a valid date'));
+  });
+  it('tells the caller that ahead needs + and that tomorrow wakes at local midnight', () => {
+    const until = (SNOOZE_TOOLS.find(t => t.name === 'snooze_email')!.inputSchema.properties as any).until;
+    assert.equal(until.type, 'string');
+    assert.match(until.description, /wakes at local midnight on the day it names: tomorrow/);
+    assert.match(until.description, /Ahead needs the \+/);
+  });
   it('refuses a relative date that counts back, as not in the future', () => {
     assert.throws(() => parseWakeTime('7d', NOW, 'Australia/Sydney'), (e: any) => e instanceof InvalidInputError && /^until is not in the future: 7d is 2026-10-26T00:00:00\+11:00$/.test(e.message));
     assert.throws(() => parseWakeTime('today', NOW, 'Australia/Sydney'), (e: any) => e instanceof InvalidInputError && /not in the future/.test(e.message));

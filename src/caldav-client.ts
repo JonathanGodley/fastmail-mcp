@@ -5506,11 +5506,13 @@ export class CalDAVCalendarClient {
     const nowMs = (this.config.now ?? Date.now)();
     const rawStart = coerceCalendarWindowStart(startDate, 'startDate', zone, nowMs);
     const rawEnd = coerceCalendarWindowEnd(endDate, 'endDate', zone, nowMs);
-    const relativeDates = relativeDateResolutions([['startDate', startDate, rawStart], ['endDate', endDate, rawEnd]]);
 
     // Caller-named bounds are saturated too; see `saturateInstant`.
     const start = rawStart === undefined ? undefined : saturateInstant(rawStart);
     const end = rawEnd === undefined ? undefined : saturateInstant(rawEnd);
+    // From the saturated bounds: the note names the instant actually searched.
+    const relativeDates = relativeDateResolutions(
+      [['startDate', startDate, start], ['endDate', endDate, end, true]], nowMs, zone);
     const saturated: NonNullable<CalendarWindowClamp['saturated']> = [];
     if (rawStart !== undefined && start !== rawStart) {
       saturated.push({ bound: 'startDate', edge: saturationEdge(start!) });

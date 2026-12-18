@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { coerceStringArray, coerceStringArrayStrict, coerceRecipients, coerceBool, coercePosition, clampLimit, coerceUtcDate, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, etcGmtOffsetNote, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, resolveConfiguredTimezone, canonicalZoneName, zoneCanonicalizationCacheSize, zoneCanonicalizationCacheHas, ZONE_CANONICALIZATION_CACHE_LIMIT, resolveCalendarInstantMs, zoneOffsetMsAt, zoneOffsetFormatterCacheSize, redactSecrets, redactedJson, registerSecret, describeUntrusted, describeUntrustedAt, requireNonEmpty, validateClearFields, parseAddress, assertKnownParams, coerceAttachments, coerceBodyEdits, coerceParticipants, coerceContactEmails, coerceContactPhones, coerceContactAddresses, coerceContactName, echoCallerText, echoPath, InvalidInputError, PathAccessError, utcMsFromComponents, relativeDateResolutions } from './coerce.js';
+import { coerceStringArray, coerceStringArrayStrict, coerceRecipients, coerceBool, coercePosition, clampLimit, coerceUtcDate, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, etcGmtOffsetNote, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, resolveConfiguredTimezone, canonicalZoneName, zoneCanonicalizationCacheSize, zoneCanonicalizationCacheHas, ZONE_CANONICALIZATION_CACHE_LIMIT, resolveCalendarInstantMs, zoneOffsetMsAt, zoneOffsetFormatterCacheSize, redactSecrets, redactedJson, registerSecret, describeUntrusted, describeUntrustedAt, requireNonEmpty, validateClearFields, parseAddress, assertKnownParams, coerceAttachments, coerceBodyEdits, coerceParticipants, coerceContactEmails, coerceContactPhones, coerceContactAddresses, coerceContactName, echoCallerText, echoPath, InvalidInputError, PathAccessError, utcMsFromComponents, relativeDateResolutions, resolveRelativeDate } from './coerce.js';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { describePart } from './inline-images.js';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -3278,11 +3278,19 @@ describe('relative date bounds (#269)', () => {
       (e: any) => /Relative dates are accepted too.*7d, 2w, 3m or 1y.*\+7d/.test(e.message));
   });
 
-  it('reports which bounds were relative and what each became', () => {
+  it('reports which bounds were relative, the date each named and what each became', () => {
     assert.deepEqual(
-      relativeDateResolutions([['after', ' 7d ', '2026-03-24T00:00:00Z'], ['before', '2026-04-01', '2026-04-01T00:00:00Z']]),
-      [{ param: 'after', form: '7d', resolved: '2026-03-24T00:00:00Z' }],
+      relativeDateResolutions([['after', ' 7d ', '2026-03-24T00:00:00Z'], ['before', '2026-04-01', '2026-04-01T00:00:00Z']], NOW, 'UTC'),
+      [{ param: 'after', form: '7d', date: '2026-03-24', resolved: '2026-03-24T00:00:00Z' }],
     );
-    assert.equal(relativeDateResolutions([['after', '2026-04-01', '2026-04-01T00:00:00Z'], ['before', undefined, undefined]]), undefined);
+    assert.deepEqual(
+      relativeDateResolutions([['endDate', 'today', '2026-04-01T00:00:00Z', true]], NOW, 'UTC'),
+      [{ param: 'endDate', form: 'today', date: '2026-03-31', resolved: '2026-04-01T00:00:00Z', wholeDay: true }],
+    );
+    assert.equal(relativeDateResolutions([['after', '2026-04-01', '2026-04-01T00:00:00Z'], ['before', undefined, undefined]], NOW, 'UTC'), undefined);
+  });
+
+  it('answers undefined, not a throw, for text that is not a relative form', () => {
+    assert.equal(resolveRelativeDate('2026-03-31', 'after', NOW, 'UTC', ''), undefined);
   });
 });

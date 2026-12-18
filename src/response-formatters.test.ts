@@ -1093,13 +1093,16 @@ describe('formatCalendarEventList', () => {
   });
 });
 
-// #269: a relative bound's resolution is shown in the configured zone, last, after the JSON.
+// #269: a relative bound's resolution is shown in the configured zone, after the JSON.
 describe('the relative-date note', () => {
+  // What the resolver gives on 6 April in Sydney, the day after daylight time ends (+11 -> +10).
   const relativeDates = [
-    { param: 'startDate', form: 'yesterday', resolved: '2026-04-04T13:00:00Z' },
-    { param: 'endDate', form: '+1w', resolved: '2026-04-12T14:00:00Z' },
+    { param: 'startDate', form: 'yesterday', date: '2026-04-05', resolved: '2026-04-04T13:00:00Z' },
+    { param: 'endDate', form: '+1w', date: '2026-04-13', resolved: '2026-04-13T14:00:00Z', wholeDay: true as const },
   ];
-  const NOTE = '\n\nNote: startDate "yesterday" resolved to 2026-04-05T00:00:00+11:00; endDate "+1w" resolved to 2026-04-13T00:00:00+10:00.';
+  // The end names its own date first: the exclusive midnight alone reads as a day late.
+  const NOTE = '\n\nNote: startDate "yesterday" resolved to 2026-04-05T00:00:00+11:00; ' +
+    'endDate "+1w" is 2026-04-13, the whole day (ending 2026-04-14T00:00:00+10:00).';
   const withZone = (fn: () => void) => {
     setDefaultTimezone('Australia/Sydney');
     try { fn(); } finally { setDefaultTimezone(undefined); }
@@ -1111,8 +1114,12 @@ describe('the relative-date note', () => {
   }));
 
   it('follows the JSON on both search_emails renderings', () => withZone(() => {
-    const result = { items: [], total: 0, relativeDates: [{ param: 'after', form: '7d', resolved: '2026-03-25T13:00:00Z' }] };
-    const note = '\n\nNote: after "7d" resolved to 2026-03-26T00:00:00+11:00.';
+    // On 2 April in Sydney. `before` is exclusive at the START of its date, so it is no whole-day end.
+    const result = { items: [], total: 0, relativeDates: [
+      { param: 'after', form: '7d', date: '2026-03-26', resolved: '2026-03-25T13:00:00Z' },
+      { param: 'before', form: 'today', date: '2026-04-02', resolved: '2026-04-01T13:00:00Z' },
+    ] };
+    const note = '\n\nNote: after "7d" resolved to 2026-03-26T00:00:00+11:00; before "today" resolved to 2026-04-02T00:00:00+11:00.';
     assert.equal(formatEmailQueryResult(result), `Showing 0 of 0 results.\n[]${note}`);
     assert.equal(formatRawQueryResult(result), `Showing 0 of 0 results.\n[]${note}`);
   }));

@@ -319,6 +319,23 @@ describe('searchEmailsTool', () => {
     );
     assert.equal(calls(stub), 0);
   });
+
+  // #269: the relative-date note says how the query was read, so it precedes the note about
+  // what the query withheld, on both renderings.
+  it('puts the relative-date note before the exclusion note', async () => {
+    const result = page({
+      exclusion: EXCLUSION,
+      relativeDates: [{ param: 'after', form: '7d', date: '2027-02-23', resolved: '2027-02-23T00:00:00Z' }],
+    });
+    const relative = '\n\nNote: after "7d" resolved to ';
+    for (const args of [{}, { raw: true }]) {
+      const text = (await searchEmailsTool(args, 20, stubClient(result).client))[0].text;
+      const at = text.indexOf(relative);
+      assert.ok(at > text.indexOf('\n['), `the note follows the JSON: ${text}`);
+      assert.ok(text.endsWith(buildExclusionNote(EXCLUSION)) && at < text.length - buildExclusionNote(EXCLUSION).length,
+        `the exclusion note comes last: ${text}`);
+    }
+  });
 });
 
 describe('listEmailsTool and searchEmailsTool', () => {

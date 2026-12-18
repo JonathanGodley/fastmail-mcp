@@ -1119,14 +1119,25 @@ export function coerceCalendarWindowEnd(value: unknown, paramName: string, zone?
 export interface RelativeDateResolution {
   param: string;
   form: string;
+  /** The local date the form named. */
+  date: string;
   resolved: string;
+  /** An exclusive end that covers the whole of `date`, so `resolved` is the next midnight. */
+  wholeDay?: true;
 }
 
 export function relativeDateResolutions(
-  bounds: Array<[param: string, given: unknown, resolved: string | undefined]>,
+  bounds: Array<[param: string, given: unknown, resolved: string | undefined, wholeDay?: true]>,
+  nowMs: number,
+  zone: string | undefined,
 ): RelativeDateResolution[] | undefined {
-  const found = bounds.flatMap(([param, given, resolved]) =>
-    isRelativeDateForm(given) && resolved !== undefined ? [{ param, form: given.trim(), resolved }] : []);
+  const found = bounds.flatMap(([param, given, resolved, wholeDay]): RelativeDateResolution[] => {
+    if (!isRelativeDateForm(given) || resolved === undefined) return [];
+    const form = given.trim();
+    // Already accepted once by the coercion with the same clock and zone, so this cannot throw.
+    const date = resolveRelativeDate(form, param, nowMs, zone, '')!;
+    return [{ param, form, date, resolved, ...(wholeDay ? { wholeDay } : {}) }];
+  });
   return found.length ? found : undefined;
 }
 

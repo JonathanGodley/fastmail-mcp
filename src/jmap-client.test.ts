@@ -3325,15 +3325,18 @@ describe('searchEmails', () => {
     setDefaultTimezone('Australia/Sydney');
     let result;
     try {
-      result = await clocked.searchEmails({ after: '7d', before: '2026-04-02', limit: 10 });
+      result = await clocked.searchEmails({ after: '7d', before: 'today', limit: 10 });
     } finally {
       setDefaultTimezone(undefined);
     }
     const filter = callArguments(makeReq)[0].methodCalls[0][1].filter;
-    // Seven local days back from 1 April.
+    // Seven local days back from 1 April, and the start of 1 April.
     assert.equal(filter.after, '2026-03-24T13:00:00Z');
-    assert.equal(filter.before, '2026-04-01T13:00:00Z');
-    assert.deepEqual(result.relativeDates, [{ param: 'after', form: '7d', resolved: '2026-03-24T13:00:00Z' }]);
+    assert.equal(filter.before, '2026-03-31T13:00:00Z');
+    assert.deepEqual(result.relativeDates, [
+      { param: 'after', form: '7d', date: '2026-03-25', resolved: '2026-03-24T13:00:00Z' },
+      { param: 'before', form: 'today', date: '2026-04-01', resolved: '2026-03-31T13:00:00Z' },
+    ]);
   });
 
   it('carries no relative dates when every bound is absolute', async () => {

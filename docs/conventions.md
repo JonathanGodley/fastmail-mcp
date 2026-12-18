@@ -161,9 +161,10 @@ most tools, so the helpers are centralised in `src/coerce.ts`:
   error), clamped to `[1, max]`; a non-numeric value, or one that truncates to 0, takes the
   tool's default. It never throws.
 - `coerceUtcDate` — a date or datetime to the JMAP `UTCDate` shape (`2026-07-20T00:00:00Z`)
-  for the `search_emails` `after` / `before` filters. `YYYY-MM-DD` expands to midnight at the
+  for the `search_emails` `after` / `before` filters and `snooze_email`'s `until`. `YYYY-MM-DD` expands to midnight at the
   start of that day in the **configured zone**, a `YYYY-MM-DDThh:mm:ss` with no zone is read in
-  that zone, and one with `Z` or an offset is taken as written; **every other
+  that zone, one with `Z` or an offset is taken as written, and a relative form (`today`, `7d`,
+  `+1w`) is read as the local date it names (see "A calendar window's DAY is a local day"); **every other
   shape is a loud reject** naming the parameter, because the mail server's own rejection
   (`invalidArguments`) names no argument at all. This is the deliberate exception to the
   lenient-coercion rule above: `new Date()`'s fallback parser accepts `2026/07/20` and
