@@ -1337,7 +1337,7 @@ describe('experimental snooze flag', () => {
     }
   });
 
-  // Claude Code cuts a description loaded upfront at 4,096 characters, and four of these run past it.
+  // Claude Code cuts a description loaded upfront at 4,096 characters.
   it('ends the memo clause within the first 4,096 characters of every read tool\'s description', async () => {
     await withServer('1', async (client) => {
       const { tools } = await client.list();
@@ -1368,9 +1368,9 @@ describe('every tool description fits in 4,096 characters', () => {
     env.FASTMAIL_API_TOKEN = FAKE_API_VALUE;
     env.FASTMAIL_EXPERIMENTAL_SNOOZE = '1';
     // The zone label is written into the calendar descriptions, and CI runs in another zone
-    // than a developer's machine, so the test fixes one rather than inheriting either. This
-    // name is shown by its canonical spelling, America/Catamarca.
-    env.FASTMAIL_TIMEZONE = 'America/Argentina/ComodRivadavia';
+    // than a developer's machine, so the test fixes the longest label form: an Etc/GMT name
+    // is shown with its real offset beside it.
+    env.FASTMAIL_TIMEZONE = 'Etc/GMT+10';
     const client = createClient({ env });
     try {
       await client.init();

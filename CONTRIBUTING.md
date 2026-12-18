@@ -18,10 +18,11 @@ or removed feature, updates two places in the same change, not as a follow-up:
 A description says what the tool does, what it returns, how it fails, and every
 rule whose breach succeeds silently: the call works and the caller is misled,
 or something happens they did not expect. A rule whose breach is refused by an
-error that names the fix needs only a clause. Rationale, history and platform
-mechanism go in `docs/`. A rule several parameters of one tool share is stated
-once in that tool, and no tool may need another tool's text to be used
-correctly; a rule several tools need is one shared constant in `src/index.ts`.
+error that names the fix needs only a clause. Rationale goes where "Where design
+rationale lives" puts it (the tool's issue, or `docs/` when it spans tools), and
+history goes in the commit message and the issue. A rule several parameters of
+one tool share is stated once in that tool, and no tool may need another tool's
+text to be used correctly; a rule several tools need is one shared constant.
 Keep each tool's `description` within 4,096 characters: Claude Code cuts it
 there when it loads tools upfront, and `built-server.test.ts` checks every tool.
 
