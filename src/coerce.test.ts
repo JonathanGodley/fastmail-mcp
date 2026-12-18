@@ -3284,8 +3284,8 @@ describe('relative date bounds (#269)', () => {
       [{ param: 'after', form: '7d', date: '2026-03-24', resolved: '2026-03-24T00:00:00Z' }],
     );
     assert.deepEqual(
-      relativeDateResolutions([['endDate', 'today', '2026-04-01T00:00:00Z', true]], NOW, 'UTC'),
-      [{ param: 'endDate', form: 'today', date: '2026-03-31', resolved: '2026-04-01T00:00:00Z', wholeDay: true }],
+      relativeDateResolutions([['endDate', 'today', '2026-04-01T00:00:00Z', 'whole-day']], NOW, 'UTC'),
+      [{ param: 'endDate', form: 'today', date: '2026-03-31', resolved: '2026-04-01T00:00:00Z', end: 'whole-day' }],
     );
     assert.equal(relativeDateResolutions([['after', '2026-04-01', '2026-04-01T00:00:00Z'], ['before', undefined, undefined]], NOW, 'UTC'), undefined);
   });

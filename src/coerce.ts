@@ -1122,21 +1122,27 @@ export interface RelativeDateResolution {
   /** The local date the form named. */
   date: string;
   resolved: string;
-  /** An exclusive end that covers the whole of `date`, so `resolved` is the next midnight. */
-  wholeDay?: true;
+  /**
+   * Set on an exclusive end that names `date`: `whole-day` when `resolved` is the next local
+   * midnight, `saturated` when that midnight was past the last expressible instant and
+   * `resolved` stops short of it.
+   */
+  end?: RelativeDateEnd;
 }
 
+export type RelativeDateEnd = 'whole-day' | 'saturated';
+
 export function relativeDateResolutions(
-  bounds: Array<[param: string, given: unknown, resolved: string | undefined, wholeDay?: true]>,
+  bounds: Array<[param: string, given: unknown, resolved: string | undefined, end?: RelativeDateEnd]>,
   nowMs: number,
   zone: string | undefined,
 ): RelativeDateResolution[] | undefined {
-  const found = bounds.flatMap(([param, given, resolved, wholeDay]): RelativeDateResolution[] => {
+  const found = bounds.flatMap(([param, given, resolved, end]): RelativeDateResolution[] => {
     if (!isRelativeDateForm(given) || resolved === undefined) return [];
     const form = given.trim();
     // Already accepted once by the coercion with the same clock and zone, so this cannot throw.
     const date = resolveRelativeDate(form, param, nowMs, zone, '')!;
-    return [{ param, form, date, resolved, ...(wholeDay ? { wholeDay } : {}) }];
+    return [{ param, form, date, resolved, ...(end ? { end } : {}) }];
   });
   return found.length ? found : undefined;
 }

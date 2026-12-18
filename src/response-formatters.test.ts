@@ -1098,7 +1098,7 @@ describe('the relative-date note', () => {
   // What the resolver gives on 6 April in Sydney, the day after daylight time ends (+11 -> +10).
   const relativeDates = [
     { param: 'startDate', form: 'yesterday', date: '2026-04-05', resolved: '2026-04-04T13:00:00Z' },
-    { param: 'endDate', form: '+1w', date: '2026-04-13', resolved: '2026-04-13T14:00:00Z', wholeDay: true as const },
+    { param: 'endDate', form: '+1w', date: '2026-04-13', resolved: '2026-04-13T14:00:00Z', end: 'whole-day' as const },
   ];
   // The end names its own date first: the exclusive midnight alone reads as a day late.
   const NOTE = '\n\nNote: startDate "yesterday" resolved to 2026-04-05T00:00:00+11:00; ' +
@@ -1123,6 +1123,18 @@ describe('the relative-date note', () => {
     assert.equal(formatEmailQueryResult(result), `Showing 0 of 0 results.\n[]${note}`);
     assert.equal(formatRawQueryResult(result), `Showing 0 of 0 results.\n[]${note}`);
   }));
+
+  it('does not claim the whole day for an end that was saturated short of it', () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const text = formatCalendarEventList({ events: [], total: 0, relativeDates: [
+        { param: 'endDate', form: '+7973y', date: '9999-12-31', resolved: '9999-12-31T23:59:59Z', end: 'saturated' },
+      ] });
+      assert.ok(text.endsWith('\n\nNote: endDate "+7973y" is 9999-12-31 (ending 9999-12-31T18:59:59-05:00).'), text);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
 
   it('is absent when no bound was relative', () => {
     assert.equal(formatEmailQueryResult({ items: [], total: 0 }), 'Showing 0 of 0 results.\n[]');

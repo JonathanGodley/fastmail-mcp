@@ -56,9 +56,10 @@ export function formatCalendarEventList(result: CalendarEventQueryResult): strin
 /** What each relative date bound resolved to, in local time with its offset (#269). */
 export function buildRelativeDateNote(resolutions?: RelativeDateResolution[]): string {
   if (!resolutions?.length) return '';
-  // A whole-day end leads with its date: the next midnight alone reads as a day late.
-  const parts = resolutions.map(({ param, form, date, resolved, wholeDay }) => wholeDay
-    ? `${param} "${form}" is ${date}, the whole day (ending ${toLocalIso(resolved)})`
+  // An end leads with its date: the next midnight alone reads as a day late. A saturated end
+  // stops short of that midnight, so it does not claim the whole day.
+  const parts = resolutions.map(({ param, form, date, resolved, end }) => end
+    ? `${param} "${form}" is ${date}${end === 'whole-day' ? ', the whole day' : ''} (ending ${toLocalIso(resolved)})`
     : `${param} "${form}" resolved to ${toLocalIso(resolved)}`);
   return `\n\nNote: ${parts.join('; ')}.`;
 }

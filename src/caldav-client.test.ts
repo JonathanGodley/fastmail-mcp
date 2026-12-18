@@ -1052,7 +1052,7 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
       });
       assert.deepEqual(result.relativeDates, [
         { param: 'startDate', form: 'yesterday', date: '2026-08-23', resolved: '2026-08-22T14:00:00Z' },
-        { param: 'endDate', form: '+1w', date: '2026-08-31', resolved: '2026-08-31T14:00:00Z', wholeDay: true },
+        { param: 'endDate', form: '+1w', date: '2026-08-31', resolved: '2026-08-31T14:00:00Z', end: 'whole-day' },
       ]);
     } finally {
       setDefaultTimezone(undefined);
@@ -1076,9 +1076,20 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
       const result = await client.getCalendarEvents(undefined, 50, 'today', '+7973y');
 
       assert.deepEqual(result.relativeDates?.[1],
-        { param: 'endDate', form: '+7973y', date: '9999-12-31', resolved: '9999-12-31T23:59:59Z', wholeDay: true });
+        { param: 'endDate', form: '+7973y', date: '9999-12-31', resolved: '9999-12-31T23:59:59Z', end: 'saturated' });
     } finally {
       setDefaultTimezone(undefined);
+    }
+  });
+
+  it('names endDate when it refuses an endDate (#269)', async () => {
+    const client = new CalDAVCalendarClient({ username: 'test', password: 'test', now: () => Date.parse('2026-08-24T02:00:00Z') });
+    (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) => []),
+    });
+    for (const endDate of ['soon', '+9999y']) {
+      await assert.rejects(() => client.getCalendarEvents(undefined, 50, '2026-08-01', endDate),
+        (e: any) => e instanceof InvalidInputError && /^endDate (is not a valid date|"\+9999y" resolves)/.test(e.message), endDate);
     }
   });
 });
