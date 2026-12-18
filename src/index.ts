@@ -493,13 +493,13 @@ const SCOPE_ARRAY_REJECT_DESC =
 
 const REQUIRED_MAILBOXES_PARAM_DESC =
   'Mailboxes the message must be filed in, ALL of them (e.g. mail carrying several labels at once). ' +
-  'Each entry is a mailbox reference. ' + MAILBOX_REF_FORMS + SCOPE_ARRAY_REJECT_DESC +
+  'Each entry is a mailbox reference, in the forms `mailbox` takes.' + SCOPE_ARRAY_REJECT_DESC +
   ' Like mailbox, this is an explicit scope: the default Trash/Spam exclusion and its note are off.';
 
 const EXCLUDE_MAILBOXES_PARAM_DESC =
   'Mailboxes to exclude, SOLELY-IN (JMAP inMailboxOtherThan): a message is hidden only when EVERY mailbox it is filed in is excluded, so one in the Inbox plus an excluded label is still returned. ' +
   'Nothing offers strict exclusion; for that, filter the results yourself. ' +
-  'Each entry is a mailbox reference. ' + MAILBOX_REF_FORMS + SCOPE_ARRAY_REJECT_DESC +
+  'Each entry is a mailbox reference, in the forms `mailbox` takes.' + SCOPE_ARRAY_REJECT_DESC +
   ' The entries join the default Trash/Spam exclusion as one set, so a message in Trash and an excluded label is hidden though neither exclusion alone would hide it. ' +
   'The default exclusion and its note stay on, except that naming Trash or Spam here takes that role out of the default set, and the note stops suggesting includeTrash/includeSpam. ' +
   'With requiredMailboxes, a message must be in every required mailbox and in at least one outside the excluded set.';
@@ -955,7 +955,7 @@ const TOOLS = [
             },
             textBody: {
               type: 'string',
-              description: 'Plain-text body, for a plain message or as your own text alternative beside htmlBody. A text-only reply or forward cannot show the original\'s images: a reply drops them, a forward attaches them (not with includeOriginalAttachments:false), and the result says which. A CDATA section is refused.',
+              description: 'Plain-text body, for a plain message or as your own text alternative beside htmlBody. A CDATA section is refused.',
             },
             htmlBody: {
               type: 'string',
@@ -1481,7 +1481,7 @@ const TOOLS = [
             startDate: {
               type: 'string',
               description:
-                'Start of the window, inclusive. A date (2027-03-01) is LOCAL midnight in the configured zone (FASTMAIL_TIMEZONE, else this server\'s own), not UTC; a datetime with Z or an offset is that instant, and one with neither is local time. A relative date is the local date it names: today, yesterday, tomorrow, or a whole number then d, w, m or y (7d, 2w, 3m, 1y) counted BACK from today in the configured zone, + counting ahead (+7d); a month or year step clamps to the month\'s last day. A trailing "Note:" line gives what each relative bound resolved to. Other spellings and days a month does not have are refused, listing the accepted forms, and so is a startDate not before endDate.',
+                'Start of the window, inclusive. A date (2027-03-01) is LOCAL midnight in the configured zone (FASTMAIL_TIMEZONE, else this server\'s own), not UTC; a datetime with Z or an offset is that instant, and one with neither is local time. A relative date is the local date it names: today, yesterday, tomorrow, or a whole number then d, w, m or y (7d, 2w, 3m, 1y) counted BACK from today in the configured zone, + counting ahead (+7d); a month or year step clamps to the month\'s last day. A trailing "Note:" line gives what each relative bound resolved to. Other spellings and days a month does not have are refused, listing the accepted forms, and so is a startDate that does not resolve before endDate.',
             },
             endDate: {
               type: 'string',
