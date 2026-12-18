@@ -174,6 +174,7 @@ describe('broken-collection disclosure in the tool surface', () => {
     create_calendar_event: 'create',
     update_calendar_event: 'write',
     delete_calendar_event: 'write',
+    respond_to_calendar_event: 'write',
   };
 
   it('passes each calendar handler the consequence its own call actually supports', () => {
@@ -193,7 +194,7 @@ describe('broken-collection disclosure in the tool surface', () => {
     // ENUMERATED, not sampled: the claim is about every calendar tool, so every one of them
     // has to be present and matched. list_calendar_events builds its note in
     // formatCalendarEventList instead; calendar-list-handler.test.ts pins its consequence.
-    const BUILT_IN_CASE_BODY = ['create_calendar_event', 'delete_calendar_event', 'get_calendar_event', 'list_calendars', 'update_calendar_event'];
+    const BUILT_IN_CASE_BODY = ['create_calendar_event', 'delete_calendar_event', 'get_calendar_event', 'list_calendars', 'respond_to_calendar_event', 'update_calendar_event'];
     assert.deepEqual(
       [...found.keys()].sort(),
       BUILT_IN_CASE_BODY,
@@ -211,7 +212,7 @@ describe('broken-collection disclosure in the tool surface', () => {
     // exists to prevent. Interpolating the constant makes the quoted text follow the emitted
     // text by construction.
     const source = readFileSync(join(SRC_DIR, 'index.ts'), 'utf8');
-    // ENUMERATED per tool, not counted across the file: the claim is that each of the six
+    // ENUMERATED per tool, not counted across the file: the claim is that each of the seven
     // calendar descriptions quotes it, and a total would stay green while one description
     // dropped the phrase and another gained a second mention of it.
     for (const tool of Object.keys(CONTEXT_BY_TOOL)) {

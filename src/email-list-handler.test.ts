@@ -4,6 +4,7 @@ import { listEmailsTool, searchEmailsTool } from './email-list-handler.js';
 import type { EmailListClient } from './email-list-handler.js';
 import type { QueryResult } from './jmap-client.js';
 import { buildExclusionNote, formatEmailQueryResult, formatRawQueryResult } from './response-formatters.js';
+import { fakeMemoAccess } from './testing/memo-access.js';
 
 const EMAIL = {
   id: 'M1',
@@ -23,10 +24,10 @@ function page(overrides: Partial<QueryResult> = {}): QueryResult {
   return { items: [EMAIL, { ...EMAIL, id: 'M2' }], total: 10, position: 4, ...overrides };
 }
 
-function stubClient(result: QueryResult = page()) {
+function stubClient(result: QueryResult = page(), memos = fakeMemoAccess()) {
   const getEmails = mock.fn(async (..._args: Parameters<EmailListClient['getEmails']>) => result);
   const searchEmails = mock.fn(async (..._args: Parameters<EmailListClient['searchEmails']>) => result);
-  return { client: { getEmails, searchEmails } satisfies EmailListClient, getEmails, searchEmails };
+  return { client: { getEmails, searchEmails, memoAccess: memos.memoAccess } satisfies EmailListClient, getEmails, searchEmails, memos };
 }
 
 const TOOLS = [
@@ -318,6 +319,23 @@ describe('searchEmailsTool', () => {
     );
     assert.equal(calls(stub), 0);
   });
+
+  // #269: the relative-date note says how the query was read, so it precedes the note about
+  // what the query withheld, on both renderings.
+  it('puts the relative-date note before the exclusion note', async () => {
+    const result = page({
+      exclusion: EXCLUSION,
+      relativeDates: [{ param: 'after', form: '7d', date: '2027-02-23', resolved: '2027-02-23T00:00:00Z' }],
+    });
+    const relative = '\n\nNote: after "7d" resolved to ';
+    for (const args of [{}, { raw: true }]) {
+      const text = (await searchEmailsTool(args, 20, stubClient(result).client))[0].text;
+      const at = text.indexOf(relative);
+      assert.ok(at > text.indexOf('\n['), `the note follows the JSON: ${text}`);
+      assert.ok(text.endsWith(buildExclusionNote(EXCLUSION)) && at < text.length - buildExclusionNote(EXCLUSION).length,
+        `the exclusion note comes last: ${text}`);
+    }
+  });
 });
 
 describe('listEmailsTool and searchEmailsTool', () => {
@@ -420,6 +438,35 @@ describe('listEmailsTool and searchEmailsTool', () => {
           { isUnread: true, isPinned: false, isAnswered: true, isForwarded: false },
         ]);
       });
+    });
+  }
+});
+
+describe('list and search memo (#266)', () => {
+  const marked = (id: string, n: number) => ({ ...EMAIL, id, blobId: `B${n}`, messageId: [`m${n}@example.invalid`], keywords: { $hasmemo: true } });
+  const memos = () => fakeMemoAccess([
+    { id: 'N1', forId: 'M1', threadId: 'T1', blobId: 'B1', messageId: 'm1@example.invalid', text: 'first' },
+    { id: 'N2', forId: 'M2', threadId: 'T1', blobId: 'B2', messageId: 'm2@example.invalid', text: 'second' },
+  ]);
+
+  for (const { name, run } of TOOLS) {
+    it(`${name}: one lookup for the whole page, each message showing its own memo`, async () => {
+      const m = memos();
+      const stub = stubClient(page({ items: [marked('M1', 1), marked('M2', 2), EMAIL] }), m);
+      const items = JSON.parse((await run({}, 20, stub.client))[0].text.split('\n')[1]);
+      assert.deepEqual(items.map((e: any) => e.memo), ['first', 'second', undefined]);
+    });
+
+    it(`${name}: looks nothing up under raw, or under fields that name no memo field`, async () => {
+      for (const args of [{ raw: true }, { fields: ['subject'] }]) {
+        const m = memos();
+        const stub = stubClient(page({ items: [marked('M1', 1)] }), m);
+        await run(args, 20, stub.client);
+        assert.equal(m.calls.length, 0, JSON.stringify(args));
+      }
+      const m = memos();
+      await run({ fields: ['memo'] }, 20, stubClient(page({ items: [marked('M1', 1)] }), m).client);
+      assert.equal(m.calls.length, 3);
     });
   }
 });

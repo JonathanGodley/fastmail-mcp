@@ -161,9 +161,10 @@ most tools, so the helpers are centralised in `src/coerce.ts`:
   error), clamped to `[1, max]`; a non-numeric value, or one that truncates to 0, takes the
   tool's default. It never throws.
 - `coerceUtcDate` — a date or datetime to the JMAP `UTCDate` shape (`2026-07-20T00:00:00Z`)
-  for the `search_emails` `after` / `before` filters. `YYYY-MM-DD` expands to midnight at the
+  for the `search_emails` `after` / `before` filters and `snooze_email`'s `until`. `YYYY-MM-DD` expands to midnight at the
   start of that day in the **configured zone**, a `YYYY-MM-DDThh:mm:ss` with no zone is read in
-  that zone, and one with `Z` or an offset is taken as written; **every other
+  that zone, one with `Z` or an offset is taken as written, and a relative form (`today`, `7d`,
+  `+1w`) is read as the local date it names (see "A calendar window's DAY is a local day"); **every other
   shape is a loud reject** naming the parameter, because the mail server's own rejection
   (`invalidArguments`) names no argument at all. This is the deliberate exception to the
   lenient-coercion rule above: `new Date()`'s fallback parser accepts `2026/07/20` and
@@ -224,7 +225,7 @@ hold the same event id, and `findCalendarObjectByUID` queries every selectable c
 keeps every match rather than stopping at the first. What the three tools then do with a
 two-copy result differs by tool, and the split is the whole convention:
 
-- **`update_calendar_event` / `delete_calendar_event` refuse.** `ambiguousEventIdError`
+- **`update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` refuse.** `ambiguousEventIdError`
   (`src/caldav-client.ts`) names each copy by its calendar and its own resource `url`, and
   nothing is written. This is the narrowing-argument rule in its sharpest form: acting on
   whichever copy discovery reached first would be a write to a record the caller did not
@@ -460,6 +461,16 @@ input. `src/approval-preview.ts` puts them there
 - **Text a recipient may not see is still shown.** The opening is read from the html, hidden text
   included, so a long hidden preheader can fill it. An address the clean-up changed is marked,
   since the mail goes to the stored one.
+- **A calendar write shows whether it will mail, and what that turned on** (#271). A create
+  lists its guests under `2_will_email` only with `notify: true`, otherwise under
+  `2_will_not_email`. An update or delete shows `3_email` and each guest's fate (invited, may be
+  told of the change, cancelled, silent, or not mailed by this write), both taken from the write
+  itself run up to its request, so the prompt and the wire cannot disagree. Beside them are the
+  rule's inputs: whether the event has ended (in `2_when`) and whether the organizer is this
+  account. On a received invitation the guests are the organizer's list, which this write
+  does not mail, and a call that drops this account's own line says it may send the organizer
+  a reply. Since the inputs are fields, an event that ends between the prompt and the call no
+  longer matches, and the call is refused.
 
 A new tool that sends, deletes or moves by id, or that mails anyone, gets an entry in `PREVIEWS`.
 Four existing tools have none on purpose. `edit_draft` sends nothing, its input carries the new
@@ -904,7 +915,7 @@ calendar rejects raised in `src/caldav-client.ts` itself follow the same rule an
 `InvalidInputError` directly: the start/end frame and ordering checks below, the date
 format and control-character rejects, the participant-address rejects, a `calendarId` or
 `eventId` that resolves to nothing, and the repeating-event refusal that
-`update_calendar_event` / `delete_calendar_event` raise (see below). The refusal those two raise
+`update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` raise (see below). The refusal those three raise
 for a hit on the id that did not come back whole (#239) is split by the same rule:
 `InvalidInputError` when it offers a handle (a readable copy's url, or the addressed record's
 own UID), a plain `Error` that says to retry otherwise. `src/contacts-calendar.ts` follows it too — its
@@ -2270,6 +2281,19 @@ window share one resolver (`resolveWindowBound`), so they reject an identical se
 and read an accepted one identically; they differ only in the calendar end's day offset and in
 the accepted-formats sentence each rejection carries.
 
+**A relative form is turned into a local DATE first, and nothing after that knows it was
+relative** ([#269](https://github.com/JonathanGodley/fastmail-mcp/issues/269)).
+`resolveWindowBound` hands `today`, `7d`, `+1w`, `3m` and the rest to `resolveRelativeDate`,
+which counts from the date the clock reads in the configured zone and returns `YYYY-MM-DD`; the
+date-only path then reads it exactly as if the caller had typed that date, so `endDate: "today"`
+covers the whole of today and a backwards window is still refused. So the forms work on the five
+bounds that reach this resolver (`after`, `before`, `startDate`, `endDate`, snooze's `until`) and
+on nothing else; `create_calendar_event`'s `start`/`end` and the occurrence id are written to an
+event and keep their strict ISO forms. A result outside years 0001-9999 is refused by the
+resolver itself, since the date-only path has no range check of its own. The clock is a parameter (`JmapClient`'s constructor, `CalDAVConfig.now`,
+snooze's `now`). `search_emails` and `list_calendar_events` name what each relative bound resolved
+to in a trailing `Note:`; snooze's `wakeAt` already is the resolved instant.
+
 **The shared half does not cover the TIME components.**
 `classifyDateValue` never reads the hour and minute out; `resolveWindowBound` reads the
 components itself with a shape-only pattern and hands them to `Date.UTC`, which **rolls** rather
@@ -2370,8 +2394,9 @@ The window starts at LOCAL MIDNIGHT TODAY, resolved through the same wall-clock 
 date-only `startDate` takes (`startOfLocalDayUtcIso` in `coerce.ts`, which calls
 `zoneOffsetMsAt` and `wallClockToUtcMs` rather than re-deriving either). "No bounds" and
 "today's date as `startDate`" must not answer two different questions. The clock is INJECTED -
-`CalDAVConfig.now`, defaulting to `Date.now` - and read once per call, so the two ends of one
-window cannot straddle a midnight and the behaviour is unit-testable at all: a default window
+`CalDAVConfig.now`, defaulting to `Date.now` - and read once per call, before the bounds are
+coerced, so a relative bound (`startDate: "today"`) and the default window read the same clock,
+the two ends of one window cannot straddle a midnight, and the behaviour is unit-testable at all: a default window
 computed from the real clock can only be asserted against a value the test recomputes the same
 way, which tests nothing.
 
@@ -2491,7 +2516,7 @@ Three measured consequences, in ascending order of how bad they are:
 
 The write path inherits all of it wherever the recurrence test or the ORGANIZER/ATTENDEE
 presence gates would steer an in-place patch from `/m` tests over the stored payload. The
-recurrence one decides whether `update_calendar_event` / `delete_calendar_event` refuse the call outright
+recurrence one decides whether `update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` refuse the call outright
 (`isRecurringSeriesResource`, which takes `RRULE` **and** `RDATE` as markers, because a series
 may list its occurrences instead of stating a rule), so a forged `RRULE:` or `RDATE:` line in a
 `SUMMARY` would either block a legitimate edit or, read the other way, hide a real recurrence

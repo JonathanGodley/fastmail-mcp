@@ -840,7 +840,7 @@ describe('update_calendar_event echoes the resolved event id', () => {
     const body = collectCaseBodies().get('delete_calendar_event');
     assert.ok(body, 'could not find the delete_calendar_event case in src/index.ts');
     const code = body.join('\n');
-    assert.match(code, /const deleted = await davClient\.deleteCalendarEvent\(eventId, occurrence\);/);
+    assert.match(code, /const deleted = await davClient\.deleteCalendarEvent\(eventId, occurrence, notify\);/);
     assert.match(
       code,
       /return \{ content: deleteCalendarEventContent\(deleted, buildBrokenCollectionNote\(deleted\.brokenCollections, 'write'\)\) \};/,
@@ -851,7 +851,7 @@ describe('update_calendar_event echoes the resolved event id', () => {
 // A falsy guard would refuse `eventId: 0` or `false` as "required" before the client's
 // type refusal could name the real problem; only an absent id is "required".
 describe('the calendar event handlers require eventId by presence, not truthiness', () => {
-  for (const tool of ['get_calendar_event', 'update_calendar_event', 'delete_calendar_event']) {
+  for (const tool of ['get_calendar_event', 'update_calendar_event', 'delete_calendar_event', 'respond_to_calendar_event']) {
     it(tool, () => {
       const body = collectCaseBodies().get(tool);
       assert.ok(body, `could not find the ${tool} case in src/index.ts`);

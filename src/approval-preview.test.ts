@@ -7,6 +7,8 @@ import {
   PREVIEWED_TOOLS, approvalPreview, assertPreviewMatches, splitPreview,
 } from './approval-preview.js';
 import type { PreviewSources } from './approval-preview.js';
+import type { SchedulingFacts, WritePlan } from './caldav-client.js';
+import type { MemoAccess } from './memo.js';
 
 const SAM = { name: 'Sam Lee', email: 'sam@example.com' };
 const ALEX = { email: 'alex@example.com' };
@@ -37,7 +39,52 @@ const MAILBOXES = [
   { id: 'mb-b', name: 'Receipts', parentId: 'mb-a' },
 ];
 
-interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; asked?: string[][] }
+interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; scheduling?: SchedulingFacts; plan?: WritePlan | Error; asked?: string[][]; memos?: Array<string | null>; memoTarget?: Record<string, unknown>; memoUsername?: string; noMemosMailbox?: true; memoLookupFails?: true }
+
+/** An account holding message m1 and one memo per text, oldest first; null is a memo whose text cannot be read. */
+function memoAccount(
+  texts: Array<string | null>, over: Record<string, unknown> = {}, username = 'me@example.com', noMemosMailbox = false, lookupFails = false,
+): MemoAccess {
+  const target = {
+    id: 'm1', threadId: 't1', blobId: 'b1', messageId: ['m1@example.invalid'], subject: 'Lunch',
+    from: [SAM], receivedAt: '2026-01-15T12:00:00Z', keywords: { $hasmemo: true }, ...over,
+  };
+  const memos = texts.map((text, i) => ({
+    id: `n${i}`, mailboxIds: { 'mb-memos': true }, keywords: { $memo: true }, inReplyTo: ['m1@example.invalid'],
+    'header:X-ME-Memo-For:asText': 'b1', receivedAt: `2026-02-${10 + i}T00:00:00Z`, text,
+  }));
+  return {
+    accountId: 'a',
+    username,
+    async call(calls) {
+      return calls.map(([name, args, tag]) => {
+        if (name === 'Mailbox/get') return [name, { list: noMemosMailbox ? [] : [{ id: 'mb-memos', role: 'memos' }] }, tag];
+        if (name === 'Thread/get' && lookupFails) return ['error', { type: 'serverFail' }, tag];
+        if (name === 'Thread/get') return [name, { list: [{ id: 't1', emailIds: ['m1', ...memos.map(m => m.id)] }] }, tag];
+        if (args.fetchTextBodyValues) {
+          // A null text is a memo the server answers for with no value for its text part.
+          const asked = memos.filter(m => args.ids.includes(m.id));
+          return [name, { list: asked.map(m => ({ id: m.id, bodyStructure: { partId: '1', type: 'text/plain' }, textBody: [{ partId: '1' }], bodyValues: m.text === null ? {} : { 1: { value: m.text } } })) }, tag];
+        }
+        return [name, { list: [target, ...memos].filter(e => args.ids.includes(e.id)) }, tag];
+      });
+    },
+  };
+}
+
+// The default event's facts and write plan: organised, Sam mailed, ended 2026-01-15T13:00Z. What
+// the plan holds is computed by the write itself; caldav-notify.test.ts drives a real client.
+const ENDED_WITH_SAM: SchedulingFacts = { role: 'organised', mailed: [SAM], silent: [], endMs: Date.UTC(2026, 0, 15, 13), ended: true };
+const NO_GUESTS: SchedulingFacts = { role: 'none', mailed: [], silent: [], ended: false };
+const endedPlan = (change: 'kept' | 'removed'): WritePlan => ({
+  notify: false, outcome: { notify: false, source: 'default', reason: 'ended', role: 'organised' }, role: 'organised',
+  ended: true, endKnown: true, guests: [{ ...SAM, change, fate: 'not mailed' }],
+});
+const NOTHING_PLANNED: WritePlan = { notify: false, role: 'none', ended: false, endKnown: false, guests: [] };
+function planned(stub: Stub, change: 'kept' | 'removed'): WritePlan {
+  if (stub.plan instanceof Error) throw stub.plan;
+  return stub.plan ?? (stub.event ? NOTHING_PLANNED : endedPlan(change));
+}
 
 function sources(stub: Stub = {}): PreviewSources {
   return {
@@ -48,6 +95,7 @@ function sources(stub: Stub = {}): PreviewSources {
         return stub.summaries ?? ids.map((id, i) => summary(id, i + 1));
       },
       getMailboxes: async () => MAILBOXES,
+      memoAccess: async () => memoAccount(stub.memos ?? ['Call Sam'], stub.memoTarget, stub.memoUsername, stub.noMemosMailbox, stub.memoLookupFails),
     }),
     contacts: () => ({
       getContactById: async () => stub.contact
@@ -60,7 +108,10 @@ function sources(stub: Stub = {}): PreviewSources {
       getCalendarEventById: async () => ({
         event: stub.event
           ?? { id: 'e1', url: 'u', title: 'Lunch', start: '2026-01-15T12:00', end: '2026-01-15T13:00', participants: [SAM] },
+        scheduling: stub.scheduling ?? (stub.event ? NO_GUESTS : ENDED_WITH_SAM),
       }),
+      planCalendarUpdate: async () => planned(stub, 'kept'),
+      planCalendarDelete: async () => planned(stub, 'removed'),
     }),
   };
 }
@@ -113,20 +164,30 @@ const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<stri
     shows: { '1_change': 'Sam Lee', '2_emails': 'sam@example.com' },
   },
   create_calendar_event: {
-    input: { calendarId: 'https://cal.example.com/work/', title: 'Lunch', participants: [{ email: 'sam@example.com', name: 'Sam Lee' }] },
+    input: { calendarId: 'https://cal.example.com/work/', title: 'Lunch', participants: [{ email: 'sam@example.com', name: 'Sam Lee' }], notify: true },
     shows: { '1_calendar': 'Home', '2_will_email': 'Sam Lee <sam@example.com>' },
   },
   delete_calendar_event: {
     input: { eventId: 'e1' },
     shows: {
-      '1_delete': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00', '3_may_email': 'Sam Lee <sam@example.com>',
+      '1_delete': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00, has ended',
+      '3_email': 'no by default: the event has ended', '4_guests': 'Sam Lee <sam@example.com> (not mailed by this write)',
     },
   },
   update_calendar_event: {
     input: { eventId: 'e1', title: 'Dinner' },
     shows: {
-      '1_change': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00', '3_may_email': 'Sam Lee <sam@example.com>',
+      '1_change': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00, has ended',
+      '3_email': 'no by default: the event has ended', '4_guests': 'Sam Lee <sam@example.com> (not mailed by this write)',
     },
+  },
+  respond_to_calendar_event: {
+    input: { eventId: 'e1', response: 'Tentative' },
+    shows: { '1_answer': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00', '3_sending': 'tentative' },
+  },
+  set_email_memo: {
+    input: { emailId: 'm1', text: 'Book a table' },
+    shows: { '1_memo_on': 'Sam Lee, 2026-01-15: Lunch', '2_removes_1': 'Call Sam', '4_new_memo': 'Book a table' },
   },
   delete_mailbox: {
     input: { mailbox: 'mb-b' },
@@ -301,10 +362,144 @@ describe('bulk and event details', () => {
     assert.equal(shown['2_when'], '2026-02-05T12:00');
   });
 
-  it('shows the organizer of an event, with or without attendees', async () => {
-    const event = { id: 'e1', url: 'u', title: 'Review', organizer: { email: 'boss@example.com' } };
-    const alone = (await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event }))).updatedInput;
-    assert.deepEqual(alone, { '1_delete': 'Review', '4_organizer': 'boss@example.com', eventId: 'e1' });
+  it('says a new event\'s guests will not be emailed unless notify is true', async () => {
+    const input = { calendarId: 'Work', title: 'x', participants: [{ email: 'sam@example.com' }] };
+    const quiet = (await preview('create_calendar_event', input)).updatedInput;
+    assert.equal(quiet['2_will_not_email'], 'sam@example.com');
+    assert.ok(!('2_will_email' in quiet));
+    assert.equal((await preview('create_calendar_event', { ...input, notify: 'false' })).updatedInput['2_will_not_email'], 'sam@example.com');
+  });
+
+  it('leaves the answer out of the prompt when the call carries none', async () => {
+    const shown = (await preview('respond_to_calendar_event', { eventId: 'e1' })).updatedInput;
+    assert.equal('3_sending' in shown, false);
+  });
+
+  it('lists only the organizer as who an answer emails, never the other attendees', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Review', participants: [SAM, ALEX], organizer: { name: 'Boss', email: 'boss@example.com' } };
+    const shown = (await preview('respond_to_calendar_event', { eventId: 'e1', response: 'declined' }, sources({ event }))).updatedInput;
+    assert.deepEqual(shown, {
+      '1_answer': 'Review', '3_sending': 'declined', '4_would_email': 'Boss <boss@example.com>', eventId: 'e1', response: 'declined',
+    });
+  });
+
+  it('lists the five newest memos a memo call would remove, counts the rest, and cuts each at 300 characters', async () => {
+    const long = 'x'.repeat(301);
+    const texts = ['first', 'second', 'third', 'fourth', 'fifth', long];
+    const shown = (await preview('set_email_memo', { emailId: 'm1', text: '  ' }, sources({ memos: texts }))).updatedInput;
+    assert.equal(shown['2_removes_1'], `${'x'.repeat(300)}…`);
+    assert.equal(shown['2_removes_2'], 'fifth');
+    assert.equal(shown['2_removes_5'], 'second');
+    assert.equal(shown['2_removes_6'], undefined);
+    assert.equal(shown['3_not_shown'], '1 more');
+    assert.equal(shown['4_new_memo'], 'clear the memo');
+  });
+
+  it('shows why a memo call would be refused, instead of the memos it would remove', async () => {
+    const shown = (await preview('set_email_memo', { emailId: 'm1', text: 'x' }, sources({ memoTarget: { keywords: { $draft: true } } }))).updatedInput;
+    assert.match(shown['2_refused'], /draft/);
+    assert.equal(Object.keys(shown).some(k => k.startsWith('2_removes')), false);
+  });
+
+  it('shows every refusal the call itself would raise', async () => {
+    const cases: Array<[Record<string, unknown>, Stub, RegExp]> = [
+      [{ emailId: 'm1', text: 'note' }, { noMemosMailbox: true }, /no Memos mailbox/],
+      [{ emailId: 'm1', text: String.fromCharCode(0x200b) }, {}, /no visible text/],
+      [{ emailId: 'm1', text: 'note' }, { memoUsername: 'Me <me@example.com>' }, /username/],
+    ];
+    for (const [input, stub, pattern] of cases) {
+      const shown = (await preview('set_email_memo', input, sources(stub))).updatedInput;
+      assert.match(shown['2_refused'] ?? '', pattern, JSON.stringify(stub));
+      assert.equal(Object.keys(shown).some(k => k.startsWith('2_removes')), false);
+    }
+  });
+
+  it('reads a memo call with no text as a clear, trims its id, and shows a memo with no visible text as such', async () => {
+    const shown = (await preview('set_email_memo', { emailId: ' m1 ' }, sources({ memos: [String.fromCharCode(0x200b)] }))).updatedInput;
+    assert.equal(shown['1_memo_on'], 'Sam Lee, 2026-01-15: Lunch');
+    assert.equal(shown['2_removes_1'], '(no text)');
+    assert.equal(shown['4_new_memo'], 'clear the memo');
+  });
+
+  it('counts no memo beyond the fifth when there are exactly five', async () => {
+    const shown = (await preview('set_email_memo', { emailId: 'm1', text: '' }, sources({ memos: ['a', 'b', 'c', 'd', 'e'] }))).updatedInput;
+    assert.equal(shown['2_removes_5'], 'a');
+    assert.equal('3_not_shown' in shown, false);
+  });
+
+  it('says the lookup failed, rather than showing a refusal, when the memo lookup fails', async () => {
+    const shown = (await preview('set_email_memo', { emailId: 'm1', text: 'x' }, sources({ memoLookupFails: true }))).updatedInput;
+    assert.deepEqual(Object.keys(shown).filter(k => /^\d_/.test(k)), ['1_lookup_failed']);
+  });
+
+  it('says a memo call removes no memo when there is none', async () => {
+    const shown = (await preview('set_email_memo', { emailId: 'm1', text: 'Hi\nthere' }, sources({ memos: [] }))).updatedInput;
+    assert.deepEqual(shown, { '1_memo_on': 'Sam Lee, 2026-01-15: Lunch', '2_removes': 'no memo', '4_new_memo': 'Hi there', emailId: 'm1', text: 'Hi\nthere' });
+  });
+
+  it('words the write\'s plan: the outcome, its inputs and each guest', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00', organizer: { email: 'me@example.com' } };
+    const organised: SchedulingFacts = { role: 'organised', mailed: [SAM], silent: [ALEX], ended: false };
+    const plan = (over: Partial<WritePlan>): WritePlan => ({
+      notify: true, outcome: { notify: true, source: 'default', reason: 'mailed-guests', role: 'organised' }, role: 'organised',
+      ended: false, endKnown: true,
+      guests: [{ ...SAM, change: 'kept', fate: 'told' }, { ...ALEX, change: 'removed', fate: 'not mailed' }], ...over,
+    });
+    const show = async (tool: string, input: object, over: Partial<WritePlan> | Error = {}, scheduling = organised) =>
+      (await preview(tool, { eventId: 'e1', ...input },
+        sources({ event, scheduling, plan: over instanceof Error ? over : plan(over) }))).updatedInput;
+
+    const on = await show('delete_calendar_event', {});
+    assert.equal(on['2_when'], '2027-01-10T09:00 to 2027-01-10T10:00, has not ended');
+    assert.equal(on['3_email'], 'yes by default: a guest is one the server mails and the event has not ended');
+    assert.equal(on['4_guests'], 'Sam Lee <sam@example.com> (may be told of the change; the server decides), alex@example.com (not mailed by this write)');
+    assert.equal(on['6_organizer'], 'me@example.com (you)');
+    // An update naming its participants lists them by what it does to the list.
+    const listed = await show('update_calendar_event', { participants: ['sam@example.com'] });
+    assert.deepEqual([listed['4_kept'], listed['4_removed'], '4_added' in listed, '4_guests' in listed],
+      ['Sam Lee <sam@example.com> (may be told of the change; the server decides)', 'alex@example.com (not mailed by this write)', false, false]);
+    // An explicit value decides it, so the end is not shown as an input.
+    const off = await show('delete_calendar_event', { notify: false }, { notify: false, outcome: { notify: false, source: 'caller', role: 'organised' } });
+    assert.equal(off['3_email'], 'no: notify is false');
+    assert.equal(off['2_when'], '2027-01-10T09:00 to 2027-01-10T10:00');
+    assert.equal((await show('update_calendar_event', { notify: true }, { outcome: { notify: true, source: 'caller', role: 'organised' } }))['3_email'], 'yes: notify is true');
+    assert.match((await show('delete_calendar_event', {}, { ended: true }))['2_when'], /, has ended$/);
+    assert.match((await show('delete_calendar_event', {}, { endKnown: false }))['2_when'], /, end unreadable, so counted as not ended$/);
+    // A plan the server refuses leaves the outcome unknown; one occurrence's delete never mails.
+    assert.equal((await show('delete_calendar_event', {}, new Error('offline')))['3_email'], 'cannot tell: the server could not plan this write now');
+    assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }))));
+    const received = await show('delete_calendar_event', {}, {
+      notify: false, outcome: { notify: false, source: 'default', reason: 'organizer-silent', role: 'received' }, role: 'received', guests: [],
+    }, { role: 'received', mailed: [], silent: [], ended: false, organizerSilent: true });
+    assert.equal(received['3_email'], 'no by default: the organizer line leaves this event\'s mail to another client');
+    assert.equal(received['6_organizer'], 'me@example.com (not you: an invitation you received)');
+    assert.ok(!('4_guests' in received));
+  });
+
+  it('words each default and says when a move\'s end is the one judged', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00', organizer: { email: 'me@example.com' } };
+    const organised: SchedulingFacts = { role: 'organised', mailed: [], silent: [], ended: false };
+    const plan = (over: Partial<WritePlan> = {}): WritePlan => ({
+      notify: false, outcome: { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' }, role: 'organised',
+      ended: false, endKnown: true, guests: [], ...over,
+    });
+    const show = async (tool: string, input: object, over: Partial<WritePlan> = {}) =>
+      (await preview(tool, { eventId: 'e1', ...input }, sources({ event, scheduling: organised, plan: plan(over) }))).updatedInput;
+    assert.equal((await show('delete_calendar_event', {}))['3_email'], 'no by default: no guest is one the server mails');
+    assert.equal((await show('delete_calendar_event', {}, {
+      notify: true, outcome: { notify: true, source: 'default', reason: 'received', role: 'received' }, role: 'received',
+    }))['3_email'], 'yes by default: a received invitation that has not ended');
+    // Either side moved is a move; an unreadable new end is named as the new one.
+    assert.match((await show('update_calendar_event', { start: '2027-02-01T09:00:00' }))['2_when'], /, the new end has not ended$/);
+    assert.match((await show('update_calendar_event', { end: '2027-02-01T10:00:00' }))['2_when'], /, the new end has not ended$/);
+    assert.match((await show('update_calendar_event', { end: '2027-02-01T10:00:00' }, { endKnown: false }))['2_when'],
+      /, the new end is unreadable, so counted as not ended$/);
+    // A delete takes no start or participants, so stray ones change nothing it shows.
+    const stray = await show('delete_calendar_event', { start: '2027-02-01T09:00:00', participants: [] }, {
+      guests: [{ email: 'sam@example.com', change: 'removed', fate: 'not mailed' }],
+    });
+    assert.match(stray['2_when'], /, has not ended$/);
+    assert.deepEqual([stray['4_guests'], '4_removed' in stray], ['sam@example.com (not mailed by this write)', false]);
   });
 
   it('names a time zone it could not read', async () => {

@@ -1,6 +1,7 @@
 import { getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
 import { projectListEmail } from './field-projection.js';
 import { describeUntrusted, describeUntrustedAt, echoCallerText, parseAddress, toolJson } from './coerce.js';
+import type { RelativeDateResolution } from './coerce.js';
 import { nonDefaultContactKind, simplifyEntryMap } from './contact-card.js';
 import type { ArchiveEmailResult, ArchiveResult, QueryResult, SavedBodySizes, UpdateDraftResult } from './jmap-client.js';
 import { CALENDAR_OPEN_WINDOW_DAYS, buildEtcGmtZoneNote, buildMalformedStructureNote, buildUnreadableEventNote, describeEventCopies, describeUnusableCopies, summariseBrokenCollections } from './caldav-client.js';
@@ -48,11 +49,24 @@ export function formatCalendarEventList(result: CalendarEventQueryResult): strin
     + buildEtcGmtZoneNote(events)
     + buildMalformedStructureNote(events)
     + buildUnreadableEventNote(events)
-    + buildBrokenCollectionNote(result.brokenCollections, 'read');
+    + buildBrokenCollectionNote(result.brokenCollections, 'read')
+    + buildRelativeDateNote(result.relativeDates);
+}
+
+/** What each relative date bound resolved to, in local time with its offset (#269). */
+export function buildRelativeDateNote(resolutions?: RelativeDateResolution[]): string {
+  if (!resolutions?.length) return '';
+  // An end leads with its date: the next midnight alone reads as a day late. A saturated end
+  // stops short of that midnight, so it does not claim the whole day.
+  const parts = resolutions.map(({ param, form, date, resolved, end }) => end
+    ? `${param} "${form}" is ${date}${end === 'whole-day' ? ', the whole day' : ''} (ending ${toLocalIso(resolved)})`
+    : `${param} "${form}" resolved to ${toLocalIso(resolved)}`);
+  return `\n\nNote: ${parts.join('; ')}.`;
 }
 
 export function formatRawQueryResult(result: QueryResult): string {
-  return `${formatQuerySummary(result, { paged: true })}\n${toolJson(result.items)}`;
+  return `${formatQuerySummary(result, { paged: true })}\n${toolJson(result.items)}`
+    + buildRelativeDateNote(result.relativeDates);
 }
 
 // The one seam list_emails and search_emails render through, so `fields` projection cannot
@@ -60,7 +74,8 @@ export function formatRawQueryResult(result: QueryResult): string {
 // under a narrower shape would be a scope lie.
 export function formatEmailQueryResult(result: QueryResult, options?: { fields?: ReadonlySet<string> }): string {
   const simplified = result.items.map(e => projectListEmail(simplifyEmail(e), options?.fields));
-  return `${formatQuerySummary(result, { paged: true })}\n${toolJson(simplified)}`;
+  return `${formatQuerySummary(result, { paged: true })}\n${toolJson(simplified)}`
+    + buildRelativeDateNote(result.relativeDates);
 }
 
 // Wider than describeUntrusted's 64, so an ordinary subject or Message-ID is echoed whole.
@@ -313,12 +328,12 @@ export function buildAmbiguousEventNote(
       + `${describeEventCopies(otherCopies)}. The event above is the record AT that url, not one `
       + (addressCollision
         ? 'picked from the set. Because the listing shows another record under this same id, '
-          + 'update_calendar_event and delete_calendar_event REFUSE this id. '
+          + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE this id. '
           + (addressCollision.addressedUid
             ? 'Pass the event\'s own `id` (its UID) to act on the event above, or'
             : 'No event id reaches the event above alone through this server;')
           + ' pass the `url` of one of the others to act on that one.'
-        : 'picked from the set, and update_calendar_event and delete_calendar_event act on that '
+        : 'picked from the set, and update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that '
           + 'same record when given this id. To reach one of the others, pass its own `url`.')
     );
   }
@@ -326,7 +341,7 @@ export function buildAmbiguousEventNote(
     `\n\nNote: this event id names ${total} records in this account. The event above is the FIRST `
     + 'copy this server finds, not a chosen one, and its `url` field names that copy alone. The id '
     + `also names ${others}: ${describeEventCopies(otherCopies)}. `
-    + 'update_calendar_event and delete_calendar_event REFUSE an id that names more than one '
+    + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE an id that names more than one '
     + 'record — pass the `url` of the copy you mean in place of the id, which they accept '
     + 'wherever they accept an id and which ADDRESSES exactly one record.'
   );
@@ -360,7 +375,7 @@ export function buildUnusableCopiesNote(unreadableCopies?: UnusableCopy[]): stri
   const one = unreadableCopies.length === 1;
   return `\n\nNote: this event id also matched ${one ? 'a record' : `${unreadableCopies.length} records`} this server `
     + `could not use as this event: ${describeUnusableCopies(unreadableCopies)}. The event above is a record it could use. `
-    + 'update_calendar_event and delete_calendar_event refuse this id while '
+    + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id while '
     + `${one ? 'that record cannot' : 'those records cannot'} be used.`;
 }
 

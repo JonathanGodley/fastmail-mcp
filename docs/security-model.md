@@ -244,14 +244,15 @@ The draft-first surface is built so that one named verb transmits: `send_draft`.
 true of everything a caller *composes*, and it is the basis on which a name-based
 permission system can gate a single tool. It is not true of the account as a whole.
 
-Naming attendees on a calendar event causes mail to be sent. When the event is written the
-server emails each attendee an invitation from this account; deleting that event later
-emails them a cancellation; changing the attendee list notifies whoever the change affects.
+Attendees on a calendar event can cause mail to be sent. Unless an attendee is marked
+silent, the server emails them an invitation from this account when they are added, an
+update when the event changes and a cancellation when it is deleted; deleting an invitation
+you received sends its organizer a decline.
 This is CalDAV scheduling doing its job — the sending happens server-side in response to the
-write, not in any code here — so there is no draft, no `send_draft` call, and no flag in
-this server that suppresses it. Confirmed by observation, not inference: an event created
-with a single attendee produced an outbound invitation, and deleting it produced the
-cancellation.
+write, not in any code here — so there is no draft and no `send_draft` call; the write
+tools' `notify` is what controls it. Confirmed by observation, not inference: an event written
+with a single ordinary attendee produced an outbound invitation, and deleting it produced the
+cancellation (`scripts/probes/calendar-schedule-agent.probe.mjs`, case O1).
 
 **The reach.** A caller that can reach `create_calendar_event` can cause mail to be sent to
 an address of its choosing, with attacker-influenced text in the event title, description
@@ -259,16 +260,19 @@ and location, under the account's own identity. That is a smaller surface than a
 message — the recipient sees a meeting invitation rather than free-form mail, and the body
 is the event — but it is a real one, and it is reachable with `send_draft` fully denied.
 
-**Why it is documented rather than blocked.** Refusing attendees would remove the feature
-outright, since this server has no way to write an attendee without the server scheduling
-it, and the tool's purpose includes inviting people. CalDAV scheduling does define one:
-`SCHEDULE-AGENT=NONE` on the `ATTENDEE` line (RFC 6638 section 7.1) tells the server to
-send nothing for that attendee. Whether Fastmail honours it has not been measured; #114
-holds that measurement and the decision on gating. So today the control is disclosure: the tool
-description says plainly that naming an attendee emails them, and the parameter is optional
-— an event written without `participants` notifies nobody. An operator who needs the
-guarantee that nothing leaves the account has to deny `create_calendar_event` and
-`update_calendar_event` alongside `send_draft`.
+**Why it is switched rather than blocked.** Refusing attendees would remove the feature
+outright, and the tools' purpose includes inviting people. So the write tools take `notify`
+(#114, #271), and its defaults lean quiet: a create writes each attendee with
+`SCHEDULE-AGENT=NONE` (RFC 6638 section 7.1), which Fastmail was measured to honour through
+every later write, and an update or delete suppresses scheduling with a request header unless
+the event has not ended and either already has an attendee the server mails or is an
+invitation you received. `scripts/probes/calendar-schedule-agent.probe.mjs` measured each mechanism. The
+switch is a default, not a guard: a caller that reaches the tools can pass `notify: true`. An
+operator who needs the guarantee that nothing leaves the account has to deny
+`create_calendar_event`, `update_calendar_event`, `delete_calendar_event` and
+`respond_to_calendar_event` alongside `send_draft`. `respond_to_calendar_event` exists to
+send and takes no `notify`: answering an invitation mails the organizer a reply, again
+server-side, and its only recipient is the organizer the invitation names.
 
 ## Attaching in-account content is its own opt-in (`FASTMAIL_ALLOW_BLOB_ATTACH`)
 

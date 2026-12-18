@@ -11,6 +11,7 @@ import { coerceBool, coerceUtcDate, describeUntrusted, InvalidInputError, LENIEN
 import { getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
 import { EMAIL_PROPERTIES_COMPACT, attachMailboxInfo, buildMailboxInfoMap } from './jmap-client.js';
 import { projectListEmail } from './field-projection.js';
+import { MEMO_FIELD_DESC, attachMemos } from './memo.js';
 import type { ToolContent } from './mailbox-handler.js';
 
 export const SNOOZE_CAPABILITY = 'https://www.fastmail.com/dev/mail';
@@ -148,7 +149,7 @@ export function parseWakeTime(value: unknown, now: Date = new Date(), zone: stri
   if (value === undefined || value === null || value === '') {
     throw new InvalidInputError('until is required, e.g. 2026-11-03T09:00:00+11:00');
   }
-  const until = coerceUtcDate(value, 'until', zone)!;
+  const until = coerceUtcDate(value, 'until', zone, now.getTime())!;
   if (Date.parse(until) <= now.getTime()) {
     throw new InvalidInputError(`until is not in the future: ${describeUntrusted(String(value))} is ${toLocalIso(until, zone)}`);
   }
@@ -178,6 +179,7 @@ export async function listSnoozedEmails(args: any, t: SnoozeTransport, limit: nu
   const total = typeof query.total === 'number' ? { total: query.total } : {};
   if (raw) return [{ type: 'text', text: toolJson({ ...total, emails: list }) }];
   attachMailboxInfo(list, buildMailboxInfoMap([...mb.byId.values()]));
+  await attachMemos(list, async () => ({ accountId, call: methodCalls => t.call(methodCalls) }));
   const items = list.map((e: any) => {
     const dest = e.snoozed?.moveToMailboxId;
     return {
@@ -240,7 +242,7 @@ const EXPERIMENTAL_NOTE =
 export const SNOOZE_TOOLS = [
   {
     name: 'list_snoozed_emails',
-    description: 'List the messages in the Snoozed mailbox, soonest wake time first. Returns { total, emails }; total is omitted when Fastmail does not return it, and then a full page may not be every snoozed message. Each email is a summary (metadata and preview, no body, no sentAt; date in local time with a UTC offset) plus wakeAt, in the same form: when Fastmail returns it, unread, to wakeInto, normally the Inbox. raw=true returns the JMAP objects, sentAt included, with the wake time in UTC under `snoozed`.' + EXPERIMENTAL_NOTE,
+    description: 'List the messages in the Snoozed mailbox, soonest wake time first. Returns { total, emails }; total is omitted when Fastmail does not return it, and then a full page may not be every snoozed message. Each email is a summary (metadata and preview, no body, no sentAt; date in local time with a UTC offset) plus wakeAt, in the same form: when Fastmail returns it, unread, to wakeInto, normally the Inbox. ' + MEMO_FIELD_DESC + ' raw=true returns the JMAP objects, sentAt included, with the wake time in UTC under `snoozed`.' + EXPERIMENTAL_NOTE,
     inputSchema: {
       type: 'object',
       properties: {
@@ -256,7 +258,7 @@ export const SNOOZE_TOOLS = [
       type: 'object',
       properties: {
         emailId: { type: 'string', description: 'ID of the email to snooze' },
-        until: { type: 'string', description: 'When it comes back, in the future: a datetime such as 2026-11-03T09:00:00+11:00 or 2026-11-02T22:00:00Z (taken exactly as written), or 2026-11-03T09:00:00 with no offset (read as local time in the configured timezone, FASTMAIL_TIMEZONE or the host\'s). A date alone means midnight at its start.' },
+        until: { type: 'string', description: 'When it comes back, in the future: a datetime such as 2026-11-03T09:00:00+11:00 or 2026-11-02T22:00:00Z (taken exactly as written), or 2026-11-03T09:00:00 with no offset (read as local time in the configured timezone, FASTMAIL_TIMEZONE or the host\'s). A date alone means midnight at its start. A relative date works too and wakes at local midnight on the day it names: tomorrow, or +3d, +2w, +1m, +1y ahead. Ahead needs the +, since 7d with no sign counts back and is refused as not in the future.' },
       },
       required: ['emailId', 'until'],
     },

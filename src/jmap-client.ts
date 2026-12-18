@@ -1,6 +1,7 @@
 import { FastmailAuth } from './auth.js';
 import { validateFastmailUrl } from './url-validation.js';
-import { parseAddress, requireNonEmpty, validateClearFields, coerceUtcDate, describeUntrusted, echoPath, joinCapped, PathAccessError, InvalidInputError } from './coerce.js';
+import { parseAddress, requireNonEmpty, validateClearFields, coerceUtcDate, relativeDateResolutions, describeUntrusted, echoPath, joinCapped, PathAccessError, InvalidInputError } from './coerce.js';
+import type { RelativeDateResolution } from './coerce.js';
 import { getDefaultTimezone, htmlValueMissing } from './email-formatter.js';
 import type { AttachmentSpec } from './coerce.js';
 import { normalizeBodies, htmlHasVisibleContent, buildBodyParts, isBlank, assertBodyInputs } from './body-format.js';
@@ -43,6 +44,7 @@ import type { AttachmentAvailability } from './inline-notes.js';
 import { matchSubjectPrefix, noteEditSubjectPrefix } from './subject-prefix.js';
 import { buildIdCollapseNote } from './id-collapse-note.js';
 import { trimEnd } from './trim-end.js';
+import type { MemoAccess } from './memo.js';
 // unlink is a security control, not a convenience: the exclusive-create download
 // path removes the file it just refused to trust before rewriting it.
 import { writeFile, mkdir, realpath, stat, lstat, open, unlink } from 'fs/promises';
@@ -206,6 +208,8 @@ export interface JmapSession {
    * capability (contacts in particular) can be a DIFFERENT account, so read it from here.
    */
   primaryAccounts?: Record<string, string>;
+  /** The account's login (RFC 8620 section 2), the From of a memo; any string, or absent. */
+  username?: string;
 }
 
 /**
@@ -253,6 +257,8 @@ export interface QueryResult<T = any> {
     excludedRoles: string[];   // roles actually excluded (note fires iff hidden>0)
     unresolvedRoles: string[]; // roles intended-but-NOT-excluded (fail-loud note)
   };
+  // Out of band like `exclusion`: rendered as a trailing note, never in the JSON.
+  relativeDates?: RelativeDateResolution[];
 }
 
 // `unresolvedRoles` are roles meant to be excluded but not resolved: fail-loud, never
@@ -1439,7 +1445,8 @@ export class JmapClient {
   private auth: FastmailAuth;
   private session: JmapSession | null = null;
 
-  constructor(auth: FastmailAuth) {
+  // `now`: the clock a relative date bound counts from.
+  constructor(auth: FastmailAuth, private readonly now: () => number = Date.now) {
     this.auth = auth;
   }
 
@@ -1731,10 +1738,25 @@ export class JmapClient {
       capabilities: sessionData.capabilities,
       downloadUrl: sessionData.downloadUrl,
       uploadUrl: sessionData.uploadUrl,
-      primaryAccounts: sessionData.primaryAccounts
+      primaryAccounts: sessionData.primaryAccounts,
+      ...(typeof sessionData.username === 'string' ? { username: sessionData.username } : {}),
     };
 
     return this.session;
+  }
+
+  /** The JMAP access the memo lookup and set_email_memo take (src/memo.ts). */
+  async memoAccess(): Promise<MemoAccess> {
+    const session = await this.getSession();
+    return {
+      accountId: session.accountId,
+      username: session.username,
+      maxObjectsInGet: session.capabilities?.['urn:ietf:params:jmap:core']?.maxObjectsInGet,
+      call: async (methodCalls) => (await this.makeRequest({
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
+        methodCalls,
+      })).methodResponses,
+    };
   }
 
   async makeRequest(request: JmapRequest): Promise<JmapResponse> {
@@ -4907,8 +4929,9 @@ export class JmapClient {
     // Before any network work, so a bad value fails naming its argument (#70).
     // Read in the configured zone, the one the calendar window and the rendered `date` use.
     const zone = getDefaultTimezone();
-    const after = coerceUtcDate(filters.after, 'after', zone);
-    const before = coerceUtcDate(filters.before, 'before', zone);
+    const nowMs = this.now();
+    const after = coerceUtcDate(filters.after, 'after', zone, nowMs);
+    const before = coerceUtcDate(filters.before, 'before', zone, nowMs);
 
     const mailboxes = await this.getMailboxes();
     const resolvedMailboxId = await this.resolveMailboxId(filters.mailbox, mailboxes);
@@ -4949,7 +4972,7 @@ export class JmapClient {
     });
     const exclusionIntended = !hasExplicitScope && (!filters.includeTrash || !filters.includeSpam);
 
-    return this.runFilteredQuery({
+    const result = await this.runFilteredQuery({
       base,
       conds,
       exclusion,
@@ -4961,6 +4984,9 @@ export class JmapClient {
       mailboxes,
       position: filters.position,
     });
+    const relativeDates = relativeDateResolutions([['after', filters.after, after], ['before', filters.before, before]], nowMs, zone);
+    if (relativeDates) result.relativeDates = relativeDates;
+    return result;
   }
 
   async getThread(

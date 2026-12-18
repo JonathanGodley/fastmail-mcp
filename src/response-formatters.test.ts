@@ -1093,6 +1093,56 @@ describe('formatCalendarEventList', () => {
   });
 });
 
+// #269: a relative bound's resolution is shown in the configured zone, after the JSON.
+describe('the relative-date note', () => {
+  // What the resolver gives on 6 April in Sydney, the day after daylight time ends (+11 -> +10).
+  const relativeDates = [
+    { param: 'startDate', form: 'yesterday', date: '2026-04-05', resolved: '2026-04-04T13:00:00Z' },
+    { param: 'endDate', form: '+1w', date: '2026-04-13', resolved: '2026-04-13T14:00:00Z', end: 'whole-day' as const },
+  ];
+  // The end names its own date first: the exclusive midnight alone reads as a day late.
+  const NOTE = '\n\nNote: startDate "yesterday" resolved to 2026-04-05T00:00:00+11:00; ' +
+    'endDate "+1w" is 2026-04-13, the whole day (ending 2026-04-14T00:00:00+10:00).';
+  const withZone = (fn: () => void) => {
+    setDefaultTimezone('Australia/Sydney');
+    try { fn(); } finally { setDefaultTimezone(undefined); }
+  };
+
+  it('ends list_calendar_events\' text, after the other notes', () => withZone(() => {
+    const text = formatCalendarEventList({ events: [], total: 0, brokenCollections: ['/cal/broken/'], relativeDates });
+    assert.ok(text.endsWith(`${buildBrokenCollectionNote(['/cal/broken/'], 'read')}${NOTE}`), text);
+  }));
+
+  it('follows the JSON on both search_emails renderings', () => withZone(() => {
+    // On 2 April in Sydney. `before` is exclusive at the START of its date, so it is no whole-day end.
+    const result = { items: [], total: 0, relativeDates: [
+      { param: 'after', form: '7d', date: '2026-03-26', resolved: '2026-03-25T13:00:00Z' },
+      { param: 'before', form: 'today', date: '2026-04-02', resolved: '2026-04-01T13:00:00Z' },
+    ] };
+    const note = '\n\nNote: after "7d" resolved to 2026-03-26T00:00:00+11:00; before "today" resolved to 2026-04-02T00:00:00+11:00.';
+    assert.equal(formatEmailQueryResult(result), `Showing 0 of 0 results.\n[]${note}`);
+    assert.equal(formatRawQueryResult(result), `Showing 0 of 0 results.\n[]${note}`);
+  }));
+
+  it('does not claim the whole day for an end that was saturated short of it', () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const text = formatCalendarEventList({ events: [], total: 0, relativeDates: [
+        { param: 'endDate', form: '+7973y', date: '9999-12-31', resolved: '9999-12-31T23:59:59Z', end: 'saturated' },
+      ] });
+      assert.ok(text.endsWith('\n\nNote: endDate "+7973y" is 9999-12-31 (ending 9999-12-31T18:59:59-05:00).'), text);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('is absent when no bound was relative', () => {
+    assert.equal(formatEmailQueryResult({ items: [], total: 0 }), 'Showing 0 of 0 results.\n[]');
+    assert.equal(formatRawQueryResult({ items: [], total: 0 }), 'Showing 0 of 0 results.\n[]');
+    assert.equal(formatCalendarEventList({ events: [], total: 0 }), 'Showing 0 of 0 results.\n[]');
+  });
+});
+
 // ---------- formatContactQueryResult ----------
 
 describe('formatContactQueryResult', () => {
@@ -2675,7 +2725,7 @@ describe('buildAmbiguousEventNote', () => {
     // Told only that there are two, a caller reads it as a curiosity and calls
     // delete_calendar_event next. The point of the note is that the next call will not work.
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }]);
-    assert.match(note, /update_calendar_event and delete_calendar_event REFUSE/);
+    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE/);
     assert.match(note, /pass the `url` of the copy you mean/);
     // Where to put it, not just what to reach for: the url replaces the id in the same
     // parameter, which is the half a caller has to be told or they look for a new one.
@@ -2767,7 +2817,7 @@ describe('buildAmbiguousEventNote', () => {
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true);
     assert.ok(note.startsWith('\n\n'), JSON.stringify(note.slice(0, 8)));
     assert.match(note, /the record AT that url, not one picked from the set/);
-    assert.match(note, /update_calendar_event and delete_calendar_event act on that same record/);
+    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that same record/);
     // Still counted and still listed: the other copies exist, and the addressed reading
     // changes what the note SAYS about them rather than hiding them.
     assert.match(note, /2 records answer to it in all/);
@@ -2800,7 +2850,7 @@ describe('buildAmbiguousEventNote', () => {
     assert.ok(note.startsWith('\n\n'), JSON.stringify(note.slice(0, 8)));
     assert.match(note, /the record AT that url, not one picked from the set/);
     assert.doesNotMatch(note, /act on that same record/);
-    assert.match(note, /update_calendar_event and delete_calendar_event REFUSE this id/);
+    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE this id/);
     assert.match(note, /Pass the event's own `id` \(its UID\) to act on the event above/);
     assert.match(note, /Pass the event's own `id` \(its UID\) to act on the event above, or pass the `url` of one of the others to act on that one\.$/);
     assert.ok(note.includes(`"Work" ("${WORK}")`), note);

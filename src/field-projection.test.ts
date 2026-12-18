@@ -559,3 +559,11 @@ describe('bodyHtmlSize ride-alongs (#250)', () => {
     assert.deepEqual(projectListEmail(email({ bodyHtmlSize: 7000 }), new Set(['bodyTextSize'])), { bodyHtmlSize: 7000 });
   });
 });
+
+describe('memo projection (#266)', () => {
+  it('brings memoUnresolved along only with memo', () => {
+    const email = { id: 'M1', subject: 's', from: 'f', memoUnresolved: true as const };
+    assert.deepEqual(projectEmail(email, new Set(['subject'])), { subject: 's' });
+    assert.deepEqual(projectEmail(email, new Set(['memo'])), { memoUnresolved: true });
+  });
+});

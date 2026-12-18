@@ -2,6 +2,7 @@ import { attachDraftBodyHash } from './body-hash.js';
 import { coerceBool, InvalidInputError, toolJson } from './coerce.js';
 import { bodyTextUnavailableReason, simplifyEmail } from './email-formatter.js';
 import { parseEmailFields, projectEmail, wantsHtmlBody } from './field-projection.js';
+import { attachMemos, wantsMemo } from './memo.js';
 import { assertStripQuotedNotRaw } from './quote-strip.js';
 import type { JmapClient } from './jmap-client.js';
 import type { ToolContent } from './contacts-handler.js';
@@ -9,6 +10,7 @@ import type { ToolContent } from './contacts-handler.js';
 /** The client surface get_email needs. `JmapClient` satisfies it structurally. */
 export interface EmailGetClient {
   getEmailById: JmapClient['getEmailById'];
+  memoAccess: JmapClient['memoAccess'];
 }
 
 export async function getEmailTool(args: any, client: EmailGetClient): Promise<ToolContent> {
@@ -30,6 +32,7 @@ export async function getEmailTool(args: any, client: EmailGetClient): Promise<T
   const strip = coerceBool(stripQuoted, 'stripQuoted') ?? false;
   assertStripQuotedNotRaw(strip, raw);
   const email = await client.getEmailById(emailId);
+  if (!raw && wantsMemo(fields)) await attachMemos([email], () => client.memoAccess());
   const simplified = simplifyEmail(email, {
     includeHtml: verbose || wantsHtmlBody(fields),
     stripQuoted: strip,

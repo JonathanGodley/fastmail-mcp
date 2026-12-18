@@ -3300,7 +3300,7 @@ describe('searchEmails', () => {
   it('rejects an unparseable date bound before making any request', async () => {
     const makeReq = stubRequests(client, async () => ({ methodResponses: [] }));
     await assert.rejects(
-      () => client.searchEmails({ before: 'yesterday' }),
+      () => client.searchEmails({ before: 'last week' }),
       (err: Error) => {
         assert.ok(err instanceof InvalidInputError);
         assert.match(err.message, /^before is not a valid date/);
@@ -3308,6 +3308,46 @@ describe('searchEmails', () => {
       },
     );
     assert.equal(makeReq.mock.calls.length, 0);
+  });
+
+  it('resolves relative bounds against the injected clock and carries what they became (#269)', async () => {
+    const auth = new FastmailAuth({ apiToken: 'fake-token' });
+    // 01:00 on 1 April in Sydney (+11): the local date is not the UTC one.
+    const clocked = new JmapClient(auth, () => Date.UTC(2026, 2, 31, 14, 0, 0));
+    mock.method(clocked, 'getSession', async () => ({ apiUrl: 'https://api.example.com/jmap/api/', accountId: ACCOUNT_ID, capabilities: {} }));
+    mock.method(clocked, 'getMailboxes', async () => [DRAFTS_MAILBOX]);
+    const makeReq = stubRequests(clocked, async () => ({
+      methodResponses: [
+        ['Email/query', { ids: [], total: 0 }, 'query'],
+        ['Email/get', { list: [] }, 'emails'],
+      ],
+    }));
+    setDefaultTimezone('Australia/Sydney');
+    let result;
+    try {
+      result = await clocked.searchEmails({ after: '7d', before: 'today', limit: 10 });
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+    const filter = callArguments(makeReq)[0].methodCalls[0][1].filter;
+    // Seven local days back from 1 April, and the start of 1 April.
+    assert.equal(filter.after, '2026-03-24T13:00:00Z');
+    assert.equal(filter.before, '2026-03-31T13:00:00Z');
+    assert.deepEqual(result.relativeDates, [
+      { param: 'after', form: '7d', date: '2026-03-25', resolved: '2026-03-24T13:00:00Z' },
+      { param: 'before', form: 'today', date: '2026-04-01', resolved: '2026-03-31T13:00:00Z' },
+    ]);
+  });
+
+  it('carries no relative dates when every bound is absolute', async () => {
+    stubRequests(client, async () => ({
+      methodResponses: [
+        ['Email/query', { ids: [], total: 0 }, 'query'],
+        ['Email/get', { list: [] }, 'emails'],
+      ],
+    }));
+    const result = await client.searchEmails({ after: '2026-03-25T13:00:00Z', limit: 10 });
+    assert.equal('relativeDates' in result, false);
   });
 });
 

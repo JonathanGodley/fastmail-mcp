@@ -13,6 +13,7 @@ import type { SnoozeTransport } from './snooze.js';
 import { setDefaultTimezone, simplifyEmail } from './email-formatter.js';
 import { EMAIL_PROPERTIES_COMPACT } from './jmap-client.js';
 import { projectListEmail } from './field-projection.js';
+import { fakeMemoAccess } from './testing/memo-access.js';
 
 const NOW = new Date('2026-11-02T09:00:00Z');
 const MAILBOXES = [
@@ -81,7 +82,25 @@ describe('parseWakeTime', () => {
     assert.throws(() => parseWakeTime(undefined, NOW), (e: any) => e instanceof InvalidInputError && /until is required/.test(e.message));
   });
   it('refuses something that is not a date', () => {
-    assert.throws(() => parseWakeTime('tomorrow', NOW), InvalidInputError);
+    assert.throws(() => parseWakeTime('next week', NOW), InvalidInputError);
+  });
+  // 20:00 on 2 November in Sydney (+11) at NOW.
+  it('wakes a relative date at local midnight on the day it names, counted from the clock it is given (#269)', () => {
+    assert.equal(parseWakeTime('tomorrow', NOW, 'Australia/Sydney'), '2026-11-02T13:00:00Z');
+    assert.equal(parseWakeTime('+1w', NOW, 'Australia/Sydney'), '2026-11-08T13:00:00Z');
+  });
+  it('names until in a refusal of a value that is not a date', () => {
+    assert.throws(() => parseWakeTime('soon', NOW), (e: any) => e instanceof InvalidInputError && e.message.startsWith('until is not a valid date'));
+  });
+  it('tells the caller that ahead needs + and that tomorrow wakes at local midnight', () => {
+    const until = (SNOOZE_TOOLS.find(t => t.name === 'snooze_email')!.inputSchema.properties as any).until;
+    assert.equal(until.type, 'string');
+    assert.match(until.description, /wakes at local midnight on the day it names: tomorrow/);
+    assert.match(until.description, /Ahead needs the \+/);
+  });
+  it('refuses a relative date that counts back, as not in the future', () => {
+    assert.throws(() => parseWakeTime('7d', NOW, 'Australia/Sydney'), (e: any) => e instanceof InvalidInputError && /^until is not in the future: 7d is 2026-10-26T00:00:00\+11:00$/.test(e.message));
+    assert.throws(() => parseWakeTime('today', NOW, 'Australia/Sydney'), (e: any) => e instanceof InvalidInputError && /not in the future/.test(e.message));
   });
 });
 
@@ -341,5 +360,41 @@ describe('snooze tool surface', () => {
         .filter(([, prop]: [string, any]) => prop.type === 'boolean' || (Array.isArray(prop.type) && prop.type.includes('boolean')))
         .map(([p]) => `${t.name}.${p}`));
     assert.deepEqual(booleanTyped.sort(), expected.sort(), 'a snooze tool declares a boolean parameter this test does not pin');
+  });
+});
+
+describe('list_snoozed_emails memo (#266)', () => {
+  const MARKED = {
+    a: { subject: 'A', blobId: 'B1', messageId: ['m1@example.invalid'], threadId: 'T1', keywords: { $hasmemo: true }, mailboxIds: { 'mb-snoozed': true }, snoozed: { until: '2026-11-03T00:00:00Z' } },
+  };
+  // The snooze account answers the list; the memo account answers the lookup, on the same transport.
+  function joined() {
+    const { t } = fakeAccount(structuredClone(MARKED));
+    const memos = fakeMemoAccess([{ id: 'N1', forId: 'a', threadId: 'T1', blobId: 'B1', messageId: 'm1@example.invalid', text: 'Wake note' }]);
+    const isLookup = (mc: any[]) => mc.some(([m, a]: any) => m === 'Thread/get' || a?.fetchTextBodyValues || a?.properties?.includes('header:X-ME-Memo-For:asText'));
+    const transport: SnoozeTransport = { accountId: t.accountId, call: mc => (isLookup(mc) ? memos.access.call(mc) : t.call(mc)) };
+    return { transport, memos };
+  }
+
+  it('shows the memo through the snooze transport', async () => {
+    const { transport, memos } = joined();
+    assert.equal(out(await listSnoozedEmails({}, transport, 50)).emails[0].memo, 'Wake note');
+    assert.equal(memos.calls.length, 3);
+  });
+
+  it('looks nothing up under raw', async () => {
+    const { transport, memos } = joined();
+    await listSnoozedEmails({ raw: true }, transport, 50);
+    assert.equal(memos.calls.length, 0);
+  });
+});
+
+describe('list_snoozed_emails description (#266)', () => {
+  it('opens with what the tool lists, carries the memo clause, and still says what raw returns', async () => {
+    const { MEMO_FIELD_DESC } = await import('./memo.js');
+    const description = SNOOZE_TOOLS.find(t => t.name === 'list_snoozed_emails')!.description;
+    assert.ok(description.startsWith('List the messages in the Snoozed mailbox, soonest wake time first.'));
+    assert.match(MEMO_FIELD_DESC, /^A message with a Fastmail memo carries its text as memo, or memoUnresolved: true/);
+    assert.ok(description.includes(` ${MEMO_FIELD_DESC} raw=true returns the JMAP objects, sentAt included, with the wake time in UTC under \`snoozed\`.`));
   });
 });

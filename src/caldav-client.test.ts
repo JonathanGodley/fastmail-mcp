@@ -1028,6 +1028,70 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
       setDefaultTimezone(undefined);
     }
   });
+
+  it('resolves relative bounds against the injected clock and carries what they became (#269)', async () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const client = new CalDAVCalendarClient({
+        username: 'test',
+        password: 'test',
+        // Noon on 24 August in Sydney (+10); the UTC date is the same, the local midnight is not.
+        now: () => Date.parse('2026-08-24T02:00:00Z'),
+      });
+      const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+        fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) => []),
+      });
+      (client as any).client = mockDAVClient;
+
+      const result = await client.getCalendarEvents(undefined, 50, 'yesterday', '+1w');
+
+      // Widened by fourteen hours at each edge, like any other window.
+      assert.deepEqual(callArguments(mockDAVClient.fetchCalendarObjects)[0].timeRange, {
+        start: '2026-08-22T00:00:00Z',
+        end: '2026-09-01T04:00:00Z',
+      });
+      assert.deepEqual(result.relativeDates, [
+        { param: 'startDate', form: 'yesterday', date: '2026-08-23', resolved: '2026-08-22T14:00:00Z' },
+        { param: 'endDate', form: '+1w', date: '2026-08-31', resolved: '2026-08-31T14:00:00Z', end: 'whole-day' },
+      ]);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('carries the saturated instant for a relative bound past the last expressible date (#269)', async () => {
+    setDefaultTimezone('America/New_York');
+    try {
+      const client = new CalDAVCalendarClient({
+        username: 'test',
+        password: 'test',
+        // 07:00 on 31 December in New York (-5): the end of 9999-12-31 there is past year 9999 in UTC.
+        now: () => Date.parse('2026-12-31T12:00:00Z'),
+      });
+      const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+        fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) => []),
+      });
+      (client as any).client = mockDAVClient;
+
+      const result = await client.getCalendarEvents(undefined, 50, 'today', '+7973y');
+
+      assert.deepEqual(result.relativeDates?.[1],
+        { param: 'endDate', form: '+7973y', date: '9999-12-31', resolved: '9999-12-31T23:59:59Z', end: 'saturated' });
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
+
+  it('names endDate when it refuses an endDate (#269)', async () => {
+    const client = new CalDAVCalendarClient({ username: 'test', password: 'test', now: () => Date.parse('2026-08-24T02:00:00Z') });
+    (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) => []),
+    });
+    for (const endDate of ['soon', '+9999y']) {
+      await assert.rejects(() => client.getCalendarEvents(undefined, 50, '2026-08-01', endDate),
+        (e: any) => e instanceof InvalidInputError && /^endDate (is not a valid date|"\+9999y" resolves)/.test(e.message), endDate);
+    }
+  });
 });
 
 describe('validateAndFormatICalDate', () => {
@@ -4580,7 +4644,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
     const updatedData = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data;
     assert.match(updatedData, /(^|\r\n)ORGANIZER;CN=[^\r\n]*:mailto:test@example\.com(\r\n|$)/);
-    assert.ok(updatedData.includes('ATTENDEE;CN=' ) || updatedData.includes('ATTENDEE:mailto:carol@example.com'));
+    assert.match(updatedData, /(^|\r\n)ATTENDEE[^\r\n]*:mailto:carol@example\.com(\r\n|$)/);
   });
 
   // The SEQUENCE-increment gate is the same shape of presence test, read the other way round:
@@ -5316,6 +5380,15 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     });
     assert.equal(result.eventId, UID);
     assert.equal(result.url, EVENT_URL);
+  });
+
+  // #271: notify is accepted beside occurrence and changes nothing on this path.
+  it('accepts notify with occurrence and sends the PUT without scheduling headers', async () => {
+    const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
+    const result = await client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z', false);
+    assert.equal('headers' in callArguments(mockDAVClient.updateCalendarObject)[0], false);
+    assert.equal(result.scheduling, undefined);
+    assert.ok(result.occurrence);
   });
 
   // #239: the occurrence path reaches the same refusal before it reads the series. The series
@@ -6307,6 +6380,7 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
         { email: 'alice@example.com', name: 'Alice' },
         { email: 'bob@example.com', name: 'Bob' },
       ],
+      notify: true,
     });
 
     const ical = callArguments(mockDAVClient.createCalendarObject)[0].iCalString;
