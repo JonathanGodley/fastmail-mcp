@@ -476,6 +476,32 @@ describe('bulk and event details', () => {
     assert.ok(!('4_guests' in received));
   });
 
+  it('words each default and says when a move\'s end is the one judged', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00', organizer: { email: 'me@example.com' } };
+    const organised: SchedulingFacts = { role: 'organised', mailed: [], silent: [], ended: false };
+    const plan = (over: Partial<WritePlan> = {}): WritePlan => ({
+      notify: false, outcome: { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' }, role: 'organised',
+      ended: false, endKnown: true, guests: [], ...over,
+    });
+    const show = async (tool: string, input: object, over: Partial<WritePlan> = {}) =>
+      (await preview(tool, { eventId: 'e1', ...input }, sources({ event, scheduling: organised, plan: plan(over) }))).updatedInput;
+    assert.equal((await show('delete_calendar_event', {}))['3_email'], 'no by default: no guest is one the server mails');
+    assert.equal((await show('delete_calendar_event', {}, {
+      notify: true, outcome: { notify: true, source: 'default', reason: 'received', role: 'received' }, role: 'received',
+    }))['3_email'], 'yes by default: a received invitation that has not ended');
+    // Either side moved is a move; an unreadable new end is named as the new one.
+    assert.match((await show('update_calendar_event', { start: '2027-02-01T09:00:00' }))['2_when'], /, the new end has not ended$/);
+    assert.match((await show('update_calendar_event', { end: '2027-02-01T10:00:00' }))['2_when'], /, the new end has not ended$/);
+    assert.match((await show('update_calendar_event', { end: '2027-02-01T10:00:00' }, { endKnown: false }))['2_when'],
+      /, the new end is unreadable, so counted as not ended$/);
+    // A delete takes no start or participants, so stray ones change nothing it shows.
+    const stray = await show('delete_calendar_event', { start: '2027-02-01T09:00:00', participants: [] }, {
+      guests: [{ email: 'sam@example.com', change: 'removed', fate: 'not mailed' }],
+    });
+    assert.match(stray['2_when'], /, has not ended$/);
+    assert.deepEqual([stray['4_guests'], '4_removed' in stray], ['sam@example.com (not mailed by this write)', false]);
+  });
+
   it('names a time zone it could not read', async () => {
     const whenOf = async (zones: object) => {
       const event = { id: 'e1', url: 'u', title: 'Call', start: '2026-01-15T12:00', end: '2026-01-15T13:00', ...zones };

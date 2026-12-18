@@ -4834,8 +4834,6 @@ export interface SchedulingFacts {
   /** Attendees other than the organizer and this account, by whether the server mails them. */
   mailed: Participant[];
   silent: Participant[];
-  /** Plain attendees the server still does not mail, because the organizer is absent or silent. */
-  unscheduled?: Participant[];
   /** A received copy whose ORGANIZER carries a SCHEDULE-AGENT other than SERVER, so Cyrus sends no reply. */
   organizerSilent?: true;
   /** The event's end instant, when it can be placed. */
@@ -4902,7 +4900,8 @@ function veventEnd(vevent: string, configuredZone: string, nowMs: number): { end
   // respond's `eventEndMs` reads it.
   const latest = (a: number, b: number | undefined) => (b !== undefined && Number.isFinite(b) ? Math.max(a, b) : a);
   if (end.zone === null) {
-    const wall = (side: { iso: string }) => Date.parse(`${side.iso.length === 10 ? `${side.iso}T00:00:00` : side.iso.replace(/Z$/, '')}Z`);
+    // Only a TZID'd date-time has no zone, so its iso is a wall clock with no Z.
+    const wall = (side: { iso: string }) => Date.parse(`${side.iso}Z`);
     const wallMs = latest(wall(end), start?.zone === null ? wall(start) : undefined);
     return { ended: Number.isFinite(wallMs) && wallMs + MAX_ZONE_OFFSET_MS < nowMs };
   }
@@ -4948,7 +4947,6 @@ export function eventSchedulingFacts(
     role,
     mailed: scheduled ? guests.filter(g => !g.silent) : [],
     silent: guests.filter(g => g.silent),
-    ...(scheduled || guests.every(g => g.silent) ? {} : { unscheduled: guests.filter(g => !g.silent) }),
     ...(organizerSilent ? { organizerSilent: true as const } : {}),
     ...(endMs === undefined ? {} : { endMs }),
     ended,
@@ -5106,9 +5104,7 @@ const SUPPRESS_SCHEDULING = { 'Scheduling-Enabled': 'F' } as const;
 // On a received copy, a DELETE also sends the organizer a decline unless Schedule-Reply is off.
 const SUPPRESS_SCHEDULING_DELETE = { 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' } as const;
 
-function withoutScheduleAgent(line: string): string {
-  const split = splitPropertyLine(line);
-  if (!split) return line;
+function withoutScheduleAgent(split: { head: string[]; value: string }): string {
   return `${split.head.filter((p, i) => i === 0 || paramName(p) !== 'SCHEDULE-AGENT').join(';')}:${split.value}`;
 }
 
@@ -6328,9 +6324,10 @@ export class CalDAVCalendarClient {
     } else if (inviteSilent && storedFacts.silent.length > 0) {
       const lines = parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').map(line => {
         const split = splitPropertyLine(line);
-        if (!parseAttendee(line).silent || (split && storedFacts.isSelf(calendarAddressKey(split.value)))) return fold(line);
+        // A line with no readable value (an unclosed quote) is left alone and not counted.
+        if (!split || !parseAttendee(line).silent || storedFacts.isSelf(calendarAddressKey(split.value))) return fold(line);
         unsilenced++;
-        return fold(withoutScheduleAgent(line));
+        return fold(withoutScheduleAgent(split));
       });
       data = removeAllICalProperties(data, 'ATTENDEE');
       data = insertBeforeEndVEvent(data, lines.join(lineEnding));
