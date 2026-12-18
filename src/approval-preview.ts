@@ -2,12 +2,13 @@
 // `approval_preview` tool, which adds numbered fields to the call's input; the tool itself
 // then refuses fields that no longer match. The contract is in docs/conventions.md.
 
-import { coerceParticipants, coerceStringArray, describeUntrustedAt, InvalidInputError, joinCapped, toolJson } from './coerce.js';
+import { coerceBool, coerceParticipants, coerceStringArray, describeUntrustedAt, InvalidInputError, joinCapped, toolJson } from './coerce.js';
 import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import type { CalendarEvent } from './caldav-client.js';
+import { defaultNotify } from './caldav-client.js';
+import type { CalendarEvent, SchedulingFacts } from './caldav-client.js';
 
 export const APPROVAL_PREVIEW_TOOL = 'approval_preview';
 
@@ -22,7 +23,7 @@ export interface PreviewSources {
   };
   contacts(): { getContactById(id: string): Promise<any> };
   calendar(): {
-    getCalendarEventById(id: string): Promise<{ event: CalendarEvent }>;
+    getCalendarEventById(id: string): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
 }
@@ -118,22 +119,56 @@ async function emailFields(
   return fields;
 }
 
+/**
+ * Whether an update or delete leaves scheduling on, by the rule the write itself applies
+ * (`defaultNotify`), with the inputs that decided it. An update that moves the event is judged
+ * at the write, on its new end, so only an outcome the new end cannot change is stated.
+ */
+function mailOutcome(verb: string, args: any, facts: SchedulingFacts): string | undefined {
+  const notify = coerceBool(args.notify, 'notify');
+  if (notify !== undefined) return notify ? 'yes: notify is true' : 'no: notify is false';
+  const addsGuests = verb === 'change' && (coerceParticipants(args.participants)?.length ?? 0) > 0;
+  const role = facts.role === 'none' && addsGuests ? 'organised' : facts.role;
+  if (role === 'none') return undefined;
+  const moved = verb === 'change' && (args.start !== undefined || args.end !== undefined);
+  const inputs = { role, mailed: facts.mailed.length };
+  if (moved) {
+    return defaultNotify({ ...inputs, ended: false })
+      ? 'yes by default, unless the new end has passed'
+      : 'no by default: no guest is one the server mails';
+  }
+  if (facts.ended) return 'no by default: the event has ended';
+  if (role === 'received') return 'yes by default: a received invitation that has not ended';
+  return defaultNotify({ ...inputs, ended: false })
+    ? 'yes by default: a guest is one the server mails and the event has not ended'
+    : 'no by default: no guest is one the server mails';
+}
+
 async function eventFields(
   verb: string, args: any, sources: PreviewSources,
 ): Promise<Record<string, string | undefined>> {
-  const { event } = await sources.calendar().getCalendarEventById(args.eventId);
+  const { event, scheduling } = await sources.calendar().getCalendarEventById(args.eventId);
   const one = args.occurrence != null;
   const clock = (time: string | undefined, unresolvedZone: string | undefined) =>
     time && shown(time) + (unresolvedZone ? ` (${shown(unresolvedZone)} time)` : '');
   const { start, end, unresolvedTimeZone, unresolvedEndTimeZone } = event;
   // The event does not say whether an unlabelled end shares the start's unresolved zone.
   const when = [clock(start, unresolvedTimeZone), clock(end, unresolvedEndTimeZone)];
+  // A single-occurrence delete refuses any series that schedules, so it mails no one.
+  const email = one ? undefined : mailOutcome(verb, args, scheduling);
+  // Shown whenever the default turns on it, so an event ending after the prompt changes what was approved.
+  const ends = email === undefined || args.notify != null ? undefined
+    : scheduling.endMs === undefined ? 'end unreadable, so counted as not ended'
+      : scheduling.ended ? 'has ended' : 'has not ended';
   return {
     [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${shown(event.title, TEXT_MAX) || 'an event with no title'}`,
-    '2_when': one ? shown(args.occurrence) : when.filter(Boolean).join(' to '),
-    '3_may_email': people(event.participants),
+    '2_when': one ? shown(args.occurrence) : [when.filter(Boolean).join(' to '), ends].filter(Boolean).join(', '),
+    '3_email': email,
+    '4_mailed': people(scheduling.mailed),
+    '5_silent': people(scheduling.silent),
     // Removing yourself from someone else's event can send them a reply.
-    '4_organizer': event.organizer && person(event.organizer),
+    '6_organizer': event.organizer
+      && `${person(event.organizer)}${scheduling.role === 'organised' ? ' (you)' : ' (not you: an invitation you received)'}`,
   };
 }
 
@@ -141,9 +176,11 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Recor
   const { calendars } = await sources.calendar().getCalendars();
   const wanted = String(args.calendarId).trim();
   const calendar = calendars.find(c => c.id === wanted) ?? calendars.find(c => c.displayName === wanted);
+  const guests = people(coerceParticipants(args.participants));
+  const notify = coerceBool(args.notify, 'notify') ?? false;
   return {
     '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found',
-    '2_will_email': people(coerceParticipants(args.participants)),
+    [notify ? '2_will_email' : '2_will_not_email']: guests,
   };
 }
 

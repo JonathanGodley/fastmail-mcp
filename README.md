@@ -10,7 +10,7 @@ A fork of [MadLlama25/fastmail-mcp](https://github.com/MadLlama25/fastmail-mcp) 
 ## What this fork adds over upstream
 
 - **Response simplification**: a token-lean shape by default, with `verbose`/`raw` to opt out. See [Response Simplification](docs/reference/responses.md#response-simplification).
-- **Draft-first compose**: `send_draft` is the only tool that transmits a composed message, but calendar invitations still send mail. See [Calendar invitations send mail](docs/reference/calendar.md#calendar-invitations-send-mail).
+- **Draft-first compose**: `send_draft` is the only tool that transmits a composed message, but calendar writes can still send mail, under each write's `notify`. See [Calendar invitations send mail](docs/reference/calendar.md#calendar-invitations-send-mail).
 - **Calendar**: attendees, non-destructive event updates, and RFC 5545 date/TZID handling. See [docs/reference/calendar.md](docs/reference/calendar.md).
 - **Local-time email dates**: `date` is in your timezone with a UTC offset, set by `FASTMAIL_TIMEZONE`. See [Email fields](docs/reference/responses.md#email-fields).
 - **Readable text/plain fallback**: an `htmlBody` on its own gets a plain-text part derived from it when one can be derived. See [Message bodies](docs/reference/email.md#message-bodies).
@@ -121,7 +121,7 @@ The experimental snooze tools are off by default and not counted above. See [Exp
 
 ## Safety notes
 
-- **Calendar invitations send mail.** Naming attendees on an event emails them an invitation, and a later delete emails them a cancellation, with no `send_draft` call. Gating `send_draft` does not gate all outbound mail; see [Calendar invitations send mail](docs/reference/calendar.md#calendar-invitations-send-mail).
+- **Calendar invitations send mail.** A calendar write can make the server email an event's attendees, or the organizer of an invitation you received, with no `send_draft` call. Each write tool takes `notify`: create sends nothing unless it is true, and update and delete follow whether the event's attendees are already mailed and whether it has ended. Gating `send_draft` does not gate all outbound mail; see [Calendar invitations send mail](docs/reference/calendar.md#calendar-invitations-send-mail).
 - **The snooze tools run on a whole web login.** `FASTMAIL_WEB_COOKIE` is the session cookie of a logged-in Fastmail web login, not a scoped token: it carries everything that login can do. See [Experimental: snooze](docs/reference/tools.md#experimental-snooze).
 - **A permission prompt shows ids unless you add a hook.** In Claude Code, one hook makes the prompt for a send or a delete show the recipients, subject or item. See [Readable permission prompts](docs/reference/configuration.md#readable-permission-prompts-in-claude-code).
 

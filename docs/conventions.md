@@ -460,6 +460,14 @@ input. `src/approval-preview.ts` puts them there
 - **Text a recipient may not see is still shown.** The opening is read from the html, hidden text
   included, so a long hidden preheader can fill it. An address the clean-up changed is marked,
   since the mail goes to the stored one.
+- **A calendar write shows whether it will mail, and what that turned on** (#271). A create
+  lists its guests under `2_will_email` only with `notify: true`, otherwise under
+  `2_will_not_email`. An update or delete shows `3_email`, the outcome of the same rule the
+  write applies, and beside it the rule's inputs: whether the event has ended (in `2_when`),
+  the mailed and silent guests, and whether the organizer is this account. An update that
+  moves the event is judged on its new end only at the write, so the preview states only what
+  that end cannot change. Since the inputs are fields, an event that ends between the prompt
+  and the call no longer matches, and the call is refused.
 
 A new tool that sends, deletes or moves by id, or that mails anyone, gets an entry in `PREVIEWS`.
 Four existing tools have none on purpose. `edit_draft` sends nothing, its input carries the new

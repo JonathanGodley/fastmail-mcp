@@ -7,6 +7,7 @@ import {
   PREVIEWED_TOOLS, approvalPreview, assertPreviewMatches, splitPreview,
 } from './approval-preview.js';
 import type { PreviewSources } from './approval-preview.js';
+import type { SchedulingFacts } from './caldav-client.js';
 
 const SAM = { name: 'Sam Lee', email: 'sam@example.com' };
 const ALEX = { email: 'alex@example.com' };
@@ -37,7 +38,11 @@ const MAILBOXES = [
   { id: 'mb-b', name: 'Receipts', parentId: 'mb-a' },
 ];
 
-interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; asked?: string[][] }
+interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; scheduling?: SchedulingFacts; asked?: string[][] }
+
+// The default event's facts: organised, Sam mailed, ended 2026-01-15T13:00Z.
+const ENDED_WITH_SAM: SchedulingFacts = { role: 'organised', mailed: [SAM], silent: [], endMs: Date.UTC(2026, 0, 15, 13), ended: true };
+const NO_GUESTS: SchedulingFacts = { role: 'none', mailed: [], silent: [], ended: false };
 
 function sources(stub: Stub = {}): PreviewSources {
   return {
@@ -60,6 +65,7 @@ function sources(stub: Stub = {}): PreviewSources {
       getCalendarEventById: async () => ({
         event: stub.event
           ?? { id: 'e1', url: 'u', title: 'Lunch', start: '2026-01-15T12:00', end: '2026-01-15T13:00', participants: [SAM] },
+        scheduling: stub.scheduling ?? (stub.event ? NO_GUESTS : ENDED_WITH_SAM),
       }),
     }),
   };
@@ -113,19 +119,21 @@ const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<stri
     shows: { '1_change': 'Sam Lee', '2_emails': 'sam@example.com' },
   },
   create_calendar_event: {
-    input: { calendarId: 'https://cal.example.com/work/', title: 'Lunch', participants: [{ email: 'sam@example.com', name: 'Sam Lee' }] },
+    input: { calendarId: 'https://cal.example.com/work/', title: 'Lunch', participants: [{ email: 'sam@example.com', name: 'Sam Lee' }], notify: true },
     shows: { '1_calendar': 'Home', '2_will_email': 'Sam Lee <sam@example.com>' },
   },
   delete_calendar_event: {
     input: { eventId: 'e1' },
     shows: {
-      '1_delete': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00', '3_may_email': 'Sam Lee <sam@example.com>',
+      '1_delete': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00, has ended',
+      '3_email': 'no by default: the event has ended', '4_mailed': 'Sam Lee <sam@example.com>',
     },
   },
   update_calendar_event: {
     input: { eventId: 'e1', title: 'Dinner' },
     shows: {
-      '1_change': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00', '3_may_email': 'Sam Lee <sam@example.com>',
+      '1_change': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00, has ended',
+      '3_email': 'no by default: the event has ended', '4_mailed': 'Sam Lee <sam@example.com>',
     },
   },
   delete_mailbox: {
@@ -303,8 +311,60 @@ describe('bulk and event details', () => {
 
   it('shows the organizer of an event, with or without attendees', async () => {
     const event = { id: 'e1', url: 'u', title: 'Review', organizer: { email: 'boss@example.com' } };
-    const alone = (await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event }))).updatedInput;
-    assert.deepEqual(alone, { '1_delete': 'Review', '4_organizer': 'boss@example.com', eventId: 'e1' });
+    const scheduling: SchedulingFacts = { role: 'received', mailed: [], silent: [], ended: false };
+    const alone = (await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event, scheduling }))).updatedInput;
+    assert.deepEqual(alone, {
+      '1_delete': 'Review', '2_when': 'end unreadable, so counted as not ended',
+      '3_email': 'yes by default: a received invitation that has not ended',
+      '6_organizer': 'boss@example.com (not you: an invitation you received)', eventId: 'e1',
+    });
+  });
+
+  it('states the default and the inputs it turned on', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00', organizer: { email: 'me@example.com' } };
+    const facts = (over: Partial<SchedulingFacts>): SchedulingFacts =>
+      ({ role: 'organised', mailed: [SAM], silent: [ALEX], endMs: Date.UTC(2027, 0, 10), ended: false, ...over });
+    const show = async (tool: string, input: object, over: Partial<SchedulingFacts> = {}) =>
+      (await preview(tool, { eventId: 'e1', ...input }, sources({ event, scheduling: facts(over) }))).updatedInput;
+
+    const on = await show('delete_calendar_event', {});
+    assert.equal(on['2_when'], '2027-01-10T09:00 to 2027-01-10T10:00, has not ended');
+    assert.equal(on['3_email'], 'yes by default: a guest is one the server mails and the event has not ended');
+    assert.equal(on['4_mailed'], 'Sam Lee <sam@example.com>');
+    assert.equal(on['5_silent'], 'alex@example.com');
+    assert.equal(on['6_organizer'], 'me@example.com (you)');
+    assert.equal((await show('delete_calendar_event', {}, { mailed: [] }))['3_email'], 'no by default: no guest is one the server mails');
+    // An explicit value decides it, so the end is not shown as an input.
+    const off = await show('delete_calendar_event', { notify: 'false' });
+    assert.equal(off['3_email'], 'no: notify is false');
+    assert.equal(off['2_when'], '2027-01-10T09:00 to 2027-01-10T10:00');
+    assert.equal((await show('update_calendar_event', { title: 'x', notify: true }))['3_email'], 'yes: notify is true');
+    // A move is judged on the new end at the write.
+    assert.equal((await show('update_calendar_event', { end: '2027-02-01T10:00:00' }, { ended: true }))['3_email'], 'yes by default, unless the new end has passed');
+    assert.equal((await show('update_calendar_event', { start: '2027-02-01T09:00:00' }, { mailed: [] }))['3_email'], 'no by default: no guest is one the server mails');
+    // Guests added to an event with none are written silent by default.
+    const adding = await show('update_calendar_event', { participants: ['c@example.com'] }, { role: 'none', mailed: [], silent: [] });
+    assert.equal(adding['3_email'], 'no by default: no guest is one the server mails');
+    // One occurrence's delete never mails, so it states no default.
+    assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }))));
+  });
+
+  it('refuses a call whose event has ended since the prompt', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00' };
+    const before: SchedulingFacts = { role: 'organised', mailed: [SAM], silent: [], endMs: 1, ended: false };
+    const split = splitPreview('delete_calendar_event', (await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event, scheduling: before }))).updatedInput);
+    await assert.rejects(
+      assertPreviewMatches('delete_calendar_event', split.args, split.preview!, sources({ event, scheduling: { ...before, ended: true } })),
+      /Nothing was done/,
+    );
+  });
+
+  it('says a new event\'s guests will not be emailed unless notify is true', async () => {
+    const input = { calendarId: 'Work', title: 'x', participants: [{ email: 'sam@example.com' }] };
+    const quiet = (await preview('create_calendar_event', input)).updatedInput;
+    assert.equal(quiet['2_will_not_email'], 'sam@example.com');
+    assert.ok(!('2_will_email' in quiet));
+    assert.equal((await preview('create_calendar_event', { ...input, notify: 'false' })).updatedInput['2_will_not_email'], 'sam@example.com');
   });
 
   it('names a time zone it could not read', async () => {

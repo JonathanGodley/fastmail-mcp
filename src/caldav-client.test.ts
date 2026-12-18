@@ -4580,7 +4580,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
     const updatedData = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data;
     assert.match(updatedData, /(^|\r\n)ORGANIZER;CN=[^\r\n]*:mailto:test@example\.com(\r\n|$)/);
-    assert.ok(updatedData.includes('ATTENDEE;CN=' ) || updatedData.includes('ATTENDEE:mailto:carol@example.com'));
+    assert.match(updatedData, /(^|\r\n)ATTENDEE[^\r\n]*:mailto:carol@example\.com(\r\n|$)/);
   });
 
   // The SEQUENCE-increment gate is the same shape of presence test, read the other way round:
@@ -5316,6 +5316,16 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     });
     assert.equal(result.eventId, UID);
     assert.equal(result.url, EVENT_URL);
+  });
+
+  // #271: notify is accepted beside occurrence and reaches neither the PUT nor the result, since
+  // this path refuses every series that schedules.
+  it('accepts notify with occurrence and sends the PUT without scheduling headers', async () => {
+    const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
+    const result = await client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z', false);
+    assert.equal('headers' in callArguments(mockDAVClient.updateCalendarObject)[0], false);
+    assert.equal(result.scheduling, undefined);
+    assert.ok(result.occurrence);
   });
 
   // #239: the occurrence path reaches the same refusal before it reads the series. The series
@@ -6307,6 +6317,7 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
         { email: 'alice@example.com', name: 'Alice' },
         { email: 'bob@example.com', name: 'Bob' },
       ],
+      notify: true,
     });
 
     const ical = callArguments(mockDAVClient.createCalendarObject)[0].iCalString;

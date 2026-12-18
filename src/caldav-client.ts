@@ -3,7 +3,7 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 // Caller-fixable input must throw coerce.ts's tagged InvalidInputError, which the CallTool
 // boundary maps to InvalidParams; a plain Error surfaces as InternalError. See
 // docs/conventions.md.
-import { InvalidInputError, PathAccessError, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson } from './coerce.js';
+import { InvalidInputError, PathAccessError, coerceBool, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson } from './coerce.js';
 import { trimEnd } from './trim-end.js';
 import { foldICalLine } from './ical-fold.js';
 // A calendar window interprets local dates in the same zone the rest of the server displays,
@@ -39,6 +39,9 @@ export interface Participant {
   status?: string;     // PARTSTAT: ACCEPTED, DECLINED, TENTATIVE, NEEDS-ACTION
   cutype?: string;     // CUTYPE: INDIVIDUAL, ROOM, RESOURCE, GROUP, UNKNOWN
   rsvp?: boolean;      // RSVP: TRUE/FALSE
+  // An attendee whose SCHEDULE-AGENT is anything but SERVER: the calendar server does not mail
+  // them (RFC 6638 §7.1). Never set on an organizer.
+  silent?: true;
 }
 
 export interface CalendarEvent {
@@ -201,6 +204,8 @@ export interface CalendarListResult {
  */
 export interface CalendarEventResult {
   event: CalendarEvent;
+  /** For the approval preview (#271), which shows the notify default a write would take. */
+  scheduling: SchedulingFacts;
   /**
    * The OTHER records this id named, when it named more than one (#101). Absent, never empty,
    * when the id is unambiguous. `event` is the first copy in `CalendarObjectLookup`'s order.
@@ -246,6 +251,8 @@ export interface DeleteCalendarEventResult {
      */
     failure?: string;
   };
+  /** Whole-event deletes only; absent when the event has neither an organizer nor guests. */
+  scheduling?: SchedulingOutcome;
   brokenCollections?: BrokenCollections;
 }
 
@@ -1093,6 +1100,9 @@ export function parseAttendee(rawLine: string): Participant {
         break;
       case 'RSVP':
         result.rsvp = pValue.toUpperCase() === 'TRUE';
+        break;
+      case 'SCHEDULE-AGENT':
+        if (/^ATTENDEE/i.test(paramPart) && pValue.toUpperCase() !== 'SERVER') result.silent = true;
         break;
     }
   }
@@ -4595,6 +4605,8 @@ export interface CreateCalendarEventResult {
   eventId: string;
   start: CalendarZoneWriteInfo;
   end: CalendarZoneWriteInfo;
+  /** Absent when the event has no guests. */
+  scheduling?: SchedulingOutcome;
   /** Collections that failed to list at discovery, so were no possible target here (#136). */
   brokenCollections?: BrokenCollections;
 }
@@ -4604,8 +4616,178 @@ export interface UpdateCalendarEventResult {
   /** Present only when this call actually wrote (touched) that side. */
   start?: CalendarZoneWriteInfo;
   end?: CalendarZoneWriteInfo;
+  /** Absent when the event has neither an organizer nor guests. */
+  scheduling?: SchedulingOutcome;
   /** Collections that failed to list, so were not searched for another copy (#136). */
   brokenCollections?: BrokenCollections;
+}
+
+export type SchedulingRole = 'organised' | 'received' | 'none';
+
+/** What the notify default (#271) is computed from, read off a stored event. */
+export interface SchedulingFacts {
+  /** `organised` when ORGANIZER is this account, or absent beside guests; `none` with neither. */
+  role: SchedulingRole;
+  mailed: Participant[];
+  silent: Participant[];
+  /** The event's end instant; absent when it cannot be read, which counts as not ended. */
+  endMs?: number;
+  ended: boolean;
+}
+
+export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received';
+
+/** What a write asked of the server's scheduling, as its result reports it. Never that mail went. */
+export interface SchedulingOutcome {
+  notify: boolean;
+  source: 'caller' | 'default';
+  /** Set when `source` is `default`. */
+  reason?: SchedulingReason;
+  role: 'organised' | 'received';
+  /** Guests this write wrote with SCHEDULE-AGENT=NONE. */
+  silentGuests?: number;
+  /** Silent guests whose SCHEDULE-AGENT this write removed, which invites them. */
+  unsilenced?: number;
+}
+
+/**
+ * The end instant of a VEVENT: DTEND, else DTSTART plus DURATION. A date or floating value is
+ * read in `configuredZone`. Undefined when there is no end, or it names a zone ICU cannot resolve.
+ */
+function eventEndMs(vevent: string, configuredZone: string): number | undefined {
+  const isoToMs = (iso: string, zone: string | undefined): number => {
+    if (/Z$/.test(iso)) return Date.parse(iso);
+    if (zone === undefined) return NaN;
+    return resolveCalendarInstantMs(iso, zone);
+  };
+  const lineZone = (d: DatePropertyFrame): string | undefined => {
+    if (d.frame !== 'zoned') return configuredZone;
+    const zone = d.tzid!;
+    return /[\x00-\x1F\x7F]/.test(zone) || !isUsableTimezone(zone) ? undefined : zone;
+  };
+  let ms: number;
+  const dtend = parseAllICalProperties(vevent, 'DTEND')[0];
+  if (dtend !== undefined) {
+    const d = describeDateProperty(dtend);
+    ms = isoToMs(formatICalDate(d.value) ?? d.value, lineZone(d));
+  } else {
+    const duration = parseICalValue(vevent, 'DURATION')?.trim();
+    const dtstart = parseAllICalProperties(vevent, 'DTSTART')[0];
+    if (!duration || dtstart === undefined) return undefined;
+    const d = describeDateProperty(dtstart);
+    const zone = lineZone(d);
+    if (zone === undefined) return undefined;
+    const endIso = parseICalDuration(duration, formatICalDate(d.value) ?? d.value, d.frame === 'zoned' ? zone : undefined);
+    if (endIso === undefined) return undefined;
+    ms = isoToMs(endIso, zone);
+  }
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/**
+ * Who a stored event's scheduling reaches and whether it has ended (#271). The role compares
+ * ORGANIZER to the CalDAV username, case-insensitively; an alias organizer reads as received.
+ */
+export function eventSchedulingFacts(data: string, username: string, configuredZone: string, nowMs: number): SchedulingFacts {
+  const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
+  const guests = parseAllICalProperties(vevent, 'ATTENDEE').map(parseAttendee);
+  const organizerLine = parseAllICalProperties(vevent, 'ORGANIZER')[0];
+  const role: SchedulingRole = organizerLine !== undefined
+    ? (parseAttendee(organizerLine).email.trim().toLowerCase() === username.trim().toLowerCase() ? 'organised' : 'received')
+    : guests.length > 0 ? 'organised' : 'none';
+  const endMs = eventEndMs(vevent, configuredZone);
+  return {
+    role,
+    mailed: guests.filter(g => !g.silent),
+    silent: guests.filter(g => g.silent),
+    ...(endMs === undefined ? {} : { endMs }),
+    ended: endMs !== undefined && endMs < nowMs,
+  };
+}
+
+/**
+ * The notify default for an update or delete (#271): on unless the event has ended, and for an
+ * organised event only when some guest is one the server mails. The ended test is ours because
+ * the server keeps scheduling for about a week after the end (`caldav_historical_age` in Cyrus).
+ */
+export function defaultNotify(facts: { role: SchedulingRole; mailed: number; ended: boolean }): boolean {
+  if (facts.ended) return false;
+  if (facts.role === 'received') return true;
+  return facts.role === 'organised' && facts.mailed > 0;
+}
+
+/** The effective notify for an update or delete, and the outcome its result reports. */
+function decideNotify(
+  facts: SchedulingFacts, notifyArg: boolean | undefined,
+): { notify: boolean; outcome?: SchedulingOutcome } {
+  const notify = notifyArg ?? defaultNotify({ role: facts.role, mailed: facts.mailed.length, ended: facts.ended });
+  if (facts.role === 'none') return { notify };
+  const reason: SchedulingReason = facts.ended ? 'ended'
+    : facts.role === 'received' ? 'received'
+      : facts.mailed.length > 0 ? 'mailed-guests' : 'no-mailed-guests';
+  return {
+    notify,
+    outcome: notifyArg === undefined
+      ? { notify, source: 'default', reason, role: facts.role }
+      : { notify, source: 'caller', role: facts.role },
+  };
+}
+
+const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
+  'create': ', by default',
+  'mailed-guests': ', by default, because the event has a guest the server mails and has not ended',
+  'no-mailed-guests': ', by default, because no guest on the event is one the server mails',
+  'ended': ', by default, because the event has ended',
+  'received': ', by default, because this is an invitation you received and it has not ended, so the organizer can be sent your reply (on a delete, a decline)',
+};
+
+/** The sentence a calendar write's result carries about scheduling; '' when it has nothing to say. */
+export function describeScheduling(outcome: SchedulingOutcome | undefined): string {
+  if (!outcome) return '';
+  const why = outcome.source === 'caller' ? ', as you asked' : SCHEDULING_REASON_TEXT[outcome.reason!];
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  let text = outcome.notify
+    ? `Scheduling was left on${why}: the calendar server decides what to mail.`
+    : `Scheduling was suppressed${why} (Scheduling-Enabled: F): the calendar server was asked to mail no one about this write.`;
+  if (outcome.silentGuests) {
+    text += ` ${plural(outcome.silentGuests, 'guest was', 'guests were')} written silent (SCHEDULE-AGENT=NONE), so later changes do not mail them either; notify: true on an update invites them.`;
+  }
+  if (outcome.unsilenced) {
+    text += ` ${plural(outcome.unsilenced, 'silent guest', 'silent guests')} had SCHEDULE-AGENT removed, which asks the server to invite them.`;
+  }
+  return text;
+}
+
+const SUPPRESS_SCHEDULING = { 'Scheduling-Enabled': 'F' } as const;
+// On a received copy, a DELETE also sends the organizer a decline unless Schedule-Reply is off.
+const SUPPRESS_SCHEDULING_DELETE = { 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' } as const;
+
+/** An ATTENDEE line without its SCHEDULE-AGENT parameter. */
+function withoutScheduleAgent(line: string): string {
+  const boundary = findValueBoundary(line);
+  if (boundary === -1) return line;
+  const segments: string[] = [];
+  let current = '';
+  let inQuote = false;
+  for (const ch of line.slice(0, boundary)) {
+    if (ch === '"') inQuote = !inQuote;
+    if (ch === ';' && !inQuote) {
+      segments.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  segments.push(current);
+  const kept = segments.filter((s, i) => i === 0 || !/^SCHEDULE-AGENT=/i.test(s));
+  return kept.join(';') + line.slice(boundary);
+}
+
+/** The raw SCHEDULE-AGENT value of an ATTENDEE line, as stored. */
+function scheduleAgentParam(line: string): string | undefined {
+  const boundary = findValueBoundary(line);
+  const match = /;SCHEDULE-AGENT=("[^"]*"|[^;:]*)/i.exec(boundary === -1 ? line : line.slice(0, boundary));
+  return match?.[1];
 }
 
 function classifyWrittenLine(line: string, configuredZone: string): CalendarZoneWriteInfo {
@@ -4694,12 +4876,14 @@ function describeWrittenTimes(sides: Array<['start' | 'end', CalendarZoneWriteIn
 
 // The sentence create_calendar_event appends, from the written result only (#157).
 export function describeCreateCalendarEventResult(result: CreateCalendarEventResult): string {
-  return ` ${describeWrittenTimes([['start', result.start], ['end', result.end]])}`;
+  const scheduling = describeScheduling(result.scheduling);
+  return ` ${describeWrittenTimes([['start', result.start], ['end', result.end]])}${scheduling ? ` ${scheduling}` : ''}`;
 }
 
 // As above, for the sides the update wrote.
 export function describeUpdateCalendarEventResult(result: UpdateCalendarEventResult): string {
-  const text = describeWrittenTimes([['start', result.start], ['end', result.end]]);
+  const text = [describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling)]
+    .filter(Boolean).join(' ');
   return text === '' ? '' : `. ${text}`;
 }
 
@@ -4715,7 +4899,8 @@ export function deleteCalendarEventContent(
 ): Array<{ type: 'text'; text: string }> {
   const ids = `Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}", resource url: "${describeUntrustedAt(result.url, CALENDAR_URL_ECHO_LIMIT)}"`;
   if (!result.occurrence) {
-    return [{ type: 'text', text: `Calendar event deleted. ${ids}${brokenNote}` }];
+    const scheduling = describeScheduling(result.scheduling);
+    return [{ type: 'text', text: `Calendar event deleted. ${ids}${scheduling ? `. ${scheduling}` : ''}${brokenNote}` }];
   }
   const { excluded, written, writtenAs, previousICalendar, failure } = result.occurrence;
   const text = failure !== undefined
@@ -5270,6 +5455,7 @@ export class CalDAVCalendarClient {
     const event = presentCalendarEvent(parsed, configuredZone);
     return {
       event,
+      scheduling: eventSchedulingFacts(obj.data ?? '', this.config.username, configuredZone, (this.config.now ?? Date.now)()),
       // ANSWERS AND DISCLOSES where the writes refuse (#101): a read harms no copy, and this is
       // the tool that hands over each copy's url. Disclosed even when a copy was addressed.
       otherCopies: matches.length > 1 ? matchesToCopies(matches.slice(1)) : undefined,
@@ -5296,7 +5482,11 @@ export class CalDAVCalendarClient {
     timeZone?: string | null;
     /** Free/busy (#194); overrides the all-day default. See the TRANSP block below. */
     transparency?: string;
+    /** Whether the guests are invited (#114); coerced leniently, default false. */
+    notify?: unknown;
   }): Promise<CreateCalendarEventResult> {
+    const notifyArg = coerceBool(event.notify, 'notify');
+    const notify = notifyArg ?? false;
     // Before discovery, and by update's rules.
     assertTextType('title', event.title);
     const title = requireNonEmptyText(event.title, 'title', 'pass the event title');
@@ -5407,12 +5597,15 @@ export class CalDAVCalendarClient {
       const cnPart = `;CN=${quoteParamValue(displayName)}`;
       icalLines.push(foldICalLine(`ORGANIZER${cnPart}:mailto:${caldavUsername}`));
 
-      // No RSVP=TRUE by default (RFC 5545 §3.2.17 defaults to FALSE).
+      // No RSVP=TRUE by default (RFC 5545 §3.2.17 defaults to FALSE). NONE keeps a guest silent
+      // through every later write too, which the request header alone would not.
+      const agentParam = notify ? '' : ';SCHEDULE-AGENT=NONE';
       for (const p of event.participants) {
         const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
-        icalLines.push(foldICalLine(`ATTENDEE${cnParam}:mailto:${p.email}`));
+        icalLines.push(foldICalLine(`ATTENDEE${cnParam}${agentParam}:mailto:${p.email}`));
       }
     }
+    const hasGuests = !!event.participants && event.participants.length > 0;
 
     icalLines.push('END:VEVENT');
     icalLines.push('END:VCALENDAR');
@@ -5424,13 +5617,21 @@ export class CalDAVCalendarClient {
       calendar: targetCal,
       filename: `${uid}.ics`,
       iCalString: ical,
+      ...(hasGuests && !notify ? { headers: { ...SUPPRESS_SCHEDULING } } : {}),
     }));
     assertDavOk(createResp, 'create calendar event');
 
+    const guestCount = event.participants?.length ?? 0;
+    const scheduling: SchedulingOutcome | undefined = !hasGuests ? undefined
+      : notifyArg === undefined
+        ? { notify, source: 'default', reason: 'create', role: 'organised', silentGuests: guestCount }
+        : notify ? { notify, source: 'caller', role: 'organised' }
+          : { notify, source: 'caller', role: 'organised', silentGuests: guestCount };
     return {
       eventId: uid,
       start: classifyWrittenLine(startLine, configuredZone),
       end: classifyWrittenLine(endLine, configuredZone),
+      ...(scheduling ? { scheduling } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -5452,7 +5653,10 @@ export class CalDAVCalendarClient {
      * `clearFields: ['transparency']`.
      */
     transparency?: string;
+    /** Whether the server's scheduling runs for this write (#271); coerced leniently. */
+    notify?: unknown;
   }): Promise<UpdateCalendarEventResult> {
+    const notifyArg = coerceBool(fields.notify, 'notify');
     const client = await this.getClient();
     // PROCEEDS ON THE COPY IT FOUND, naming the collection it could not check (#136). Refusing
     // every write while one collection is unhealthy is NOT the safe default here: it guards only
@@ -5490,6 +5694,22 @@ export class CalDAVCalendarClient {
     // the resolved RESOURCE, so the url form of the id reaches it too (#146).
     if (isRecurringSeriesResource(obj.data)) {
       throw recurringSeriesRefusal('update', calendarObjectTitle(obj.data, eventId));
+    }
+
+    const nowMs = (this.config.now ?? Date.now)();
+    const configuredZoneForFacts = resolveUsableTimezone(getDefaultTimezone());
+    const storedFacts = eventSchedulingFacts(obj.data, this.config.username, configuredZoneForFacts, nowMs);
+    const onlyNotify = fields.title === undefined && fields.description === undefined && fields.start === undefined
+      && fields.end === undefined && fields.location === undefined && fields.participants === undefined
+      && !(fields.clearFields && fields.clearFields.length > 0) && fields.timeZone === undefined
+      && fields.transparency === undefined;
+    // Explicit notify: true is itself a change on an organised event with a silent guest: it invites them.
+    if (fields.notify !== undefined && onlyNotify
+      && !(notifyArg && storedFacts.role === 'organised' && storedFacts.silent.length > 0)) {
+      throw new InvalidInputError(
+        'notify on its own changes nothing on this event: it says whether the call\'s other changes are mailed, and there are none. '
+        + 'Only notify: true on an event you organise that has a silent guest is a change by itself: it invites them.',
+      );
     }
 
     const datePattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -5624,9 +5844,30 @@ export class CalDAVCalendarClient {
       data = replaceICalProperty(data, 'LOCATION', fold(`LOCATION:${escapeICalText(location)}`));
     }
 
+    // "Ended" is judged on the end this write leaves. Guests being added to an event with none
+    // make it organised, with no guest yet mailed, so the default is create's: silent.
+    const endAfter = eventEndMs(extractVEvent(data) ?? '', configuredZone);
+    const facts: SchedulingFacts = {
+      ...storedFacts,
+      role: storedFacts.role === 'none' && (fields.participants?.length ?? 0) > 0 ? 'organised' : storedFacts.role,
+      ended: endAfter !== undefined && endAfter < nowMs,
+    };
+    const { notify, outcome } = decideNotify(facts, notifyArg);
+    // The lines of a received copy are the organizer's, so they are never un-silenced here.
+    const inviteSilent = notifyArg === true && facts.role === 'organised';
+    let silentGuests = 0;
+    let unsilenced = 0;
+
     if (fields.participants !== undefined) {
       for (const p of fields.participants) {
         validateAttendeeEmail(p.email);
+      }
+      // A guest who stays keeps their stored agent: marking an invited guest NONE sends them a
+      // cancel, and dropping a NONE invites them.
+      const storedGuests = new Map<string, { agent?: string; silent?: true }>();
+      for (const line of parseAllICalProperties(originalVevent, 'ATTENDEE')) {
+        const guest = parseAttendee(line);
+        storedGuests.set(guest.email.trim().toLowerCase(), { agent: scheduleAgentParam(line), silent: guest.silent });
       }
       data = removeAllICalProperties(data, 'ATTENDEE');
       // An ORGANIZER with no ATTENDEEs is a malformed scheduling VEVENT (RFC 5545 §3.8.4.3).
@@ -5636,7 +5877,17 @@ export class CalDAVCalendarClient {
       if (fields.participants.length > 0) {
         const attendeeLines = fields.participants.map(p => {
           const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
-          return fold(`ATTENDEE${cnParam}:mailto:${p.email}`);
+          const key = p.email.trim().toLowerCase();
+          const stored = storedGuests.get(key);
+          let agent: string | undefined;
+          if (inviteSilent) {
+            if (stored?.silent) unsilenced++;
+          } else if (stored) agent = stored.agent;
+          else if (!notify) {
+            agent = 'NONE';
+            silentGuests++;
+          }
+          return fold(`ATTENDEE${cnParam}${agent === undefined ? '' : `;SCHEDULE-AGENT=${agent}`}:mailto:${p.email}`);
         }).join(lineEnding);
         data = insertBeforeEndVEvent(data, attendeeLines);
       }
@@ -5648,6 +5899,14 @@ export class CalDAVCalendarClient {
         const cnPart = `;CN=${quoteParamValue(displayName)}`;
         data = replaceICalProperty(data, 'ORGANIZER', fold(`ORGANIZER${cnPart}:mailto:${caldavUsername}`));
       }
+    } else if (inviteSilent && storedFacts.silent.length > 0) {
+      const lines = parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').map(line => {
+        if (!parseAttendee(line).silent) return fold(line);
+        unsilenced++;
+        return fold(withoutScheduleAgent(line));
+      });
+      data = removeAllICalProperties(data, 'ATTENDEE');
+      data = insertBeforeEndVEvent(data, lines.join(lineEnding));
     }
 
     const hasAttendees = hasICalProperty(originalVevent, 'ATTENDEE');
@@ -5670,13 +5929,17 @@ export class CalDAVCalendarClient {
     }
 
     obj.data = data;
-    const updateResp = await davCall(() => client.updateCalendarObject({ calendarObject: obj }));
+    const updateResp = await davCall(() => client.updateCalendarObject({
+      calendarObject: obj,
+      ...(notify ? {} : { headers: { ...SUPPRESS_SCHEDULING } }),
+    }));
     assertDavOk(updateResp, 'update calendar event');
 
     return {
       eventId: existingUid,
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
       end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
+      ...(outcome ? { scheduling: { ...outcome, ...(silentGuests ? { silentGuests } : {}), ...(unsilenced ? { unsilenced } : {}) } } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -5689,7 +5952,9 @@ export class CalDAVCalendarClient {
    * expanding the rule here: an EXDATE matching no instance is a silent no-op, and a hostile rule
    * expanded locally is a denial of service.
    */
-  async deleteCalendarEvent(eventId: string, occurrence?: unknown): Promise<DeleteCalendarEventResult> {
+  async deleteCalendarEvent(eventId: string, occurrence?: unknown, notify?: unknown): Promise<DeleteCalendarEventResult> {
+    // Accepted with `occurrence` and unused there: that path refuses any series that schedules.
+    const notifyArg = coerceBool(notify, 'notify');
     const client = await this.getClient();
     // Proceeds on the copy it found, as update does (#136).
     const lookup = await this.findCalendarObjectByUID(eventId);
@@ -5725,10 +5990,21 @@ export class CalDAVCalendarClient {
         const assessed = assessOccurrenceSeries(obj.data);
         throw recurringSeriesRefusal('delete', title, 'reason' in assessed ? assessed.reason : undefined);
       }
-      const deleteResp = await davCall(() => client.deleteCalendarObject({ calendarObject: obj }));
+      const facts = eventSchedulingFacts(obj.data ?? '', this.config.username,
+        resolveUsableTimezone(getDefaultTimezone()), (this.config.now ?? Date.now)());
+      const { notify: effective, outcome } = decideNotify(facts, notifyArg);
+      const deleteResp = await davCall(() => client.deleteCalendarObject({
+        calendarObject: obj,
+        ...(effective ? {} : { headers: { ...SUPPRESS_SCHEDULING_DELETE } }),
+      }));
       assertDavOk(deleteResp, 'delete calendar event');
       const uid = ownUid(obj) || eventId;
-      return { eventId: uid, url: obj.url, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+      return {
+        eventId: uid,
+        url: obj.url,
+        ...(outcome ? { scheduling: outcome } : {}),
+        brokenCollections: asBrokenCollectionsField(brokenCollections),
+      };
     }
 
     // Never falls through to a whole-resource delete: a caller who believed they held an

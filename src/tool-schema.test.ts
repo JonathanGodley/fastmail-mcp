@@ -840,7 +840,7 @@ describe('update_calendar_event echoes the resolved event id', () => {
     const body = collectCaseBodies().get('delete_calendar_event');
     assert.ok(body, 'could not find the delete_calendar_event case in src/index.ts');
     const code = body.join('\n');
-    assert.match(code, /const deleted = await davClient\.deleteCalendarEvent\(eventId, occurrence\);/);
+    assert.match(code, /const deleted = await davClient\.deleteCalendarEvent\(eventId, occurrence, notify\);/);
     assert.match(
       code,
       /return \{ content: deleteCalendarEventContent\(deleted, buildBrokenCollectionNote\(deleted\.brokenCollections, 'write'\)\) \};/,
