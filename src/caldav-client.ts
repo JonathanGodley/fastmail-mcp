@@ -204,7 +204,7 @@ export interface CalendarListResult {
  */
 export interface CalendarEventResult {
   event: CalendarEvent;
-  /** For the approval preview (#271), which shows the notify default a write would take. */
+  /** For the approval preview's organizer line (#271). */
   scheduling: SchedulingFacts;
   /**
    * The OTHER records this id named, when it named more than one (#101). Absent, never empty,
@@ -4834,7 +4834,7 @@ export interface SchedulingFacts {
   silent: Participant[];
   /** Plain attendees the server still does not mail, because the organizer is absent or silent. */
   unscheduled?: Participant[];
-  /** The first ORGANIZER carries a SCHEDULE-AGENT other than SERVER, so Cyrus sends nothing. */
+  /** A received copy whose ORGANIZER carries a SCHEDULE-AGENT other than SERVER, so Cyrus sends no reply. */
   organizerSilent?: true;
   /** The event's end instant, when it can be placed. */
   endMs?: number;
@@ -4856,8 +4856,7 @@ export interface SchedulingOutcome {
   unsilenced?: number;
 }
 
-// The widest offset from UTC any zone uses: a wall clock in a zone ICU cannot resolve is still
-// known to name an instant within this much of the same clock read as UTC.
+// The widest offset from UTC any zone uses.
 const MAX_ZONE_OFFSET_MS = 14 * 60 * 60 * 1000;
 
 /**
@@ -4998,7 +4997,6 @@ export interface WritePlan {
   ended: boolean;
   /** The end could be placed as an instant. */
   endKnown: boolean;
-  /** Every attendee but the organizer and this account. */
   guests: GuestPlan[];
   /** On a received copy, the write removes this account's own attendee line, which may send the organizer a reply. */
   ownLineDropped?: true;
@@ -5007,7 +5005,7 @@ export interface WritePlan {
 /**
  * Each attendee's fate from the stored VEVENT and the one the write sends (`after` undefined for a
  * delete). An attendee was invited when the stored event was organised and their line mailed;
- * on a received copy, or one with no ORGANIZER, this write mails no attendee.
+ * a write that leaves the event anything but organised mails no attendee.
  */
 function planGuests(
   before: string, after: string | undefined, storedRole: SchedulingRole, role: SchedulingRole, notify: boolean,
