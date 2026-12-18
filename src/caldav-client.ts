@@ -4856,7 +4856,8 @@ export interface SchedulingOutcome {
   unsilenced?: number;
   /**
    * The write leaves the event with no ORGANIZER (`participants: []`), and Cyrus schedules from the
-   * ORGANIZER of the copy it is sent (http_caldav.c caldav_put): read from its source, not measured.
+   * ORGANIZER of the copy it is sent (http_caldav.c caldav_put), so it mails no one (measured,
+   * calendar-notify-switch.probe.mjs case 7t).
    */
   noOrganizer?: true;
 }

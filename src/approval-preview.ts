@@ -135,7 +135,9 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
 
 const FATE_TEXT: Record<GuestFate, string> = {
   'invited': 'invited',
-  'told': 'told of the change',
+  // Measured: a title change mails a kept guest, a participants-only change did not
+  // (scripts/probes/calendar-notify-switch.probe.mjs, case 5).
+  'told': 'may be told of the change; the server decides',
   'cancelled': 'cancelled',
   'silent': 'silent',
   'not mailed': 'not mailed by this write',

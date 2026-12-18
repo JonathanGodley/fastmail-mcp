@@ -660,7 +660,7 @@ describe('notify: the preview reads the write\'s own plan', () => {
   it('shows a kept guest of an event whose organizer line is silent as the write treats them', async () => {
     const stored = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END, `ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:${ME}`, 'ATTENDEE:mailto:alice@example.com']);
     const { fields } = await previewOf(stored, 'update_calendar_event', { participants: ['alice@example.com'] });
-    assert.equal(fields['4_kept'], 'alice@example.com (told of the change)');
+    assert.equal(fields['4_kept'], 'alice@example.com (may be told of the change; the server decides)');
     const { lines, params } = await update(stored, { participants: [{ email: 'alice@example.com' }] });
     assert.deepEqual(lines, ['ATTENDEE:mailto:alice@example.com']);
     assert.equal(params.headers, undefined);
@@ -823,7 +823,7 @@ describe('notify: the preview and the write agree for every guest', () => {
             seen.add(fate!);
             const why = `${guest}: preview "${fate}", stored ${was}, written ${now}, headers ${JSON.stringify(headers)}`;
             if (fate === 'invited') assert.ok(scheduled && now === 'plain' && !invited, why);
-            else if (fate === 'told of the change') assert.ok(scheduled && now === 'plain' && invited, why);
+            else if (fate === 'may be told of the change; the server decides') assert.ok(scheduled && now === 'plain' && invited, why);
             else if (fate === 'cancelled') assert.ok(scheduled && now !== 'plain' && invited, why);
             else if (fate === 'silent') assert.ok(now === 'silent' && !invited, why);
             else {
@@ -838,7 +838,7 @@ describe('notify: the preview and the write agree for every guest', () => {
   }
   it('covers the whole grid, and every fate', () => {
     assert.equal(cases, 390);
-    assert.deepEqual([...seen].sort(), ['cancelled', 'invited', 'not mailed by this write', 'silent', 'told of the change']);
+    assert.deepEqual([...seen].sort(), ['cancelled', 'invited', 'may be told of the change; the server decides', 'not mailed by this write', 'silent']);
   });
 });
 

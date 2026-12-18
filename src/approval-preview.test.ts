@@ -452,12 +452,12 @@ describe('bulk and event details', () => {
     const on = await show('delete_calendar_event', {});
     assert.equal(on['2_when'], '2027-01-10T09:00 to 2027-01-10T10:00, has not ended');
     assert.equal(on['3_email'], 'yes by default: a guest is one the server mails and the event has not ended');
-    assert.equal(on['4_guests'], 'Sam Lee <sam@example.com> (told of the change), alex@example.com (not mailed by this write)');
+    assert.equal(on['4_guests'], 'Sam Lee <sam@example.com> (may be told of the change; the server decides), alex@example.com (not mailed by this write)');
     assert.equal(on['6_organizer'], 'me@example.com (you)');
     // An update naming its participants lists them by what it does to the list.
     const listed = await show('update_calendar_event', { participants: ['sam@example.com'] });
     assert.deepEqual([listed['4_kept'], listed['4_removed'], '4_added' in listed, '4_guests' in listed],
-      ['Sam Lee <sam@example.com> (told of the change)', 'alex@example.com (not mailed by this write)', false, false]);
+      ['Sam Lee <sam@example.com> (may be told of the change; the server decides)', 'alex@example.com (not mailed by this write)', false, false]);
     // An explicit value decides it, so the end is not shown as an input.
     const off = await show('delete_calendar_event', { notify: false }, { notify: false, outcome: { notify: false, source: 'caller', role: 'organised' } });
     assert.equal(off['3_email'], 'no: notify is false');
