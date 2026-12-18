@@ -188,7 +188,7 @@ const SIZES_SETTINGS = { FASTMAIL_TIMEZONE: 'Australia/Sydney', FASTMAIL_EXPERIM
 
 async function printSizes() {
   // Only what spawning node needs, plus the fixed settings: nothing from the
-  // developer's environment, and an empty temp home (inheritHome false).
+  // developer's environment.
   const env = { ...SIZES_SETTINGS };
   for (const k of ['PATH', 'Path', 'SystemRoot']) if (process.env[k] !== undefined) env[k] = process.env[k];
   const client = createClient({ env });

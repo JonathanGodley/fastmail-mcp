@@ -344,14 +344,14 @@ const CALENDAR_ID_MATCHING_DESC =
 
 /**
  * What `eventId` accepts, on all four tools that take one, written once because all four
- * resolve the id through one lookup (#137). Appended to each tool's own eventId text.
+ * resolve the id through one lookup (#137).
  */
 const CALENDAR_EVENT_ID_DESC =
   ' Takes the event\'s `id` (its UID) or the `url` from a list_calendar_events row, which addresses one record.';
 
 /**
- * How the three write tools refuse an id (#101, #239), appended to their eventId text after
- * CALENDAR_EVENT_ID_DESC. get_calendar_event answers these cases instead, and says so itself.
+ * How the three write tools refuse an id (#101, #239). get_calendar_event answers these cases
+ * instead, and says so in its own description.
  */
 const CALENDAR_WRITE_ID_DESC =
   ' An id two calendars share, a url that is also another record\'s UID, or an id matched to a record that did not ' +
@@ -680,7 +680,7 @@ const JOIN_RESULT_DESC =
 const COMPACT_ATTACHMENT_DESC =
   'These results carry hasAttachment but no attachment entries, and hasAttachment is a server heuristic that ignores small decorative images, so a message whose only picture is embedded in its body can read hasAttachment:false. Read get_email (or get_thread with includeBodies) for the parts.';
 
-// Shared by get_email and get_thread (#73); each puts its own lead in front.
+// Shared by get_email and get_thread (#73).
 const STRIP_QUOTED_DESC =
   'It catches the usual markers only: leading ">" runs (">>" too), an "On <date>, <someone> wrote:" line above one, an Outlook From:/Sent:/To:/Subject: block, and "-----Original Message-----"; anything else is left UNCHANGED. ' +
   '`quotedBytesStripped` is how many bytes went, and 0 means the body is whole; `quotedStripSkipped` means there was no text body (bodyTextUnavailable says why). A bodyHtml returned beside it is NOT stripped. Not with raw. ' +
