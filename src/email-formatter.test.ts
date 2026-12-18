@@ -108,8 +108,10 @@ describe('formatReplyDate', () => {
     assert.equal(formatReplyDate('not-a-date', 'UTC'), '');
   });
   it('falls back to a working zone for a bad IANA name (never throws)', () => {
+    // The fallback is the host's zone, so the expected text is derived from it rather than fixed.
     const s = formatReplyDate('2026-06-15T03:29:02Z', 'Not/AZone');
-    assert.match(s, /Mon, Jun 15, 2026, at \d{1,2}:\d{2} [AP]M/);
+    assert.match(s, /^[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}, 2026, at \d{1,2}:\d{2} [AP]M$/);
+    assert.equal(s, formatReplyDate('2026-06-15T03:29:02Z', Intl.DateTimeFormat().resolvedOptions().timeZone));
   });
 });
 
