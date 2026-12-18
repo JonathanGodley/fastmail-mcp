@@ -4881,10 +4881,14 @@ function veventEndMs(vevent: string, configuredZone: string): number | undefined
  */
 export function eventSchedulingFacts(data: string, username: string, configuredZone: string, nowMs: number): SchedulingFacts {
   const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
-  const guests = parseAllICalProperties(vevent, 'ATTENDEE').map(parseAttendee);
   const organizerLine = parseAllICalProperties(vevent, 'ORGANIZER')[0];
-  const role: SchedulingRole = organizerLine !== undefined
-    ? (parseAttendee(organizerLine).email.trim().toLowerCase() === username.trim().toLowerCase() ? 'organised' : 'received')
+  const organizer = organizerLine === undefined ? undefined : parseAttendee(organizerLine).email.trim().toLowerCase();
+  // The Fastmail web app lists the organizer as an attendee too, and the server never mails the
+  // organizer about their own event, so that line is not a guest.
+  const guests = parseAllICalProperties(vevent, 'ATTENDEE').map(parseAttendee)
+    .filter(g => organizer === undefined || g.email.trim().toLowerCase() !== organizer);
+  const role: SchedulingRole = organizer !== undefined
+    ? (organizer === username.trim().toLowerCase() ? 'organised' : 'received')
     : guests.length > 0 ? 'organised' : 'none';
   const endMs = veventEndMs(vevent, configuredZone);
   return {

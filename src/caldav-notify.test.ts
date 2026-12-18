@@ -149,6 +149,16 @@ describe('update_calendar_event notify default', () => {
     assert.deepEqual(client.params.headers, SUPPRESS);
   });
 
+  it('does not count the organizer\'s own attendee line as a guest', async () => {
+    // As the Fastmail web app writes an event: the organizer listed among the attendees.
+    const self = `ATTENDEE;PARTSTAT=ACCEPTED:MAILTO:${ME.toUpperCase()}`;
+    const { result, params } = await update(ical('e1', organised([self, SILENT_BOB])), { title: 'New' });
+    assert.deepEqual(params.headers, SUPPRESS);
+    assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' });
+    const facts = eventSchedulingFacts(ical('e1', organised([self, SILENT_BOB])), ME, 'UTC', NOW);
+    assert.deepEqual([facts.mailed.length, facts.silent.map(p => p.email)], [0, ['bob@example.com']]);
+  });
+
   it('suppresses on an event that has ended', async () => {
     const { result, params } = await update(ical('e1', organised([MAILED_ALICE], PAST_END)), { title: 'New' });
     assert.deepEqual(params.headers, SUPPRESS);

@@ -228,6 +228,14 @@ describe('CalDAVCalendarClient.respondToCalendarEvent', () => {
     assert.equal(calendarObject.data, invite().replace('PARTSTAT=NEEDS-ACTION;RSVP=TRUE', 'PARTSTAT=ACCEPTED;RSVP=TRUE'));
   });
 
+  // An answer always mails the organizer (#198): unlike the other writes it takes no notify (#271).
+  it('sends no scheduling-suppression header with the answer', async () => {
+    const { client, dav } = clientFor();
+    await client.respondToCalendarEvent('inv1@example.invalid', 'declined');
+    const { headers } = callArguments(dav.updateCalendarObject)[0];
+    assert.equal(headers?.['Scheduling-Enabled'] ?? headers?.['Schedule-Reply'], undefined);
+  });
+
   it('reads the answer in any case', async () => {
     const { client, dav } = clientFor();
     await client.respondToCalendarEvent('inv1@example.invalid', ' Tentative ');
