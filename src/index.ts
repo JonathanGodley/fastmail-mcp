@@ -421,7 +421,7 @@ const EXCLUDE_DRAFTS_DESC =
 // which a caller would conclude a cross-filed message must be missing and re-run. Stated
 // once in each tool description, not on the flags.
 const SOLELY_IN_CAVEAT =
-  'Exclusion is "solely in": a message is withheld only when EVERY mailbox it is filed in is excluded, so one in both Trash and another folder is returned and is not in the withheld count.';
+  'Exclusion is "solely in": a message is withheld only when EVERY mailbox it is filed in is excluded, so one in both Trash and a folder that is not excluded is returned and is not in the withheld count.';
 const INCLUDE_TRASH_DESC =
   lenientBool('Trash is excluded by default; true includes it.');
 const INCLUDE_SPAM_DESC =
@@ -871,8 +871,8 @@ const TOOLS = [
       {
         name: 'get_email',
         description: 'Get one email by ID, with its plain-text body; the HTML is left out and bodyHtmlSize gives its size in bytes. A message with no non-empty plain-text body is read as its HTML converted to text, links kept as "text [address]", and flagged bodyTextFromHtml:true; fields:["bodyHtml"] returns the original. When no bodyText can be returned, bodyTextUnavailable says why. A draft is never converted: an HTML-only draft returns its HTML as bodyHtml. verbose=true adds the HTML body, which can be very large; raw=true returns the JMAP object. ' + MEMO_FIELD_DESC + ' stripQuoted drops quoted reply history from bodyText. date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + MINTED_CID_NONDURABILITY +
-          ' READING A DRAFT ALSO RETURNS bodyHash, which edit_draft needs to write or clear its body. This is the only read that issues one (draft_email and edit_draft results carry one too); get_thread never does, and raw:true returns neither field. When it cannot be issued, bodyHashWithheld says why, never silence. Two reasons name the read to make, because this one did not show the whole body: a read that left out a body part the draft carries (a DEFAULT read of a draft with text and HTML parts among them: read fields:["bodyText","bodyHtml","bodyHash"] or verbose:true), and stripQuoted:true. The others say to recreate the draft, since no hash could be spent on it: a part returned truncated or with an encoding problem, a body part no read returns, or two parts of one text type in a list. ' +
-          FIELDS_TOOL_DESC + ' Here fields:["bodyHtml"] returns the HTML body ALONE, the way to read a large HTML draft within the output limit. A projection naming a body field or bodyHash brings bodyHash or bodyHashWithheld along; on a draft this server wrote, which stores a text part beside its HTML, fields:["bodyHtml"] withholds it and names the read to make.',
+          ' READING A DRAFT ALSO RETURNS bodyHash, which edit_draft needs to write or clear its body. This is the only read that issues one (draft_email\'s result and a body edit\'s result carry one too); get_thread never does, and raw:true returns neither field. When it cannot be issued, bodyHashWithheld says why, never silence. Two reasons name the read to make, because this one did not show the whole body: a read that left out a body part the draft carries (a DEFAULT read of a draft with text and HTML parts among them: read fields:["bodyText","bodyHtml","bodyHash"] or verbose:true), and stripQuoted:true. The others say to recreate the draft, since no hash could be spent on it: a part returned truncated or with an encoding problem, a body part no read returns, or two parts of one text type in a list. ' +
+          FIELDS_TOOL_DESC + ' Here fields:["bodyHtml"] returns the HTML body ALONE, the way to read a large HTML draft within the output limit. A projection naming a body field or bodyHash brings bodyHash or bodyHashWithheld along; on a draft this server wrote, which stores a text part beside its HTML, fields:["bodyHtml"] withholds the hash and names the read to make.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1924,7 +1924,7 @@ const TOOLS = [
               type: ['boolean', 'string'],
               description: lenientBool('Requires includeBodies. Removes quoted history from every returned bodyText, leaving each message\'s new text. Quotes stripped from the oldest message may be the only copy of earlier mail. ' + STRIP_QUOTED_DESC),
             },
-            fields: fieldsSchemaProperty(' bodyText is filled only under includeBodies, and bodyHtml never; a projected bodyTextSize brings bodyHtmlSize along on a message with no plain-text part.' + FIELDS_BODY_SIGNALS_DESC),
+            fields: fieldsSchemaProperty(' bodyText is filled only under includeBodies, and bodyHtml never; without includeBodies, a projected bodyTextSize brings bodyHtmlSize along on a message with no plain-text part.' + FIELDS_BODY_SIGNALS_DESC),
             raw: {
               type: ['boolean', 'string'],
               description: lenientBool('Return original JMAP response instead of simplified format'),
