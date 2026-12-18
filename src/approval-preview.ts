@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import type { CalendarEvent, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
+import type { CalDAVCalendarClient, CalendarEvent, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { memoCallState } from './memo.js';
 import type { MemoAccess } from './memo.js';
 
@@ -26,7 +26,7 @@ export interface PreviewSources {
   contacts(): { getContactById(id: string): Promise<any> };
   calendar(): {
     getCalendarEventById(id: string): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
-    planCalendarUpdate(id: string, fields: Record<string, unknown>): Promise<WritePlan>;
+    planCalendarUpdate(id: string, fields: UpdateEventFields): Promise<WritePlan>;
     planCalendarDelete(id: string, notify: unknown): Promise<WritePlan>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
@@ -165,8 +165,13 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
   };
 }
 
-/** update_calendar_event's arguments as its handler in index.ts passes them to the client. */
-function updateFields(args: any): Record<string, unknown> {
+type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1];
+
+/**
+ * update_calendar_event's arguments as its handler in index.ts passes them to the client. Kept in
+ * step by hand: tool-schema.test.ts reads that handler's own destructure as text.
+ */
+function updateEventFields(args: any): UpdateEventFields {
   const { title, description, start, end, location, timeZone, transparency, notify } = args;
   return {
     title, description, start, end, location, timeZone, transparency, notify,
@@ -197,7 +202,7 @@ async function eventFields(
   if (!one) {
     try {
       plan = verb === 'change'
-        ? await calendar.planCalendarUpdate(args.eventId, updateFields(args))
+        ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
         : await calendar.planCalendarDelete(args.eventId, args.notify);
       planned = true;
     } catch {
@@ -205,8 +210,11 @@ async function eventFields(
     }
   }
   // Shown whenever the default turns on it, so an event ending after the prompt changes what was approved.
+  // An update that moves the event is judged on its new end, while `eventWhen` shows the stored one.
+  const moved = verb === 'change' && (args.start !== undefined || args.end !== undefined);
   const ends = plan?.outcome?.source !== 'default' ? undefined
-    : plan.ended ? 'has ended' : plan.endKnown ? 'has not ended' : 'end unreadable, so counted as not ended';
+    : !plan.endKnown ? `${moved ? 'the new end is' : 'end'} unreadable, so counted as not ended`
+      : `${moved ? 'the new end ' : ''}${plan.ended ? 'has ended' : 'has not ended'}`;
   const whose = scheduling.role === 'organised' ? ' (you)' : scheduling.role === 'unknown' ? ' (cannot tell whether this is you)'
     : ' (not you: an invitation you received)';
   const cannotTell = scheduling.role === 'unknown' ? 'cannot tell: this account\'s calendar addresses could not be read'

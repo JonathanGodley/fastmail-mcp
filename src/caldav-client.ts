@@ -6330,15 +6330,18 @@ export class CalDAVCalendarClient {
     }
 
     if (options.dryRun) {
+      // Cyrus schedules on the ORGANIZER of the copy it is sent (http_caldav.c caldav_put), so
+      // `participants: []`, which drops the ORGANIZER, mails no one: not even the removed guests.
+      const writtenRole = writtenOrganizerKey(data) === undefined ? 'none' : facts.role;
       return {
         eventId: existingUid,
         plan: {
           notify,
           ...(outcome ? { outcome } : {}),
-          role: facts.role,
+          role: writtenRole,
           ended: facts.ended,
           endKnown: endAfter.endMs !== undefined,
-          ...planGuests(originalVevent, extractVEvent(data) ?? '', storedFacts.role, facts.role, notify, {
+          ...planGuests(originalVevent, extractVEvent(data) ?? '', storedFacts.role, writtenRole, notify, {
             ...storedFacts,
             // The ORGANIZER this write gives an event that had none is its own line, not a guest.
             isSelf: key => storedFacts.isSelf(key) || key === writtenOrganizerKey(data),
