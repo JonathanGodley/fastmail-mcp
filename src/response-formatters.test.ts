@@ -2675,7 +2675,7 @@ describe('buildAmbiguousEventNote', () => {
     // Told only that there are two, a caller reads it as a curiosity and calls
     // delete_calendar_event next. The point of the note is that the next call will not work.
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }]);
-    assert.match(note, /update_calendar_event and delete_calendar_event REFUSE/);
+    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE/);
     assert.match(note, /pass the `url` of the copy you mean/);
     // Where to put it, not just what to reach for: the url replaces the id in the same
     // parameter, which is the half a caller has to be told or they look for a new one.
@@ -2767,7 +2767,7 @@ describe('buildAmbiguousEventNote', () => {
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true);
     assert.ok(note.startsWith('\n\n'), JSON.stringify(note.slice(0, 8)));
     assert.match(note, /the record AT that url, not one picked from the set/);
-    assert.match(note, /update_calendar_event and delete_calendar_event act on that same record/);
+    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that same record/);
     // Still counted and still listed: the other copies exist, and the addressed reading
     // changes what the note SAYS about them rather than hiding them.
     assert.match(note, /2 records answer to it in all/);
@@ -2800,7 +2800,7 @@ describe('buildAmbiguousEventNote', () => {
     assert.ok(note.startsWith('\n\n'), JSON.stringify(note.slice(0, 8)));
     assert.match(note, /the record AT that url, not one picked from the set/);
     assert.doesNotMatch(note, /act on that same record/);
-    assert.match(note, /update_calendar_event and delete_calendar_event REFUSE this id/);
+    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE this id/);
     assert.match(note, /Pass the event's own `id` \(its UID\) to act on the event above/);
     assert.match(note, /Pass the event's own `id` \(its UID\) to act on the event above, or pass the `url` of one of the others to act on that one\.$/);
     assert.ok(note.includes(`"Work" ("${WORK}")`), note);

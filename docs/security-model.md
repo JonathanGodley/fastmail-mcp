@@ -269,8 +269,10 @@ the event has not ended and already has an attendee the server mails, or is an i
 you received. `scripts/probes/calendar-schedule-agent.probe.mjs` measured each mechanism. The
 switch is a default, not a guard: a caller that reaches the tools can pass `notify: true`. An
 operator who needs the guarantee that nothing leaves the account has to deny
-`create_calendar_event`, `update_calendar_event` and `delete_calendar_event` alongside
-`send_draft`.
+`create_calendar_event`, `update_calendar_event`, `delete_calendar_event` and
+`respond_to_calendar_event` alongside `send_draft`. `respond_to_calendar_event` exists to
+send and takes no `notify`: answering an invitation mails the organizer a reply, again
+server-side, and its only recipient is the organizer the invitation names.
 
 ## Attaching in-account content is its own opt-in (`FASTMAIL_ALLOW_BLOB_ATTACH`)
 

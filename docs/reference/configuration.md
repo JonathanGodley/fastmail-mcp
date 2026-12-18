@@ -91,7 +91,7 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
    | Attachment Download Directory | `FASTMAIL_DOWNLOAD_DIR` | Where `download_attachment` writes. Blank uses `~/Downloads/fastmail-mcp/`. |
    | Attachment Send Directory | `FASTMAIL_ATTACH_DIR` | Blank leaves **sending** attachments off entirely. Set it only if you want it. |
    | Allow Attaching Content Already In The Account | `FASTMAIL_ALLOW_BLOB_ATTACH` | A checkbox, **unchecked** by default. Ticking it lets outgoing mail attach a `blobId` or one part of an existing message. Separate gate from the send directory — see [Sending attachments](email.md#sending-attachments). |
-   | Email Date Timezone | `FASTMAIL_TIMEZONE` | Blank uses the host's zone. Also governs verbose contact times (a card's `created` and `updated`, a note's `created`, an anniversary's `Timestamp` date), and every calendar time: the `start`, `end` and recurrence fields a read shows, calendar window dates, the zone a time with no `Z` or offset is read in on `create_calendar_event`, `update_calendar_event` and `delete_calendar_event`'s `occurrence`, and `create_calendar_event`'s default zone. A value that is not a full IANA zone name stops the server from starting; see [Writing calendar times](calendar.md#writing-calendar-times) for the rule. |
+   | Email Date Timezone | `FASTMAIL_TIMEZONE` | Blank uses the host's zone. Also governs verbose contact times (a card's `created` and `updated`, a note's `created`, an anniversary's `Timestamp` date), and every calendar time: the `start`, `end` and recurrence fields a read shows, calendar window dates, the zone a time with no `Z` or offset is read in on `create_calendar_event`, `update_calendar_event` and `delete_calendar_event`'s `occurrence`, and `create_calendar_event`'s default zone. `respond_to_calendar_event` judges in it whether an event has ended. A value that is not a full IANA zone name stops the server from starting; see [Writing calendar times](calendar.md#writing-calendar-times) for the rule. |
    | CalDAV Username / CalDAV App Password | `FASTMAIL_CALDAV_USERNAME` / `FASTMAIL_CALDAV_PASSWORD` | Both needed for the calendar tools; without them those tools report themselves unavailable and the rest are unaffected. |
    | Calendar Organizer Display Name | `FASTMAIL_CALDAV_DISPLAY_NAME` | Blank falls back to the CalDAV username. |
 
@@ -124,7 +124,7 @@ If you have Claude Code ask before it sends or deletes, its prompt shows only th
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^mcp__fastmail__(send_draft|delete_email|bulk_delete|delete_contact|delete_calendar_event|delete_mailbox)$",
+        "matcher": "^mcp__fastmail__(send_draft|delete_email|bulk_delete|delete_contact|delete_calendar_event|respond_to_calendar_event|set_email_memo|delete_mailbox)$",
         "hooks": [
           {
             "type": "mcp_tool",
@@ -149,8 +149,10 @@ Claude Code asks about every tool the `matcher` names, so list the ones you want
 | `send_draft` | to, cc, bcc, subject, attachments, from, reply-to, and the first 300 characters of the body's text |
 | `delete_email`, `bulk_delete`, `move_email`, `bulk_move` | how many emails and where they go, then the sender, subject and date of the first five |
 | `delete_contact`, `update_contact` | the contact's current name and email addresses |
-| `create_calendar_event` | the calendar's name, and the attendees who will be emailed |
-| `delete_calendar_event`, `update_calendar_event` | the event's current title and time, and its attendees and organizer, who may be emailed |
+| `create_calendar_event` | the calendar's name, and the attendees, under "will email" only when `notify` is true |
+| `delete_calendar_event`, `update_calendar_event` | the event's current title and time, whether the call will email and why (whether it has ended, its mailed and silent attendees, and whether the organizer is you) |
+| `respond_to_calendar_event` | the event's title and time, the answer being sent, and the organizer, who would be emailed |
+| `set_email_memo` | the message's sender, date and subject, each memo the call would remove (the first five, 300 characters each, and how many more), and the new memo's text or "clear the memo" |
 | `delete_mailbox` | the mailbox's full path |
 
 The tool looks the item up again before it acts, and refuses if the details you were shown no longer match. If the item cannot be looked up, the prompt says so. The hook only adds details and asks; it never approves a call. Keep the `ask` rules: they still prompt, without the details, if the hook cannot run.

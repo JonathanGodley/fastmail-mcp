@@ -1,5 +1,6 @@
 import { InvalidInputError, coerceBool, coercePosition, coerceStringArrayStrict, echoCallerText } from './coerce.js';
 import { parseEmailFields } from './field-projection.js';
+import { attachMemos, wantsMemo } from './memo.js';
 import { buildExclusionNote, formatEmailQueryResult, formatRawQueryResult } from './response-formatters.js';
 import { EMAIL_SORT_VALUES } from './jmap-client.js';
 import type { EmailSortBy, JmapClient, KeywordFilters } from './jmap-client.js';
@@ -12,6 +13,7 @@ import type { ToolContent } from './contacts-handler.js';
 export interface EmailListClient {
   getEmails: JmapClient['getEmails'];
   searchEmails: JmapClient['searchEmails'];
+  memoAccess: JmapClient['memoAccess'];
 }
 
 // In both handlers: every flag goes through coerceBool, not !!, because a lenient client's
@@ -68,6 +70,7 @@ export async function listEmailsTool(args: any, limit: number, client: EmailList
     includeSpam: coerceBool(a.includeSpam, 'includeSpam') ?? false,
     excludeDrafts: coerceBool(a.excludeDrafts, 'excludeDrafts') ?? false,
   });
+  if (!raw && wantsMemo(fields)) await attachMemos(result.items, () => client.memoAccess());
   const body = raw ? formatRawQueryResult(result) : formatEmailQueryResult(result, { fields });
   return [{ type: 'text', text: body + buildExclusionNote(result.exclusion) }];
 }
@@ -95,6 +98,7 @@ export async function searchEmailsTool(args: any, limit: number, client: EmailLi
     includeTrash: coerceBool(a.includeTrash, 'includeTrash') ?? false,
     includeSpam: coerceBool(a.includeSpam, 'includeSpam') ?? false,
   });
+  if (!raw && wantsMemo(fields)) await attachMemos(result.items, () => client.memoAccess());
   const body = raw ? formatRawQueryResult(result) : formatEmailQueryResult(result, { fields });
   return [{ type: 'text', text: body + buildExclusionNote(result.exclusion) }];
 }

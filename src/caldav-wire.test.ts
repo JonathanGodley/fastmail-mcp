@@ -449,7 +449,7 @@ describe('get_calendar_event names a record it matched and could not use (#239)'
     assert.equal(
       buildUnusableCopiesNote(result.unreadableCopies),
       `\n\nNote: this event id also matched a record this server could not use as this event: "Work" ("${WORK}solo.ics"). `
-      + 'The event above is a record it could use. update_calendar_event and delete_calendar_event refuse this id while '
+      + 'The event above is a record it could use. update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id while '
       + 'that record cannot be used.',
     );
   });
@@ -534,8 +534,8 @@ describe('get_calendar_event names a record it matched and could not use (#239)'
     assert.equal(
       buildUnusableCopiesNote([{ calendar: 'Personal', url: `${PERSONAL}solo.ics` }, { calendar: 'Work' }]),
       `\n\nNote: this event id also matched 2 records this server could not use as this event: "Personal" ("${PERSONAL}solo.ics"), `
-      + '"Work" (at an address outside that calendar). The event above is a record it could use. update_calendar_event and '
-      + 'delete_calendar_event refuse this id while those records cannot be used.',
+      + '"Work" (at an address outside that calendar). The event above is a record it could use. update_calendar_event, '
+      + 'delete_calendar_event and respond_to_calendar_event refuse this id while those records cannot be used.',
     );
   });
 

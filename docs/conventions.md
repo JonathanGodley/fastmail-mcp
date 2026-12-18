@@ -224,7 +224,7 @@ hold the same event id, and `findCalendarObjectByUID` queries every selectable c
 keeps every match rather than stopping at the first. What the three tools then do with a
 two-copy result differs by tool, and the split is the whole convention:
 
-- **`update_calendar_event` / `delete_calendar_event` refuse.** `ambiguousEventIdError`
+- **`update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` refuse.** `ambiguousEventIdError`
   (`src/caldav-client.ts`) names each copy by its calendar and its own resource `url`, and
   nothing is written. This is the narrowing-argument rule in its sharpest form: acting on
   whichever copy discovery reached first would be a write to a record the caller did not
@@ -912,7 +912,7 @@ calendar rejects raised in `src/caldav-client.ts` itself follow the same rule an
 `InvalidInputError` directly: the start/end frame and ordering checks below, the date
 format and control-character rejects, the participant-address rejects, a `calendarId` or
 `eventId` that resolves to nothing, and the repeating-event refusal that
-`update_calendar_event` / `delete_calendar_event` raise (see below). The refusal those two raise
+`update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` raise (see below). The refusal those three raise
 for a hit on the id that did not come back whole (#239) is split by the same rule:
 `InvalidInputError` when it offers a handle (a readable copy's url, or the addressed record's
 own UID), a plain `Error` that says to retry otherwise. `src/contacts-calendar.ts` follows it too — its
@@ -2499,7 +2499,7 @@ Three measured consequences, in ascending order of how bad they are:
 
 The write path inherits all of it wherever the recurrence test or the ORGANIZER/ATTENDEE
 presence gates would steer an in-place patch from `/m` tests over the stored payload. The
-recurrence one decides whether `update_calendar_event` / `delete_calendar_event` refuse the call outright
+recurrence one decides whether `update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` refuse the call outright
 (`isRecurringSeriesResource`, which takes `RRULE` **and** `RDATE` as markers, because a series
 may list its occurrences instead of stating a rule), so a forged `RRULE:` or `RDATE:` line in a
 `SUMMARY` would either block a legitimate edit or, read the other way, hide a real recurrence

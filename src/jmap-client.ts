@@ -43,6 +43,7 @@ import type { AttachmentAvailability } from './inline-notes.js';
 import { matchSubjectPrefix, noteEditSubjectPrefix } from './subject-prefix.js';
 import { buildIdCollapseNote } from './id-collapse-note.js';
 import { trimEnd } from './trim-end.js';
+import type { MemoAccess } from './memo.js';
 // unlink is a security control, not a convenience: the exclusive-create download
 // path removes the file it just refused to trust before rewriting it.
 import { writeFile, mkdir, realpath, stat, lstat, open, unlink } from 'fs/promises';
@@ -206,6 +207,8 @@ export interface JmapSession {
    * capability (contacts in particular) can be a DIFFERENT account, so read it from here.
    */
   primaryAccounts?: Record<string, string>;
+  /** The account's login (RFC 8620 section 2), the From of a memo; any string, or absent. */
+  username?: string;
 }
 
 /**
@@ -1731,10 +1734,25 @@ export class JmapClient {
       capabilities: sessionData.capabilities,
       downloadUrl: sessionData.downloadUrl,
       uploadUrl: sessionData.uploadUrl,
-      primaryAccounts: sessionData.primaryAccounts
+      primaryAccounts: sessionData.primaryAccounts,
+      ...(typeof sessionData.username === 'string' ? { username: sessionData.username } : {}),
     };
 
     return this.session;
+  }
+
+  /** The JMAP access the memo lookup and set_email_memo take (src/memo.ts). */
+  async memoAccess(): Promise<MemoAccess> {
+    const session = await this.getSession();
+    return {
+      accountId: session.accountId,
+      username: session.username,
+      maxObjectsInGet: session.capabilities?.['urn:ietf:params:jmap:core']?.maxObjectsInGet,
+      call: async (methodCalls) => (await this.makeRequest({
+        using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
+        methodCalls,
+      })).methodResponses,
+    };
   }
 
   async makeRequest(request: JmapRequest): Promise<JmapResponse> {

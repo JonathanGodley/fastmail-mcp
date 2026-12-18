@@ -3,6 +3,8 @@ import { BODY_TEXT_UNAVAILABLE, NO_PLAIN_TEXT_BODY, bodyTextUnavailableReason, h
 import type { SimplifiedEmail } from './email-formatter.js';
 import { parseEmailFields, projectCompactEmail, projectEmail } from './field-projection.js';
 import { assertStripQuotedNotRaw } from './quote-strip.js';
+import { attachMemos, wantsMemo } from './memo.js';
+import type { MemoAccess } from './memo.js';
 
 // The client surface get_thread needs. JmapClient satisfies it structurally.
 export interface ThreadClient {
@@ -12,6 +14,7 @@ export interface ThreadClient {
     includeBodies?: boolean,
     fetchMissingHtml?: boolean,
   ): Promise<{ emails: any[]; hiddenDraftCount: number }>;
+  memoAccess(): Promise<MemoAccess>;
 }
 
 // Total plain-text body bytes one get_thread response may carry (#74), roughly 25k tokens.
@@ -105,6 +108,7 @@ export async function readThread(args: any, client: ThreadClient): Promise<strin
     return toolJson(emails);
   }
 
+  if (wantsMemo(fields)) await attachMemos(emails, () => client.memoAccess());
   const simplified: SimplifiedEmail[] = emails.map((e: any) =>
     simplifyEmail(e, { stripQuoted, htmlFallback: false, convertHtmlOnly: true }));
 
