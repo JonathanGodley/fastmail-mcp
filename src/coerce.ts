@@ -468,10 +468,13 @@ function cleanCallerText(value: unknown): string {
 //   2026-07-20T14:30:00Z      -> 2026-07-20T14:30:00Z
 //   2026-07-20T14:30:00+01:00 -> 2026-07-20T13:30:00Z   (offset applied)
 //
+//   7d, +1w, today, ...       -> as the local date it names (resolveRelativeDate)
+//
 // Anything else is REJECTED, naming the parameter. An empty string is rejected too rather
 // than treated as "no filter": silently dropping a date bound widens the search.
-export function coerceUtcDate(value: unknown, paramName: string, zone: string | undefined): string | undefined {
-  return resolveWindowBound(value, paramName, zone, 0, acceptedDateFormats(describeTimezone(zone)));
+// `nowMs` is the clock a relative form counts from; it defaults to the real one.
+export function coerceUtcDate(value: unknown, paramName: string, zone: string | undefined, nowMs?: number): string | undefined {
+  return resolveWindowBound(value, paramName, zone, 0, acceptedDateFormats(describeTimezone(zone)), nowMs);
 }
 
 // What SHAPE a caller's date argument is. The distinction the calendar cares about is the
@@ -566,7 +569,13 @@ function acceptedWindowFormats(zoneLabel: string): string {
     '2026-08-12T14:30:00Z or 2026-08-12T14:30:00+10:00 (taken exactly as written). Also accepted: no ' +
     'seconds (2026-08-12T14:30Z), fractional seconds, dropped (2026-08-12T14:30:00.5Z), a lowercase z ' +
     '(2026-08-12T14:30:00z) and an offset without its colon (2026-08-12T14:30:00+1000). A datetime with no ' +
-    `Z and no offset is read as ${zoneLabel} local time.`;
+    `Z and no offset is read as ${zoneLabel} local time. ${relativeDateFormats(zoneLabel)}`;
+}
+
+function relativeDateFormats(zoneLabel: string): string {
+  return 'Relative dates are accepted too, as the date they name: today, yesterday, tomorrow, or a whole number ' +
+    'up to 9999 of days, weeks, months or years such as 7d, 2w, 3m or 1y, counted back from today\'s date in ' +
+    `${zoneLabel}; a leading + counts ahead (+7d), and a leading - is the same as none.`;
 }
 
 /** The host's own IANA zone name, for the two places a configured zone is not usable. */
@@ -963,6 +972,59 @@ function toUtcIso(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
+// The relative forms every date bound takes (#269). Unsigned and `-` count back, `+` ahead.
+const RELATIVE_DATE_PATTERN = /^(?:(today|yesterday|tomorrow)|([+-]?)(\d{1,4})([dwmy]))$/i;
+const NAMED_DAY_OFFSET: Record<string, number> = { today: 0, yesterday: -1, tomorrow: 1 };
+
+/** Whether a caller's date value is one of the relative forms, so a result can say what it became. */
+export function isRelativeDateForm(value: unknown): value is string {
+  return typeof value === 'string' && RELATIVE_DATE_PATTERN.test(value.trim());
+}
+
+/**
+ * The local date (YYYY-MM-DD) a relative form names, counted from the date `nowMs` falls on in
+ * `zone`; `undefined` when `text` is not a relative form. Months and years step the calendar
+ * and clamp to the month's last day, so a month back from 31 March is 28 or 29 February.
+ */
+export function resolveRelativeDate(
+  text: string,
+  paramName: string,
+  nowMs: number,
+  zone: string | undefined,
+  formats: string,
+): string | undefined {
+  const m = RELATIVE_DATE_PATTERN.exec(text);
+  if (!m) return undefined;
+  const local = new Date(nowMs + zoneOffsetMsAt(nowMs, zone));
+  let y = local.getUTCFullYear();
+  let mo = local.getUTCMonth() + 1;
+  let d = local.getUTCDate();
+  const unit = m[1] ? 'd' : m[4].toLowerCase();
+  const n = m[1]
+    ? NAMED_DAY_OFFSET[m[1].toLowerCase()]
+    : Number(m[3]) * (m[2] === '+' ? 1 : -1);
+  if (unit === 'd' || unit === 'w') {
+    // Date.UTC rolls the day count across months and years.
+    const day = new Date(utcMsFromComponents(y, mo, d + (unit === 'w' ? 7 * n : n), 0, 0, 0));
+    y = day.getUTCFullYear();
+    mo = day.getUTCMonth() + 1;
+    d = day.getUTCDate();
+  } else {
+    const monthIndex = y * 12 + (mo - 1) + (unit === 'y' ? 12 * n : n);
+    y = Math.floor(monthIndex / 12);
+    mo = monthIndex - y * 12 + 1;
+    // Day 0 of the next month is this month's last day.
+    d = Math.min(d, new Date(utcMsFromComponents(y, mo + 1, 0, 0, 0, 0)).getUTCDate());
+  }
+  if (y < 1 || y > 9999) {
+    throw new InvalidInputError(
+      `${paramName} "${echoDate(text)}" resolves to a date outside the years 0001-9999. ${formats}`,
+    );
+  }
+  const pad = (n: number, width: number) => String(n).padStart(width, '0');
+  return `${pad(y, 4)}-${pad(mo, 2)}-${pad(d, 2)}`;
+}
+
 /** Resolve one window bound, adding `dayOffset` whole local days to a date-only value. */
 function resolveWindowBound(
   value: unknown,
@@ -970,8 +1032,13 @@ function resolveWindowBound(
   zone: string | undefined,
   dayOffset: 0 | 1,
   formats: string = acceptedWindowFormats(describeTimezone(zone)),
+  nowMs?: number,
 ): string | undefined {
   if (value === undefined || value === null) return undefined;
+  // A relative form becomes a local date here and then takes the date-only path unchanged.
+  if (isRelativeDateForm(value)) {
+    value = resolveRelativeDate(value.trim(), paramName, nowMs ?? Date.now(), zone, formats);
+  }
   const { trimmed, kind } = classifyDateValue(value, paramName, formats);
 
   if (kind === 'zoned-datetime') {
@@ -1041,13 +1108,29 @@ export function resolveCalendarInstantMs(value: string | undefined, zone: string
 }
 
 /** The INCLUSIVE start of a calendar window: a date-only value is local midnight that day. */
-export function coerceCalendarWindowStart(value: unknown, paramName: string, zone?: string): string | undefined {
-  return resolveWindowBound(value, paramName, zone, 0);
+export function coerceCalendarWindowStart(value: unknown, paramName: string, zone?: string, nowMs?: number): string | undefined {
+  return resolveWindowBound(value, paramName, zone, 0, undefined, nowMs);
 }
 
 /** The EXCLUSIVE end of a calendar window: a date-only value is local midnight the NEXT day. */
-export function coerceCalendarWindowEnd(value: unknown, paramName: string, zone?: string): string | undefined {
-  return resolveWindowBound(value, paramName, zone, 1);
+export function coerceCalendarWindowEnd(value: unknown, paramName: string, zone?: string, nowMs?: number): string | undefined {
+  return resolveWindowBound(value, paramName, zone, 1, undefined, nowMs);
+}
+
+/** What one relative bound resolved to, carried to the result's note (#269). */
+export interface RelativeDateResolution {
+  param: string;
+  form: string;
+  resolved: string;
+}
+
+/** The relative bounds among `bounds`, each with the instant it resolved to; undefined if none. */
+export function relativeDateResolutions(
+  bounds: Array<[param: string, given: unknown, resolved: string | undefined]>,
+): RelativeDateResolution[] | undefined {
+  const found = bounds.flatMap(([param, given, resolved]) =>
+    isRelativeDateForm(given) && resolved !== undefined ? [{ param, form: given.trim(), resolved }] : []);
+  return found.length ? found : undefined;
 }
 
 /**
@@ -1119,7 +1202,8 @@ export function clampLimit(value: unknown, fallback: number, max: number): numbe
 function acceptedDateFormats(zoneLabel: string): string {
   return `Accepted: a date such as 2026-07-20 (read as midnight at the start of that day in ${zoneLabel}), ` +
     'or a full datetime such as 2026-07-20T14:30:00Z or 2026-07-20T14:30:00+01:00 (taken exactly as written). ' +
-    `A datetime with no Z and no offset, such as 2026-07-20T14:30:00, is read as ${zoneLabel} local time.`;
+    `A datetime with no Z and no offset, such as 2026-07-20T14:30:00, is read as ${zoneLabel} local time. ` +
+    relativeDateFormats(zoneLabel);
 }
 
 // Loud-reject a settable string field that was provided but is blank or null. Call it only

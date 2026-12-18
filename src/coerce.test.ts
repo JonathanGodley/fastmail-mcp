@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { coerceStringArray, coerceStringArrayStrict, coerceRecipients, coerceBool, coercePosition, clampLimit, coerceUtcDate, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, etcGmtOffsetNote, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, resolveConfiguredTimezone, canonicalZoneName, zoneCanonicalizationCacheSize, zoneCanonicalizationCacheHas, ZONE_CANONICALIZATION_CACHE_LIMIT, resolveCalendarInstantMs, zoneOffsetMsAt, zoneOffsetFormatterCacheSize, redactSecrets, redactedJson, registerSecret, describeUntrusted, describeUntrustedAt, requireNonEmpty, validateClearFields, parseAddress, assertKnownParams, coerceAttachments, coerceBodyEdits, coerceParticipants, coerceContactEmails, coerceContactPhones, coerceContactAddresses, coerceContactName, echoCallerText, echoPath, InvalidInputError, PathAccessError, utcMsFromComponents } from './coerce.js';
+import { coerceStringArray, coerceStringArrayStrict, coerceRecipients, coerceBool, coercePosition, clampLimit, coerceUtcDate, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, etcGmtOffsetNote, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, resolveConfiguredTimezone, canonicalZoneName, zoneCanonicalizationCacheSize, zoneCanonicalizationCacheHas, ZONE_CANONICALIZATION_CACHE_LIMIT, resolveCalendarInstantMs, zoneOffsetMsAt, zoneOffsetFormatterCacheSize, redactSecrets, redactedJson, registerSecret, describeUntrusted, describeUntrustedAt, requireNonEmpty, validateClearFields, parseAddress, assertKnownParams, coerceAttachments, coerceBodyEdits, coerceParticipants, coerceContactEmails, coerceContactPhones, coerceContactAddresses, coerceContactName, echoCallerText, echoPath, InvalidInputError, PathAccessError, utcMsFromComponents, relativeDateResolutions } from './coerce.js';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { describePart } from './inline-images.js';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -3186,5 +3186,103 @@ describe('coerceBodyEdits', () => {
     refusesParams(() => coerceBodyEdits([{ find: 1, replace: 'b' }]), 'bodyEdits[0].find must be a string.');
     refusesParams(() => coerceBodyEdits([{ find: 'a', replace: 'b' }, { find: 'a' }]), 'bodyEdits[1].replace must be a string.');
     refusesParams(() => coerceBodyEdits([{ find: 'a', replace: null }]), 'bodyEdits[0].replace must be a string.');
+  });
+});
+
+describe('relative date bounds (#269)', () => {
+  // Noon UTC on Tuesday 31 March 2026: a month-end, so the month steps clamp.
+  const NOW = Date.UTC(2026, 2, 31, 12, 0, 0);
+  const at = (form: string, now = NOW, zone = 'UTC') => coerceUtcDate(form, 'after', zone, now);
+
+  it('resolves the named days to local midnight', () => {
+    assert.equal(at('today'), '2026-03-31T00:00:00Z');
+    assert.equal(at('yesterday'), '2026-03-30T00:00:00Z');
+    assert.equal(at('tomorrow'), '2026-04-01T00:00:00Z');
+  });
+
+  it('ignores case and surrounding whitespace', () => {
+    assert.equal(at('ToDay'), '2026-03-31T00:00:00Z');
+    assert.equal(at(' 7D '), '2026-03-24T00:00:00Z');
+  });
+
+  it('counts days and weeks back unsigned or with -, and ahead with +', () => {
+    assert.equal(at('7d'), '2026-03-24T00:00:00Z');
+    assert.equal(at('-7d'), '2026-03-24T00:00:00Z');
+    assert.equal(at('+7d'), '2026-04-07T00:00:00Z');
+    assert.equal(at('2w'), '2026-03-17T00:00:00Z');
+    assert.equal(at('+2w'), '2026-04-14T00:00:00Z');
+  });
+
+  it('takes a zero count as today', () => {
+    assert.equal(at('0d'), '2026-03-31T00:00:00Z');
+    assert.equal(at('+0m'), '2026-03-31T00:00:00Z');
+  });
+
+  it('steps months and years on the calendar, clamped to the month\'s last day', () => {
+    assert.equal(at('1m'), '2026-02-28T00:00:00Z');
+    assert.equal(at('+1m'), '2026-04-30T00:00:00Z');
+    assert.equal(at('13m'), '2025-02-28T00:00:00Z');
+    assert.equal(at('1y'), '2025-03-31T00:00:00Z');
+    assert.equal(at('+1y'), '2027-03-31T00:00:00Z');
+    assert.equal(at('1y', Date.UTC(2028, 1, 29, 12)), '2027-02-28T00:00:00Z');
+  });
+
+  it('takes the largest count, 9999', () => {
+    assert.equal(at('9999d'), '1998-11-14T00:00:00Z');
+    assert.equal(at('+9999w'), '2217-11-18T00:00:00Z');
+  });
+
+  it('accepts the years 0001 and 9999 and rejects a date past either, naming the bound', () => {
+    assert.equal(at('2025y'), '0001-03-31T00:00:00Z');
+    assert.equal(at('+7973y'), '9999-03-31T00:00:00Z');
+    for (const form of ['2026y', '+7974y', '9999y', '+9999y']) {
+      assert.throws(() => at(form), (e: any) => e instanceof InvalidInputError
+        && e.message.startsWith(`after "${form}" resolves to a date outside the years 0001-9999. Accepted:`), form);
+    }
+  });
+
+  it('counts from the date in the configured zone, not the UTC date', () => {
+    // 01:00 on 1 April in Sydney (+11), still 31 March in UTC.
+    const now = Date.UTC(2026, 2, 31, 14, 0, 0);
+    assert.equal(at('today', now, 'Australia/Sydney'), '2026-03-31T13:00:00Z');
+    assert.equal(at('1m', now, 'Australia/Sydney'), '2026-02-28T13:00:00Z');
+  });
+
+  it('places the day on its own offset across a DST change', () => {
+    // Sydney leaves daylight time at 03:00 on 5 April 2026 (+11 -> +10). At 10:00 on the 6th,
+    // yesterday began at +11.
+    const now = Date.UTC(2026, 3, 6, 0, 0, 0);
+    assert.equal(at('yesterday', now, 'Australia/Sydney'), '2026-04-04T13:00:00Z');
+    assert.equal(at('today', now, 'Australia/Sydney'), '2026-04-05T14:00:00Z');
+    // The window's end is the next local midnight, so the 25-hour day is covered whole.
+    assert.equal(coerceCalendarWindowEnd('yesterday', 'endDate', 'Australia/Sydney', now), '2026-04-05T14:00:00Z');
+  });
+
+  it('takes the existing date-only path on a calendar window: a relative endDate covers its whole day', () => {
+    assert.equal(coerceCalendarWindowStart('today', 'startDate', 'UTC', NOW), '2026-03-31T00:00:00Z');
+    assert.equal(coerceCalendarWindowEnd('today', 'endDate', 'UTC', NOW), '2026-04-01T00:00:00Z');
+    assert.equal(coerceCalendarWindowEnd('+1w', 'endDate', 'UTC', NOW), '2026-04-08T00:00:00Z');
+  });
+
+  it('rejects every other spelling as an ordinary bad date', () => {
+    for (const form of ['7 d', '7dd', '+-7d', '1.5d', '10000d', 'd', '+d', '7', '7h', 'today+1', '++7d', 'last week']) {
+      assert.throws(() => at(form), (e: any) => e instanceof InvalidInputError
+        && e.message.startsWith('after is not a valid date'), form);
+    }
+    assert.throws(() => at(''), (e: any) => e instanceof InvalidInputError && e.message.startsWith('after cannot be empty'));
+  });
+
+  it('lists the relative forms in the accepted-format text of both kinds of bound', () => {
+    assert.throws(() => at('soon'), (e: any) => /Relative dates are accepted too.*7d, 2w, 3m or 1y.*\+7d/.test(e.message));
+    assert.throws(() => coerceCalendarWindowStart('soon', 'startDate', 'UTC', NOW),
+      (e: any) => /Relative dates are accepted too.*7d, 2w, 3m or 1y.*\+7d/.test(e.message));
+  });
+
+  it('reports which bounds were relative and what each became', () => {
+    assert.deepEqual(
+      relativeDateResolutions([['after', ' 7d ', '2026-03-24T00:00:00Z'], ['before', '2026-04-01', '2026-04-01T00:00:00Z']]),
+      [{ param: 'after', form: '7d', resolved: '2026-03-24T00:00:00Z' }],
+    );
+    assert.equal(relativeDateResolutions([['after', '2026-04-01', '2026-04-01T00:00:00Z'], ['before', undefined, undefined]]), undefined);
   });
 });

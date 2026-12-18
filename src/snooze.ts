@@ -149,7 +149,7 @@ export function parseWakeTime(value: unknown, now: Date = new Date(), zone: stri
   if (value === undefined || value === null || value === '') {
     throw new InvalidInputError('until is required, e.g. 2026-11-03T09:00:00+11:00');
   }
-  const until = coerceUtcDate(value, 'until', zone)!;
+  const until = coerceUtcDate(value, 'until', zone, now.getTime())!;
   if (Date.parse(until) <= now.getTime()) {
     throw new InvalidInputError(`until is not in the future: ${describeUntrusted(String(value))} is ${toLocalIso(until, zone)}`);
   }
@@ -258,7 +258,7 @@ export const SNOOZE_TOOLS = [
       type: 'object',
       properties: {
         emailId: { type: 'string', description: 'ID of the email to snooze' },
-        until: { type: 'string', description: 'When it comes back, in the future: a datetime such as 2026-11-03T09:00:00+11:00 or 2026-11-02T22:00:00Z (taken exactly as written), or 2026-11-03T09:00:00 with no offset (read as local time in the configured timezone, FASTMAIL_TIMEZONE or the host\'s). A date alone means midnight at its start.' },
+        until: { type: 'string', description: 'When it comes back, in the future: a datetime such as 2026-11-03T09:00:00+11:00 or 2026-11-02T22:00:00Z (taken exactly as written), or 2026-11-03T09:00:00 with no offset (read as local time in the configured timezone, FASTMAIL_TIMEZONE or the host\'s). A date alone means midnight at its start. A relative date works too and wakes at local midnight on the day it names: tomorrow, or +3d, +2w, +1m, +1y ahead. Ahead needs the +, since 7d with no sign counts back and is refused as not in the future.' },
       },
       required: ['emailId', 'until'],
     },

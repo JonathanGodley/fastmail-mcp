@@ -1028,6 +1028,36 @@ describe('CalDAVCalendarClient.getCalendarEvents', () => {
       setDefaultTimezone(undefined);
     }
   });
+
+  it('resolves relative bounds against the injected clock and carries what they became (#269)', async () => {
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      const client = new CalDAVCalendarClient({
+        username: 'test',
+        password: 'test',
+        // Noon on 24 August in Sydney (+10); the UTC date is the same, the local midnight is not.
+        now: () => Date.parse('2026-08-24T02:00:00Z'),
+      });
+      const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+        fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) => []),
+      });
+      (client as any).client = mockDAVClient;
+
+      const result = await client.getCalendarEvents(undefined, 50, 'yesterday', '+1w');
+
+      // Widened by fourteen hours at each edge, like any other window.
+      assert.deepEqual(callArguments(mockDAVClient.fetchCalendarObjects)[0].timeRange, {
+        start: '2026-08-22T00:00:00Z',
+        end: '2026-09-01T04:00:00Z',
+      });
+      assert.deepEqual(result.relativeDates, [
+        { param: 'startDate', form: 'yesterday', resolved: '2026-08-22T14:00:00Z' },
+        { param: 'endDate', form: '+1w', resolved: '2026-08-31T14:00:00Z' },
+      ]);
+    } finally {
+      setDefaultTimezone(undefined);
+    }
+  });
 });
 
 describe('validateAndFormatICalDate', () => {

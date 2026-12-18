@@ -82,7 +82,16 @@ describe('parseWakeTime', () => {
     assert.throws(() => parseWakeTime(undefined, NOW), (e: any) => e instanceof InvalidInputError && /until is required/.test(e.message));
   });
   it('refuses something that is not a date', () => {
-    assert.throws(() => parseWakeTime('tomorrow', NOW), InvalidInputError);
+    assert.throws(() => parseWakeTime('next week', NOW), InvalidInputError);
+  });
+  // 20:00 on 2 November in Sydney (+11) at NOW.
+  it('wakes a relative date at local midnight on the day it names, counted from the clock it is given (#269)', () => {
+    assert.equal(parseWakeTime('tomorrow', NOW, 'Australia/Sydney'), '2026-11-02T13:00:00Z');
+    assert.equal(parseWakeTime('+1w', NOW, 'Australia/Sydney'), '2026-11-08T13:00:00Z');
+  });
+  it('refuses a relative date that counts back, as not in the future', () => {
+    assert.throws(() => parseWakeTime('7d', NOW, 'Australia/Sydney'), (e: any) => e instanceof InvalidInputError && /^until is not in the future: 7d is 2026-10-26T00:00:00\+11:00$/.test(e.message));
+    assert.throws(() => parseWakeTime('today', NOW, 'Australia/Sydney'), (e: any) => e instanceof InvalidInputError && /not in the future/.test(e.message));
   });
 });
 

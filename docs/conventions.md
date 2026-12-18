@@ -2280,6 +2280,20 @@ window share one resolver (`resolveWindowBound`), so they reject an identical se
 and read an accepted one identically; they differ only in the calendar end's day offset and in
 the accepted-formats sentence each rejection carries.
 
+**A relative form is turned into a local DATE first, and nothing after that knows it was
+relative** ([#269](https://github.com/JonathanGodley/fastmail-mcp/issues/269)).
+`resolveWindowBound` hands `today`, `7d`, `+1w`, `3m` and the rest to `resolveRelativeDate`,
+which counts from the date the clock reads in the configured zone and returns `YYYY-MM-DD`; the
+date-only path then reads it exactly as if the caller had typed that date, so `endDate: "today"`
+covers the whole of today and a backwards window is still refused. So the forms work on the five
+bounds that reach this resolver (`after`, `before`, `startDate`, `endDate`, snooze's `until`) and
+on nothing else; `create_calendar_event`'s `start`/`end` and the occurrence id are written to an
+event and keep their strict ISO forms. A month or year step clamps to the month's last day, and
+a result outside years 0001-9999 is refused by the resolver itself, since the date-only path has
+no range check of its own. The clock is a parameter (`JmapClient`'s constructor, `CalDAVConfig.now`,
+snooze's `now`). `search_emails` and `list_calendar_events` name what each relative bound resolved
+to in a trailing `Note:`; snooze's `wakeAt` already is the resolved instant.
+
 **The shared half does not cover the TIME components.**
 `classifyDateValue` never reads the hour and minute out; `resolveWindowBound` reads the
 components itself with a shape-only pattern and hands them to `Date.UTC`, which **rolls** rather
@@ -2380,8 +2394,9 @@ The window starts at LOCAL MIDNIGHT TODAY, resolved through the same wall-clock 
 date-only `startDate` takes (`startOfLocalDayUtcIso` in `coerce.ts`, which calls
 `zoneOffsetMsAt` and `wallClockToUtcMs` rather than re-deriving either). "No bounds" and
 "today's date as `startDate`" must not answer two different questions. The clock is INJECTED -
-`CalDAVConfig.now`, defaulting to `Date.now` - and read once per call, so the two ends of one
-window cannot straddle a midnight and the behaviour is unit-testable at all: a default window
+`CalDAVConfig.now`, defaulting to `Date.now` - and read once per call, before the bounds are
+coerced, so a relative bound (`startDate: "today"`) and the default window read the same clock,
+the two ends of one window cannot straddle a midnight, and the behaviour is unit-testable at all: a default window
 computed from the real clock can only be asserted against a value the test recomputes the same
 way, which tests nothing.
 

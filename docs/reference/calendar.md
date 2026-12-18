@@ -88,6 +88,16 @@ Oversized input is **rejected, never truncated**. The rejection is `InvalidParam
 
 `list_calendar_events`' `startDate` and `endDate` accept a date (`2027-03-01`) or a datetime (`2027-03-01T09:00:00`, `2027-03-01T09:00:00Z`, `2027-03-01T09:00:00+10:00`), with surrounding whitespace trimmed; an offset may drop its colon (`+1000`). They are a little looser than `create_calendar_event`'s `start`/`end` (see [Accepted date spellings](#accepted-date-spellings)): the seconds may be left out (`2027-03-01T09:00Z`), fractional seconds are accepted and dropped (`2027-03-01T09:00:00.5Z`), and the `Z` may be lowercase. `2027/03/01`, `"March 1 2027"` and a day its month does not have (`2027-02-30`) are all rejected naming the parameter, rather than guessed at or silently rolled into the next month — either would move the window off the days you asked about. **What a date-only value MEANS differs from the write tools**, and it is read in your timezone rather than UTC; both are covered below.
 
+**Relative dates** ([#269](https://github.com/JonathanGodley/fastmail-mcp/issues/269)). `startDate` and `endDate` also take a date relative to today, and so do `search_emails`' `after`/`before` and `snooze_email`'s `until`:
+
+| Form | Means |
+| --- | --- |
+| `today`, `yesterday`, `tomorrow` | that day |
+| `7d`, `2w`, `3m`, `1y` (or `-7d`, …) | that many days, weeks, months or years **back** |
+| `+7d`, `+2w`, `+3m`, `+1y` | that many **ahead** |
+
+The count is a whole number from 0 to 9999, case is ignored, and nothing may sit inside the form: `7 d`, `7dd`, `+-7d` and `1.5d` are rejected. "Today" is the date it is now in your timezone, and the form names a **date**, which is then read exactly like a date-only value: local midnight for `startDate`, the whole day for `endDate`, midnight at its start for `after`, `before` and `until`. So `startDate: "7d", endDate: "today"` is the last seven days and today. A month or year step moves the calendar and clamps to the month's last day: a month back from 31 March is the last day of February. A form that lands outside the years 0001-9999 (`9999y`) is rejected. Each `search_emails` or `list_calendar_events` response that used one ends with a `Note:` line giving the instant every relative bound resolved to, in local time with its offset. `until` must still be in the future, so snoozing needs a `+` form or `tomorrow`, which wakes at local midnight.
+
 **A date is a LOCAL day.** `startDate: "2026-08-12"` means that calendar day where you are, not the UTC day. The zone is `FASTMAIL_TIMEZONE` (or `USER_CONFIG_FASTMAIL_TIMEZONE`), falling back to the zone this server runs in: the same single setting every email's `date` is rendered in (see [Configuration](configuration.md#configuration) for what a valid value is). Where the host zone is itself not a usable IANA name, dates fall back to UTC, with a one-time startup warning naming the rejected host zone. A datetime with **no** `Z` and **no** offset (`2026-08-12T09:00:00`) is local time too. A value carrying `Z` or a numeric offset means exactly the instant it names and is never re-read.
 
 The window runs from `startDate` **inclusive** to `endDate` **exclusive**, and there is one deliberate asymmetry between them:

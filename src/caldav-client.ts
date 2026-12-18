@@ -3,7 +3,8 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 // Caller-fixable input must throw coerce.ts's tagged InvalidInputError, which the CallTool
 // boundary maps to InvalidParams; a plain Error surfaces as InternalError. See
 // docs/conventions.md.
-import { InvalidInputError, PathAccessError, coerceBool, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson } from './coerce.js';
+import { InvalidInputError, PathAccessError, coerceBool, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson, relativeDateResolutions } from './coerce.js';
+import type { RelativeDateResolution } from './coerce.js';
 import { trimEnd } from './trim-end.js';
 import { foldICalLine } from './ical-fold.js';
 // A calendar window interprets local dates in the same zone the rest of the server displays,
@@ -180,6 +181,8 @@ export interface CalendarEventQueryResult {
   // not prose: the formatter owns the wording, as `QueryResult.exclusion` does for email.
   windowClamp?: CalendarWindowClamp;
   brokenCollections?: string[];
+  // The relative bounds the caller gave, each with what it resolved to (#269).
+  relativeDates?: RelativeDateResolution[];
 }
 
 /**
@@ -5500,8 +5503,11 @@ export class CalDAVCalendarClient {
     // safe only because an unusable configured zone stops the server at startup (#157).
     // `configuredZone` is the one value the filter and the sort both read.
     const configuredZone = resolveUsableTimezone(zone);
-    const rawStart = coerceCalendarWindowStart(startDate, 'startDate', zone);
-    const rawEnd = coerceCalendarWindowEnd(endDate, 'endDate', zone);
+    // Read once, so a relative bound and the default window cannot straddle a midnight.
+    const nowMs = (this.config.now ?? Date.now)();
+    const rawStart = coerceCalendarWindowStart(startDate, 'startDate', zone, nowMs);
+    const rawEnd = coerceCalendarWindowEnd(endDate, 'endDate', zone, nowMs);
+    const relativeDates = relativeDateResolutions([['startDate', startDate, rawStart], ['endDate', endDate, rawEnd]]);
 
     // Caller-named bounds are saturated too; see `saturateInstant`.
     const start = rawStart === undefined ? undefined : saturateInstant(rawStart);
@@ -5527,8 +5533,8 @@ export class CalDAVCalendarClient {
       let windowEnd = end;
       let invented: 'startDate' | 'endDate' | 'both' | undefined;
       if (!windowStart && !windowEnd) {
-        // The local-day rule a date-only `startDate` gets; the clock is read once.
-        windowStart = startOfLocalDayUtcIso((this.config.now ?? Date.now)(), zone);
+        // The local-day rule a date-only `startDate` gets.
+        windowStart = startOfLocalDayUtcIso(nowMs, zone);
         windowEnd = shiftIsoDays(windowStart, CALENDAR_OPEN_WINDOW_DAYS);
         invented = 'both';
       } else if (!windowStart) {
@@ -5671,6 +5677,7 @@ export class CalDAVCalendarClient {
       // Collections that failed at discovery (#136). A calendar that listed and then failed on
       // its event read still fails the whole call.
       brokenCollections: asBrokenCollectionsField(brokenCollections),
+      ...(relativeDates ? { relativeDates } : {}),
     };
   }
 

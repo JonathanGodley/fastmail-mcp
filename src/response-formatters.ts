@@ -1,6 +1,7 @@
 import { getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
 import { projectListEmail } from './field-projection.js';
 import { describeUntrusted, describeUntrustedAt, echoCallerText, parseAddress, toolJson } from './coerce.js';
+import type { RelativeDateResolution } from './coerce.js';
 import { nonDefaultContactKind, simplifyEntryMap } from './contact-card.js';
 import type { ArchiveEmailResult, ArchiveResult, QueryResult, SavedBodySizes, UpdateDraftResult } from './jmap-client.js';
 import { CALENDAR_OPEN_WINDOW_DAYS, buildEtcGmtZoneNote, buildMalformedStructureNote, buildUnreadableEventNote, describeEventCopies, describeUnusableCopies, summariseBrokenCollections } from './caldav-client.js';
@@ -48,11 +49,20 @@ export function formatCalendarEventList(result: CalendarEventQueryResult): strin
     + buildEtcGmtZoneNote(events)
     + buildMalformedStructureNote(events)
     + buildUnreadableEventNote(events)
-    + buildBrokenCollectionNote(result.brokenCollections, 'read');
+    + buildBrokenCollectionNote(result.brokenCollections, 'read')
+    + buildRelativeDateNote(result.relativeDates);
+}
+
+/** What each relative date bound resolved to, in local time with its offset (#269). */
+export function buildRelativeDateNote(resolutions?: RelativeDateResolution[]): string {
+  if (!resolutions?.length) return '';
+  const parts = resolutions.map(({ param, form, resolved }) => `${param} "${form}" resolved to ${toLocalIso(resolved)}`);
+  return `\n\nNote: ${parts.join('; ')}.`;
 }
 
 export function formatRawQueryResult(result: QueryResult): string {
-  return `${formatQuerySummary(result, { paged: true })}\n${toolJson(result.items)}`;
+  return `${formatQuerySummary(result, { paged: true })}\n${toolJson(result.items)}`
+    + buildRelativeDateNote(result.relativeDates);
 }
 
 // The one seam list_emails and search_emails render through, so `fields` projection cannot
@@ -60,7 +70,8 @@ export function formatRawQueryResult(result: QueryResult): string {
 // under a narrower shape would be a scope lie.
 export function formatEmailQueryResult(result: QueryResult, options?: { fields?: ReadonlySet<string> }): string {
   const simplified = result.items.map(e => projectListEmail(simplifyEmail(e), options?.fields));
-  return `${formatQuerySummary(result, { paged: true })}\n${toolJson(simplified)}`;
+  return `${formatQuerySummary(result, { paged: true })}\n${toolJson(simplified)}`
+    + buildRelativeDateNote(result.relativeDates);
 }
 
 // Wider than describeUntrusted's 64, so an ordinary subject or Message-ID is echoed whole.
