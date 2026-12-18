@@ -609,9 +609,19 @@ async function previewOf(stored: string, tool: string, input: Record<string, unk
   return { fields: JSON.parse(item.text).hookSpecificOutput.updatedInput as Record<string, string>, sources, made };
 }
 
+// Runs `fn` with the configured zone pinned, as the preview shows times on that zone's clock.
+async function inZone<T>(zone: string, fn: () => Promise<T>): Promise<T> {
+  setDefaultTimezone(zone);
+  try {
+    return await fn();
+  } finally {
+    setDefaultTimezone(undefined);
+  }
+}
+
 describe('notify: the preview reads the write\'s own plan', () => {
   it('states the default, its inputs and each guest\'s fate on a delete', async () => {
-    const { fields } = await previewOf(ical('e1', organised([MAILED_ALICE, SILENT_BOB])), 'delete_calendar_event', {});
+    const { fields } = await inZone('Australia/Sydney', () => previewOf(ical('e1', organised([MAILED_ALICE, SILENT_BOB])), 'delete_calendar_event', {}));
     assert.equal(fields['2_when'], '2027-01-10T20:00:00 to 2027-01-10T21:00:00, has not ended');
     assert.equal(fields['3_email'], 'yes by default: a guest is one the server mails and the event has not ended');
     assert.equal(fields['4_guests'], 'Alice <alice@example.com> (cancelled), Bob <bob@example.com> (not mailed by this write)');
@@ -691,7 +701,7 @@ describe('notify: the preview reads the write\'s own plan', () => {
     assert.equal(await quietAfter(['DTSTART:20270110T090000Z', 'DURATION:-P60D']), false);
   });
 
-  it('judges a move on the new end, and says so beside the stored time', async () => {
+  it('judges a move on the new end, and says so beside the stored time', () => inZone('Australia/Sydney', async () => {
     const ended = ical('e1', organised([MAILED_ALICE], PAST_END));
     const revived = (await previewOf(ended, 'update_calendar_event', { start: '2027-02-01T09:00:00Z', end: '2027-02-01T10:00:00Z' })).fields;
     assert.equal(revived['2_when'], '2026-12-17T20:00:00 to 2026-12-17T21:00:00, the new end has not ended');
@@ -701,7 +711,7 @@ describe('notify: the preview reads the write\'s own plan', () => {
     assert.equal(past['2_when'], '2027-01-10T20:00:00 to 2027-01-10T21:00:00, the new end has ended');
     assert.equal(past['3_email'], 'no by default: the event has ended');
     assert.match((await previewOf(future, 'update_calendar_event', { title: 'New' })).fields['2_when'], /, has not ended$/);
-  });
+  }));
 
   it('says participants: [] mails no one, since the write drops the ORGANIZER', async () => {
     const stored = ical('e1', organised([MAILED_ALICE]));
