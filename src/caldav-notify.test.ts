@@ -1,11 +1,6 @@
 // The calendar writes' `notify` switch (#271, #114): what each branch puts on the wire, as
-// request headers and as ATTENDEE lines, and what the result says it asked of the server.
-//
-// The mechanisms were measured live by scripts/probes/calendar-schedule-agent.probe.mjs:
-// SCHEDULE-AGENT=NONE silences a guest durably, removing it invites them, adding it to an invited
-// guest itself sends a cancel, and `Scheduling-Enabled: F` suppresses one request's mail without
-// marking the event. A received copy's delete sends the organiser a decline unless
-// `Schedule-Reply: F` is sent too.
+// request headers and as ATTENDEE lines, and what the result says it asked of the server. What
+// each mechanism does on Fastmail was measured by scripts/probes/calendar-schedule-agent.probe.mjs.
 
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';

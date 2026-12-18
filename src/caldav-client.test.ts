@@ -5318,8 +5318,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     assert.equal(result.url, EVENT_URL);
   });
 
-  // #271: notify is accepted beside occurrence and reaches neither the PUT nor the result, since
-  // this path refuses every series that schedules.
+  // #271: notify is accepted beside occurrence and changes nothing on this path.
   it('accepts notify with occurrence and sends the PUT without scheduling headers', async () => {
     const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
     const result = await client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z', false);

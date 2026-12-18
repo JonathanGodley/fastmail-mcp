@@ -4716,7 +4716,6 @@ export function defaultNotify(facts: { role: SchedulingRole; mailed: number; end
   return facts.role === 'organised' && facts.mailed > 0;
 }
 
-/** The effective notify for an update or delete, and the outcome its result reports. */
 function decideNotify(
   facts: SchedulingFacts, notifyArg: boolean | undefined,
 ): { notify: boolean; outcome?: SchedulingOutcome } {
@@ -4762,7 +4761,6 @@ const SUPPRESS_SCHEDULING = { 'Scheduling-Enabled': 'F' } as const;
 // On a received copy, a DELETE also sends the organizer a decline unless Schedule-Reply is off.
 const SUPPRESS_SCHEDULING_DELETE = { 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' } as const;
 
-/** An ATTENDEE line without its SCHEDULE-AGENT parameter. */
 function withoutScheduleAgent(line: string): string {
   const boundary = findValueBoundary(line);
   if (boundary === -1) return line;
@@ -4783,7 +4781,6 @@ function withoutScheduleAgent(line: string): string {
   return kept.join(';') + line.slice(boundary);
 }
 
-/** The raw SCHEDULE-AGENT value of an ATTENDEE line, as stored. */
 function scheduleAgentParam(line: string): string | undefined {
   const boundary = findValueBoundary(line);
   const match = /;SCHEDULE-AGENT=("[^"]*"|[^;:]*)/i.exec(boundary === -1 ? line : line.slice(0, boundary));
