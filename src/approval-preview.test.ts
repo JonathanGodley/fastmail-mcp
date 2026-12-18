@@ -396,6 +396,43 @@ describe('bulk and event details', () => {
     assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }))));
   });
 
+  it('says what an update\'s participants do to each guest (F8)', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', organizer: { email: 'me@example.com' } };
+    const carol = { email: 'carol@example.com' };
+    const scheduling: SchedulingFacts = { role: 'organised', mailed: [SAM, carol], silent: [ALEX], ended: false };
+    const show = async (input: object) =>
+      (await preview('update_calendar_event', { eventId: 'e1', ...input }, sources({ event, scheduling }))).updatedInput;
+    // Keeps Sam, drops Carol and Alex, adds Dee; Sam is mailed, so notify is on by default.
+    const participants = ['sam@example.com', 'dee@example.com', 'me@example.com'];
+    const on = await show({ participants });
+    assert.equal(on['4_added'], 'dee@example.com (invited)');
+    assert.equal(on['4_kept'], 'sam@example.com (told of the change)');
+    assert.equal(on['4_removed'], 'carol@example.com (cancelled), alex@example.com (not told)');
+    assert.ok(!('4_mailed' in on) && !('5_silent' in on));
+    const off = await show({ participants, notify: false });
+    assert.equal(off['4_added'], 'dee@example.com (written silent)');
+    assert.equal(off['4_removed'], 'carol@example.com (not told), alex@example.com (not told)');
+    // An explicit true invites a kept silent guest; a move leaves the outcome to the new end.
+    assert.equal((await show({ participants: ['alex@example.com'], notify: true }))['4_kept'], 'alex@example.com (invited)');
+    assert.equal((await show({ participants: ['alex@example.com'] }))['4_kept'], 'alex@example.com (stays silent)');
+    assert.equal((await show({ participants: ['dee@example.com'], end: '2027-02-01T10:00:00' }))['4_added'],
+      'dee@example.com (invited if notify is on, else written silent)');
+  });
+
+  it('says it cannot tell when the address set could not be read, and shows an end judged without an instant', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', organizer: { email: 'boss@example.com' } };
+    const unknown = (await preview('delete_calendar_event', { eventId: 'e1' },
+      sources({ event, scheduling: { role: 'unknown', mailed: [], silent: [], ended: false } }))).updatedInput;
+    assert.equal(unknown['3_email'], 'cannot tell: this account\'s calendar addresses could not be read');
+    assert.equal(unknown['6_organizer'], 'boss@example.com (cannot tell whether this is you)');
+    const ended = (await preview('delete_calendar_event', { eventId: 'e1' },
+      sources({ event, scheduling: { role: 'received', mailed: [], silent: [], ended: true } }))).updatedInput;
+    assert.equal(ended['2_when'], 'has ended');
+    const silentOrganizer = (await preview('delete_calendar_event', { eventId: 'e1' },
+      sources({ event, scheduling: { role: 'received', mailed: [], silent: [], ended: false, organizerSilent: true } }))).updatedInput;
+    assert.equal(silentOrganizer['3_email'], 'no by default: the organizer line leaves this event\'s mail to another client');
+  });
+
   it('refuses a call whose event has ended since the prompt', async () => {
     const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00' };
     const before: SchedulingFacts = { role: 'organised', mailed: [SAM], silent: [], endMs: 1, ended: false };

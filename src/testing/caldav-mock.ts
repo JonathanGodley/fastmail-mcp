@@ -4,6 +4,7 @@
 // mock-calls.ts: outside the build, and outside the top level of src/.
 
 import { mock } from 'node:test';
+import { propfind as tsdavPropfind } from 'tsdav';
 
 // A stand-in for tsdav's DAVClient with discovery already stubbed, for every test that
 // reaches calendar discovery.
@@ -36,11 +37,35 @@ export function defaultCalendarMultiGet() {
     })));
 }
 
+// The account's scheduling address set (#271): a write to an event with an ORGANIZER asks for it
+// to tell an organised event from a received one, so every such fixture meets this question too.
+// The collection carries no set of its own and the principal's holds one address no fixture
+// organises from, so an ORGANIZER reads as someone else unless a test passes its own set.
+export const FIXTURE_OWNER_ADDRESS = 'fixture-owner@fixture.invalid';
+
+export function scheduleAddressStubs(addresses: string[] = [`mailto:${FIXTURE_OWNER_ADDRESS}`]) {
+  const absent = '<?xml version="1.0" encoding="utf-8"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
+    + '<d:response><d:href>{url}</d:href><d:propstat><d:prop><c:calendar-user-address-set/></d:prop>'
+    + '<d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>';
+  return {
+    account: { principalUrl: 'https://caldav.example.invalid/principals/owner/', rootUrl: 'https://caldav.example.invalid/' },
+    // tsdav's real propfind, so the client reads the library's own parse of these bytes.
+    propfind: mock.fn(async (p: Parameters<typeof tsdavPropfind>[0]) => tsdavPropfind({
+      ...p,
+      fetch: (async () => new Response(absent.replace('{url}', p.url), {
+        status: 207, headers: { 'content-type': 'application/xml; charset=utf-8' },
+      })) as typeof globalThis.fetch,
+    })),
+    fetchCalendarUserAddresses: mock.fn(async (_p: unknown) => addresses),
+  };
+}
+
 export function makeMockDAVClient<Calendar, Rest extends object & { login?: never; fetchCalendars?: never }>(calendars: Calendar[], rest: Rest) {
   return {
     login: mock.fn(async () => {}),
     fetchCalendars: mock.fn(async () => calendars),
     calendarMultiGet: defaultCalendarMultiGet(),
+    ...scheduleAddressStubs(),
     ...rest,
   };
 }

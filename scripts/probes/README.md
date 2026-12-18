@@ -70,14 +70,16 @@ failure.
   than reusing the last one's, so several unswept runs leave several calendars - one
   `cleanup` removes them all, since it deletes every minted collection under the name.
 
-### Creating a calendar event with a participant sends real mail
+### An ordinary attendee on a calendar write sends real mail
 
-`create_calendar_event` with a non-empty `participants` is **not** a local
-write. Adding an attendee makes the server's scheduling layer send that address
-an iTIP meeting invitation, from the account under test, the moment the event is
-created - and a `delete_calendar_event` afterwards sends the matching
-cancellation. Neither goes through a compose tool, so "the probe never called
-`send_draft`" does not mean the probe sent nothing.
+`create_calendar_event` writes its attendees silent unless it is passed
+`notify: true` (#114), so the tool's default sends nothing. A probe that writes
+an ordinary `ATTENDEE` line itself, or a tool call with `notify: true`, is
+**not** a local write: the server's scheduling layer sends that address an iTIP
+meeting invitation, from the account under test, the moment the event is
+created - and a delete afterwards sends the matching cancellation. Neither goes
+through a compose tool, so "the probe never called `send_draft`" does not mean
+the probe sent nothing.
 
 That makes it a live check that reaches outside the account, and the
 consequence is a real invitation in a real person's calendar if the address
