@@ -2,13 +2,12 @@
 // `approval_preview` tool, which adds numbered fields to the call's input; the tool itself
 // then refuses fields that no longer match. The contract is in docs/conventions.md.
 
-import { coerceBool, coerceParticipants, coerceStringArray, describeUntrustedAt, InvalidInputError, joinCapped, toolJson } from './coerce.js';
+import { coerceBool, coerceParticipants, coerceStringArray, coerceStringArrayStrict, describeUntrustedAt, InvalidInputError, joinCapped, toolJson } from './coerce.js';
 import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { defaultNotify } from './caldav-client.js';
-import type { CalendarEvent, SchedulingFacts } from './caldav-client.js';
+import type { CalendarEvent, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { memoCallState } from './memo.js';
 import type { MemoAccess } from './memo.js';
 
@@ -27,6 +26,8 @@ export interface PreviewSources {
   contacts(): { getContactById(id: string): Promise<any> };
   calendar(): {
     getCalendarEventById(id: string): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
+    planCalendarUpdate(id: string, fields: Record<string, unknown>): Promise<WritePlan>;
+    planCalendarDelete(id: string, notify: unknown): Promise<WritePlan>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
 }
@@ -122,59 +123,55 @@ async function emailFields(
   return fields;
 }
 
-/**
- * The notify an update or delete will take, as far as the read can tell, and why, by the rule
- * the write itself applies (`defaultNotify`). An update that moves the event is judged at the
- * write, on its new end, so only an outcome the new end cannot change is stated.
- */
-function mailOutcome(verb: string, args: any, facts: SchedulingFacts): { text: string; notify?: boolean } | undefined {
-  const notify = coerceBool(args.notify, 'notify');
-  if (notify !== undefined) return { notify, text: notify ? 'yes: notify is true' : 'no: notify is false' };
-  const addsGuests = verb === 'change' && (coerceParticipants(args.participants)?.length ?? 0) > 0;
-  const role = facts.role === 'none' && addsGuests ? 'organised' : facts.role;
-  if (role === 'none') return undefined;
-  if (role === 'unknown') return { text: 'cannot tell: this account\'s calendar addresses could not be read' };
-  const quiet = (why: string) => ({ notify: false, text: `no by default: ${why}` });
-  const moved = verb === 'change' && (args.start !== undefined || args.end !== undefined);
-  if (!moved && facts.ended) return quiet('the event has ended');
-  if (facts.organizerSilent) return quiet('the organizer line leaves this event\'s mail to another client');
-  if (!defaultNotify({ role, mailed: facts.mailed.length, ended: false })) return quiet('no guest is one the server mails');
-  if (moved) return { text: 'yes by default, unless the new end has passed' };
+const REASON_TEXT: Record<SchedulingReason, string> = {
+  'create': '',
+  'mailed-guests': 'a guest is one the server mails and the event has not ended',
+  'no-mailed-guests': 'no guest is one the server mails',
+  'ended': 'the event has ended',
+  'received': 'a received invitation that has not ended',
+  'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
+};
+
+const FATE_TEXT: Record<GuestFate, string> = {
+  'invited': 'invited',
+  'told': 'told of the change',
+  'cancelled': 'cancelled',
+  'silent': 'silent',
+  'not mailed': 'not mailed by this write',
+};
+
+const guestList = (guests: GuestPlan[], fate = (g: GuestPlan) => ` (${FATE_TEXT[g.fate]})`) =>
+  (guests.length ? joinCapped(guests.map(g => `${person(g)}${fate(g)}`), ', ', LISTED_PEOPLE) : undefined);
+
+/** The fields an update or delete adds from the write's own plan (#271), so they say what it sends. */
+function planFields(plan: WritePlan, byChange: boolean): Record<string, string | undefined> {
+  const { outcome } = plan;
+  const email = outcome === undefined ? undefined
+    : outcome.source === 'caller' ? (outcome.notify ? 'yes: notify is true' : 'no: notify is false')
+      : `${outcome.notify ? 'yes' : 'no'} by default: ${REASON_TEXT[outcome.reason!]}`;
+  if (plan.role === 'received') {
+    const list = guestList(plan.guests, () => '');
+    return {
+      '3_email': email,
+      // Cyrus runs only the reply for an attendee's copy: the list is the organizer's to send.
+      '4_guests': list && `${list} (the organizer's list; not mailed by this write)`,
+      '5_your_line': plan.ownLineDropped ? 'removed by this call, which may send the organizer a reply' : undefined,
+    };
+  }
+  const of = (change: GuestPlan['change']) => guestList(plan.guests.filter(g => g.change === change));
   return {
-    notify: true,
-    text: role === 'received' ? 'yes by default: a received invitation that has not ended'
-      : 'yes by default: a guest is one the server mails and the event has not ended',
+    '3_email': email,
+    ...(byChange ? { '4_added': of('added'), '4_kept': of('kept'), '4_removed': of('removed') } : { '4_guests': guestList(plan.guests) }),
   };
 }
 
-/**
- * An update's `participants` (#271), guest by guest: who is added, kept and removed, and what the
- * call does to each under the notify it will take (`notify` undefined: not known before the write).
- */
-function participantFields(
-  passed: Array<{ email: string; name?: string }>, facts: SchedulingFacts, notify: boolean | undefined,
-  explicitTrue: boolean, organizer: string | undefined,
-): Record<string, string | undefined> {
-  const key = (email: string) => email.trim().toLowerCase();
-  const stored = new Map<string, ['mailed' | 'silent' | 'unscheduled', { email: string; name?: string }]>();
-  for (const p of facts.mailed) stored.set(key(p.email), ['mailed', p]);
-  for (const p of facts.silent) stored.set(key(p.email), ['silent', p]);
-  for (const p of facts.unscheduled ?? []) stored.set(key(p.email), ['unscheduled', p]);
-  const on = (yes: string, no: string) => (notify === undefined ? `${yes} if notify is on, else ${no}` : notify ? yes : no);
-  const list = (entries: string[]) => (entries.length ? joinCapped(entries, ', ', LISTED_PEOPLE) : undefined);
-  const guests = passed.filter(p => key(p.email) !== organizer);
-  const wanted = new Set(guests.map(p => key(p.email)));
+/** update_calendar_event's arguments as its handler in index.ts passes them to the client. */
+function updateFields(args: any): Record<string, unknown> {
+  const { title, description, start, end, location, timeZone, transparency, notify } = args;
   return {
-    '4_added': list(guests.filter(p => !stored.has(key(p.email))).map(p => `${person(p)} (${on('invited', 'written silent')})`)),
-    '4_kept': list(guests.filter(p => stored.has(key(p.email))).map((p) => {
-      const [state] = stored.get(key(p.email))!;
-      const fate = state === 'mailed' ? on('told of the change', 'not told')
-        : state === 'unscheduled' ? on('invited', 'written silent')
-          : explicitTrue && facts.role === 'organised' ? 'invited' : 'stays silent';
-      return `${person(p)} (${fate})`;
-    })),
-    '4_removed': list([...stored].filter(([k]) => !wanted.has(k))
-      .map(([, [state, p]]) => `${person(p)} (${state === 'mailed' ? on('cancelled', 'not told') : 'not told'})`)),
+    title, description, start, end, location, timeZone, transparency, notify,
+    participants: coerceParticipants(args.participants),
+    clearFields: coerceStringArrayStrict(args.clearFields, 'clearFields'),
   };
 }
 
@@ -191,36 +188,35 @@ function eventWhen(event: CalendarEvent): string {
 async function eventFields(
   verb: string, args: any, sources: PreviewSources,
 ): Promise<Record<string, string | undefined>> {
-  const { event, scheduling } = await sources.calendar().getCalendarEventById(args.eventId);
+  const calendar = sources.calendar();
+  const { event, scheduling } = await calendar.getCalendarEventById(args.eventId);
   const one = args.occurrence != null;
   // A single-occurrence delete refuses any series that schedules, so it mails no one.
-  const outcome = one ? undefined : mailOutcome(verb, args, scheduling);
+  let plan: WritePlan | undefined;
+  let planned = one;
+  if (!one) {
+    try {
+      plan = verb === 'change'
+        ? await calendar.planCalendarUpdate(args.eventId, updateFields(args))
+        : await calendar.planCalendarDelete(args.eventId, args.notify);
+      planned = true;
+    } catch {
+      // The write will refuse as the plan did; the prompt says it cannot tell what it would send.
+    }
+  }
   // Shown whenever the default turns on it, so an event ending after the prompt changes what was approved.
-  const ends = outcome === undefined || args.notify != null ? undefined
-    : scheduling.ended ? 'has ended'
-      : scheduling.endMs === undefined ? 'end unreadable, so counted as not ended' : 'has not ended';
-  const explicitTrue = coerceBool(args.notify, 'notify') === true;
-  const passed = verb === 'change' ? coerceParticipants(args.participants) : undefined;
-  // On a received invitation the attendee lines are the organizer's: only the organizer is mailed.
-  const received = scheduling.role === 'received';
-  const silent = people([...scheduling.silent, ...(scheduling.unscheduled ?? [])]);
-  const invites = verb === 'change' && explicitTrue && scheduling.role === 'organised';
-  const guests = passed !== undefined
-    ? participantFields(passed, scheduling, outcome?.notify, explicitTrue, event.organizer?.email.trim().toLowerCase())
-    : {
-      '4_mailed': received ? undefined : people(scheduling.mailed),
-      '5_silent': received || !silent ? undefined : invites && scheduling.silent.length ? `${silent} (this call invites them)` : silent,
-    };
+  const ends = plan?.outcome?.source !== 'default' ? undefined
+    : plan.ended ? 'has ended' : plan.endKnown ? 'has not ended' : 'end unreadable, so counted as not ended';
   const whose = scheduling.role === 'organised' ? ' (you)' : scheduling.role === 'unknown' ? ' (cannot tell whether this is you)'
     : ' (not you: an invitation you received)';
+  const cannotTell = scheduling.role === 'unknown' ? 'cannot tell: this account\'s calendar addresses could not be read'
+    : 'cannot tell: the server could not plan this write now';
   return {
     [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${eventTitle(event)}`,
     '2_when': one ? shown(args.occurrence) : [eventWhen(event), ends].filter(Boolean).join(', '),
-    '3_email': outcome?.text,
-    ...guests,
+    ...(plan ? planFields(plan, verb === 'change' && args.participants !== undefined) : { '3_email': planned ? undefined : cannotTell }),
     // Removing yourself from someone else's event can send them a reply.
-    '6_organizer': event.organizer
-      && `${person(event.organizer)}${whose}`,
+    '6_organizer': event.organizer && `${person(event.organizer)}${whose}`,
   };
 }
 

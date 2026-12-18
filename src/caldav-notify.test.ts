@@ -18,6 +18,8 @@ import {
 import { callArguments } from './testing/mock-calls.js';
 import { makeMockDAVClient, scheduleAddressStubs } from './testing/caldav-mock.js';
 import { setDefaultTimezone } from './email-formatter.js';
+import { approvalPreview, assertPreviewMatches, splitPreview } from './approval-preview.js';
+import type { PreviewSources } from './approval-preview.js';
 
 type FetchObjectsParams = Parameters<DAVClient['fetchCalendarObjects']>[0];
 type UpdateObjectParams = Parameters<DAVClient['updateCalendarObject']>[0];
@@ -41,10 +43,12 @@ function ical(uid: string, lines: string[]): string {
   ].join('\r\n');
 }
 
+// An event ending at `end`, starting an hour before it.
+const startFor = (end: string) => (end === PAST_END ? 'DTSTART:20261217T090000Z' : 'DTSTART:20270110T090000Z');
 const organised = (guests: string[], end = FUTURE_END) =>
-  ['DTSTART:20270110T090000Z', end, `ORGANIZER;CN=Me:mailto:${ME}`, ...guests];
+  [startFor(end), end, `ORGANIZER;CN=Me:mailto:${ME}`, ...guests];
 const received = (end = FUTURE_END) =>
-  ['DTSTART:20270110T090000Z', end, 'ORGANIZER;CN=Boss:mailto:boss@example.com',
+  [startFor(end), end, 'ORGANIZER;CN=Boss:mailto:boss@example.com',
     'ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@example.com'];
 const MAILED_ALICE = 'ATTENDEE;CN=Alice;PARTSTAT=NEEDS-ACTION:mailto:alice@example.com';
 const SILENT_BOB = 'ATTENDEE;CN=Bob;SCHEDULE-AGENT=NONE:mailto:bob@example.com';
@@ -592,5 +596,204 @@ describe('notify: how agents, organizers and the address set are read', () => {
     assert.deepEqual(params.headers, SUPPRESS_DELETE);
     assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'organizer-silent', role: 'received' });
     assert.match(describeScheduling(result.scheduling), /another client/);
+  });
+});
+
+/** The approval preview of a call, through a real client on the mocked server. */
+async function previewOf(stored: string, tool: string, input: Record<string, unknown>, setup?: (c: ReturnType<typeof makeClient>) => void) {
+  const made = makeClient(stored);
+  setup?.(made);
+  const offline = () => { throw new Error('not used'); };
+  const sources = { mail: offline, contacts: offline, calendar: () => made.client } as unknown as PreviewSources;
+  const [item] = await approvalPreview({ tool: `mcp__fastmail__${tool}`, input: JSON.stringify({ eventId: 'e1', ...input }) }, sources);
+  return { fields: JSON.parse(item.text).hookSpecificOutput.updatedInput as Record<string, string>, sources, made };
+}
+
+describe('notify: the preview reads the write\'s own plan', () => {
+  it('states the default, its inputs and each guest\'s fate on a delete', async () => {
+    const { fields } = await previewOf(ical('e1', organised([MAILED_ALICE, SILENT_BOB])), 'delete_calendar_event', {});
+    assert.equal(fields['2_when'], '2027-01-10T20:00:00 to 2027-01-10T21:00:00, has not ended');
+    assert.equal(fields['3_email'], 'yes by default: a guest is one the server mails and the event has not ended');
+    assert.equal(fields['4_guests'], 'Alice <alice@example.com> (cancelled), Bob <bob@example.com> (not mailed by this write)');
+    assert.equal(fields['6_organizer'], 'Me <me@example.com> (you)');
+  });
+
+  it('says it cannot tell when the address set could not be read', async () => {
+    const { fields } = await previewOf(ical('e1', received()), 'delete_calendar_event', {}, ({ dav }) => {
+      dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });
+    });
+    assert.equal(fields['3_email'], 'cannot tell: this account\'s calendar addresses could not be read');
+    assert.equal(fields['6_organizer'], 'Boss <boss@example.com> (cannot tell whether this is you)');
+  });
+
+  it('refuses a call whose event has ended since the prompt', async () => {
+    const stored = ical('e1', ['DTSTART:20261217T230000Z', 'DTEND:20261218T010000Z', `ORGANIZER:mailto:${ME}`, MAILED_ALICE]);
+    const { fields, sources, made } = await previewOf(stored, 'delete_calendar_event', {});
+    assert.match(fields['2_when'], /has not ended$/);
+    (made.client as any).config.now = () => NOW + 2 * 60 * 60 * 1000;
+    const split = splitPreview('delete_calendar_event', { eventId: 'e1', ...fields });
+    await assert.rejects(assertPreviewMatches('delete_calendar_event', split.args, split.preview!, sources), /Nothing was done/);
+  });
+
+  it('on an event with no ORGANIZER, notify: true invites every kept guest, and says so (G1)', async () => {
+    const stored = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END, 'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:bob@example.com', 'ATTENDEE:mailto:alice@example.com']);
+    const input = { participants: ['bob@example.com', 'alice@example.com'], notify: true };
+    const { fields } = await previewOf(stored, 'update_calendar_event', input);
+    assert.equal(fields['4_kept'], 'bob@example.com (invited), alice@example.com (invited)');
+    const { lines, params } = await update(stored, { participants: [{ email: 'bob@example.com' }, { email: 'alice@example.com' }], notify: true });
+    assert.deepEqual(lines, ['ATTENDEE:mailto:bob@example.com', 'ATTENDEE:mailto:alice@example.com']);
+    assert.equal(params.headers, undefined);
+    assert.match(params.calendarObject.data!, /\r\nORGANIZER[^\r\n]*:mailto:me@example\.com\r\n/);
+  });
+
+  it('on a received invitation lists the organizer\'s guests as not mailed, and names a dropped own line (G2)', async () => {
+    const stored = ical('e1', [...received(), MAILED_ALICE, SILENT_BOB]);
+    const { fields } = await previewOf(stored, 'update_calendar_event', { participants: ['alice@example.com', 'carol@example.com'] });
+    assert.equal(fields['4_guests'], 'alice@example.com, carol@example.com, Bob <bob@example.com> (the organizer\'s list; not mailed by this write)');
+    assert.equal(fields['5_your_line'], 'removed by this call, which may send the organizer a reply');
+    assert.ok(!('4_added' in fields) && !('4_kept' in fields));
+    const kept = await previewOf(stored, 'update_calendar_event', { participants: ['me@example.com', 'alice@example.com'] });
+    assert.ok(!('5_your_line' in kept.fields));
+    assert.doesNotMatch(kept.fields['4_guests'], /me@example\.com/);
+  });
+
+  it('shows a kept guest of an event whose organizer line is silent as the write treats them (G3)', async () => {
+    const stored = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END, `ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:${ME}`, 'ATTENDEE:mailto:alice@example.com']);
+    const { fields } = await previewOf(stored, 'update_calendar_event', { participants: ['alice@example.com'] });
+    assert.equal(fields['4_kept'], 'alice@example.com (told of the change)');
+    const { lines, params } = await update(stored, { participants: [{ email: 'alice@example.com' }] });
+    assert.deepEqual(lines, ['ATTENDEE:mailto:alice@example.com']);
+    assert.equal(params.headers, undefined);
+  });
+
+  it('on the organiser\'s own copy, a silent ORGANIZER line still mails the plain guests (G4)', async () => {
+    const stored = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END, `ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:${ME}`, MAILED_ALICE]);
+    const { params, result } = await remove(stored);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'mailed-guests', role: 'organised' });
+  });
+
+  it('counts an address with any mailed line as mailed, and keeps that line\'s agent (G5)', async () => {
+    const stored = ical('e1', organised(['ATTENDEE:mailto:alice@example.com', 'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:ALICE@example.com']));
+    const { lines, params } = await update(stored, { participants: [{ email: 'alice@example.com' }] });
+    assert.deepEqual(lines, ['ATTENDEE:mailto:alice@example.com']);
+    assert.equal(params.headers, undefined);
+    const facts = eventSchedulingFacts(stored, IS_ME, 'UTC', NOW);
+    assert.deepEqual([facts.mailed.length, facts.silent.length], [1, 0]);
+  });
+
+  it('reads an end before the start as the start (G6)', async () => {
+    const quiet = async (lines: string[]) =>
+      (await update(ical('e1', [...lines, `ORGANIZER:mailto:${ME}`, MAILED_ALICE]), { title: 'New' })).params.headers !== undefined;
+    assert.equal(await quiet(['DTSTART:20270110T090000Z', 'DTEND:20261201T100000Z']), false);
+    assert.equal(await quiet(['DTSTART:20270110T090000Z', 'DURATION:-P60D']), false);
+  });
+});
+
+// Every guest the preview names, by address, with the fate it gives them.
+function previewFates(fields: Record<string, string>): Map<string, string> {
+  const fates = new Map<string, string>();
+  for (const key of ['4_added', '4_kept', '4_removed', '4_guests']) {
+    const value = fields[key];
+    if (!value) continue;
+    const organizers = / \(the organizer's list; not mailed by this write\)$/.exec(value);
+    const body = organizers ? value.slice(0, organizers.index) : value;
+    for (const entry of body.split(', ')) {
+      const m = /^(?:.*<)?([^<>\s(]+@[^>\s(]+)>?(?: \((.+)\))?$/.exec(entry);
+      assert.ok(m, `unreadable preview entry ${entry}`);
+      fates.set(m[1].toLowerCase(), organizers ? 'not mailed by this write' : m[2]);
+    }
+  }
+  return fates;
+}
+
+describe('notify: the preview and the write agree for every guest', () => {
+  const ROLES: Record<string, string[]> = {
+    organised: [`ORGANIZER:mailto:${ME}`],
+    'alias-organised': ['ORGANIZER:mailto:alias@example.com'],
+    received: ['ORGANIZER:mailto:boss@example.com'],
+    none: [],
+    'organizer-silent-received': ['ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:boss@example.com'],
+  };
+  const STORED_GUESTS = [
+    'ATTENDEE:mailto:alice@example.com',
+    'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:bob@example.com',
+    'ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:carol@example.com',
+    'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:dan@example.com',
+    'ATTENDEE:mailto:DAN@example.com',
+    `ATTENDEE:mailto:${ME}`,
+  ];
+  const ALL = ['alice@example.com', 'bob@example.com', 'carol@example.com', 'dan@example.com', ME];
+  const OPS: Record<string, string[] | undefined> = {
+    none: undefined,
+    kept: ALL,
+    added: [...ALL, 'erin@example.com'],
+    removed: ['alice@example.com', ME],
+    self: ALL.filter(a => a !== ME),
+  };
+  const NOTIFY: Array<boolean | undefined> = [undefined, true, false];
+  const SELF = new Set([ME, 'alias@example.com', 'boss@example.com']);
+
+  const lineOf = (lines: string[], address: string) => {
+    const mine = lines.filter(l => l.toLowerCase().endsWith(`:mailto:${address}`));
+    return mine.length === 0 ? undefined : mine.some(l => !parseAttendee(l).silent) ? 'plain' : 'silent';
+  };
+
+  let cases = 0;
+  const seen = new Set<string>();
+  for (const [role, organizer] of Object.entries(ROLES)) {
+    for (const notify of NOTIFY) {
+      for (const [op, participants] of [...Object.entries(OPS), ['delete', undefined] as const]) {
+        it(`${role}, notify ${notify}, ${op}`, async () => {
+          const stored = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END, ...organizer, ...STORED_GUESTS]);
+          const before = attendeeLines(stored);
+          const input: Record<string, unknown> = { ...(notify === undefined ? {} : { notify }) };
+          let after: string[];
+          let headers: Record<string, string> | undefined;
+          let organizerAfter: string | undefined;
+          if (op === 'delete') {
+            const { params } = await remove(stored, notify);
+            after = [];
+            headers = params.headers as Record<string, string> | undefined;
+          } else {
+            Object.assign(input, { title: 'New' }, participants ? { participants } : {});
+            const { params, lines } = await update(stored, { title: 'New', notify, participants: participants?.map(email => ({ email })) });
+            after = lines;
+            headers = params.headers as Record<string, string> | undefined;
+            organizerAfter = /\r\nORGANIZER[^\r\n]*:mailto:([^\r\n]+)/.exec(params.calendarObject.data!)?.[1];
+          }
+          const tool = op === 'delete' ? 'delete_calendar_event' : 'update_calendar_event';
+          const fates = previewFates((await previewOf(stored, tool, input)).fields);
+          const organiserIsMe = (op === 'delete' ? organizer.join('') : `ORGANIZER:mailto:${organizerAfter ?? ''}`).match(/:mailto:(me|alias)@/);
+          const scheduled = !!organiserIsMe && !headers;
+          const storedOrganised = /:mailto:(me|alias)@/.test(organizer.join(''));
+          // With no ORGANIZER before or after, nothing marks this account's own line as its own.
+          const self = organizer.length || organizerAfter ? SELF : new Set<string>();
+          const guests = new Set([...before, ...after].map(l => l.slice(l.lastIndexOf(':mailto:') + 8).toLowerCase()).filter(a => !self.has(a)));
+          assert.deepEqual([...fates.keys()].sort(), [...guests].sort(), 'the preview names every guest once');
+          for (const guest of guests) {
+            const was = lineOf(before, guest);
+            const now = lineOf(after, guest);
+            const invited = storedOrganised && was === 'plain';
+            const fate = fates.get(guest);
+            seen.add(fate!);
+            const why = `${guest}: preview "${fate}", stored ${was}, written ${now}, headers ${JSON.stringify(headers)}`;
+            if (fate === 'invited') assert.ok(scheduled && now === 'plain' && !invited, why);
+            else if (fate === 'told of the change') assert.ok(scheduled && now === 'plain' && invited, why);
+            else if (fate === 'cancelled') assert.ok(scheduled && now !== 'plain' && invited, why);
+            else if (fate === 'silent') assert.ok(now === 'silent' && !invited, why);
+            else {
+              assert.equal(fate, 'not mailed by this write', why);
+              assert.ok(!scheduled || (now === undefined && !invited) || (now === 'silent' && !invited), why);
+            }
+          }
+        });
+        cases++;
+      }
+    }
+  }
+  it('covers the whole grid, and every fate', () => {
+    assert.equal(cases, 90);
+    assert.deepEqual([...seen].sort(), ['cancelled', 'invited', 'not mailed by this write', 'silent', 'told of the change']);
   });
 });

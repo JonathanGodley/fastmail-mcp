@@ -150,7 +150,7 @@ Claude Code asks about every tool the `matcher` names, so list the ones you want
 | `delete_email`, `bulk_delete`, `move_email`, `bulk_move` | how many emails and where they go, then the sender, subject and date of the first five |
 | `delete_contact`, `update_contact` | the contact's current name and email addresses |
 | `create_calendar_event` | the calendar's name, and the attendees, under "will email" only when `notify` is true |
-| `delete_calendar_event`, `update_calendar_event` | the event's current title and time, whether the call will email and why (whether it has ended, its mailed and silent attendees, and whether the organizer is you) |
+| `delete_calendar_event`, `update_calendar_event` | the event's current title and time, whether the call will email and why, what it does to each attendee, and whether the organizer is you |
 | `respond_to_calendar_event` | the event's title and time, the answer being sent, and the organizer, who would be emailed |
 | `set_email_memo` | the message's sender, date and subject, each memo the call would remove (the first five, 300 characters each, and how many more), and the new memo's text or "clear the memo" |
 | `delete_mailbox` | the mailbox's full path |

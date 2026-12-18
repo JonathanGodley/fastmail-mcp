@@ -7,7 +7,7 @@ import {
   PREVIEWED_TOOLS, approvalPreview, assertPreviewMatches, splitPreview,
 } from './approval-preview.js';
 import type { PreviewSources } from './approval-preview.js';
-import type { SchedulingFacts } from './caldav-client.js';
+import type { SchedulingFacts, WritePlan } from './caldav-client.js';
 import type { MemoAccess } from './memo.js';
 
 const SAM = { name: 'Sam Lee', email: 'sam@example.com' };
@@ -39,7 +39,7 @@ const MAILBOXES = [
   { id: 'mb-b', name: 'Receipts', parentId: 'mb-a' },
 ];
 
-interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; scheduling?: SchedulingFacts; asked?: string[][]; memos?: Array<string | null>; memoTarget?: Record<string, unknown>; memoUsername?: string; noMemosMailbox?: true; memoLookupFails?: true }
+interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; scheduling?: SchedulingFacts; plan?: WritePlan | Error; asked?: string[][]; memos?: Array<string | null>; memoTarget?: Record<string, unknown>; memoUsername?: string; noMemosMailbox?: true; memoLookupFails?: true }
 
 /** An account holding message m1 and one memo per text, oldest first; null is a memo whose text cannot be read. */
 function memoAccount(
@@ -72,9 +72,19 @@ function memoAccount(
   };
 }
 
-// The default event's facts: organised, Sam mailed, ended 2026-01-15T13:00Z.
+// The default event's facts and write plan: organised, Sam mailed, ended 2026-01-15T13:00Z. What
+// the plan holds is computed by the write itself; caldav-notify.test.ts drives a real client.
 const ENDED_WITH_SAM: SchedulingFacts = { role: 'organised', mailed: [SAM], silent: [], endMs: Date.UTC(2026, 0, 15, 13), ended: true };
 const NO_GUESTS: SchedulingFacts = { role: 'none', mailed: [], silent: [], ended: false };
+const endedPlan = (change: 'kept' | 'removed'): WritePlan => ({
+  notify: false, outcome: { notify: false, source: 'default', reason: 'ended', role: 'organised' }, role: 'organised',
+  ended: true, endKnown: true, guests: [{ ...SAM, change, fate: 'not mailed' }],
+});
+const NOTHING_PLANNED: WritePlan = { notify: false, role: 'none', ended: false, endKnown: false, guests: [] };
+function planned(stub: Stub, change: 'kept' | 'removed'): WritePlan {
+  if (stub.plan instanceof Error) throw stub.plan;
+  return stub.plan ?? (stub.event ? NOTHING_PLANNED : endedPlan(change));
+}
 
 function sources(stub: Stub = {}): PreviewSources {
   return {
@@ -100,6 +110,8 @@ function sources(stub: Stub = {}): PreviewSources {
           ?? { id: 'e1', url: 'u', title: 'Lunch', start: '2026-01-15T12:00', end: '2026-01-15T13:00', participants: [SAM] },
         scheduling: stub.scheduling ?? (stub.event ? NO_GUESTS : ENDED_WITH_SAM),
       }),
+      planCalendarUpdate: async () => planned(stub, 'kept'),
+      planCalendarDelete: async () => planned(stub, 'removed'),
     }),
   };
 }
@@ -159,14 +171,14 @@ const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<stri
     input: { eventId: 'e1' },
     shows: {
       '1_delete': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00, has ended',
-      '3_email': 'no by default: the event has ended', '4_mailed': 'Sam Lee <sam@example.com>',
+      '3_email': 'no by default: the event has ended', '4_guests': 'Sam Lee <sam@example.com> (not mailed by this write)',
     },
   },
   update_calendar_event: {
     input: { eventId: 'e1', title: 'Dinner' },
     shows: {
       '1_change': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00, has ended',
-      '3_email': 'no by default: the event has ended', '4_mailed': 'Sam Lee <sam@example.com>',
+      '3_email': 'no by default: the event has ended', '4_guests': 'Sam Lee <sam@example.com> (not mailed by this write)',
     },
   },
   respond_to_calendar_event: {
@@ -350,99 +362,6 @@ describe('bulk and event details', () => {
     assert.equal(shown['2_when'], '2026-02-05T12:00');
   });
 
-  it('shows the organizer of an event, with or without attendees', async () => {
-    const event = { id: 'e1', url: 'u', title: 'Review', organizer: { email: 'boss@example.com' } };
-    const scheduling: SchedulingFacts = { role: 'received', mailed: [], silent: [], ended: false };
-    const alone = (await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event, scheduling }))).updatedInput;
-    assert.deepEqual(alone, {
-      '1_delete': 'Review', '2_when': 'end unreadable, so counted as not ended',
-      '3_email': 'yes by default: a received invitation that has not ended',
-      '6_organizer': 'boss@example.com (not you: an invitation you received)', eventId: 'e1',
-    });
-  });
-
-  it('states the default and the inputs it turned on', async () => {
-    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00', organizer: { email: 'me@example.com' } };
-    const facts = (over: Partial<SchedulingFacts>): SchedulingFacts =>
-      ({ role: 'organised', mailed: [SAM], silent: [ALEX], endMs: Date.UTC(2027, 0, 10), ended: false, ...over });
-    const show = async (tool: string, input: object, over: Partial<SchedulingFacts> = {}) =>
-      (await preview(tool, { eventId: 'e1', ...input }, sources({ event, scheduling: facts(over) }))).updatedInput;
-
-    const on = await show('delete_calendar_event', {});
-    assert.equal(on['2_when'], '2027-01-10T09:00 to 2027-01-10T10:00, has not ended');
-    assert.equal(on['3_email'], 'yes by default: a guest is one the server mails and the event has not ended');
-    assert.equal(on['4_mailed'], 'Sam Lee <sam@example.com>');
-    assert.equal(on['5_silent'], 'alex@example.com');
-    assert.equal(on['6_organizer'], 'me@example.com (you)');
-    assert.equal((await show('delete_calendar_event', {}, { mailed: [] }))['3_email'], 'no by default: no guest is one the server mails');
-    // An explicit value decides it, so the end is not shown as an input.
-    const off = await show('delete_calendar_event', { notify: 'false' });
-    assert.equal(off['3_email'], 'no: notify is false');
-    assert.equal(off['2_when'], '2027-01-10T09:00 to 2027-01-10T10:00');
-    assert.equal((await show('update_calendar_event', { title: 'x', notify: true }))['3_email'], 'yes: notify is true');
-    // A move is judged on the new end at the write.
-    assert.equal((await show('update_calendar_event', { end: '2027-02-01T10:00:00' }, { ended: true }))['3_email'], 'yes by default, unless the new end has passed');
-    assert.equal((await show('update_calendar_event', { start: '2027-02-01T09:00:00' }, { mailed: [] }))['3_email'], 'no by default: no guest is one the server mails');
-    // Guests added to an event with none are written silent by default.
-    const adding = await show('update_calendar_event', { participants: ['c@example.com'] }, { role: 'none', mailed: [], silent: [] });
-    assert.equal(adding['3_email'], 'no by default: no guest is one the server mails');
-    // notify: true on an update invites the silent guests, and says so.
-    assert.equal((await show('update_calendar_event', { notify: true }))['5_silent'], 'alex@example.com (this call invites them)');
-    assert.equal((await show('delete_calendar_event', { notify: true }))['5_silent'], 'alex@example.com');
-    // A received invitation mails only its organizer, so its attendee lists are not shown.
-    const received = await show('delete_calendar_event', {}, { role: 'received' });
-    assert.ok(!('4_mailed' in received) && !('5_silent' in received));
-    // One occurrence's delete never mails, so it states no default.
-    assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }))));
-  });
-
-  it('says what an update\'s participants do to each guest (F8)', async () => {
-    const event = { id: 'e1', url: 'u', title: 'Sync', organizer: { email: 'me@example.com' } };
-    const carol = { email: 'carol@example.com' };
-    const scheduling: SchedulingFacts = { role: 'organised', mailed: [SAM, carol], silent: [ALEX], ended: false };
-    const show = async (input: object) =>
-      (await preview('update_calendar_event', { eventId: 'e1', ...input }, sources({ event, scheduling }))).updatedInput;
-    // Keeps Sam, drops Carol and Alex, adds Dee; Sam is mailed, so notify is on by default.
-    const participants = ['sam@example.com', 'dee@example.com', 'me@example.com'];
-    const on = await show({ participants });
-    assert.equal(on['4_added'], 'dee@example.com (invited)');
-    assert.equal(on['4_kept'], 'sam@example.com (told of the change)');
-    assert.equal(on['4_removed'], 'carol@example.com (cancelled), alex@example.com (not told)');
-    assert.ok(!('4_mailed' in on) && !('5_silent' in on));
-    const off = await show({ participants, notify: false });
-    assert.equal(off['4_added'], 'dee@example.com (written silent)');
-    assert.equal(off['4_removed'], 'carol@example.com (not told), alex@example.com (not told)');
-    // An explicit true invites a kept silent guest; a move leaves the outcome to the new end.
-    assert.equal((await show({ participants: ['alex@example.com'], notify: true }))['4_kept'], 'alex@example.com (invited)');
-    assert.equal((await show({ participants: ['alex@example.com'] }))['4_kept'], 'alex@example.com (stays silent)');
-    assert.equal((await show({ participants: ['dee@example.com'], end: '2027-02-01T10:00:00' }))['4_added'],
-      'dee@example.com (invited if notify is on, else written silent)');
-  });
-
-  it('says it cannot tell when the address set could not be read, and shows an end judged without an instant', async () => {
-    const event = { id: 'e1', url: 'u', title: 'Sync', organizer: { email: 'boss@example.com' } };
-    const unknown = (await preview('delete_calendar_event', { eventId: 'e1' },
-      sources({ event, scheduling: { role: 'unknown', mailed: [], silent: [], ended: false } }))).updatedInput;
-    assert.equal(unknown['3_email'], 'cannot tell: this account\'s calendar addresses could not be read');
-    assert.equal(unknown['6_organizer'], 'boss@example.com (cannot tell whether this is you)');
-    const ended = (await preview('delete_calendar_event', { eventId: 'e1' },
-      sources({ event, scheduling: { role: 'received', mailed: [], silent: [], ended: true } }))).updatedInput;
-    assert.equal(ended['2_when'], 'has ended');
-    const silentOrganizer = (await preview('delete_calendar_event', { eventId: 'e1' },
-      sources({ event, scheduling: { role: 'received', mailed: [], silent: [], ended: false, organizerSilent: true } }))).updatedInput;
-    assert.equal(silentOrganizer['3_email'], 'no by default: the organizer line leaves this event\'s mail to another client');
-  });
-
-  it('refuses a call whose event has ended since the prompt', async () => {
-    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00' };
-    const before: SchedulingFacts = { role: 'organised', mailed: [SAM], silent: [], endMs: 1, ended: false };
-    const split = splitPreview('delete_calendar_event', (await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event, scheduling: before }))).updatedInput);
-    await assert.rejects(
-      assertPreviewMatches('delete_calendar_event', split.args, split.preview!, sources({ event, scheduling: { ...before, ended: true } })),
-      /Nothing was done/,
-    );
-  });
-
   it('says a new event\'s guests will not be emailed unless notify is true', async () => {
     const input = { calendarId: 'Work', title: 'x', participants: [{ email: 'sam@example.com' }] };
     const quiet = (await preview('create_calendar_event', input)).updatedInput;
@@ -516,6 +435,45 @@ describe('bulk and event details', () => {
   it('says a memo call removes no memo when there is none', async () => {
     const shown = (await preview('set_email_memo', { emailId: 'm1', text: 'Hi\nthere' }, sources({ memos: [] }))).updatedInput;
     assert.deepEqual(shown, { '1_memo_on': 'Sam Lee, 2026-01-15: Lunch', '2_removes': 'no memo', '4_new_memo': 'Hi there', emailId: 'm1', text: 'Hi\nthere' });
+  });
+
+  it('words the write\'s plan: the outcome, its inputs and each guest', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00', organizer: { email: 'me@example.com' } };
+    const organised: SchedulingFacts = { role: 'organised', mailed: [SAM], silent: [ALEX], ended: false };
+    const plan = (over: Partial<WritePlan>): WritePlan => ({
+      notify: true, outcome: { notify: true, source: 'default', reason: 'mailed-guests', role: 'organised' }, role: 'organised',
+      ended: false, endKnown: true,
+      guests: [{ ...SAM, change: 'kept', fate: 'told' }, { ...ALEX, change: 'removed', fate: 'not mailed' }], ...over,
+    });
+    const show = async (tool: string, input: object, over: Partial<WritePlan> | Error = {}, scheduling = organised) =>
+      (await preview(tool, { eventId: 'e1', ...input },
+        sources({ event, scheduling, plan: over instanceof Error ? over : plan(over) }))).updatedInput;
+
+    const on = await show('delete_calendar_event', {});
+    assert.equal(on['2_when'], '2027-01-10T09:00 to 2027-01-10T10:00, has not ended');
+    assert.equal(on['3_email'], 'yes by default: a guest is one the server mails and the event has not ended');
+    assert.equal(on['4_guests'], 'Sam Lee <sam@example.com> (told of the change), alex@example.com (not mailed by this write)');
+    assert.equal(on['6_organizer'], 'me@example.com (you)');
+    // An update naming its participants lists them by what it does to the list.
+    const listed = await show('update_calendar_event', { participants: ['sam@example.com'] });
+    assert.deepEqual([listed['4_kept'], listed['4_removed'], '4_added' in listed, '4_guests' in listed],
+      ['Sam Lee <sam@example.com> (told of the change)', 'alex@example.com (not mailed by this write)', false, false]);
+    // An explicit value decides it, so the end is not shown as an input.
+    const off = await show('delete_calendar_event', { notify: false }, { notify: false, outcome: { notify: false, source: 'caller', role: 'organised' } });
+    assert.equal(off['3_email'], 'no: notify is false');
+    assert.equal(off['2_when'], '2027-01-10T09:00 to 2027-01-10T10:00');
+    assert.equal((await show('update_calendar_event', { notify: true }, { outcome: { notify: true, source: 'caller', role: 'organised' } }))['3_email'], 'yes: notify is true');
+    assert.match((await show('delete_calendar_event', {}, { ended: true }))['2_when'], /, has ended$/);
+    assert.match((await show('delete_calendar_event', {}, { endKnown: false }))['2_when'], /, end unreadable, so counted as not ended$/);
+    // A plan the server refuses leaves the outcome unknown; one occurrence's delete never mails.
+    assert.equal((await show('delete_calendar_event', {}, new Error('offline')))['3_email'], 'cannot tell: the server could not plan this write now');
+    assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }))));
+    const received = await show('delete_calendar_event', {}, {
+      notify: false, outcome: { notify: false, source: 'default', reason: 'organizer-silent', role: 'received' }, role: 'received', guests: [],
+    }, { role: 'received', mailed: [], silent: [], ended: false, organizerSilent: true });
+    assert.equal(received['3_email'], 'no by default: the organizer line leaves this event\'s mail to another client');
+    assert.equal(received['6_organizer'], 'me@example.com (not you: an invitation you received)');
+    assert.ok(!('4_guests' in received));
   });
 
   it('names a time zone it could not read', async () => {

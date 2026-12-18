@@ -462,12 +462,14 @@ input. `src/approval-preview.ts` puts them there
   since the mail goes to the stored one.
 - **A calendar write shows whether it will mail, and what that turned on** (#271). A create
   lists its guests under `2_will_email` only with `notify: true`, otherwise under
-  `2_will_not_email`. An update or delete shows `3_email`, the outcome of the same rule the
-  write applies, and beside it the rule's inputs: whether the event has ended (in `2_when`),
-  the mailed and silent guests, and whether the organizer is this account. An update that
-  moves the event is judged on its new end only at the write, so the preview states only what
-  that end cannot change. Since the inputs are fields, an event that ends between the prompt
-  and the call no longer matches, and the call is refused.
+  `2_will_not_email`. An update or delete shows `3_email` and each guest's fate (invited, told
+  of the change, cancelled, silent, or not mailed by this write), both taken from the write
+  itself run up to its request, so the prompt and the wire cannot disagree. Beside them are the
+  rule's inputs: whether the event has ended (in `2_when`) and whether the organizer is this
+  account. On a received invitation the guests are the organizer's list, which this write
+  does not mail, and a call that drops this account's own line says it may send the organizer
+  a reply. Since the inputs are fields, an event that ends between the prompt and the call no
+  longer matches, and the call is refused.
 
 A new tool that sends, deletes or moves by id, or that mails anyone, gets an entry in `PREVIEWS`.
 Four existing tools have none on purpose. `edit_draft` sends nothing, its input carries the new
