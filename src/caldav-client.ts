@@ -4841,7 +4841,7 @@ export interface SchedulingFacts {
   ended: boolean;
 }
 
-export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'organizer-silent';
+export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'organizer-silent' | 'no-organizer';
 
 /** What a write asked of the server's scheduling, as its result reports it. Never that mail went. */
 export interface SchedulingOutcome {
@@ -4854,6 +4854,11 @@ export interface SchedulingOutcome {
   silentGuests?: number;
   /** Silent guests whose SCHEDULE-AGENT this write removed, which invites them. */
   unsilenced?: number;
+  /**
+   * The write leaves the event with no ORGANIZER (`participants: []`), and Cyrus schedules from the
+   * ORGANIZER of the copy it is sent (http_caldav.c caldav_put): read from its source, not measured.
+   */
+  noOrganizer?: true;
 }
 
 // The widest offset from UTC any zone uses.
@@ -5072,6 +5077,7 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'ended': ', by default, because the event has ended',
   'received': ', by default, because this is an invitation you received and it has not ended, so the organizer can be sent your reply (on a delete, a decline)',
   'organizer-silent': ', by default, because the organizer line tells the server to leave this event\'s mail to another client',
+  'no-organizer': ', by default, because this write leaves the event with no organizer, so the server mails no one',
 };
 
 /** The sentence a calendar write's result carries about scheduling; '' when it has nothing to say. */
@@ -5087,6 +5093,9 @@ export function describeScheduling(outcome: SchedulingOutcome | undefined): stri
   }
   if (outcome.unsilenced) {
     text += ` ${plural(outcome.unsilenced, 'silent guest', 'silent guests')} had SCHEDULE-AGENT removed, which asks the server to invite them.`;
+  }
+  if (outcome.noOrganizer && outcome.notify) {
+    text += ' This write leaves the event with no organizer, so the server has none to schedule from and mails no one.';
   }
   return text;
 }
@@ -6255,7 +6264,16 @@ export class CalDAVCalendarClient {
       role: storedFacts.role === 'none' && (fields.participants?.length ?? 0) > 0 ? 'organised' : storedFacts.role,
       ended: endAfter.ended,
     };
-    const { notify, outcome } = decideNotify(facts, notifyArg);
+    // `participants: []` drops the ORGANIZER, so the written copy schedules nothing: the default is
+    // off, and the outcome says why even when the caller asked for mail.
+    const dropsOrganizer = fields.participants?.length === 0 && (storedFacts.role === 'organised' || storedFacts.role === 'received');
+    const { notify, outcome } = !dropsOrganizer ? decideNotify(facts, notifyArg) : {
+      notify: notifyArg ?? false,
+      outcome: {
+        notify: notifyArg ?? false, role: storedFacts.role as 'organised' | 'received', noOrganizer: true as const,
+        ...(notifyArg === undefined ? { source: 'default' as const, reason: 'no-organizer' as const } : { source: 'caller' as const }),
+      },
+    };
     // The lines of a received copy are the organizer's, so they are never un-silenced here.
     const inviteSilent = notifyArg === true && facts.role === 'organised';
     let silentGuests = 0;

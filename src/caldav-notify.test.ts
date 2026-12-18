@@ -706,9 +706,17 @@ describe('notify: the preview reads the write\'s own plan', () => {
   it('says participants: [] mails no one, since the write drops the ORGANIZER', async () => {
     const stored = ical('e1', organised([MAILED_ALICE]));
     const { fields } = await previewOf(stored, 'update_calendar_event', { participants: [] });
+    assert.equal(fields['3_email'], 'no by default: this call leaves the event with no organizer, so the server mails no one');
     assert.equal(fields['4_removed'], 'Alice <alice@example.com> (not mailed by this write)');
-    const { params } = await update(stored, { participants: [] });
+    const { params, result } = await update(stored, { participants: [] });
     assert.doesNotMatch(params.calendarObject.data!, /\r\nORGANIZER/);
+    assert.deepEqual(params.headers, SUPPRESS);
+    assert.match(describeUpdateCalendarEventResult(result), /Scheduling was suppressed, by default, because this write leaves the event with no organizer, so the server mails no one/);
+    const asked = await update(stored, { participants: [], notify: true });
+    assert.equal(asked.params.headers, undefined);
+    assert.match(describeUpdateCalendarEventResult(asked.result), /left on, as you asked: .* no organizer, so the server has none to schedule from and mails no one\./);
+    assert.equal((await previewOf(stored, 'update_calendar_event', { participants: [], notify: true })).fields['3_email'],
+      'notify is true, but this call leaves the event with no organizer, so the server mails no one');
   });
 });
 
@@ -755,6 +763,15 @@ describe('notify: the preview and the write agree for every guest', () => {
     cleared: [],
   };
   const NOTIFY: Array<boolean | undefined> = [undefined, true, false];
+  // The stored times, and the move an update makes (none on a delete).
+  const FUTURE = ['DTSTART:20270110T090000Z', FUTURE_END];
+  const PAST = ['DTSTART:20261217T090000Z', PAST_END];
+  const TIMES: Record<string, { stored: string[]; move?: { start: string; end: string } }> = {
+    future: { stored: FUTURE },
+    ended: { stored: PAST },
+    'moved into the past': { stored: FUTURE, move: { start: '2026-12-01T09:00:00Z', end: '2026-12-01T10:00:00Z' } },
+    'moved into the future': { stored: PAST, move: { start: '2027-02-01T09:00:00Z', end: '2027-02-01T10:00:00Z' } },
+  };
   const SELF = new Set([ME, 'alias@example.com', 'boss@example.com']);
 
   const lineOf = (lines: string[], address: string) => {
@@ -764,11 +781,11 @@ describe('notify: the preview and the write agree for every guest', () => {
 
   let cases = 0;
   const seen = new Set<string>();
-  for (const [role, organizer] of Object.entries(ROLES)) {
+  for (const [time, { stored: when, move }] of Object.entries(TIMES)) for (const [role, organizer] of Object.entries(ROLES)) {
     for (const notify of NOTIFY) {
-      for (const [op, participants] of [...Object.entries(OPS), ['delete', undefined] as const]) {
-        it(`${role}, notify ${notify}, ${op}`, async () => {
-          const stored = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END, ...organizer, ...STORED_GUESTS]);
+      for (const [op, participants] of [...Object.entries(OPS), ...(move ? [] : [['delete', undefined] as const])]) {
+        it(`${time}, ${role}, notify ${notify}, ${op}`, async () => {
+          const stored = ical('e1', [...when, ...organizer, ...STORED_GUESTS]);
           const before = attendeeLines(stored);
           const input: Record<string, unknown> = { ...(notify === undefined ? {} : { notify }) };
           let after: string[];
@@ -779,14 +796,18 @@ describe('notify: the preview and the write agree for every guest', () => {
             after = [];
             headers = params.headers as Record<string, string> | undefined;
           } else {
-            Object.assign(input, { title: 'New' }, participants ? { participants } : {});
-            const { params, lines } = await update(stored, { title: 'New', notify, participants: participants?.map(email => ({ email })) });
+            Object.assign(input, { title: 'New' }, move, participants ? { participants } : {});
+            const { params, lines } = await update(stored, { title: 'New', ...move, notify, participants: participants?.map(email => ({ email })) });
             after = lines;
             headers = params.headers as Record<string, string> | undefined;
             organizerAfter = /\r\nORGANIZER[^\r\n]*:mailto:([^\r\n]+)/.exec(params.calendarObject.data!)?.[1];
           }
           const tool = op === 'delete' ? 'delete_calendar_event' : 'update_calendar_event';
-          const fates = previewFates((await previewOf(stored, tool, input)).fields);
+          const fields = (await previewOf(stored, tool, input)).fields;
+          const fates = previewFates(fields);
+          // The yes or no the preview gives is the header the write sends.
+          if (/^yes/.test(fields['3_email'] ?? '')) assert.equal(headers, undefined, fields['3_email']);
+          if (/^no[: ]/.test(fields['3_email'] ?? '')) assert.notEqual(headers, undefined, fields['3_email']);
           const organiserIsMe = (op === 'delete' ? organizer.join('') : `ORGANIZER:mailto:${organizerAfter ?? ''}`).match(/:mailto:(me|alias)@/);
           const scheduled = !!organiserIsMe && !headers;
           const storedOrganised = /:mailto:(me|alias)@/.test(organizer.join(''));
@@ -816,7 +837,7 @@ describe('notify: the preview and the write agree for every guest', () => {
     }
   }
   it('covers the whole grid, and every fate', () => {
-    assert.equal(cases, 105);
+    assert.equal(cases, 390);
     assert.deepEqual([...seen].sort(), ['cancelled', 'invited', 'not mailed by this write', 'silent', 'told of the change']);
   });
 });
