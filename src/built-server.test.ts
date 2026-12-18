@@ -1368,7 +1368,8 @@ describe('every tool description fits in 4,096 characters', () => {
     env.FASTMAIL_API_TOKEN = FAKE_API_VALUE;
     env.FASTMAIL_EXPERIMENTAL_SNOOZE = '1';
     // The zone label is written into the calendar descriptions, and CI runs in another zone
-    // than a developer's machine, so the test fixes a long one rather than inheriting either.
+    // than a developer's machine, so the test fixes one rather than inheriting either. This
+    // name is shown by its canonical spelling, America/Catamarca.
     env.FASTMAIL_TIMEZONE = 'America/Argentina/ComodRivadavia';
     const client = createClient({ env });
     try {
