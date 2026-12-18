@@ -547,11 +547,12 @@ const MAILBOX_LIST_COMMA_DESC =
 // The recipient lists (to/cc/bcc/replyTo on draft_email and edit_draft) FAIL CLOSED through
 // coerceStringArrayStrict. Said on the surface because a dropped recipient field turns into
 // an outcome the caller would not question: a reply that quietly reverts to reply-all, an
-// edit that reports success while changing nothing.
+// edit that reports success while changing nothing. All four fields go through the same
+// coercion, so this is appended to each tool's `to` only, and cc, bcc and replyTo point there.
 //
 // WHAT AN EMPTY WHOLE VALUE MEANS IS NOT SAID HERE, and must not be: the answer differs
-// between the eight parameters (draft_email reads it as absence, edit_draft refuses it), so
-// each tool says it once. So does the entry syntax, on each tool's `to`.
+// between the two tools (draft_email reads it as absence, edit_draft refuses it), so each
+// tool says it once. So does the entry syntax, on each tool's `to`.
 const RECIPIENT_LIST_STRICT_DESC =
   ' A value that cannot be read as a list of addresses rejects the whole call naming this parameter; it is never ignored. A non-string or blank entry is rejected by index.';
 
@@ -928,12 +929,12 @@ const TOOLS = [
             cc: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'CC. On a reply it defaults to REPLY-ALL: the original\'s To and CC, minus your own identities and anyone already in to, deduplicated, and left out when nobody remains. That default runs only when you name neither to nor cc; naming cc turns off the cc and Bcc carry, while an absent to still defaults. Entries, and an empty value, as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'CC. On a reply it defaults to REPLY-ALL: the original\'s To and CC, minus your own identities and anyone already in to, deduplicated, and left out when nobody remains. That default runs only when you name neither to nor cc; naming cc turns off the cc and Bcc carry, while an absent to still defaults. Entries, accepted forms and an empty value as `to`.' + LENIENT_LIST_DESC,
             },
             bcc: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'BCC. On a reply it defaults to the original\'s own Bcc list, whole and in order (your identities and anyone in to or cc are not removed), whenever the original carries a Bcc header, wherever it came from. Received mail normally has none, so this is usually your own sent copy: read the BCC the result reports. That default runs only when you name neither to nor cc; naming bcc replaces the carried list and leaves the to and cc defaults running. Entries, and an empty value, as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'BCC. On a reply it defaults to the original\'s own Bcc list, whole and in order (your identities and anyone in to or cc are not removed), whenever the original carries a Bcc header, wherever it came from. Received mail normally has none, so this is usually your own sent copy: read the BCC the result reports. That default runs only when you name neither to nor cc; naming bcc replaces the carried list and leaves the to and cc defaults running. Entries, accepted forms and an empty value as `to`.' + LENIENT_LIST_DESC,
             },
             from: {
               type: 'string',
@@ -942,7 +943,7 @@ const TOOLS = [
             replyTo: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'Reply-To addresses (replies go here instead of to the sender). Entries, and an empty value, as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'Reply-To addresses (replies go here instead of to the sender). Entries, accepted forms and an empty value as `to`.' + LENIENT_LIST_DESC,
             },
             mailbox: {
               type: 'string',
@@ -1007,12 +1008,12 @@ const TOOLS = [
             cc: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'Replacement CC. Entries as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'Replacement CC. Entries and accepted forms as `to`.' + LENIENT_LIST_DESC,
             },
             bcc: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'Replacement BCC. Entries as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'Replacement BCC. Entries and accepted forms as `to`.' + LENIENT_LIST_DESC,
             },
             from: {
               type: 'string',
@@ -1049,7 +1050,7 @@ const TOOLS = [
             replyTo: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'Replacement Reply-To addresses (replies go here instead of to the sender). Entries as `to`.' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'Replacement Reply-To addresses (replies go here instead of to the sender). Entries and accepted forms as `to`.' + LENIENT_LIST_DESC,
             },
             expandSignature: {
               type: ['boolean', 'string'],

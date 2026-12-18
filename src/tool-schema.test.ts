@@ -205,16 +205,19 @@ describe('lenient-boolean convention', () => {
 // tools, so a value that cannot be read as a list is a refusal naming the parameter rather
 // than a silent undefined. A caller learns that from the description or nowhere: every one
 // of these eight parameters also carries LENIENT_LIST_DESC, which lists the SHAPES accepted
-// and would otherwise read as a promise that anything else is quietly ignored. The failure
-// this guards is a ninth recipient parameter, or a re-worded description, that keeps the
-// lenient sentence and drops the strict one.
+// and would otherwise read as a promise that anything else is quietly ignored. The rule is
+// stated once per tool, on `to`; cc, bcc and replyTo point to `to` for it. The failure this
+// guards is a `to` that drops the strict sentence, a sibling that drops its pointer, or a
+// ninth recipient parameter.
 //
 // The set is ENUMERATED rather than sampled: four fields on draft_email and four on
 // edit_draft.
-function collectRecipientParamDescriptions(): { withStrict: string[]; missing: string[] } {
+const RECIPIENT_POINTER = /accepted forms (and an empty value )?as `to`\./;
+function collectRecipientParamDescriptions(): { withStrict: string[]; missing: string[]; siblings: string[] } {
   const lines = readLines('index.ts');
   const withStrict: string[] = [];
   const missing: string[] = [];
+  const siblings: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     // A schema property block opening for one of the four recipient names. Matched on the
     // whole trimmed line so prose mentioning them is not picked up.
@@ -233,34 +236,44 @@ function collectRecipientParamDescriptions(): { withStrict: string[]; missing: s
     // that happens to share a name, and none of this applies to them.
     if (!description || !isList) continue;
     const site = `${name} (src/index.ts:${i + 1})`;
-    if (description.includes('RECIPIENT_LIST_STRICT_DESC')) withStrict.push(site);
-    else missing.push(site);
+    if (name === 'to') {
+      if (description.includes('RECIPIENT_LIST_STRICT_DESC')) withStrict.push(site);
+      else missing.push(site);
+    } else {
+      siblings.push(site);
+      if (!RECIPIENT_POINTER.test(description)) missing.push(`${site}, no pointer to \`to\``);
+    }
   }
-  return { withStrict, missing };
+  return { withStrict, missing, siblings };
 }
 
 describe('the recipient lists document their fail-closed reading', () => {
-  it('appends RECIPIENT_LIST_STRICT_DESC to all four fields on both compose tools', () => {
-    const { withStrict, missing } = collectRecipientParamDescriptions();
+  it('appends RECIPIENT_LIST_STRICT_DESC to `to` on both compose tools, and points cc, bcc and replyTo there', () => {
+    const { withStrict, missing, siblings } = collectRecipientParamDescriptions();
     assert.deepEqual(
       missing,
       [],
-      'these recipient parameters describe only the lenient SHAPES they accept, so a caller ' +
-        'reading them cannot tell that an unreadable value is refused rather than ignored. ' +
-        `Append RECIPIENT_LIST_STRICT_DESC: ${missing.join(', ')}`,
+      'these recipient parameters do not say that an unreadable value is refused rather than ' +
+        'ignored: append RECIPIENT_LIST_STRICT_DESC to a `to`, or give a sibling its pointer ' +
+        `("... accepted forms ... as \`to\`."): ${missing.join(', ')}`,
     );
-    // Both tools, all four fields. A count rather than a floor, because this set is closed:
-    // a ninth would be a new recipient parameter and should be looked at, not waved through.
+    // Counts rather than floors, because this set is closed: another recipient parameter
+    // should be looked at, not waved through.
     assert.equal(
       withStrict.length,
-      8,
-      `expected the four recipient parameters on draft_email and edit_draft; found ${withStrict.length}: ${withStrict.join(', ')}`,
+      2,
+      `expected \`to\` on draft_email and edit_draft to carry the constant; found ${withStrict.length}: ${withStrict.join(', ')}`,
+    );
+    assert.equal(
+      siblings.length,
+      6,
+      `expected cc, bcc and replyTo on draft_email and edit_draft; found ${siblings.length}: ${siblings.join(', ')}`,
     );
   });
 
   it('says both halves of the rule: a value refused by name, an entry refused by index', () => {
     // Read off the constant itself, so re-wording it cannot quietly drop one half while the
-    // eight call sites above still look correct.
+    // call sites above still look correct.
     // Read line by line rather than with a multiline regex over the file: in a CRLF
     // checkout a pattern spelling its line breaks as `\n` matches nothing, and the guard
     // passes vacuously.
@@ -276,9 +289,9 @@ describe('the recipient lists document their fail-closed reading', () => {
     assert.match(declaration, /never ignored/);
     assert.match(declaration, /rejected by index/);
     // Deliberately NOT pinned: what an empty whole value MEANS. This string is appended to
-    // all eight parameters and the answer differs between them (a reply's defaults still
-    // run; every edit_draft recipient field refuses an empty value outright), so a shared
-    // sentence can only say that the coercion reads it, never what it does.
+    // both tools and the answer differs between them (a reply's defaults still run; every
+    // edit_draft recipient field refuses an empty value outright), so a shared sentence can
+    // only say that the coercion reads it, never what it does.
   });
 });
 
