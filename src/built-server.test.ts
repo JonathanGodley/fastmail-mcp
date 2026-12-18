@@ -1358,3 +1358,29 @@ describe('experimental snooze flag', () => {
     });
   });
 });
+
+// Claude Code cuts a tool description at 4,096 characters when it loads tools upfront, so a
+// rule past that point never reaches the model (#268).
+describe('every tool description fits in 4,096 characters', () => {
+  it('holds with the snooze tools listed and a long configured zone interpolated', async () => {
+    assertDistIsCurrent();
+    const env = testEnv();
+    env.FASTMAIL_API_TOKEN = FAKE_API_VALUE;
+    env.FASTMAIL_EXPERIMENTAL_SNOOZE = '1';
+    // The zone label is written into the calendar descriptions, and CI runs in another zone
+    // than a developer's machine, so the test fixes a long one rather than inheriting either.
+    env.FASTMAIL_TIMEZONE = 'America/Argentina/ComodRivadavia';
+    const client = createClient({ env });
+    try {
+      await client.init();
+      const { tools }: any = await client.list();
+      assert.ok(tools.some((t: any) => t.name === 'snooze_email'), 'the snooze tools are not listed, so they went unmeasured');
+      const over = tools
+        .filter((t: any) => t.description.length > 4096)
+        .map((t: any) => `${t.name} (${t.description.length})`);
+      assert.deepEqual(over, [], `these descriptions run past 4,096 characters: ${over.join(', ')}`);
+    } finally {
+      client.close();
+    }
+  });
+});

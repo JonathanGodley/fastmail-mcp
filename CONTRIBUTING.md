@@ -13,6 +13,18 @@ or removed feature, updates two places in the same change, not as a follow-up:
    other section there the change touches. Adding or removing a tool also
    changes the tool list in `README.md`.
 
+### What a tool description holds
+
+A description says what the tool does, what it returns, how it fails, and every
+rule whose breach succeeds silently: the call works and the caller is misled,
+or something happens they did not expect. A rule whose breach is refused by an
+error that names the fix needs only a clause. Rationale, history and platform
+mechanism go in `docs/`. A rule several parameters of one tool share is stated
+once in that tool, and no tool may need another tool's text to be used
+correctly; a rule several tools need is one shared constant in `src/index.ts`.
+Keep each tool's `description` within 4,096 characters: Claude Code cuts it
+there when it loads tools upfront, and `built-server.test.ts` checks every tool.
+
 ### Response format
 
 Every tool that returns email data uses the simplified format from
