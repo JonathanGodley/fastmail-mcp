@@ -2288,9 +2288,8 @@ date-only path then reads it exactly as if the caller had typed that date, so `e
 covers the whole of today and a backwards window is still refused. So the forms work on the five
 bounds that reach this resolver (`after`, `before`, `startDate`, `endDate`, snooze's `until`) and
 on nothing else; `create_calendar_event`'s `start`/`end` and the occurrence id are written to an
-event and keep their strict ISO forms. A month or year step clamps to the month's last day, and
-a result outside years 0001-9999 is refused by the resolver itself, since the date-only path has
-no range check of its own. The clock is a parameter (`JmapClient`'s constructor, `CalDAVConfig.now`,
+event and keep their strict ISO forms. A result outside years 0001-9999 is refused by the
+resolver itself, since the date-only path has no range check of its own. The clock is a parameter (`JmapClient`'s constructor, `CalDAVConfig.now`,
 snooze's `now`). `search_emails` and `list_calendar_events` name what each relative bound resolved
 to in a trailing `Note:`; snooze's `wakeAt` already is the resolved instant.
 

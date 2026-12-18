@@ -472,7 +472,6 @@ function cleanCallerText(value: unknown): string {
 //
 // Anything else is REJECTED, naming the parameter. An empty string is rejected too rather
 // than treated as "no filter": silently dropping a date bound widens the search.
-// `nowMs` is the clock a relative form counts from; it defaults to the real one.
 export function coerceUtcDate(value: unknown, paramName: string, zone: string | undefined, nowMs?: number): string | undefined {
   return resolveWindowBound(value, paramName, zone, 0, acceptedDateFormats(describeTimezone(zone)), nowMs);
 }
@@ -972,11 +971,10 @@ function toUtcIso(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
-// The relative forms every date bound takes (#269). Unsigned and `-` count back, `+` ahead.
+// The relative date forms (#269): unsigned and `-` count back, `+` ahead.
 const RELATIVE_DATE_PATTERN = /^(?:(today|yesterday|tomorrow)|([+-]?)(\d{1,4})([dwmy]))$/i;
 const NAMED_DAY_OFFSET: Record<string, number> = { today: 0, yesterday: -1, tomorrow: 1 };
 
-/** Whether a caller's date value is one of the relative forms, so a result can say what it became. */
 export function isRelativeDateForm(value: unknown): value is string {
   return typeof value === 'string' && RELATIVE_DATE_PATTERN.test(value.trim());
 }
@@ -984,7 +982,7 @@ export function isRelativeDateForm(value: unknown): value is string {
 /**
  * The local date (YYYY-MM-DD) a relative form names, counted from the date `nowMs` falls on in
  * `zone`; `undefined` when `text` is not a relative form. Months and years step the calendar
- * and clamp to the month's last day, so a month back from 31 March is 28 or 29 February.
+ * and clamp to the month's last day.
  */
 export function resolveRelativeDate(
   text: string,
@@ -1124,7 +1122,6 @@ export interface RelativeDateResolution {
   resolved: string;
 }
 
-/** The relative bounds among `bounds`, each with the instant it resolved to; undefined if none. */
 export function relativeDateResolutions(
   bounds: Array<[param: string, given: unknown, resolved: string | undefined]>,
 ): RelativeDateResolution[] | undefined {

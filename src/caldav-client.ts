@@ -181,7 +181,6 @@ export interface CalendarEventQueryResult {
   // not prose: the formatter owns the wording, as `QueryResult.exclusion` does for email.
   windowClamp?: CalendarWindowClamp;
   brokenCollections?: string[];
-  // The relative bounds the caller gave, each with what it resolved to (#269).
   relativeDates?: RelativeDateResolution[];
 }
 

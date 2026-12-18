@@ -257,8 +257,7 @@ export interface QueryResult<T = any> {
     excludedRoles: string[];   // roles actually excluded (note fires iff hidden>0)
     unresolvedRoles: string[]; // roles intended-but-NOT-excluded (fail-loud note)
   };
-  // The relative date bounds a search was given, for the handlers' trailing note. Out of band
-  // like `exclusion`.
+  // Out of band like `exclusion`: rendered as a trailing note, never in the JSON.
   relativeDates?: RelativeDateResolution[];
 }
 
@@ -1446,7 +1445,7 @@ export class JmapClient {
   private auth: FastmailAuth;
   private session: JmapSession | null = null;
 
-  // `now` is the clock a relative date bound counts from; injectable for tests.
+  // `now`: the clock a relative date bound counts from.
   constructor(auth: FastmailAuth, private readonly now: () => number = Date.now) {
     this.auth = auth;
   }
