@@ -160,12 +160,16 @@ async function eventFields(
   const ends = email === undefined || args.notify != null ? undefined
     : scheduling.endMs === undefined ? 'end unreadable, so counted as not ended'
       : scheduling.ended ? 'has ended' : 'has not ended';
+  // On a received invitation the attendee lines are the organizer's: only the organizer is mailed.
+  const received = scheduling.role === 'received';
+  const silent = people(scheduling.silent);
+  const invites = verb === 'change' && !received && coerceBool(args.notify, 'notify') === true;
   return {
     [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${shown(event.title, TEXT_MAX) || 'an event with no title'}`,
     '2_when': one ? shown(args.occurrence) : [when.filter(Boolean).join(' to '), ends].filter(Boolean).join(', '),
     '3_email': email,
-    '4_mailed': people(scheduling.mailed),
-    '5_silent': people(scheduling.silent),
+    '4_mailed': received ? undefined : people(scheduling.mailed),
+    '5_silent': received || !silent ? undefined : invites ? `${silent} (this call invites them)` : silent,
     // Removing yourself from someone else's event can send them a reply.
     '6_organizer': event.organizer
       && `${person(event.organizer)}${scheduling.role === 'organised' ? ' (you)' : ' (not you: an invitation you received)'}`,

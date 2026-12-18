@@ -239,6 +239,22 @@ describe('update_calendar_event explicit notify', () => {
     assert.equal(params.headers, undefined);
   });
 
+  it('coerces a string notify and rejects junk before writing', async () => {
+    assert.deepEqual((await update(ical('e1', organised([MAILED_ALICE])), { title: 'New', notify: 'FALSE' })).params.headers, SUPPRESS);
+    const { client, dav } = makeClient(ical('e1', organised([MAILED_ALICE])));
+    await assert.rejects(client.updateCalendarEvent('e1', { title: 'New', notify: 'maybe' }), /notify must be true or false/);
+    assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+  });
+
+  it('un-silencing leaves an attendee inside an alarm alone', async () => {
+    const stored = ical('e1', [...organised([SILENT_BOB]),
+      'BEGIN:VALARM', 'ACTION:EMAIL', 'TRIGGER:-PT15M', 'SUMMARY:R', 'DESCRIPTION:R',
+      'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:alarm@example.com', 'END:VALARM']);
+    const { params } = await update(stored, { notify: true });
+    assert.match(params.calendarObject.data!, /BEGIN:VALARM[\s\S]*ATTENDEE;SCHEDULE-AGENT=NONE:mailto:alarm@example\.com[\s\S]*END:VALARM/);
+    assert.match(params.calendarObject.data!, /\r\nATTENDEE;CN=Bob:mailto:bob@example\.com\r\n/);
+  });
+
   it('rejects notify alone when it would change nothing', async () => {
     for (const [stored, notify] of [
       [ical('e1', organised([MAILED_ALICE])), true],

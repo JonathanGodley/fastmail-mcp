@@ -345,6 +345,12 @@ describe('bulk and event details', () => {
     // Guests added to an event with none are written silent by default.
     const adding = await show('update_calendar_event', { participants: ['c@example.com'] }, { role: 'none', mailed: [], silent: [] });
     assert.equal(adding['3_email'], 'no by default: no guest is one the server mails');
+    // notify: true on an update invites the silent guests, and says so.
+    assert.equal((await show('update_calendar_event', { notify: true }))['5_silent'], 'alex@example.com (this call invites them)');
+    assert.equal((await show('delete_calendar_event', { notify: true }))['5_silent'], 'alex@example.com');
+    // A received invitation mails only its organizer, so its attendee lists are not shown.
+    const received = await show('delete_calendar_event', {}, { role: 'received' });
+    assert.ok(!('4_mailed' in received) && !('5_silent' in received));
     // One occurrence's delete never mails, so it states no default.
     assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }))));
   });
