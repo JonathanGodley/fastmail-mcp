@@ -9,7 +9,9 @@ export const USAGE: string;
 export function parseArgs(argv: string[]): { report: string; ids?: string[]; tests: string[] } | { error: string };
 export function selectMutants(report: { files?: Record<string, { source?: string; mutants?: Mutant[] }> }, ids?: string[]):
   ({ file: string; source: string; mutant: Mutant } | { id: string; file?: undefined; source?: undefined; mutant?: undefined })[];
-export function locate(source: string, location: Location, current: string):
+export function anchorShifts(source: string, mutants: Pick<Mutant, 'location'>[], current: string): [reportLine: number, shift: number][];
+export function shiftNear(anchors: [reportLine: number, shift: number][], line: number): number;
+export function locate(source: string, location: Location, current: string, shift?: number | null):
   { at: number; length: number; line: number; lineChanged?: true; missing?: undefined; count?: undefined }
   | { missing: true; count?: undefined }
   | { count: number; missing?: undefined };

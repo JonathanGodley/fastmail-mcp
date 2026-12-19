@@ -8,25 +8,27 @@
 // current directory. Without --ids it takes every Survived mutant. The named test files are
 // run once unmodified first, and it refuses to go on unless they pass. Then, for each mutant:
 // the text it spans in the report's copy of the file is looked up in the current file, which
-// may have moved lines since. One occurrence is used as it stands, and its row says so when
-// its line differs from the report's; of several, the one with the same column and the same
-// whole line(s) as in the report. The span is replaced by the
-// mutant's replacement, in parentheses as Stryker places an expression (a BlockStatement or a
-// switch case goes in bare), the test files run through scripts/run-tests.mjs, and the
-// original bytes are written back and compared, also on SIGINT, SIGTERM and SIGHUP. Only
-// SIGKILL or a crash can leave a mutant in place.
+// may have moved lines since. One occurrence is used as it stands. Of several, the one with
+// the same column and the same whole line(s) as in the report; where that text recurs, the
+// one at the report's line moved as far as the file's nearest placed mutant moved, else
+// unmoved. The span is replaced by the mutant's replacement, in parentheses as Stryker places
+// an expression (a statement goes in bare), the test files run through scripts/run-tests.mjs,
+// and the original bytes are written back and compared, also on SIGINT, SIGTERM and SIGHUP.
+// Only SIGKILL or a crash can leave a mutant in place.
 //
 // One line per mutant: <id> <file>:<line> <mutator>: then
 //   RED        a test failed; names the first and the file:line in a test file it failed at
 //   GREEN      every test passed: the mutant still survives
 //   ERROR      the run failed without a failing test, as when the mutant stops a file loading
 //   TIMEOUT    run-tests.mjs passed its TEST_RUN_LIMIT_MS (inherited from the environment)
+//   CHANGED    the span occurs once, on a line that differs from the report's, so it may be
+//              other code; the run's verdict follows
 //   MOVED      the span is no longer in the file
-//   AMBIGUOUS  the span occurs more than once and the report's line does not pick one
+//   AMBIGUOUS  the span occurs more than once and nothing above picks one
 // Exits 0 only if every mutant is RED; 1 otherwise; 2 on a usage error or a red baseline.
 //
 // This file is also the test reporter the run loads; it prints one marked JSON line per
-// finished test, which is all the parent reads.
+// finished test and per line of a test file's stderr, which is all the parent reads.
 
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -42,6 +44,7 @@ export const USAGE = 'usage: node scripts/recheck-mutants.mjs <report.json> [--i
 
 export default async function* reporter(source) {
   for await (const { type, data } of source) {
+    if (type === 'test:stderr') yield `${MARK}${JSON.stringify({ stderr: data.message })}\n`;
     if (type !== 'test:pass' && type !== 'test:fail') continue;
     if (data.details?.type === 'suite' || data.skip || data.todo) continue;
     let err = data.details?.error;
@@ -79,9 +82,10 @@ const eolOf = (text) => (text.includes('\r\n') ? '\r\n' : '\n');
 
 /**
  * Where the text a mutant spans in `source`, the report's copy, now sits in `current`. Line
- * endings are compared as the current file's, whatever the report's were.
+ * endings are compared as the current file's, whatever the report's were. `shift` is how far
+ * nearby code has moved (`shiftNear`); null uses no line number at all.
  */
-export function locate(source, location, current) {
+export function locate(source, location, current, shift = 0) {
   const lines = source.split(/\r?\n/);
   const { start, end } = location;
   const first = lines[start.line - 1];
@@ -101,18 +105,52 @@ export function locate(source, location, current) {
     return at - lineStart === start.column - 1 && current.startsWith(enclosing, lineStart)
       && (after === undefined || after === '\r' || after === '\n');
   };
-  const chosen = hits.length === 1 ? hits : hits.filter(sameLine);
+  const lineOf = (at) => current.slice(0, at).split('\n').length;
+  let chosen = hits.length === 1 ? hits : hits.filter(sameLine);
+  // A line whose text recurs is told apart by where the report had it, moved as the file's
+  // nearest placed mutant moved, or not moved at all.
+  if (chosen.length > 1 && shift !== null) {
+    for (const s of new Set([shift, 0])) {
+      const atLine = chosen.filter((at) => lineOf(at) === start.line + s);
+      if (atLine.length === 1) { chosen = atLine; break; }
+    }
+  }
   if (chosen.length !== 1) return { count: hits.length };
   const at = chosen[0];
-  const line = current.slice(0, at).split('\n').length;
+  const line = lineOf(at);
   // A lone occurrence on a line that has changed may be other code that happens to match.
   return sameLine(at) ? { at, length: span.length, line } : { at, length: span.length, line, lineChanged: true };
 }
 
+/**
+ * How far each of a file's mutants that sits on one unchanged line, found once, has moved:
+ * [reportLine, shift] pairs in report-line order, for `shiftNear`.
+ */
+export function anchorShifts(source, mutants, current) {
+  const anchors = new Map();
+  for (const m of mutants) {
+    const hit = locate(source, m.location, current, null);
+    if (hit.at !== undefined && !hit.lineChanged) anchors.set(m.location.start.line, hit.line - m.location.start.line);
+  }
+  return [...anchors].sort((a, b) => a[0] - b[0]);
+}
+
+/** The shift of the anchor nearest `line`, the earlier on a tie, or 0 with none. */
+export function shiftNear(anchors, line) {
+  let best = null;
+  for (const [at, shift] of anchors) {
+    if (best === null || Math.abs(at - line) < Math.abs(best[0] - line)) best = [at, shift];
+  }
+  return best ? best[1] : 0;
+}
+
 // Stryker switches an expression mutant in with a conditional expression, so it behaves as if
 // parenthesised, and a statement mutant with an if statement, where parentheses would turn
-// `() => {}` into `() => ({})` or break the syntax.
-const isStatement = (mutant) => mutant.mutatorName === 'BlockStatement' || /^(?:case\b|default\s*:)/.test(mutant.replacement);
+// `() => {}` into `() => ({})` or break the syntax. The statements it writes: an emptied block,
+// an emptied switch case, `;` for a removed call statement, and a loop or if with its test
+// replaced. A replacement `{}` from any other mutator is an object literal.
+const isStatement = (mutant) => mutant.mutatorName === 'BlockStatement' || mutant.replacement.trim() === ';'
+  || /^(?:case\b|default\s*:|for\s*\(|while\s*\(|do\b|if\s*\()/.test(mutant.replacement);
 
 /** `current` with the located span replaced by the mutant, in the current file's line endings. */
 export function applyMutant(current, hit, mutant) {
@@ -136,8 +174,12 @@ export function verdict(run) {
   const loadFailure = run.events.find((e) => e.failed && e.file && resolve(e.name) === resolve(e.file));
   const first = run.events.find((e) => e.failed && e !== loadFailure);
   if (first) return `RED - "${first.name}" at ${testSite(first.stack) ?? 'no frame in a test file'}`;
-  if (loadFailure) return `ERROR - ${loadFailure.name} did not load: ${loadFailure.stack.split('\n')[0]}`;
-  if (run.code !== 0) return `ERROR - the run exited ${run.code} with no failing test: ${run.stderr.trim().split('\n')[0] ?? ''}`;
+  // The runner reports only "test failed" for a file that did not load; the cause is in the
+  // file's stderr, after a code frame.
+  const stderrLines = run.stderr.split('\n').map((l) => l.trim()).filter(Boolean);
+  const cause = stderrLines.find((l) => /^[\w.]*(?:Error|Exception)\b.*:/.test(l)) ?? stderrLines[0] ?? 'no output';
+  if (loadFailure) return `ERROR - ${loadFailure.name} did not load: ${cause}`;
+  if (run.code !== 0) return `ERROR - the run exited ${run.code} with no failing test: ${cause}`;
   return 'GREEN - every test passed';
 }
 
@@ -158,10 +200,11 @@ function runTests(tests) {
     child.on('error', fail);
     child.on('close', (code) => {
       current.child = null;
-      if (/passed its \d+ ms limit/.test(stderr)) return done({ timedOut: true });
+      if (code === 1 && /passed its \d+ ms limit/.test(stderr)) return done({ timedOut: true });
       try {
-        const events = stdout.split('\n').filter((l) => l.startsWith(MARK)).map((l) => JSON.parse(l.slice(MARK.length)));
-        done({ code, events, stderr });
+        const marked = stdout.split('\n').filter((l) => l.startsWith(MARK)).map((l) => JSON.parse(l.slice(MARK.length)));
+        const testStderr = marked.filter((e) => 'stderr' in e).map((e) => e.stderr).join('');
+        done({ code, events: marked.filter((e) => !('stderr' in e)), stderr: `${testStderr}${stderr}` });
       } catch (e) {
         fail(new Error(`cannot read the test run's report: ${e.message}`));
       }
@@ -189,7 +232,7 @@ function onSignal(signal) {
   process.exit(128 + constants.signals[signal]);
 }
 
-async function check({ id, file, source, mutant }, tests) {
+async function check({ id, file, source, mutant }, tests, report, anchorCache) {
   if (!mutant) return { line: `${id}: no such mutant in the report` };
   const target = resolve(file);
   let original;
@@ -199,7 +242,8 @@ async function check({ id, file, source, mutant }, tests) {
     return { line: `${mutant.id} ${file}:${mutant.location.start.line} ${mutant.mutatorName}: MOVED - cannot read the file: ${e.code ?? e.message}` };
   }
   const text = original.toString('utf8');
-  const hit = locate(source, mutant.location, text);
+  if (!anchorCache.has(file)) anchorCache.set(file, anchorShifts(source, report.files[file].mutants ?? [], text));
+  const hit = locate(source, mutant.location, text, shiftNear(anchorCache.get(file), mutant.location.start.line));
   const row = (line, v) => ({ line: `${mutant.id} ${file}:${line} ${mutant.mutatorName}: ${v}`, red: v.startsWith('RED') });
   if (hit.missing) return row(mutant.location.start.line, 'MOVED - the span is no longer in the file');
   if (hit.count) return row(mutant.location.start.line, `AMBIGUOUS - the span occurs ${hit.count} times`);
@@ -212,7 +256,7 @@ async function check({ id, file, source, mutant }, tests) {
   } finally {
     restore();
   }
-  return row(hit.line, `${verdict(run)}${hit.lineChanged ? ' (its line has changed since the report)' : ''}`);
+  return row(hit.line, hit.lineChanged ? `CHANGED - its line differs from the report's; ${verdict(run)}` : verdict(run));
 }
 
 async function main(argv) {
@@ -240,10 +284,11 @@ async function main(argv) {
     return 2;
   }
   let bad = false;
+  const anchorCache = new Map();
   for (const m of mutants) {
     let result;
     try {
-      result = await check(m, args.tests);
+      result = await check(m, args.tests, report, anchorCache);
     } catch (e) {
       result = { line: `${m.mutant?.id ?? m.id}: ERROR - ${e.message}` };
     }

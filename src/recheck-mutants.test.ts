@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyMutant, locate, parseArgs, selectMutants, testSite, verdict } from '../scripts/recheck-mutants.mjs';
+import { anchorShifts, applyMutant, locate, parseArgs, selectMutants, shiftNear, testSite, verdict } from '../scripts/recheck-mutants.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'recheck-mutants.mjs');
 
@@ -73,10 +73,37 @@ test('locate picks among repeated spans by the report\'s column and whole line, 
   const hit = placed(locate(source, at(2, 11, 2, 15), current));
   assert.equal(hit.line, 3);
   assert.equal(hit.at, current.indexOf('const b') + 10);
-  // The same line twice: nothing tells the two apart.
-  assert.deepEqual(locate(source, at(2, 11, 2, 15), `${source}${source}`), { count: 6 });
   // The line was edited: the repeated span no longer has a line to match.
   assert.deepEqual(locate(source, at(2, 11, 2, 15), 'const a = true;\nconst b = true || true;\n'), { count: 3 });
+});
+
+test('locate tells a recurring line apart by the report\'s line, moved by the shift it is given', () => {
+  const source = 'f();\nx = true;\nx = true;\n';
+  // Unchanged: each of the two identical lines is placed on its own line.
+  assert.equal(placed(locate(source, at(2, 5, 2, 9), source)).line, 2);
+  assert.equal(placed(locate(source, at(3, 5, 3, 9), source)).line, 3);
+  // Moved down three lines: unplaceable without a shift, placed with the right one.
+  const moved = `\n\n\n${source}`;
+  assert.deepEqual(locate(source, at(3, 5, 3, 9), moved), { count: 2 });
+  assert.equal(placed(locate(source, at(3, 5, 3, 9), moved, 3)).line, 6);
+  // A shift that lands on neither falls back to the report's own line.
+  assert.equal(placed(locate(source, at(2, 5, 2, 9), source, 7)).line, 2);
+  // null uses no line number at all.
+  assert.deepEqual(locate(source, at(2, 5, 2, 9), source, null), { count: 2 });
+});
+
+test('anchorShifts records how far each uniquely placed mutant moved, and shiftNear takes the nearest', () => {
+  const source = 'f();\nx = true;\nx = true;\ng();\n';
+  const current = `\n\n${source.replace('g();', '\ng();')}`;
+  const anchors = anchorShifts(source, [
+    { location: at(1, 1, 1, 4) }, // f(): moved 2
+    { location: at(2, 5, 2, 9) }, // a recurring line: no anchor
+    { location: at(4, 1, 4, 4) }, // g(): moved 3
+  ], current);
+  assert.deepEqual(anchors, [[1, 2], [4, 3]]);
+  assert.equal(shiftNear(anchors, 2), 2);
+  assert.equal(shiftNear(anchors, 3), 3);
+  assert.equal(shiftNear([], 3), 0);
 });
 
 test('locate reports a span that is gone, empty, or outside the report\'s copy as missing', () => {
@@ -95,6 +122,13 @@ test('applyMutant parenthesises an expression and leaves a block or a switch cas
   const clause = "case 'a': go(); break;";
   assert.equal(applyMutant(sw, { at: sw.indexOf(clause), length: clause.length }, { mutatorName: 'ConditionalExpression', replacement: "case 'a':" }),
     "switch (k) { case 'a': }");
+  const call = 'g(); out.push(text); h();';
+  assert.equal(applyMutant(call, { at: 5, length: 'out.push(text);'.length }, { mutatorName: 'CallExpression', replacement: ';' }), 'g(); ; h();');
+  const loop = 'for (;;) {\n  step();\n}\n';
+  assert.equal(applyMutant(loop, { at: 0, length: loop.length - 1 }, { mutatorName: 'ConditionalExpression', replacement: 'for (; false;) {\n  step();\n}' }),
+    'for (; false;) {\n  step();\n}\n');
+  // `{}` from any mutator but BlockStatement is an object literal, so it is an expression.
+  assert.equal(applyMutant('f({ a: 1 });', { at: 2, length: 8 }, { mutatorName: 'ObjectLiteral', replacement: '{}' }), 'f(({}));');
 });
 
 test('applyMutant writes a multi-line replacement in the current file\'s line endings', () => {
@@ -118,10 +152,12 @@ test('testSite names the first frame in a test file, from Windows, POSIX and fil
 test('verdict sorts a run into RED, GREEN, ERROR and TIMEOUT', () => {
   const pass = { failed: false, name: 'ok', file: '/r/a.test.ts', stack: '' };
   const fail = { failed: true, name: 'adds', file: '/r/a.test.ts', stack: 'AssertionError\n    at /r/a.test.ts:9:3' };
-  const load = { failed: true, name: '/r/a.test.ts', file: '/r/a.test.ts', stack: 'SyntaxError: Unexpected token\n    at x' };
+  // What the runner reports for a file that does not load, and that file's stderr.
+  const load = { failed: true, name: '/r/a.test.ts', file: '/r/a.test.ts', stack: 'test failed' };
+  const loadStderr = 'file:///r/lib.mjs:1\nexport const greet = (n) => (") + n;\n        ^^^^^^^\n\nSyntaxError: Invalid or unexpected token\n    at compileSourceTextModule (node:internal/modules/esm/utils:355:16)\n\nNode.js v26.13.1\n';
   assert.match(verdict({ code: 1, events: [pass, fail], stderr: '' }), /^RED - "adds" at .*a\.test\.ts:9$/);
   assert.equal(verdict({ code: 0, events: [pass], stderr: '' }), 'GREEN - every test passed');
-  assert.equal(verdict({ code: 1, events: [load], stderr: '' }), 'ERROR - /r/a.test.ts did not load: SyntaxError: Unexpected token');
+  assert.equal(verdict({ code: 1, events: [load], stderr: loadStderr }), 'ERROR - /r/a.test.ts did not load: SyntaxError: Invalid or unexpected token');
   assert.match(verdict({ code: 1, events: [], stderr: 'boom\nmore' }), /^ERROR - the run exited 1 with no failing test: boom$/);
   assert.match(verdict({ timedOut: true }), /^TIMEOUT/);
 });
@@ -129,14 +165,17 @@ test('verdict sorts a run into RED, GREEN, ERROR and TIMEOUT', () => {
 // The module and its fixture test, in a directory of their own. The report's copy of lib.mjs is
 // LF and starts one line higher; the file on disk is CRLF, so the restore must give back bytes,
 // not a normalised copy.
-const LIB_REPORTED = "export const greet = (n) => 'hi ' + n;\nexport const flag = true;\nexport const other = true;\n";
+const LIB_REPORTED = "export const greet = (n) => 'hi ' + n;\nexport const flag = true;\nexport const other = true;\n"
+  + 'export const collect = () => { const out = []; out.push(1); return out; };\n';
+const PUSH_COLUMN = LIB_REPORTED.split('\n')[3].indexOf('out.push(1);') + 1;
 const LIB_NOW = Buffer.from(`// moved down\n${LIB_REPORTED}`.replaceAll('\n', '\r\n'));
-// Line 4 is the assertion a RED mutant must be reported at.
+// Lines 4 and 5 are the assertions a RED mutant must be reported at.
 const FIXTURE_TEST = [
   "import { test } from 'node:test';",
   "import assert from 'node:assert/strict';",
-  "import { greet } from './lib.mjs';",
+  "import { collect, greet } from './lib.mjs';",
   "test('greets', () => { assert.equal(greet('x'), 'hi x'); });",
+  "test('collects', () => { assert.deepEqual(collect(), [1]); });",
   '',
 ].join('\n');
 
@@ -161,6 +200,7 @@ function workDir(fixture = FIXTURE_TEST) {
           mutant('2', 'BooleanLiteral', 'false', at(2, 21, 2, 25)),
           mutant('3', 'StringLiteral', '""', at(3, 1, 3, 7)),
           mutant('4', 'BooleanLiteral', 'false', at(3, 22, 3, 26), 'NoCoverage'),
+          mutant('5', 'CallExpression', ';', at(4, PUSH_COLUMN, 4, PUSH_COLUMN + 'out.push(1);'.length)),
         ],
       },
     },
@@ -175,8 +215,8 @@ function run(work: string, ...args: string[]) {
 
 test('a run sorts each surviving mutant and puts the file back byte for byte', () => {
   const work = workDir();
-  // Mutant 3's span, `export`, occurs three times, and this edit changes the line it was on.
-  writeFileSync(join(work, 'lib.mjs'), Buffer.concat([LIB_NOW.subarray(0, -2), Buffer.from(' // edited\r\n')]));
+  // Mutant 3's span, `export`, occurs four times, and this edit changes the line it was on.
+  writeFileSync(join(work, 'lib.mjs'), LIB_NOW.toString('utf8').replace('other = true;', 'other = true; // edited'));
   const before = readFileSync(join(work, 'lib.mjs'));
   const { status, out } = run(work);
   assert.equal(status, 1, out);
@@ -184,7 +224,8 @@ test('a run sorts each surviving mutant and puts the file back byte for byte', (
   assert.deepEqual(rows, [
     '1 lib.mjs:2 StringLiteral: RED - "greets" at lib.test.mjs:4',
     '2 lib.mjs:3 BooleanLiteral: GREEN - every test passed',
-    '3 lib.mjs:3 StringLiteral: AMBIGUOUS - the span occurs 3 times',
+    '3 lib.mjs:3 StringLiteral: AMBIGUOUS - the span occurs 4 times',
+    '5 lib.mjs:5 CallExpression: RED - "collects" at lib.test.mjs:5',
   ]);
   assert.ok(readFileSync(join(work, 'lib.mjs')).equals(before), 'lib.mjs is not byte-identical after the run');
 });
@@ -202,6 +243,14 @@ test('--ids checks only the named mutants, a moved one included, whatever their 
   assert.ok(readFileSync(join(work, 'lib.mjs')).equals(before));
 });
 
+test('a kill of a lone match on a changed line is CHANGED, and not counted as a kill', () => {
+  const work = workDir();
+  writeFileSync(join(work, 'lib.mjs'), LIB_NOW.toString('utf8').replace("'hi ' + n;", "'hi ' + n; // edited"));
+  const { status, out } = run(work, '--ids', '1');
+  assert.equal(status, 1, out);
+  assert.equal(out.trim(), '1 lib.mjs:2 StringLiteral: CHANGED - its line differs from the report\'s; RED - "greets" at lib.test.mjs:4');
+});
+
 test('a mutant that stops the module loading is an ERROR, not RED', () => {
   const work = workDir();
   writeFileSync(join(work, 'report.json'), JSON.stringify({
@@ -209,7 +258,7 @@ test('a mutant that stops the module loading is an ERROR, not RED', () => {
   }));
   const { status, out } = run(work);
   assert.equal(status, 1, out);
-  assert.match(out.trim(), /^9 lib\.mjs:2 StringLiteral: ERROR - /);
+  assert.match(out.trim(), /^9 lib\.mjs:2 StringLiteral: ERROR - lib\.test\.mjs did not load: SyntaxError: /);
   assert.ok(readFileSync(join(work, 'lib.mjs')).equals(LIB_NOW));
 });
 

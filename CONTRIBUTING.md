@@ -180,7 +180,8 @@ Stryker, run `node scripts/recheck-mutants.mjs <report> [--ids <id>,...]
 <test files...>` from the repo root: it applies each surviving mutant in turn to
 the current tree, where lines may have moved since the report, runs the named
 tests, restores the file, and prints one line per mutant (RED, GREEN, ERROR,
-TIMEOUT, MOVED or AMBIGUOUS).
+TIMEOUT, MOVED or AMBIGUOUS, or CHANGED when the one match it found is on a line
+that differs from the report's, which never counts as a kill).
 
 `.github/workflows/mutation.yml` runs the full set weekly, and on manual
 dispatch, as four `--all --shard <i>/4` jobs that each carry their incremental
