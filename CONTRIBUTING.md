@@ -192,9 +192,12 @@ and boots the installed binary on the same matrix, and `secret-scan.yml` runs
 the secret scanner.
 
 A local pass on Windows or macOS is therefore not the finish line. Any fixture
-whose arithmetic depends on path length, the path separator or line endings
-must derive its values at run time (for example from the real `tmpdir()`)
-rather than assume them; a Windows temp path is far longer than `/tmp`.
+whose arithmetic depends on path length, the path separator, line endings or
+the host's time zone must derive its values at run time (for example from the
+real `tmpdir()`) rather than assume them; a Windows temp path is far longer than
+`/tmp`, and CI runs in UTC. A test that renders or parses a local date either
+fixes the zone it uses or derives the expected value in the host's resolved
+zone.
 
 ### Where design rationale lives
 
