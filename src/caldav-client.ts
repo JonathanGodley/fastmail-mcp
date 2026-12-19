@@ -4974,6 +4974,51 @@ function attendeesByAddress(vevent: string): Map<string, { line: string; guest: 
   return byAddress;
 }
 
+/** An update refused because this account does not organise the event (#278); the approval preview shows its message. */
+export class UpdateNotOrganisedError extends InvalidInputError {
+  /** The reason without the event's title, which the preview already shows. */
+  readonly why: string;
+  constructor(name: string, why: string) {
+    super(`${name} ${why}`);
+    this.why = why;
+  }
+}
+
+/**
+ * Refuses an update this account may not make. A guest answers an invitation or proposes a change
+ * to its organiser (RFC 5546); an edit here would change only this account's copy. The configured
+ * login counts as this account beside the scheduling address set, since create writes it as the
+ * ORGANIZER and the set is not known to hold it.
+ */
+function refuseUpdateNotOrganised(
+  data: string, eventId: string, role: SchedulingRole, login: string, changesParticipants: boolean,
+): void {
+  const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
+  const name = `"${echoCallerText(calendarObjectTitle(data, eventId))}"`;
+  const organizerKey = writtenOrganizerKey(vevent);
+  if (parseAllICalProperties(vevent, 'ORGANIZER').length > 0 && organizerKey === undefined) {
+    throw new UpdateNotOrganisedError(name,
+      'has an ORGANIZER line that names no mail address, so this server cannot tell who organises it, and it '
+      + 'cannot be this account, whose calendar addresses are all mail addresses. Nothing was changed. '
+      + 'To remove it from your calendar, use delete_calendar_event.',
+    );
+  }
+  if (role === 'received' && organizerKey !== asciiLower(login.trim())) {
+    throw new UpdateNotOrganisedError(name,
+      'is an invitation someone else organises, so this server does not edit it: a change would alter only '
+      + 'this account\'s copy, and the organiser\'s event and the other guests\' copies would stay as they were. '
+      + 'Nothing was changed. To answer it, use respond_to_calendar_event; to remove it from your calendar, use delete_calendar_event.',
+    );
+  }
+  if (role === 'none' && changesParticipants && attendeesByAddress(vevent).size > 0) {
+    throw new UpdateNotOrganisedError(name,
+      'lists guests but has no ORGANIZER, which RFC 5545 §3.8.4.3 requires of an event with guests, so this '
+      + 'server cannot tell who invited them, and writing participants would make this account their organiser. '
+      + 'Nothing was changed. Every other field can still be updated.',
+    );
+  }
+}
+
 function writtenOrganizerKey(data: string): string | undefined {
   const line = parseAllICalProperties(extractVEvent(data) ?? '', 'ORGANIZER')[0];
   const split = line === undefined ? undefined : splitPropertyLine(line);
@@ -6116,6 +6161,7 @@ export class CalDAVCalendarClient {
     const configuredZoneForFacts = resolveUsableTimezone(getDefaultTimezone());
     const isOwn = await this.ownAddressTest(client, matches[0].calendar.url, obj.data, 'update');
     const storedFacts = eventSchedulingFacts(obj.data, isOwn, configuredZoneForFacts, nowMs);
+    refuseUpdateNotOrganised(obj.data, eventId, storedFacts.role, this.config.username, fields.participants !== undefined);
     const onlyNotify = fields.title === undefined && fields.description === undefined && fields.start === undefined
       && fields.end === undefined && fields.location === undefined && fields.participants === undefined
       && !(fields.clearFields && fields.clearFields.length > 0) && fields.timeZone === undefined
@@ -6289,9 +6335,8 @@ export class CalDAVCalendarClient {
         validateAttendeeEmail(p.email);
       }
       // A guest who stays keeps their stored agent: marking an invited guest NONE sends them a
-      // cancel, and dropping a NONE invites them. With no ORGANIZER nobody was ever invited, so
-      // every guest is written as a new one.
-      const storedGuests = storedFacts.role === 'none' ? new Map<string, { line: string; guest: Participant }>() : attendeesByAddress(originalVevent);
+      // cancel, and dropping a NONE invites them.
+      const storedGuests = attendeesByAddress(originalVevent);
       data = removeAllICalProperties(data, 'ATTENDEE');
       // An ORGANIZER with no ATTENDEEs is a malformed scheduling VEVENT (RFC 5545 §3.8.4.3).
       if (fields.participants.length === 0) {

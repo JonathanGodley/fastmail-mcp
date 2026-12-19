@@ -62,7 +62,7 @@ import { describeUntrustedAt, registerSecret } from './coerce.js';
 import { DAVClient, fetchCalendars as tsdavFetchCalendars, propfind as tsdavPropfind, calendarQuery as tsdavCalendarQuery, calendarMultiGet as tsdavCalendarMultiGet, fetchCalendarObjects as tsdavFetchCalendarObjects } from 'tsdav';
 import type { DAVAccount, DAVCalendarObject, DAVResponse } from 'tsdav';
 import { callArguments } from './testing/mock-calls.js';
-import { defaultCalendarMultiGet, makeMockDAVClient } from './testing/caldav-mock.js';
+import { defaultCalendarMultiGet, FIXTURE_OWNER_ADDRESS, makeMockDAVClient } from './testing/caldav-mock.js';
 // The calendar window's local-day resolution reads the deployment's configured zone from
 // the single place it is stored, so a test that asserts on a window has to pin that zone.
 import { setDefaultTimezone } from './email-formatter.js';
@@ -4123,7 +4123,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'LOCATION:Room A',
       'ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:alice@example.com',
       'ATTENDEE;CN=Bob;PARTSTAT=TENTATIVE:mailto:bob@example.com',
-      'ORGANIZER;CN=Boss:mailto:boss@example.com',
+      `ORGANIZER;CN=Boss:mailto:${FIXTURE_OWNER_ADDRESS}`,
       'BEGIN:VALARM',
       'TRIGGER:-PT15M',
       'ACTION:DISPLAY',
@@ -6628,7 +6628,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
       'DESCRIPTION:Original description',
       'LOCATION:Room A',
       'ATTENDEE;CN=Alice;PARTSTAT=ACCEPTED:mailto:alice@example.com',
-      'ORGANIZER;CN=Boss:mailto:boss@example.com',
+      `ORGANIZER;CN=Boss:mailto:${FIXTURE_OWNER_ADDRESS}`,
       'BEGIN:VALARM',
       'TRIGGER:-PT15M',
       'ACTION:DISPLAY',
@@ -15066,7 +15066,7 @@ describe('a wholly lower-cased stored event is updated in place', () => {
   const url = '/cal/personal/lower.ics';
   const lower = [
     'begin:vcalendar', 'begin:vevent', 'uid:x1', 'dtstart:20260410T090000Z', 'dtend:20260410T100000Z',
-    'summary:Meet', 'organizer:mailto:o@example.com', 'attendee:mailto:a@example.com',
+    'summary:Meet', `organizer:mailto:${FIXTURE_OWNER_ADDRESS}`, 'attendee:mailto:a@example.com',
     'end:vevent', 'end:vcalendar',
   ].join('\r\n');
 

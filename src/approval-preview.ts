@@ -7,6 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
+import { UpdateNotOrganisedError } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { memoCallState } from './memo.js';
 import type { MemoAccess } from './memo.js';
@@ -44,6 +45,8 @@ const ADDRESS_MAX = 254;
 const MAILBOX_PATH_MAX = 200;
 // A greeting and a sentence or two.
 const OPENING_MAX = 300;
+// A refusal this server wrote, shown whole.
+const REFUSAL_MAX = 500;
 
 // No declared parameter starts with a digit, so these names cannot collide with one. The
 // number fixes the order, because some clients sort a call's input by name.
@@ -205,14 +208,17 @@ async function eventFields(
   // A single-occurrence delete refuses any series that schedules, so it mails no one.
   let plan: WritePlan | undefined;
   let planned = one;
+  let refused: string | undefined;
   if (!one) {
     try {
       plan = verb === 'change'
         ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
         : await calendar.planCalendarDelete(args.eventId, args.notify);
       planned = true;
-    } catch {
-      // The write will refuse as the plan did; the prompt says it cannot tell what it would send.
+    } catch (err) {
+      // The write will refuse as the plan did; the prompt says why when no argument can fix it,
+      // and otherwise that it cannot tell what the write would send.
+      if (err instanceof UpdateNotOrganisedError) refused = shown(err.why, REFUSAL_MAX);
     }
   }
   // Shown whenever the default turns on it, so an event ending after the prompt changes what was approved.
@@ -228,7 +234,8 @@ async function eventFields(
   return {
     [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${eventTitle(event)}`,
     '2_when': one ? shown(args.occurrence) : [eventWhen(event), ends].filter(Boolean).join(', '),
-    ...(plan ? planFields(plan, verb === 'change' && args.participants !== undefined) : { '3_email': planned ? undefined : cannotTell }),
+    ...(plan ? planFields(plan, verb === 'change' && args.participants !== undefined)
+      : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
     // Removing yourself from someone else's event can send them a reply.
     '6_organizer': event.organizer && `${person(event.organizer)}${whose}`,
   };
