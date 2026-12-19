@@ -183,6 +183,9 @@ export function verdict(run) {
   return 'GREEN - every test passed';
 }
 
+/** Whether run-tests.mjs killed the run at its limit: it exits 1 with this message. */
+export const isTimeout = (code, stderr) => code === 1 && /passed its \d+ ms limit/.test(stderr);
+
 const current = { target: null, original: null, child: null };
 
 function runTests(tests) {
@@ -200,7 +203,7 @@ function runTests(tests) {
     child.on('error', fail);
     child.on('close', (code) => {
       current.child = null;
-      if (code === 1 && /passed its \d+ ms limit/.test(stderr)) return done({ timedOut: true });
+      if (isTimeout(code, stderr)) return done({ timedOut: true });
       try {
         const marked = stdout.split('\n').filter((l) => l.startsWith(MARK)).map((l) => JSON.parse(l.slice(MARK.length)));
         const testStderr = marked.filter((e) => 'stderr' in e).map((e) => e.stderr).join('');

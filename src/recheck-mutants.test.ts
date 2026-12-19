@@ -11,7 +11,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { anchorShifts, applyMutant, locate, parseArgs, selectMutants, shiftNear, testSite, verdict } from '../scripts/recheck-mutants.mjs';
+import { anchorShifts, applyMutant, isTimeout, locate, parseArgs, selectMutants, shiftNear, testSite, verdict } from '../scripts/recheck-mutants.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'recheck-mutants.mjs');
 
@@ -93,12 +93,13 @@ test('locate tells a recurring line apart by the report\'s line, moved by the sh
 });
 
 test('anchorShifts records how far each uniquely placed mutant moved, and shiftNear takes the nearest', () => {
-  const source = 'f();\nx = true;\nx = true;\ng();\n';
-  const current = `\n\n${source.replace('g();', '\ng();')}`;
+  const source = 'f();\nx = true;\nx = true;\ng();\nh(1);\n';
+  const current = `\n\n${source.replace('g();', '\ng();').replace('h(1);', 'h(1); // edited')}`;
   const anchors = anchorShifts(source, [
     { location: at(1, 1, 1, 4) }, // f(): moved 2
     { location: at(2, 5, 2, 9) }, // a recurring line: no anchor
     { location: at(4, 1, 4, 4) }, // g(): moved 3
+    { location: at(5, 1, 5, 5) }, // found once, but its line changed: no anchor
   ], current);
   assert.deepEqual(anchors, [[1, 2], [4, 3]]);
   assert.equal(shiftNear(anchors, 2), 2);
@@ -160,6 +161,11 @@ test('verdict sorts a run into RED, GREEN, ERROR and TIMEOUT', () => {
   assert.equal(verdict({ code: 1, events: [load], stderr: loadStderr }), 'ERROR - /r/a.test.ts did not load: SyntaxError: Invalid or unexpected token');
   assert.match(verdict({ code: 1, events: [], stderr: 'boom\nmore' }), /^ERROR - the run exited 1 with no failing test: boom$/);
   assert.match(verdict({ timedOut: true }), /^TIMEOUT/);
+  const limit = 'test run passed its 600000 ms limit (TEST_RUN_LIMIT_MS) and was killed with its processes';
+  assert.equal(isTimeout(1, limit), true);
+  // The message alone, as a test could print it, is not a timeout.
+  assert.equal(isTimeout(0, limit), false);
+  assert.equal(isTimeout(1, 'boom'), false);
 });
 
 // The module and its fixture test, in a directory of their own. The report's copy of lib.mjs is
