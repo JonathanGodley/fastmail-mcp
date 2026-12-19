@@ -18,4 +18,4 @@ export function locate(source: string, location: Location, current: string, shif
 export function applyMutant(current: string, hit: { at: number; length: number }, mutant: Pick<Mutant, 'mutatorName' | 'replacement'>): string;
 export function isTimeout(code: number | null, stderr: string): boolean;
 export function testSite(stack: string, cwd?: string): string | null;
-export function verdict(run: { timedOut: true } | { timedOut?: false; code: number | null; events: Event[]; stderr: string }): string;
+export function verdict(run: { timedOut: true } | { timedOut?: false; code: number | null; events: Event[]; stderr: string }, cwd?: string): string;

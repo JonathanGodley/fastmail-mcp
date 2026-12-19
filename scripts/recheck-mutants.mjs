@@ -168,17 +168,26 @@ export function testSite(stack, cwd = process.cwd()) {
   return null;
 }
 
-export function verdict(run) {
+export function verdict(run, cwd = process.cwd()) {
   if (run.timedOut) return 'TIMEOUT - the run passed its TEST_RUN_LIMIT_MS';
-  // A file that fails to load is reported as a failed test named by the file's path.
-  const loadFailure = run.events.find((e) => e.failed && e.file && resolve(e.name) === resolve(e.file));
+  // A file that fails to load is reported as a failed test named by the file's path, which the
+  // runner gives absolute or relative depending on the Node version, and possibly as a URL. Any
+  // test's name passes through here, so a name that only looks like a URL must not throw.
+  const pathOf = (p) => {
+    try {
+      return resolve(cwd, p.startsWith('file://') ? fileURLToPath(p) : p);
+    } catch {
+      return p;
+    }
+  };
+  const loadFailure = run.events.find((e) => e.failed && e.file && pathOf(e.name) === pathOf(e.file));
   const first = run.events.find((e) => e.failed && e !== loadFailure);
   if (first) return `RED - "${first.name}" at ${testSite(first.stack) ?? 'no frame in a test file'}`;
   // The runner reports only "test failed" for a file that did not load; the cause is in the
   // file's stderr, after a code frame.
   const stderrLines = run.stderr.split('\n').map((l) => l.trim()).filter(Boolean);
   const cause = stderrLines.find((l) => /^[\w.]*(?:Error|Exception)\b.*:/.test(l)) ?? stderrLines[0] ?? 'no output';
-  if (loadFailure) return `ERROR - ${loadFailure.name} did not load: ${cause}`;
+  if (loadFailure) return `ERROR - ${relative(cwd, pathOf(loadFailure.name)).split(sep).join('/')} did not load: ${cause}`;
   if (run.code !== 0) return `ERROR - the run exited ${run.code} with no failing test: ${cause}`;
   return 'GREEN - every test passed';
 }

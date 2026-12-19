@@ -150,6 +150,20 @@ test('testSite names the first frame in a test file, from Windows, POSIX and fil
   assert.equal(testSite('Error: no frames', cwd), null);
 });
 
+test('verdict names a file that did not load relative to the cwd, from an absolute path, a relative one or a file: URL', () => {
+  const cwd = process.platform === 'win32' ? 'C:\\repo' : '/repo';
+  const abs = process.platform === 'win32' ? 'C:\\repo\\src\\a.test.ts' : '/repo/src/a.test.ts';
+  const url = process.platform === 'win32' ? 'file:///C:/repo/src/a.test.ts' : 'file:///repo/src/a.test.ts';
+  const rel = process.platform === 'win32' ? 'src\\a.test.ts' : 'src/a.test.ts';
+  for (const [name, file] of [[abs, abs], [url, url], [url, abs], [rel, abs]]) {
+    const load = { failed: true, name, file, stack: 'test failed' };
+    assert.equal(verdict({ code: 1, events: [load], stderr: 'SyntaxError: x\n' }, cwd), 'ERROR - src/a.test.ts did not load: SyntaxError: x', name);
+  }
+  // A test whose name merely looks like a file URL, one Node cannot turn into a path on POSIX.
+  const odd = { failed: true, name: 'file://example.invalid/x', file: abs, stack: '' };
+  assert.equal(verdict({ code: 1, events: [odd], stderr: '' }, cwd), 'RED - "file://example.invalid/x" at no frame in a test file');
+});
+
 test('verdict sorts a run into RED, GREEN, ERROR and TIMEOUT', () => {
   const pass = { failed: false, name: 'ok', file: '/r/a.test.ts', stack: '' };
   const fail = { failed: true, name: 'adds', file: '/r/a.test.ts', stack: 'AssertionError\n    at /r/a.test.ts:9:3' };
@@ -158,7 +172,7 @@ test('verdict sorts a run into RED, GREEN, ERROR and TIMEOUT', () => {
   const loadStderr = 'file:///r/lib.mjs:1\nexport const greet = (n) => (") + n;\n        ^^^^^^^\n\nSyntaxError: Invalid or unexpected token\n    at compileSourceTextModule (node:internal/modules/esm/utils:355:16)\n\nNode.js v26.13.1\n';
   assert.match(verdict({ code: 1, events: [pass, fail], stderr: '' }), /^RED - "adds" at .*a\.test\.ts:9$/);
   assert.equal(verdict({ code: 0, events: [pass], stderr: '' }), 'GREEN - every test passed');
-  assert.equal(verdict({ code: 1, events: [load], stderr: loadStderr }), 'ERROR - /r/a.test.ts did not load: SyntaxError: Invalid or unexpected token');
+  assert.equal(verdict({ code: 1, events: [load], stderr: loadStderr }, '/r'), 'ERROR - a.test.ts did not load: SyntaxError: Invalid or unexpected token');
   assert.match(verdict({ code: 1, events: [], stderr: 'boom\nmore' }), /^ERROR - the run exited 1 with no failing test: boom$/);
   assert.match(verdict({ timedOut: true }), /^TIMEOUT/);
   const limit = 'test run passed its 600000 ms limit (TEST_RUN_LIMIT_MS) and was killed with its processes';
