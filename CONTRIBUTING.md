@@ -175,6 +175,13 @@ a cold `--all` run (about 15,700 mutants) takes roughly 1 to 1.5 hours on an
 capped at 1 GB, so a mutant that grows the heap without bound fails as a
 RuntimeError instead of exhausting the machine.
 
+To see which survivors a new or tightened test now kills, without re-running
+Stryker, run `node scripts/recheck-mutants.mjs <report> [--ids <id>,...]
+<test files...>` from the repo root: it applies each surviving mutant in turn to
+the current tree, where lines may have moved since the report, runs the named
+tests, restores the file, and prints one line per mutant (RED, GREEN, ERROR,
+TIMEOUT, MOVED or AMBIGUOUS).
+
 `.github/workflows/mutation.yml` runs the full set weekly, and on manual
 dispatch, as four `--all --shard <i>/4` jobs that each carry their incremental
 file forward from the newest run that uploaded one, whether or not that run
