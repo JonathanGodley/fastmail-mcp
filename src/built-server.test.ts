@@ -463,10 +463,10 @@ const ARRAY_STRING_FORM_SENTENCES = [
 // Every array-admitting top-level parameter, named against the coercer that reads its string
 // form, derived by reading each call site in index.ts and the handler modules.
 const ARRAY_PARAM_COERCERS: Record<string, string> = {
-  'list_emails.fields': 'index.ts parseEmailFields() -> coerceStringArray',
-  'get_email.fields': 'index.ts parseEmailFields() -> coerceStringArray',
-  'get_thread.fields': 'thread-handler.ts parseEmailFields() -> coerceStringArray',
-  'search_emails.fields': 'index.ts parseEmailFields() -> coerceStringArray',
+  'list_emails.fields': 'index.ts parseEmailFields() -> coerceStringArrayStrict',
+  'get_email.fields': 'index.ts parseEmailFields() -> coerceStringArrayStrict',
+  'get_thread.fields': 'thread-handler.ts parseEmailFields() -> coerceStringArrayStrict',
+  'search_emails.fields': 'index.ts parseEmailFields() -> coerceStringArrayStrict',
   'search_emails.requiredMailboxes': 'index.ts coerceStringArrayStrict',
   'search_emails.excludeMailboxes': 'index.ts coerceStringArrayStrict',
   'draft_email.to': 'draft-email-handler.ts coerceRecipients() -> coerceStringArrayStrict',
@@ -495,16 +495,16 @@ const ARRAY_PARAM_COERCERS: Record<string, string> = {
   'update_calendar_event.participants': 'index.ts coerceParticipants',
   'update_calendar_event.clearFields': 'index.ts coerceStringArrayStrict',
   'archive_email.emailIds': 'index.ts coerceStringArrayStrict',
-  'add_labels.mailboxes': 'index.ts coerceStringArray',
-  'remove_labels.mailboxes': 'index.ts coerceStringArray',
-  'bulk_mark_read.emailIds': 'index.ts coerceStringArray',
-  'bulk_pin.emailIds': 'index.ts coerceStringArray',
-  'bulk_move.emailIds': 'index.ts coerceStringArray',
-  'bulk_delete.emailIds': 'index.ts coerceStringArray',
-  'bulk_add_labels.emailIds': 'index.ts coerceStringArray',
-  'bulk_add_labels.mailboxes': 'index.ts coerceStringArray',
-  'bulk_remove_labels.emailIds': 'index.ts coerceStringArray',
-  'bulk_remove_labels.mailboxes': 'index.ts coerceStringArray',
+  'add_labels.mailboxes': 'index.ts coerceStringArrayStrict',
+  'remove_labels.mailboxes': 'index.ts coerceStringArrayStrict',
+  'bulk_mark_read.emailIds': 'index.ts coerceStringArrayStrict',
+  'bulk_pin.emailIds': 'index.ts coerceStringArrayStrict',
+  'bulk_move.emailIds': 'index.ts coerceStringArrayStrict',
+  'bulk_delete.emailIds': 'index.ts coerceStringArrayStrict',
+  'bulk_add_labels.emailIds': 'index.ts coerceStringArrayStrict',
+  'bulk_add_labels.mailboxes': 'index.ts coerceStringArrayStrict',
+  'bulk_remove_labels.emailIds': 'index.ts coerceStringArrayStrict',
+  'bulk_remove_labels.mailboxes': 'index.ts coerceStringArrayStrict',
 };
 
 describe('array-side schema drift guard (#98)', () => {
@@ -1066,6 +1066,63 @@ describe('update_calendar_event clearFields', () => {
       } finally {
         client.close();
       }
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5b. The label and bulk tools refuse an id list they cannot read as strings
+// ---------------------------------------------------------------------------
+//
+// The reads sit in index.ts's CallTool switch, which has no in-process seam and is never
+// mutated, so this table is the only guard on them. The base URL is one that cannot resolve,
+// so a read that lets a bad value through fails on the network rather than writing anything;
+// a plain-HTTP URL cannot stand in, because its refusal comes before the handler runs.
+
+describe('the label and bulk tools read their id lists strictly', () => {
+  const SITES: Array<{ tool: string; param: string; base: Record<string, unknown> }> = [
+    { tool: 'add_labels', param: 'mailboxes', base: { emailId: 'M1' } },
+    { tool: 'remove_labels', param: 'mailboxes', base: { emailId: 'M1' } },
+    { tool: 'bulk_mark_read', param: 'emailIds', base: {} },
+    { tool: 'bulk_pin', param: 'emailIds', base: {} },
+    { tool: 'bulk_move', param: 'emailIds', base: { targetMailbox: 'MB1' } },
+    { tool: 'bulk_delete', param: 'emailIds', base: {} },
+    { tool: 'bulk_add_labels', param: 'emailIds', base: { mailboxes: ['MB1'] } },
+    { tool: 'bulk_add_labels', param: 'mailboxes', base: { emailIds: ['M1'] } },
+    { tool: 'bulk_remove_labels', param: 'emailIds', base: { mailboxes: ['MB1'] } },
+    { tool: 'bulk_remove_labels', param: 'mailboxes', base: { emailIds: ['M1'] } },
+  ];
+
+  let client: ReturnType<typeof createClient>;
+  before(async () => {
+    assertDistIsCurrent();
+    const env = testEnv();
+    env.FASTMAIL_API_TOKEN = FAKE_API_VALUE;
+    env.FASTMAIL_BASE_URL = 'https://localhost.invalid';
+    env.FASTMAIL_ALLOW_UNSAFE_BASE_URL = '1';
+    client = createClient({ env });
+    await client.init();
+  });
+  after(() => client?.close());
+
+  async function errorOf(tool: string, args: object): Promise<string> {
+    try {
+      await client.call(tool, args);
+    } catch (e: any) {
+      return String(e?.message ?? e);
+    }
+    assert.fail(`${tool} unexpectedly succeeded`);
+  }
+
+  for (const { tool, param, base } of SITES) {
+    it(`${tool}.${param}: a null entry is refused by its index`, async () => {
+      const message = await errorOf(tool, { ...base, [param]: ['X1', null] });
+      assert.match(message, new RegExp(`${param}\\[1\\] must be a string; received null`), message);
+    });
+
+    it(`${tool}.${param}: a value that is not a list is refused with its type, not called missing`, async () => {
+      const message = await errorOf(tool, { ...base, [param]: 5 });
+      assert.match(message, new RegExp(`${param} must be an array of strings .*received number`), message);
     });
   }
 });

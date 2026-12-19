@@ -2,7 +2,7 @@
 // `approval_preview` tool, which adds numbered fields to the call's input; the tool itself
 // then refuses fields that no longer match. The contract is in docs/conventions.md.
 
-import { coerceBool, coerceParticipants, coerceStringArray, coerceStringArrayStrict, describeUntrustedAt, InvalidInputError, joinCapped, toolJson } from './coerce.js';
+import { coerceBool, coerceParticipants, coerceStringArrayStrict, describeUntrustedAt, InvalidInputError, joinCapped, toolJson } from './coerce.js';
 import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
@@ -301,9 +301,9 @@ async function moveFields(ids: string[], args: any, sources: PreviewSources): Pr
 const PREVIEWS: Record<string, (args: any, sources: PreviewSources) => Promise<Record<string, string | undefined>>> = {
   send_draft: sendFields,
   delete_email: (args, sources) => emailFields('delete', 'Trash', [args.emailId], sources),
-  bulk_delete: (args, sources) => emailFields('delete', 'Trash', coerceStringArray(args.emailIds) ?? [], sources),
+  bulk_delete: (args, sources) => emailFields('delete', 'Trash', coerceStringArrayStrict(args.emailIds, 'emailIds') ?? [], sources),
   move_email: (args, sources) => moveFields([args.emailId], args, sources),
-  bulk_move: (args, sources) => moveFields(coerceStringArray(args.emailIds) ?? [], args, sources),
+  bulk_move: (args, sources) => moveFields(coerceStringArrayStrict(args.emailIds, 'emailIds') ?? [], args, sources),
   delete_contact: (args, sources) => contactFields('delete', args, sources),
   update_contact: (args, sources) => contactFields('change', args, sources),
   create_calendar_event: newEventFields,

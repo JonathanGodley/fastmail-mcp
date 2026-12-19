@@ -14,7 +14,7 @@ import { ContactsCalendarClient } from './contacts-calendar.js';
 import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, TRANSPARENCY_VALUES, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
 import { setDefaultTimezone } from './email-formatter.js';
 import { buildBrokenCollectionNote, buildAmbiguousEventNote, buildUnusableCopiesNote, calendarEventBody, excludedCountPhrase, UNCONFIRMED_COUNT_PHRASE, NOT_EXCLUDED_PHRASE, buildAttachmentListContent, simplifyIdentity, formatDraftEmailResult, formatEditDraftResult, formatSendDraftResult, formatArchiveResult, formatLabelRemoval, formatBulkEmailResult, formatSavedAttachment } from './response-formatters.js';
-import { coerceStringArray, coerceStringArrayStrict, coerceBool, LENIENT_BOOL_DESC, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, clampLimit, redactSecrets, redactedJson, toolJson, registerSecret, assertKnownParams, coerceParticipants, PathAccessError, InvalidInputError, resolveUsableTimezone, resolveConfiguredTimezone } from './coerce.js';
+import { coerceStringArrayStrict,coerceBool, LENIENT_BOOL_DESC, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, clampLimit, redactSecrets, redactedJson, toolJson, registerSecret, assertKnownParams, coerceParticipants, PathAccessError, InvalidInputError, resolveUsableTimezone, resolveConfiguredTimezone } from './coerce.js';
 import { composeDraftEmail } from './draft-email-handler.js';
 import { sendDraftAndMaintainKeywords } from './send-draft-handler.js';
 import { editDraft } from './edit-draft-handler.js';
@@ -2438,9 +2438,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'archive_email': {
-        // Strict, not the lenient coerceStringArray: that one would send `emailIds: [null]`
-        // as the literal id "null", reported as notFound, which this tool promises means
-        // the server did not know the id.
         const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
@@ -2467,7 +2464,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'add_labels': {
         const { emailId } = args as any;
-        const mailboxIds = coerceStringArray((args as any).mailboxes);
+        const mailboxIds = coerceStringArrayStrict((args as any).mailboxes, 'mailboxes');
         if (!emailId) {
           throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
         }
@@ -2488,7 +2485,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'remove_labels': {
         const { emailId } = args as any;
-        const mailboxIds = coerceStringArray((args as any).mailboxes);
+        const mailboxIds = coerceStringArrayStrict((args as any).mailboxes, 'mailboxes');
         if (!emailId) {
           throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
         }
@@ -2618,7 +2615,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'bulk_mark_read': {
         const read = coerceBool((args as any).read, 'read') ?? true;
-        const emailIds = coerceStringArray((args as any).emailIds);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2636,7 +2633,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'bulk_pin': {
         const pinned = coerceBool((args as any).pinned, 'pinned') ?? true;
-        const emailIds = coerceStringArray((args as any).emailIds);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2654,7 +2651,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'bulk_move': {
         const { targetMailbox } = args as any;
-        const emailIds = coerceStringArray((args as any).emailIds);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2674,7 +2671,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'bulk_delete': {
-        const emailIds = coerceStringArray((args as any).emailIds);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2691,8 +2688,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'bulk_add_labels': {
-        const emailIds = coerceStringArray((args as any).emailIds);
-        const mailboxIds = coerceStringArray((args as any).mailboxes);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
+        const mailboxIds = coerceStringArrayStrict((args as any).mailboxes, 'mailboxes');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2712,8 +2709,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'bulk_remove_labels': {
-        const emailIds = coerceStringArray((args as any).emailIds);
-        const mailboxIds = coerceStringArray((args as any).mailboxes);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
+        const mailboxIds = coerceStringArrayStrict((args as any).mailboxes, 'mailboxes');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
