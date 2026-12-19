@@ -175,6 +175,14 @@ a cold `--all` run (about 15,700 mutants) takes roughly 1 to 1.5 hours on an
 capped at 1 GB, so a mutant that grows the heap without bound fails as a
 RuntimeError instead of exhausting the machine.
 
+To see which survivors a new or tightened test now kills, without re-running
+Stryker, run `node scripts/recheck-mutants.mjs <report> [--ids <id>,...]
+<test files...>` from the repo root: it applies each surviving mutant in turn to
+the current tree, where lines may have moved since the report, runs the named
+tests, restores the file, and prints one line per mutant (RED, GREEN, ERROR,
+TIMEOUT, MOVED or AMBIGUOUS, or CHANGED when the one match it found is on a line
+that differs from the report's, which never counts as a kill).
+
 `.github/workflows/mutation.yml` runs the full set weekly, and on manual
 dispatch, as four `--all --shard <i>/4` jobs that each carry their incremental
 file forward from the newest run that uploaded one, whether or not that run
@@ -192,9 +200,12 @@ and boots the installed binary on the same matrix, and `secret-scan.yml` runs
 the secret scanner.
 
 A local pass on Windows or macOS is therefore not the finish line. Any fixture
-whose arithmetic depends on path length, the path separator or line endings
-must derive its values at run time (for example from the real `tmpdir()`)
-rather than assume them; a Windows temp path is far longer than `/tmp`.
+whose arithmetic depends on path length, the path separator, line endings or
+the host's time zone must derive its values at run time (for example from the
+real `tmpdir()`) rather than assume them; a Windows temp path is far longer than
+`/tmp`, and CI runs in UTC. A test that renders or parses a local date either
+fixes the zone it uses or derives the expected value in the host's resolved
+zone.
 
 ### Where design rationale lives
 

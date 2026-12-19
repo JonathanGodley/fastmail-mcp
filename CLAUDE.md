@@ -8,6 +8,8 @@ A new pin is proved by a lever that turns it red at that assertion. A lever that
 
 A guard that reads source as text is proved red by hand, with three levers: delete the pinned sentence from one of the sites it is asserted at; re-word the shared constant so the pinned phrase no longer appears while the site still carries a description; delete a whole property block so the site is gone rather than wrong. Run each lever until the guard fails at the assertion aimed at that case; the vacuity floor counts as an earlier assertion. Say in the commit message which levers went red and where.
 
+Run levers with `node scripts/run-levers.mjs levers.json` rather than a runner of your own: it takes an array of levers (a find that occurs once in a target file, its replacement, a test file and a test-name pattern), applies each in turn, runs that test, restores the target byte for byte, and prints one line per lever for the commit message: RED with the failing test and its assertion's file:line, GREEN, THREW, TIMEOUT, or INVALID with the reason.
+
 CI is the finish line, not the local suite. Nothing is required to pass before a push lands, so a red `main` is discovered rather than prevented: check the run after pushing (`gh run list --repo JonathanGodley/fastmail-mcp --limit 3`; `--commit $(git rev-parse HEAD)` narrows it to the push, and a short SHA there matches nothing).
 
 ## Review findings: where each disposition lands here
