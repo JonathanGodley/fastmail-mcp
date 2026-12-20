@@ -266,7 +266,7 @@ outright, and the tools' purpose includes inviting people. So the write tools ta
 `SCHEDULE-AGENT=NONE` (RFC 6638 section 7.1), which Fastmail was measured to honour through
 every later write, and an update or delete suppresses scheduling with a request header unless
 the event has not ended and either already has an attendee the server mails or, on a delete,
-is an invitation you received (an update refuses an event this account does not organise, #278). `scripts/probes/calendar-schedule-agent.probe.mjs` measured each mechanism. The
+is an invitation you received (an update refuses an event organised by an address that is not this account's, #278). `scripts/probes/calendar-schedule-agent.probe.mjs` measured each mechanism. The
 switch is a default, not a guard: a caller that reaches the tools can pass `notify: true`. An
 operator who needs the guarantee that nothing leaves the account has to deny
 `create_calendar_event`, `update_calendar_event`, `delete_calendar_event` and
