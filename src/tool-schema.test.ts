@@ -833,6 +833,34 @@ describe('archive_email is wired to the strict string-array coercer', () => {
   });
 });
 
+// Every list of strings is read strictly (docs/conventions.md, lenient input coercion), so the
+// lenient coercer is only the strict one's internal step. No test of a handler notices a site
+// reverting to it, and src/index.ts is never mutated.
+describe('no source file outside coerce.ts calls the lenient string-array coercer', () => {
+  const files = readdirSync(SRC_DIR).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && f !== 'coerce.ts');
+  const code = (file: string) => readLines(file).filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l));
+
+  it('still finds the strict reader at each file\'s known call sites', () => {
+    // The floor: a scan that reads the wrong files, or a site deleted outright, would otherwise pass.
+    const known: Record<string, number> = {
+      'index.ts': 12, 'approval-preview.ts': 3, 'field-projection.ts': 1, 'email-list-handler.ts': 2,
+      'draft-email-handler.ts': 2, 'edit-draft-handler.ts': 2, 'contacts-handler.ts': 1,
+    };
+    for (const [file, min] of Object.entries(known)) {
+      assert.ok(files.includes(file), `${file} is not among the scanned files`);
+      const calls = code(file).join('\n').match(/coerceStringArrayStrict\(/g)?.length ?? 0;
+      assert.ok(calls >= min, `${file} calls coerceStringArrayStrict ${calls} times, fewer than its ${min} known sites`);
+    }
+  });
+
+  it('finds no bare coerceStringArray( call', () => {
+    const offenders = files.flatMap((file) => code(file)
+      .filter((l) => /\bcoerceStringArray\(/.test(l))
+      .map((l) => `${file}: ${l.trim()}`));
+    assert.deepEqual(offenders, [], 'read a list of strings with coerceStringArrayStrict');
+  });
+});
+
 // A caller may address the event by its resource url; the confirmation reports the event's
 // UID, which updateCalendarEvent returns, not the caller's own argument. The record's author
 // wrote that UID, so it is quoted through describeUntrustedAt.
