@@ -679,7 +679,7 @@ const JOIN_RESULT_DESC =
 // The five bulk tools whose ids go straight to one Email/set. bulk_remove_labels also writes one,
 // but reads each message's filing first and can refuse the batch before writing; its own sentence says so.
 const BULK_PARTIAL_FAILURE_DESC =
-  'If the server rejects some ids, the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.';
+  'If the server rejects some ids (an unknown id, for one), the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.';
 
 // Shared by the reads that fetch no attachment parts (list_emails, search_emails, default
 // get_thread). Without it, hasAttachment:false reads as "no images". (#13)
