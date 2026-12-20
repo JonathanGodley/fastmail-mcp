@@ -833,9 +833,8 @@ describe('archive_email is wired to the strict string-array coercer', () => {
   });
 });
 
-// Every list of strings is read strictly (docs/conventions.md, lenient input coercion), so the
-// lenient coercer is only the strict one's internal step. No test of a handler notices a site
-// reverting to it, and src/index.ts is never mutated.
+// No test of a handler notices a site reverting to the lenient coercer, and src/index.ts is
+// never mutated.
 describe('no source file outside coerce.ts calls the lenient string-array coercer', () => {
   const files = readdirSync(SRC_DIR).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && f !== 'coerce.ts');
   const code = (file: string) => readLines(file).filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l));
@@ -1672,9 +1671,8 @@ describe('no surface says a signature expansion withholds the body hash', () => 
   }
 });
 
-// simplifyEmail leaves six flags out when false (DROP_WHEN_FALSE), so each tool whose rows it
-// builds must say a missing one means false. Which constant each description carries is read as
-// text, since index.ts has no seam to import; email-formatter.test.ts pins what each constant says.
+// Which constant each description carries is read as text, since index.ts has no seam to
+// import; email-formatter.test.ts pins what each constant says.
 describe('every tool returning simplified rows says a missing flag means false (#277)', () => {
   const descriptionOf = (file: string, tool: string): string => {
     const lines = readLines(file);

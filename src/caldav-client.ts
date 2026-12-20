@@ -4987,10 +4987,9 @@ export class UpdateNotOrganisedError extends InvalidInputError {
 }
 
 /**
- * Refuses an update this account may not make. A guest answers an invitation or proposes a change
- * to its organiser (RFC 5546); an edit here would change only this account's copy. The configured
- * login counts as this account beside the scheduling address set, since create writes it as the
- * ORGANIZER and the set is not known to hold it.
+ * A guest answers an invitation or proposes a change to its organiser (RFC 5546); an edit here
+ * would change only this account's copy. The configured login counts as this account beside the
+ * scheduling address set, since create writes it as the ORGANIZER and the set is not known to hold it.
  */
 function refuseUpdateNotOrganised(
   data: string, eventId: string, role: SchedulingRole, login: string, changesParticipants: boolean,
@@ -5020,7 +5019,7 @@ function refuseUpdateNotOrganised(
   }
 }
 
-/** Whether a VEVENT's first ORGANIZER is the configured CalDAV login, which create writes there. */
+/** Whether a VEVENT's first ORGANIZER is the configured CalDAV login. */
 function organizerIsLogin(vevent: string, login: string): boolean {
   const key = writtenOrganizerKey(vevent);
   return key !== undefined && key === asciiLower(login.trim());

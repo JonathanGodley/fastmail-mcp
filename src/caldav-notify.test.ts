@@ -1179,7 +1179,6 @@ describe('the update refusals and the login test, word for word (#278)', () => {
     const own = await previewOf(ical('e1', [...organised([MAILED_ALICE])]), 'delete_calendar_event', {});
     assert.equal(own.fields['6_organizer'], 'Me <me@example.com> (you)');
     assert.equal((await makeClient(ical('e1', organised([MAILED_ALICE]))).client.getCalendarEventById('e1')).scheduling.organizerIsLogin, undefined);
-    // Someone else's invitation.
     const theirs = await previewOf(ical('e1', [...received(), MAILED_ALICE]), 'delete_calendar_event', {});
     assert.equal(theirs.fields['6_organizer'], 'Boss <boss@example.com> (not you: an invitation you received)');
     assert.equal((await makeClient(ical('e1', received())).client.getCalendarEventById('e1')).scheduling.organizerIsLogin, undefined);

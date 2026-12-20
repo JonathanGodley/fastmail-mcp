@@ -1678,7 +1678,7 @@ const TOOLS = [
           ' SENDS MAIL: Fastmail\'s calendar server emails the organizer your reply as soon as it is written, one email for each of your addresses it answers, with no send_draft call.' +
           ' Only your own attendee status changes; every other line of the event stays as stored. Each of this account\'s calendar addresses the invitation lists is answered. Answering with the status you already have writes and sends nothing and returns `unchanged: true`; otherwise `answered` lists the addresses answered.' +
           ' Refused, with nothing written: a repeating event (answer it in the Fastmail web interface), one that has ended or cannot be placed in time, your own event, one with no organizer, one not listing you, a cancelled one, one whose organizer or your line leaves scheduling to another client, and one stored with an event nested inside another component.' +
-          ' Nothing else about an invitation can be changed, here or by update_calendar_event, which refuses an invitation someone else organises.' +
+          ' Nothing else about an invitation can be changed, here or by update_calendar_event, which refuses an event this account does not organise.' +
           ' A collection broken in the calendar listing was not searched: the copy found is answered, with a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" naming its path; a "Calendar event not found" error carries it too.',
         inputSchema: {
           type: 'object',
