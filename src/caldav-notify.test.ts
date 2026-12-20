@@ -242,7 +242,9 @@ describe('update_calendar_event notify default', () => {
     const { result, params, lines } = await update(stored, { title: 'New' }, LOGIN_MISSING);
     assert.equal(params.headers, undefined);
     assert.deepEqual(lines, ['ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:alias@example.com']);
-    assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'received', role: 'received' });
+    // Never "an invitation you received": the organiser is this account's own login.
+    assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'login-received', role: 'received' });
+    assert.match(describeScheduling(result.scheduling), /organised under this account's CalDAV login/);
   });
 
   it('says nothing about mail for an event with no organiser and no guests', async () => {
@@ -654,6 +656,8 @@ describe('notify: the preview reads the write\'s own plan', () => {
     const { fields } = await previewOf(stored, 'update_calendar_event', { participants: ['alice@example.com', 'carol@example.com'] }, loginMissing);
     assert.equal(fields['4_guests'], 'alice@example.com, carol@example.com, Bob <bob@example.com> (the organizer\'s list; not mailed by this write)');
     assert.equal(fields['5_your_line'], 'removed by this call, which may send the organizer a reply');
+    assert.equal(fields['3_email'], 'yes by default: organised under your CalDAV login, which the server schedules as a received copy, and not ended');
+    assert.equal(fields['6_organizer'], 'Me <me@example.com> (your CalDAV login, which the server schedules as a received copy)');
     assert.ok(!('4_added' in fields) && !('4_kept' in fields));
     const kept = await previewOf(stored, 'update_calendar_event', { participants: ['alias@example.com', 'alice@example.com'] }, loginMissing);
     assert.ok(!('5_your_line' in kept.fields));
@@ -1015,9 +1019,13 @@ describe('notify: what a write decides and says', () => {
     const unreadable = makeClient(ical('e1', organised([MAILED_ALICE])));
     unreadable.dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });
     await assert.rejects(unreadable.client.updateCalendarEvent('e1', { title: 'New' }),
-      /^Error: Cannot update: .* so it cannot tell whether you organise this event\. Nothing was changed/);
+      /^Error: Cannot update: .* so it cannot tell how the server schedules this event\. Nothing was changed/);
+    // A delete does not count the login as this account, so there the line cannot be yours.
+    await assert.rejects(unreadable.client.deleteCalendarEvent('e1'),
+      /^Error: Cannot delete: .* so it cannot tell whether you organise this event\. Nothing was changed/);
     const noMail = makeClient(ical('e1', organised([MAILED_ALICE])), ['/principals/me/']);
-    await assert.rejects(noMail.client.updateCalendarEvent('e1', { title: 'New' }), /no organizer line can be yours/);
+    await assert.rejects(noMail.client.updateCalendarEvent('e1', { title: 'New' }), /holds no mail address, so it cannot tell how the server schedules this event\./);
+    await assert.rejects(noMail.client.deleteCalendarEvent('e1'), /no organizer line can be yours/);
     const answer = makeClient(ical('e1', received()), ['/principals/me/']);
     await assert.rejects(answer.client.respondToCalendarEvent('e1', 'accepted'), /no attendee line can be yours/);
   });
@@ -1034,12 +1042,12 @@ describe('notify: the preview of a delete and of an unreadable end', () => {
 });
 
 describe('update_calendar_event on an event this account does not organise (#278)', () => {
-  const RECEIVED_REFUSAL = /is an invitation someone else organises[\s\S]*Nothing was changed[\s\S]*respond_to_calendar_event[\s\S]*delete_calendar_event/;
-  const NO_ADDRESS_REFUSAL = /ORGANIZER line that names no mail address[\s\S]*Nothing was changed[\s\S]*delete_calendar_event/;
-  const NO_ORGANIZER_REFUSAL = /no ORGANIZER[\s\S]*RFC 5545 §3\.8\.4\.3[\s\S]*Nothing was changed/;
+  const RECEIVED_REFUSAL = /is organised by an address that is not this account's[\s\S]*Nothing was changed[\s\S]*respond_to_calendar_event if it lists you and has not ended[\s\S]*delete_calendar_event/;
+  const NO_ADDRESS_REFUSAL = /ORGANIZER line that names no mail address this server can read[\s\S]*Nothing was changed[\s\S]*delete_calendar_event/;
+  const NO_ORGANIZER_REFUSAL = /lists attendees but has no ORGANIZER[\s\S]*RFC 5545 §3\.8\.4\.3[\s\S]*Nothing was changed/;
   const EVERY_FIELD: Array<Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1]> = [
     { title: 'New' }, { description: 'D' }, { location: 'L' }, { start: '2027-01-10T08:00:00Z' },
-    { end: '2027-01-10T11:00:00Z' }, { clearFields: ['location'] }, { transparency: 'transparent' },
+    { end: '2027-01-10T11:00:00Z' }, { clearFields: ['location'] }, { transparency: 'free' },
     { participants: [{ email: 'alice@example.com' }] }, { participants: [] },
     { notify: true }, { notify: false },
   ];
@@ -1096,11 +1104,11 @@ describe('update_calendar_event on an event this account does not organise (#278
 
   it('shows the refusal in the approval preview, instead of saying it cannot tell', async () => {
     const received_ = await previewOf(ical('e1', [...received(), MAILED_ALICE]), 'update_calendar_event', { title: 'New' });
-    assert.match(received_.fields['3_refused'] ?? '', /is an invitation someone else organises/);
+    assert.match(received_.fields['3_refused'] ?? '', /is organised by an address that is not this account's/);
     assert.ok(!('3_email' in received_.fields));
     const noAddress = await previewOf(ical('e1', [startFor(FUTURE_END), FUTURE_END, 'ORGANIZER:urn:uuid:x', MAILED_ALICE]), 'update_calendar_event', { title: 'New' });
-    assert.match(noAddress.fields['3_refused'] ?? '', /names no mail address/);
+    assert.match(noAddress.fields['3_refused'] ?? '', /names no mail address this server can read/);
     const noOrganizer = await previewOf(ical('e1', [startFor(FUTURE_END), FUTURE_END, MAILED_ALICE]), 'update_calendar_event', { participants: [] });
-    assert.match(noOrganizer.fields['3_refused'] ?? '', /no ORGANIZER/);
+    assert.match(noOrganizer.fields['3_refused'] ?? '', /lists attendees but has no ORGANIZER/);
   });
 });

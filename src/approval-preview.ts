@@ -132,6 +132,7 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'no-mailed-guests': 'no guest is one the server mails',
   'ended': 'the event has ended',
   'received': 'a received invitation that has not ended',
+  'login-received': 'organised under your CalDAV login, which the server schedules as a received copy, and not ended',
   'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
   'no-organizer': 'this call leaves the event with no organizer, so the server mails no one',
 };
@@ -228,7 +229,8 @@ async function eventFields(
     : !plan.endKnown ? `${moved ? 'the new end is' : 'end'} unreadable, so counted as not ended`
       : `${moved ? 'the new end ' : ''}${plan.ended ? 'has ended' : 'has not ended'}`;
   const whose = scheduling.role === 'organised' ? ' (you)' : scheduling.role === 'unknown' ? ' (cannot tell whether this is you)'
-    : ' (not you: an invitation you received)';
+    : scheduling.organizerIsLogin ? ' (your CalDAV login, which the server schedules as a received copy)'
+      : ' (not you: an invitation you received)';
   const cannotTell = scheduling.role === 'unknown' ? 'cannot tell: this account\'s calendar addresses could not be read'
     : 'cannot tell: the server could not plan this write now';
   return {
