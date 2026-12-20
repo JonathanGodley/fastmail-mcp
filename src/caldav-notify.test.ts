@@ -62,8 +62,8 @@ const SILENT_BOB = 'ATTENDEE;CN=Bob;SCHEDULE-AGENT=NONE:mailto:bob@example.com';
 // The account's scheduling address set: its login and one alias.
 const ADDRESSES = [`mailto:${ME}`, 'mailto:alias@example.com'];
 
-function makeClient(stored?: string, addresses = ADDRESSES) {
-  const client = new CalDAVCalendarClient({ username: ME, password: 'x', now: () => NOW });
+function makeClient(stored?: string, addresses = ADDRESSES, username = ME) {
+  const client = new CalDAVCalendarClient({ username, password: 'x', now: () => NOW });
   const dav = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
     ...scheduleAddressStubs(addresses),
     fetchCalendarObjects: mock.fn(async (_p: FetchObjectsParams) =>
@@ -1136,5 +1136,52 @@ describe('an event organised under the login, when the address set lacks it', ()
     const { result, params } = await update(silent, { title: 'New' }, LOGIN_MISSING);
     assert.deepEqual(params.headers, SUPPRESS);
     assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'organizer-silent', role: 'received' });
+  });
+});
+
+describe('the update refusals and the login test, word for word (#278)', () => {
+  it('opens each refusal with the event title and says it whole', async () => {
+    const cases: Array<[string[], Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1], string]> = [
+      [[...received(), MAILED_ALICE], { title: 'New' },
+        '"Planning" is organised by an address that is not this account\'s, so this server does not edit it: a change would alter '
+        + 'only this account\'s copy, not the organiser\'s event or any other guest\'s. Nothing was changed. '
+        + 'To answer it, use respond_to_calendar_event if it lists you and has not ended; to remove it from your calendar, '
+        + 'use delete_calendar_event.'],
+      [[startFor(FUTURE_END), FUTURE_END, 'ORGANIZER:urn:uuid:x', MAILED_ALICE], { title: 'New' },
+        '"Planning" has an ORGANIZER line that names no mail address this server can read, so it cannot tell whether this '
+        + 'account organises it. Nothing was changed. To remove it from your calendar, use delete_calendar_event.'],
+      [[startFor(FUTURE_END), FUTURE_END, MAILED_ALICE], { participants: [] },
+        '"Planning" lists attendees but has no ORGANIZER, which RFC 5545 §3.8.4.3 requires of an event with attendees, so this '
+        + 'server cannot tell who organises it and does not change its attendees. Nothing was changed. Every other '
+        + 'field can still be updated.'],
+    ];
+    for (const [lines, fields, message] of cases) {
+      const { client } = makeClient(ical('e1', lines));
+      await assert.rejects(client.updateCalendarEvent('e1', fields), (e: Error) => {
+        assert.equal(e.message, message);
+        return true;
+      });
+    }
+  });
+
+  it('matches a padded configured login against the organiser', async () => {
+    const stored = ical('e1', [...loginReceived(), MAILED_ALICE]);
+    const { client, dav } = makeClient(stored, LOGIN_MISSING, '  ME@Example.com ');
+    const result = await client.updateCalendarEvent('e1', { title: 'New' });
+    assert.equal(dav.updateCalendarObject.mock.callCount(), 1);
+    assert.equal(result.scheduling?.reason, 'login-received');
+    const { scheduling } = await client.getCalendarEventById('e1');
+    assert.equal(scheduling.organizerIsLogin, true);
+  });
+
+  it('marks the login only on a received copy whose organiser is the login', async () => {
+    // Organised: the address set holds the login, so the event is plainly yours.
+    const own = await previewOf(ical('e1', [...organised([MAILED_ALICE])]), 'delete_calendar_event', {});
+    assert.equal(own.fields['6_organizer'], 'Me <me@example.com> (you)');
+    assert.equal((await makeClient(ical('e1', organised([MAILED_ALICE]))).client.getCalendarEventById('e1')).scheduling.organizerIsLogin, undefined);
+    // Someone else's invitation.
+    const theirs = await previewOf(ical('e1', [...received(), MAILED_ALICE]), 'delete_calendar_event', {});
+    assert.equal(theirs.fields['6_organizer'], 'Boss <boss@example.com> (not you: an invitation you received)');
+    assert.equal((await makeClient(ical('e1', received())).client.getCalendarEventById('e1')).scheduling.organizerIsLogin, undefined);
   });
 });
