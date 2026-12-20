@@ -338,12 +338,12 @@ const DROP_WHEN_FALSE = new Set(['isReply', 'isFlagged', 'isDraft', 'isAnswered'
 // The rule DROP_WHEN_FALSE makes, as the descriptions of the tools that return these rows state
 // it. Here because snooze.ts and index.ts both need it, and index.ts imports snooze.ts.
 export const MISSING_FLAGS_DESC =
-  'A missing hasAttachment, isReply, isFlagged, isDraft, isAnswered or isForwarded means false.';
+  'A missing hasAttachment, isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless raw=true.';
 export const MISSING_FLAGS_FIELDS_DESC =
-  'A missing hasAttachment, isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless `fields` did not name it.';
+  'A missing hasAttachment, isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless raw=true or `fields` did not name it.';
 // get_email returns attachment entries in place of hasAttachment.
 export const MISSING_FLAGS_NO_ATTACHMENT_DESC =
-  'A missing isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless `fields` did not name it.';
+  'A missing isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless raw=true or `fields` did not name it.';
 
 function addFlag(obj: Record<string, any>, key: string, value: boolean): void {
   if (!value && DROP_WHEN_FALSE.has(key)) return;

@@ -676,7 +676,8 @@ const SIGNATURE_IS_SIGN_OFF_DESC =
 const JOIN_RESULT_DESC =
   'THE RESULT SHOWS EACH JOIN: the lines around every inserted block, and the spacing there (blank lines in text, the markup either side in html). Check it for a closing line of yours above the signature, spacing unlike the canonical shape, the signature below the history, and prose below {{forward}}. Join lines are display text, never input for bodyEdits.find; to repair a join, pass the result\'s bodyHash to edit_draft with bodyEdits.';
 
-// The five bulk tools that write in one Email/set call (bulk_remove_labels writes per message).
+// The five bulk tools whose ids go straight to one Email/set. bulk_remove_labels also writes one,
+// but reads each message's filing first and can refuse the batch before writing; its own sentence says so.
 const BULK_PARTIAL_FAILURE_DESC =
   'If the server rejects some ids, the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.';
 
