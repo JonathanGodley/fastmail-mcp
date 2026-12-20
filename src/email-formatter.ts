@@ -335,6 +335,16 @@ function addIf<T>(obj: Record<string, any>, key: string, value: T): void {
 // signal (JMAP has no $unseen; absence of $seen is ambiguous), so it's always shown.
 const DROP_WHEN_FALSE = new Set(['isReply', 'isFlagged', 'isDraft', 'isAnswered', 'isForwarded', 'hasAttachment']);
 
+// The rule DROP_WHEN_FALSE makes, as the descriptions of the tools that return these rows state
+// it. Here because snooze.ts and index.ts both need it, and index.ts imports snooze.ts.
+export const MISSING_FLAGS_DESC =
+  'A missing hasAttachment, isReply, isFlagged, isDraft, isAnswered or isForwarded means false.';
+export const MISSING_FLAGS_FIELDS_DESC =
+  'A missing hasAttachment, isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless `fields` did not name it.';
+// get_email returns attachment entries in place of hasAttachment.
+export const MISSING_FLAGS_NO_ATTACHMENT_DESC =
+  'A missing isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless `fields` did not name it.';
+
 function addFlag(obj: Record<string, any>, key: string, value: boolean): void {
   if (!value && DROP_WHEN_FALSE.has(key)) return;
   obj[key] = value;

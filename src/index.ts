@@ -12,7 +12,7 @@ import { FastmailAuth, FastmailConfig } from './auth.js';
 import { EMAIL_SORT_VALUES, JmapClient, QueryResult } from './jmap-client.js';
 import { ContactsCalendarClient } from './contacts-calendar.js';
 import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, TRANSPARENCY_VALUES, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
-import { setDefaultTimezone } from './email-formatter.js';
+import { MISSING_FLAGS_FIELDS_DESC, MISSING_FLAGS_NO_ATTACHMENT_DESC, setDefaultTimezone } from './email-formatter.js';
 import { buildBrokenCollectionNote, buildAmbiguousEventNote, buildUnusableCopiesNote, calendarEventBody, excludedCountPhrase, UNCONFIRMED_COUNT_PHRASE, NOT_EXCLUDED_PHRASE, buildAttachmentListContent, simplifyIdentity, formatDraftEmailResult, formatEditDraftResult, formatSendDraftResult, formatArchiveResult, formatLabelRemoval, formatBulkEmailResult, formatSavedAttachment } from './response-formatters.js';
 import { coerceStringArrayStrict, coerceBool, LENIENT_BOOL_DESC, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, clampLimit, redactSecrets, redactedJson, toolJson, registerSecret, assertKnownParams, coerceParticipants, PathAccessError, InvalidInputError, resolveUsableTimezone, resolveConfiguredTimezone } from './coerce.js';
 import { composeDraftEmail } from './draft-email-handler.js';
@@ -676,10 +676,14 @@ const SIGNATURE_IS_SIGN_OFF_DESC =
 const JOIN_RESULT_DESC =
   'THE RESULT SHOWS EACH JOIN: the lines around every inserted block, and the spacing there (blank lines in text, the markup either side in html). Check it for a closing line of yours above the signature, spacing unlike the canonical shape, the signature below the history, and prose below {{forward}}. Join lines are display text, never input for bodyEdits.find; to repair a join, pass the result\'s bodyHash to edit_draft with bodyEdits.';
 
+// The five bulk tools that write in one Email/set call (bulk_remove_labels writes per message).
+const BULK_PARTIAL_FAILURE_DESC =
+  'If the server rejects some ids, the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.';
+
 // Shared by the reads that fetch no attachment parts (list_emails, search_emails, default
 // get_thread). Without it, hasAttachment:false reads as "no images". (#13)
 const COMPACT_ATTACHMENT_DESC =
-  'These results carry hasAttachment but no attachment entries, and hasAttachment is a server heuristic that ignores small decorative images, so a message whose only picture is embedded in its body can read hasAttachment:false. Read get_email (or get_thread with includeBodies) for the parts.';
+  'These results carry hasAttachment but no attachment entries, and hasAttachment is a server heuristic that ignores small decorative images, so a message whose only picture is embedded in its body can read hasAttachment:false. Read get_email (or get_thread with includeBodies) for the parts. ' + MISSING_FLAGS_FIELDS_DESC;
 
 // Shared by get_email and get_thread (#73).
 const STRIP_QUOTED_DESC =
@@ -873,7 +877,7 @@ const TOOLS = [
         name: 'get_email',
         description: 'Get one email by ID, with its plain-text body; the HTML is left out and bodyHtmlSize gives its size in bytes. A message with no non-empty plain-text body is read as its HTML converted to text, links kept as "text [address]", and flagged bodyTextFromHtml:true; fields:["bodyHtml"] returns the original. When no bodyText can be returned, bodyTextUnavailable says why. A draft is never converted: an HTML-only draft returns its HTML as bodyHtml. verbose=true adds the HTML body, which can be very large; raw=true returns the JMAP object. ' + MEMO_FIELD_DESC + ' stripQuoted drops quoted reply history from bodyText. date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + MINTED_CID_NONDURABILITY +
           ' READING A DRAFT ALSO RETURNS bodyHash, which edit_draft needs to write or clear its body. This is the only read that issues one (draft_email\'s result and a body edit\'s result carry one too); get_thread never does, and raw:true returns neither field. When it cannot be issued, bodyHashWithheld says why, never silence. Two reasons name the read to make, because this one did not show the whole body: a read that left out a body part the draft carries (a DEFAULT read of a draft with text and HTML parts among them: read fields:["bodyText","bodyHtml","bodyHash"] or verbose:true), and stripQuoted:true. The others say to recreate the draft, since no hash could be spent on it: a part returned truncated or with an encoding problem, a body part no read returns, or two parts of one text type in a list. ' +
-          FIELDS_TOOL_DESC + ' Here fields:["bodyHtml"] returns the HTML body ALONE, the way to read a large HTML draft within the output limit. A projection naming a body field or bodyHash brings bodyHash or bodyHashWithheld along; on a draft this server wrote, which stores a text part beside its HTML, fields:["bodyHtml"] withholds the hash and names the read to make.',
+          MISSING_FLAGS_NO_ATTACHMENT_DESC + ' ' + FIELDS_TOOL_DESC + ' Here fields:["bodyHtml"] returns the HTML body ALONE, the way to read a large HTML draft within the output limit. A projection naming a body field or bodyHash brings bodyHash or bodyHashWithheld along; on a draft this server wrote, which stores a text part beside its HTML, fields:["bodyHtml"] withholds the hash and names the read to make.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1905,7 +1909,7 @@ const TOOLS = [
       },
       {
         name: 'get_thread',
-        description: 'Get every email in a conversation thread: metadata and preview, no bodies, unless includeBodies=true, which returns each message\'s text body in the SAME call. Use that (ideally with stripQuoted) to read a whole conversation rather than one get_email per message. raw=true returns the JMAP objects. ' + MEMO_FIELD_DESC + ' date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' Drafts are excluded by default; a note says how many are hidden, so you can tell a draft reply exists, except under raw=true, where they are hidden silently. A draft only in Trash is neither shown nor counted. includeDrafts=true includes them. ' + COMPACT_ATTACHMENT_DESC + ' Under includeBodies each message also carries its attachment entries. ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + FIELDS_TOOL_DESC,
+        description: 'Get every email in a conversation thread: metadata and preview, no bodies, unless includeBodies=true, which returns each message\'s text body in the SAME call. Use that (ideally with stripQuoted) to read a whole conversation rather than one get_email per message. raw=true returns the JMAP objects. ' + MEMO_FIELD_DESC + ' date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' Drafts are excluded by default; a note says how many are hidden, so you can tell a draft reply exists, except under raw=true, where they are hidden silently. A draft only in Trash is neither shown nor counted. includeDrafts=true includes them. ' + COMPACT_ATTACHMENT_DESC + ' Under includeBodies each message carries its attachment entries in place of hasAttachment, and none means no parts. ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + FIELDS_TOOL_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1957,7 +1961,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_mark_read',
-        description: 'Mark several emails read or unread in one write (their $seen keyword); nothing else changes, and only the ids given, not their conversations. If the server rejects some ids, the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.',
+        description: 'Mark several emails read or unread in one write (their $seen keyword); nothing else changes, and only the ids given, not their conversations. ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1977,7 +1981,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_pin',
-        description: 'Pin or unpin several emails in one write (their $flagged keyword); nothing else changes, and only the ids given, not their conversations. If the server rejects some ids, the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.',
+        description: 'Pin or unpin several emails in one write (their $flagged keyword); nothing else changes, and only the ids given, not their conversations. ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1997,7 +2001,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_move',
-        description: 'Move several emails to a mailbox. ' + membershipReplaceDesc('bulk_add_labels') + ' ' + SEEN_AGGREGATE_DESC,
+        description: 'Move several emails to a mailbox. ' + membershipReplaceDesc('bulk_add_labels') + ' ' + SEEN_AGGREGATE_DESC + ' ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -2016,7 +2020,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_delete',
-        description: 'Delete several emails by moving them to Trash.' + TRASH_REPLACES_MEMBERSHIP_DESC + ' ' + SEEN_AGGREGATE_DESC,
+        description: 'Delete several emails by moving them to Trash.' + TRASH_REPLACES_MEMBERSHIP_DESC + ' ' + SEEN_AGGREGATE_DESC + ' ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -2031,7 +2035,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_add_labels',
-        description: 'Add labels (mailboxes) to several emails, keeping the ones they have.' + LABEL_NAMESPACE_DESC,
+        description: 'Add labels (mailboxes) to several emails, keeping the ones they have.' + LABEL_NAMESPACE_DESC + ' ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
