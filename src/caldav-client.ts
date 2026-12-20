@@ -5013,9 +5013,9 @@ function refuseUpdateNotOrganised(
   }
   if (role === 'none' && changesParticipants && attendeesByAddress(vevent).size > 0) {
     throw new UpdateNotOrganisedError(name,
-      'lists attendees but has no ORGANIZER, which RFC 5545 §3.8.4.3 requires of an event with attendees, and '
-      + 'writing participants would make this account their organiser. Nothing was changed. Every other field can '
-      + 'still be updated.',
+      'lists attendees but has no ORGANIZER, which RFC 5545 §3.8.4.3 requires of an event with attendees, so this '
+      + 'server cannot tell who organises it and does not change its attendees. Nothing was changed. Every other '
+      + 'field can still be updated.',
     );
   }
 }
@@ -6672,9 +6672,11 @@ export class CalDAVCalendarClient {
       const isOwn = await this.ownAddressTest(client, match.calendar.url, obj.data ?? '', 'delete');
       const facts = eventSchedulingFacts(obj.data ?? '', isOwn,
         resolveUsableTimezone(getDefaultTimezone()), (this.config.now ?? Date.now)());
-      const { notify: effective, outcome } = decideNotify(facts, notifyArg);
+      const { notify: effective, outcome: decided } = decideNotify(facts, notifyArg);
+      const vevent = extractVEvent(normalizeMasterVEventFirst(obj.data ?? '')) ?? '';
+      const outcome: SchedulingOutcome | undefined = decided?.reason === 'received' && organizerIsLogin(vevent, this.config.username)
+        ? { ...decided, reason: 'login-received' } : decided;
       if (options.dryRun) {
-        const vevent = extractVEvent(normalizeMasterVEventFirst(obj.data ?? '')) ?? '';
         return {
           eventId: ownUid(obj) || eventId,
           url: obj.url,

@@ -1112,3 +1112,29 @@ describe('update_calendar_event on an event this account does not organise (#278
     assert.match(noOrganizer.fields['3_refused'] ?? '', /lists attendees but has no ORGANIZER/);
   });
 });
+
+describe('an event organised under the login, when the address set lacks it', () => {
+  const stored = ical('e1', [...loginReceived(), MAILED_ALICE]);
+  const loginMissing = ({ dav }: ReturnType<typeof makeClient>) => {
+    dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => LOGIN_MISSING);
+  };
+
+  it('is never called an invitation you received on a delete, in the plan or the outcome', async () => {
+    const { fields } = await previewOf(stored, 'delete_calendar_event', {}, loginMissing);
+    assert.equal(fields['3_email'], 'yes by default: organised under your CalDAV login, which the server schedules as a received copy, and not ended');
+    assert.equal(fields['6_organizer'], 'Me <me@example.com> (your CalDAV login, which the server schedules as a received copy)');
+    const { client, dav } = makeClient(stored, LOGIN_MISSING);
+    const result = await client.deleteCalendarEvent('e1');
+    assert.equal(callArguments(dav.deleteCalendarObject)[0].headers, undefined);
+    assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'login-received', role: 'received' });
+    // A real invitation keeps the received reason.
+    assert.equal((await remove(ical('e1', received()))).result.scheduling?.reason, 'received');
+  });
+
+  it('defaults quiet on an update when its organizer line leaves mail to another client', async () => {
+    const silent = ical('e1', [startFor(FUTURE_END), FUTURE_END, `ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:${ME}`, 'ATTENDEE:mailto:alias@example.com']);
+    const { result, params } = await update(silent, { title: 'New' }, LOGIN_MISSING);
+    assert.deepEqual(params.headers, SUPPRESS);
+    assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'organizer-silent', role: 'received' });
+  });
+});
