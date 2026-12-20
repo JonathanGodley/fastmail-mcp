@@ -77,7 +77,9 @@ most tools, so the helpers are centralised in `src/coerce.ts`:
   one call site where it *could* be meaningful is `edit_draft`'s `removeAttachments`, which
   matches against a MIME filename that may legally carry surrounding spaces; that stays safe
   because `resolveAttachmentRemovals` trims the **stored** name too, so both sides of the
-  comparison are trimmed and a padded stored name is still reachable.
+  comparison are trimmed and a padded stored name is still reachable. No handler calls it
+  directly: every list of strings is read through `coerceStringArrayStrict`, which calls it
+  once the elements have been checked.
 - `coerceStringArrayStrict` — the same coercion for a parameter that must **fail closed**:
   a value that is present but uncoercible (a number, an object, a boolean) is an
   `InvalidInputError` naming the parameter, instead of the plain coercer's `undefined`.
@@ -94,6 +96,11 @@ most tools, so the helpers are centralised in `src/coerce.ts`:
   did not know the id. So the real dividing line is **whether a dropped or mangled element
   can be mistaken for a legitimate outcome**, and a narrowing argument is the commonest case
   of it rather than the whole of it.
+
+  The same holds for `emailIds` on the bulk tools and `mailboxes` on the label tools, and for
+  `fields`: a mangled element comes back as an id, a mailbox or a field name that does not
+  exist, and a value that is not a list would otherwise be answered as if it were missing.
+  No list of strings is read leniently, so a new one is read strictly too.
 
   `list_calendar_events`' `calendarId` is a scalar version of the same rule: it names the single calendar to read, so a value that is present but
   matches nothing must be an error rather than a wider read. It is trimmed and tested for
@@ -467,9 +474,11 @@ input. `src/approval-preview.ts` puts them there
   told of the change, cancelled, silent, or not mailed by this write), both taken from the write
   itself run up to its request, so the prompt and the wire cannot disagree. Beside them are the
   rule's inputs: whether the event has ended (in `2_when`) and whether the organizer is this
-  account. On a received invitation the guests are the organizer's list, which this write
-  does not mail, and a call that drops this account's own line says it may send the organizer
-  a reply. Since the inputs are fields, an event that ends between the prompt and the call no
+  account. An update the write refuses because this account does not organise the event
+  (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. On a
+  received copy an update still writes (one organised under the CalDAV login when the address
+  set lacks it), the guests are the organizer's list, which this write does not mail, and a
+  call that drops this account's own line says it may send the organizer a reply. Since the inputs are fields, an event that ends between the prompt and the call no
   longer matches, and the call is refused.
 
 A new tool that sends, deletes or moves by id, or that mails anyone, gets an entry in `PREVIEWS`.

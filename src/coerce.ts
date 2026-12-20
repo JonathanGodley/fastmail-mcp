@@ -176,10 +176,11 @@ export function coerceStringArray(value: unknown): string[] | undefined {
   return trimmed.split(',').map(s => s.trim()).filter(Boolean);
 }
 
-// coerceStringArray for a parameter that must FAIL CLOSED: a present value that cannot be
-// coerced is rejected instead of coming back as `undefined` and read as "not supplied".
-// Use it where the value NARROWS what the call touches, since a dropped scoping argument
-// silently widens the query (docs/conventions.md, lenient input coercion).
+// coerceStringArray, FAILING CLOSED: a present value that cannot be coerced is rejected instead
+// of coming back as `undefined` and read as "not supplied". Every list-of-strings parameter is
+// read through this, because a dropped or mangled element can pass for a legitimate outcome: a
+// wider query, an id not found, a field left unchanged (docs/conventions.md, lenient input
+// coercion). coerceStringArray is its internal step and has no other caller.
 //
 // Strict per ELEMENT too: a non-string entry is rejected by index rather than passed through
 // `String()`, which would send `[null]` to the matcher as the text "null". A top-level `null`

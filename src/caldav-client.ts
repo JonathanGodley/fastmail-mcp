@@ -4836,12 +4836,14 @@ export interface SchedulingFacts {
   silent: Participant[];
   /** A received copy whose ORGANIZER carries a SCHEDULE-AGENT other than SERVER, so Cyrus sends no reply. */
   organizerSilent?: true;
+  /** On a read: a received copy whose ORGANIZER is the configured CalDAV login, which update treats as this account. */
+  organizerIsLogin?: true;
   /** The event's end instant, when it can be placed. */
   endMs?: number;
   ended: boolean;
 }
 
-export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'organizer-silent' | 'no-organizer';
+export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'login-received' | 'organizer-silent' | 'no-organizer';
 
 /** What a write asked of the server's scheduling, as its result reports it. Never that mail went. */
 export interface SchedulingOutcome {
@@ -4974,6 +4976,55 @@ function attendeesByAddress(vevent: string): Map<string, { line: string; guest: 
   return byAddress;
 }
 
+/** An update refused because this account does not organise the event (#278); the approval preview shows its message. */
+export class UpdateNotOrganisedError extends InvalidInputError {
+  /** The reason without the event's title, which the preview already shows. */
+  readonly why: string;
+  constructor(name: string, why: string) {
+    super(`${name} ${why}`);
+    this.why = why;
+  }
+}
+
+/**
+ * A guest answers an invitation or proposes a change to its organiser (RFC 5546); an edit here
+ * would change only this account's copy. The configured login counts as this account beside the
+ * scheduling address set, since create writes it as the ORGANIZER and the set is not known to hold it.
+ */
+function refuseUpdateNotOrganised(
+  data: string, eventId: string, role: SchedulingRole, login: string, changesParticipants: boolean,
+): void {
+  const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
+  const name = `"${echoCallerText(calendarObjectTitle(data, eventId))}"`;
+  if (parseAllICalProperties(vevent, 'ORGANIZER').length > 0 && writtenOrganizerKey(vevent) === undefined) {
+    throw new UpdateNotOrganisedError(name,
+      'has an ORGANIZER line that names no mail address this server can read, so it cannot tell whether this '
+      + 'account organises it. Nothing was changed. To remove it from your calendar, use delete_calendar_event.',
+    );
+  }
+  if (role === 'received' && !organizerIsLogin(vevent, login)) {
+    throw new UpdateNotOrganisedError(name,
+      'is organised by an address that is not this account\'s, so this server does not edit it: a change would alter '
+      + 'only this account\'s copy, not the organiser\'s event or any other guest\'s. Nothing was changed. '
+      + 'To answer it, use respond_to_calendar_event if it lists you and has not ended; to remove it from your calendar, '
+      + 'use delete_calendar_event.',
+    );
+  }
+  if (role === 'none' && changesParticipants && attendeesByAddress(vevent).size > 0) {
+    throw new UpdateNotOrganisedError(name,
+      'lists attendees but has no ORGANIZER, which RFC 5545 §3.8.4.3 requires of an event with attendees, so this '
+      + 'server cannot tell who organises it and does not change its attendees. Nothing was changed. Every other '
+      + 'field can still be updated.',
+    );
+  }
+}
+
+/** Whether a VEVENT's first ORGANIZER is the configured CalDAV login. */
+function organizerIsLogin(vevent: string, login: string): boolean {
+  const key = writtenOrganizerKey(vevent);
+  return key !== undefined && key === asciiLower(login.trim());
+}
+
 function writtenOrganizerKey(data: string): string | undefined {
   const line = parseAllICalProperties(extractVEvent(data) ?? '', 'ORGANIZER')[0];
   const split = line === undefined ? undefined : splitPropertyLine(line);
@@ -5077,6 +5128,7 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'no-mailed-guests': ', by default, because no guest on the event is one the server mails',
   'ended': ', by default, because the event has ended',
   'received': ', by default, because this is an invitation you received and it has not ended, so the organizer can be sent your reply (on a delete, a decline)',
+  'login-received': ', by default, because this event is organised under this account\'s CalDAV login, which is not among its calendar addresses, so the server schedules it as a received copy, and it has not ended',
   'organizer-silent': ', by default, because the organizer line tells the server to leave this event\'s mail to another client',
   'no-organizer': ', by default, because this write leaves the event with no organizer, so the server mails no one',
 };
@@ -5868,7 +5920,9 @@ export class CalDAVCalendarClient {
     const parsed = parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone });
     const event = presentCalendarEvent(parsed, configuredZone);
     const isOwn = await this.ownAddressTest(await this.getClient(), matches[0].calendar.url, obj.data ?? '');
-    const { isSelf: _isSelf, ...scheduling } = eventSchedulingFacts(obj.data ?? '', isOwn, configuredZone, (this.config.now ?? Date.now)());
+    const { isSelf: _isSelf, ...facts } = eventSchedulingFacts(obj.data ?? '', isOwn, configuredZone, (this.config.now ?? Date.now)());
+    const scheduling: SchedulingFacts = facts.role === 'received' && organizerIsLogin(extractVEvent(normalizeMasterVEventFirst(obj.data ?? '')) ?? '', this.config.username)
+      ? { ...facts, organizerIsLogin: true } : facts;
     return {
       event,
       scheduling,
@@ -6116,6 +6170,7 @@ export class CalDAVCalendarClient {
     const configuredZoneForFacts = resolveUsableTimezone(getDefaultTimezone());
     const isOwn = await this.ownAddressTest(client, matches[0].calendar.url, obj.data, 'update');
     const storedFacts = eventSchedulingFacts(obj.data, isOwn, configuredZoneForFacts, nowMs);
+    refuseUpdateNotOrganised(obj.data, eventId, storedFacts.role, this.config.username, fields.participants !== undefined);
     const onlyNotify = fields.title === undefined && fields.description === undefined && fields.start === undefined
       && fields.end === undefined && fields.location === undefined && fields.participants === undefined
       && !(fields.clearFields && fields.clearFields.length > 0) && fields.timeZone === undefined
@@ -6272,13 +6327,15 @@ export class CalDAVCalendarClient {
     // `participants: []` drops the ORGANIZER, so the written copy schedules nothing: the default is
     // off, and the outcome says why even when the caller asked for mail.
     const dropsOrganizer = fields.participants?.length === 0 && (storedFacts.role === 'organised' || storedFacts.role === 'received');
-    const { notify, outcome } = !dropsOrganizer ? decideNotify(facts, notifyArg) : {
+    const { notify, outcome: decided } = !dropsOrganizer ? decideNotify(facts, notifyArg) : {
       notify: notifyArg ?? false,
       outcome: {
         notify: notifyArg ?? false, role: storedFacts.role as 'organised' | 'received', noOrganizer: true as const,
         ...(notifyArg === undefined ? { source: 'default' as const, reason: 'no-organizer' as const } : { source: 'caller' as const }),
       },
     };
+    // An update that reaches a received copy is one organised under the login (refuseUpdateNotOrganised).
+    const outcome: SchedulingOutcome | undefined = decided?.reason === 'received' ? { ...decided, reason: 'login-received' } : decided;
     // The lines of a received copy are the organizer's, so they are never un-silenced here.
     const inviteSilent = notifyArg === true && facts.role === 'organised';
     let silentGuests = 0;
@@ -6289,9 +6346,8 @@ export class CalDAVCalendarClient {
         validateAttendeeEmail(p.email);
       }
       // A guest who stays keeps their stored agent: marking an invited guest NONE sends them a
-      // cancel, and dropping a NONE invites them. With no ORGANIZER nobody was ever invited, so
-      // every guest is written as a new one.
-      const storedGuests = storedFacts.role === 'none' ? new Map<string, { line: string; guest: Participant }>() : attendeesByAddress(originalVevent);
+      // cancel, and dropping a NONE invites them.
+      const storedGuests = attendeesByAddress(originalVevent);
       data = removeAllICalProperties(data, 'ATTENDEE');
       // An ORGANIZER with no ATTENDEEs is a malformed scheduling VEVENT (RFC 5545 §3.8.4.3).
       if (fields.participants.length === 0) {
@@ -6505,7 +6561,7 @@ export class CalDAVCalendarClient {
   private async schedulingAddresses(client: DAVClient, collectionUrl: string, action = 'answer'): Promise<Map<string, string>> {
     const unreadable = () => new Error(
       `Cannot ${action}: this server could not read this account's calendar addresses (the CalDAV `
-      + `calendar-user-address-set), so it cannot tell ${action === 'answer' ? 'which attendee is you' : 'whether you organise this event'}. Nothing was changed. Retry the call.`,
+      + `calendar-user-address-set), so it cannot tell ${action === 'answer' ? 'which attendee is you' : action === 'update' ? 'how the server schedules this event' : 'whether you organise this event'}. Nothing was changed. Retry the call.`,
     );
     let hrefs: string[] | undefined;
     try {
@@ -6530,7 +6586,7 @@ export class CalDAVCalendarClient {
     }
     if (addresses.size === 0) {
       throw new Error(
-        `Cannot ${action}: this account's calendar address set holds no mail address, so no ${action === 'answer' ? 'attendee' : 'organizer'} line can be yours. Nothing was changed.`,
+        `Cannot ${action}: this account's calendar address set holds no mail address, so ${action === 'update' ? 'it cannot tell how the server schedules this event' : `no ${action === 'answer' ? 'attendee' : 'organizer'} line can be yours`}. Nothing was changed.`,
       );
     }
     return addresses;
@@ -6615,9 +6671,11 @@ export class CalDAVCalendarClient {
       const isOwn = await this.ownAddressTest(client, match.calendar.url, obj.data ?? '', 'delete');
       const facts = eventSchedulingFacts(obj.data ?? '', isOwn,
         resolveUsableTimezone(getDefaultTimezone()), (this.config.now ?? Date.now)());
-      const { notify: effective, outcome } = decideNotify(facts, notifyArg);
+      const { notify: effective, outcome: decided } = decideNotify(facts, notifyArg);
+      const vevent = extractVEvent(normalizeMasterVEventFirst(obj.data ?? '')) ?? '';
+      const outcome: SchedulingOutcome | undefined = decided?.reason === 'received' && organizerIsLogin(vevent, this.config.username)
+        ? { ...decided, reason: 'login-received' } : decided;
       if (options.dryRun) {
-        const vevent = extractVEvent(normalizeMasterVEventFirst(obj.data ?? '')) ?? '';
         return {
           eventId: ownUid(obj) || eventId,
           url: obj.url,

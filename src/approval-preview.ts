@@ -2,11 +2,12 @@
 // `approval_preview` tool, which adds numbered fields to the call's input; the tool itself
 // then refuses fields that no longer match. The contract is in docs/conventions.md.
 
-import { coerceBool, coerceParticipants, coerceStringArray, coerceStringArrayStrict, describeUntrustedAt, InvalidInputError, joinCapped, toolJson } from './coerce.js';
+import { coerceBool, coerceParticipants, coerceStringArrayStrict, describeUntrustedAt, InvalidInputError, joinCapped, toolJson } from './coerce.js';
 import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
+import { UpdateNotOrganisedError } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { memoCallState } from './memo.js';
 import type { MemoAccess } from './memo.js';
@@ -44,6 +45,8 @@ const ADDRESS_MAX = 254;
 const MAILBOX_PATH_MAX = 200;
 // A greeting and a sentence or two.
 const OPENING_MAX = 300;
+// A refusal this server wrote, shown whole.
+const REFUSAL_MAX = 500;
 
 // No declared parameter starts with a digit, so these names cannot collide with one. The
 // number fixes the order, because some clients sort a call's input by name.
@@ -129,6 +132,7 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'no-mailed-guests': 'no guest is one the server mails',
   'ended': 'the event has ended',
   'received': 'a received invitation that has not ended',
+  'login-received': 'organised under your CalDAV login, which the server schedules as a received copy, and not ended',
   'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
   'no-organizer': 'this call leaves the event with no organizer, so the server mails no one',
 };
@@ -205,14 +209,17 @@ async function eventFields(
   // A single-occurrence delete refuses any series that schedules, so it mails no one.
   let plan: WritePlan | undefined;
   let planned = one;
+  let refused: string | undefined;
   if (!one) {
     try {
       plan = verb === 'change'
         ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
         : await calendar.planCalendarDelete(args.eventId, args.notify);
       planned = true;
-    } catch {
-      // The write will refuse as the plan did; the prompt says it cannot tell what it would send.
+    } catch (err) {
+      // The write will refuse as the plan did; the prompt says why when no argument can fix it,
+      // and otherwise that it cannot tell what the write would send.
+      if (err instanceof UpdateNotOrganisedError) refused = shown(err.why, REFUSAL_MAX);
     }
   }
   // Shown whenever the default turns on it, so an event ending after the prompt changes what was approved.
@@ -222,13 +229,15 @@ async function eventFields(
     : !plan.endKnown ? `${moved ? 'the new end is' : 'end'} unreadable, so counted as not ended`
       : `${moved ? 'the new end ' : ''}${plan.ended ? 'has ended' : 'has not ended'}`;
   const whose = scheduling.role === 'organised' ? ' (you)' : scheduling.role === 'unknown' ? ' (cannot tell whether this is you)'
-    : ' (not you: an invitation you received)';
+    : scheduling.organizerIsLogin ? ' (your CalDAV login, which the server schedules as a received copy)'
+      : ' (not you: an invitation you received)';
   const cannotTell = scheduling.role === 'unknown' ? 'cannot tell: this account\'s calendar addresses could not be read'
     : 'cannot tell: the server could not plan this write now';
   return {
     [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${eventTitle(event)}`,
     '2_when': one ? shown(args.occurrence) : [eventWhen(event), ends].filter(Boolean).join(', '),
-    ...(plan ? planFields(plan, verb === 'change' && args.participants !== undefined) : { '3_email': planned ? undefined : cannotTell }),
+    ...(plan ? planFields(plan, verb === 'change' && args.participants !== undefined)
+      : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
     // Removing yourself from someone else's event can send them a reply.
     '6_organizer': event.organizer && `${person(event.organizer)}${whose}`,
   };
@@ -301,9 +310,9 @@ async function moveFields(ids: string[], args: any, sources: PreviewSources): Pr
 const PREVIEWS: Record<string, (args: any, sources: PreviewSources) => Promise<Record<string, string | undefined>>> = {
   send_draft: sendFields,
   delete_email: (args, sources) => emailFields('delete', 'Trash', [args.emailId], sources),
-  bulk_delete: (args, sources) => emailFields('delete', 'Trash', coerceStringArray(args.emailIds) ?? [], sources),
+  bulk_delete: (args, sources) => emailFields('delete', 'Trash', coerceStringArrayStrict(args.emailIds, 'emailIds') ?? [], sources),
   move_email: (args, sources) => moveFields([args.emailId], args, sources),
-  bulk_move: (args, sources) => moveFields(coerceStringArray(args.emailIds) ?? [], args, sources),
+  bulk_move: (args, sources) => moveFields(coerceStringArrayStrict(args.emailIds, 'emailIds') ?? [], args, sources),
   delete_contact: (args, sources) => contactFields('delete', args, sources),
   update_contact: (args, sources) => contactFields('change', args, sources),
   create_calendar_event: newEventFields,

@@ -344,6 +344,18 @@ describe('bulk and event details', () => {
     assert.equal(shown['2_email_2'], 'Sender 2, 2026-01-15: Subject 2');
   });
 
+  // The handler refuses these, so the prompt must not show "null" as an email or a count of 0.
+  for (const tool of ['bulk_delete', 'bulk_move']) {
+    for (const emailIds of [['a', null], 5]) {
+      it(`${tool}: an emailIds of ${JSON.stringify(emailIds)}, which the tool refuses, shows the lookup failed`, async () => {
+        const asked: string[][] = [];
+        const shown = (await preview(tool, { emailIds, targetMailbox: 'mb-a' }, sources({ asked }))).updatedInput;
+        assert.equal(shown['1_lookup_failed'], 'Could not look this up, so nothing here says what it affects.');
+        assert.deepEqual(asked, []);
+      });
+    }
+  }
+
   it('says there are no emails when the list is missing', async () => {
     assert.deepEqual((await preview('bulk_delete', {})).updatedInput, { '1_delete': '0 emails to Trash' });
     assert.deepEqual((await preview('bulk_move', { targetMailbox: 'mb-a' })).updatedInput, { '1_move': '0 emails to Archive', targetMailbox: 'mb-a' });

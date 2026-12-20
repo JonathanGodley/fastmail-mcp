@@ -1,4 +1,4 @@
-import { InvalidInputError, coerceStringArray, describeUntrustedAt, joinCapped } from './coerce.js';
+import { InvalidInputError, coerceStringArrayStrict, describeUntrustedAt, joinCapped } from './coerce.js';
 import type { SimplifiedEmail } from './email-formatter.js';
 
 // Caller-directed output projection for the email read tools (#69, #79).
@@ -93,11 +93,16 @@ export function parseEmailFields(value: unknown, options?: { raw?: boolean }): S
     );
   }
 
-  const names = coerceStringArray(value);
-  if (!names) {
+  if (!Array.isArray(value) && typeof value !== 'string') {
     throw new InvalidInputError(
       `fields must be an array of simplified field names (a comma-separated string is also accepted), not ${typeof value}. ${validFieldList()}`,
     );
+  }
+  let names: string[];
+  try {
+    names = coerceStringArrayStrict(value, 'fields')!;
+  } catch (err) {
+    throw new InvalidInputError(`${(err as Error).message} ${validFieldList()}`);
   }
 
   if (names.length === 0) {

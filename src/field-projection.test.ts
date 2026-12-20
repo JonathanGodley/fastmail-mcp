@@ -172,6 +172,24 @@ describe('parseEmailFields', () => {
     );
   });
 
+  for (const [entry, kind] of [[null, 'null'], [5, 'number'], [{ name: 'id' }, 'object']] as const) {
+    it(`refuses a ${kind} entry by its index and lists the valid set`, () => {
+      assert.throws(
+        () => parseEmailFields(['id', entry]),
+        (err: unknown) => {
+          assert.ok(err instanceof InvalidInputError);
+          assert.match((err as Error).message, new RegExp(`^fields\\[1\\] must be a string; received ${kind}\\.`));
+          assert.match((err as Error).message, /Valid fields:.*threadId/);
+          return true;
+        },
+      );
+    });
+  }
+
+  it('refuses a blank entry in an array by its index', () => {
+    assert.throws(() => parseEmailFields(['id', ' ']), { message: /^fields\[1\] must be a non-empty string\./ });
+  });
+
   it('rejects an empty string the same way (a lenient client sending "")', () => {
     assert.throws(() => parseEmailFields(''), InvalidInputError);
   });

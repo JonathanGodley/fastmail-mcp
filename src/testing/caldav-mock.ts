@@ -39,8 +39,9 @@ export function defaultCalendarMultiGet() {
 
 // The account's scheduling address set (#271): a write to an event with an ORGANIZER asks for it
 // to tell an organised event from a received one, so every such fixture meets this question too.
-// The collection carries no set of its own and the principal's holds one address no fixture
-// organises from, so an ORGANIZER reads as someone else unless a test passes its own set.
+// The collection carries no set of its own and the principal's holds FIXTURE_OWNER_ADDRESS, so
+// an ORGANIZER reads as this account to the scheduling role only when it is that address or the
+// test passes its own set. An update also treats the configured login as this account.
 export const FIXTURE_OWNER_ADDRESS = 'fixture-owner@fixture.invalid';
 
 export function scheduleAddressStubs(addresses: string[] = [`mailto:${FIXTURE_OWNER_ADDRESS}`]) {

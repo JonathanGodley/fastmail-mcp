@@ -12,9 +12,9 @@ import { FastmailAuth, FastmailConfig } from './auth.js';
 import { EMAIL_SORT_VALUES, JmapClient, QueryResult } from './jmap-client.js';
 import { ContactsCalendarClient } from './contacts-calendar.js';
 import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, TRANSPARENCY_VALUES, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
-import { setDefaultTimezone } from './email-formatter.js';
+import { MISSING_FLAGS_FIELDS_DESC, MISSING_FLAGS_NO_ATTACHMENT_DESC, setDefaultTimezone } from './email-formatter.js';
 import { buildBrokenCollectionNote, buildAmbiguousEventNote, buildUnusableCopiesNote, calendarEventBody, excludedCountPhrase, UNCONFIRMED_COUNT_PHRASE, NOT_EXCLUDED_PHRASE, buildAttachmentListContent, simplifyIdentity, formatDraftEmailResult, formatEditDraftResult, formatSendDraftResult, formatArchiveResult, formatLabelRemoval, formatBulkEmailResult, formatSavedAttachment } from './response-formatters.js';
-import { coerceStringArray, coerceStringArrayStrict, coerceBool, LENIENT_BOOL_DESC, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, clampLimit, redactSecrets, redactedJson, toolJson, registerSecret, assertKnownParams, coerceParticipants, PathAccessError, InvalidInputError, resolveUsableTimezone, resolveConfiguredTimezone } from './coerce.js';
+import { coerceStringArrayStrict, coerceBool, LENIENT_BOOL_DESC, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, clampLimit, redactSecrets, redactedJson, toolJson, registerSecret, assertKnownParams, coerceParticipants, PathAccessError, InvalidInputError, resolveUsableTimezone, resolveConfiguredTimezone } from './coerce.js';
 import { composeDraftEmail } from './draft-email-handler.js';
 import { sendDraftAndMaintainKeywords } from './send-draft-handler.js';
 import { editDraft } from './edit-draft-handler.js';
@@ -676,10 +676,15 @@ const SIGNATURE_IS_SIGN_OFF_DESC =
 const JOIN_RESULT_DESC =
   'THE RESULT SHOWS EACH JOIN: the lines around every inserted block, and the spacing there (blank lines in text, the markup either side in html). Check it for a closing line of yours above the signature, spacing unlike the canonical shape, the signature below the history, and prose below {{forward}}. Join lines are display text, never input for bodyEdits.find; to repair a join, pass the result\'s bodyHash to edit_draft with bodyEdits.';
 
+// The five bulk tools whose ids go straight to one Email/set. bulk_remove_labels also writes one,
+// but reads each message's filing first and can refuse the batch before writing; its own sentence says so.
+const BULK_PARTIAL_FAILURE_DESC =
+  'If the server rejects some ids (an unknown id, for one), the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.';
+
 // Shared by the reads that fetch no attachment parts (list_emails, search_emails, default
 // get_thread). Without it, hasAttachment:false reads as "no images". (#13)
 const COMPACT_ATTACHMENT_DESC =
-  'These results carry hasAttachment but no attachment entries, and hasAttachment is a server heuristic that ignores small decorative images, so a message whose only picture is embedded in its body can read hasAttachment:false. Read get_email (or get_thread with includeBodies) for the parts.';
+  'These results carry hasAttachment but no attachment entries, and hasAttachment is a server heuristic that ignores small decorative images, so a message whose only picture is embedded in its body can read hasAttachment:false. Read get_email (or get_thread with includeBodies) for the parts. ' + MISSING_FLAGS_FIELDS_DESC;
 
 // Shared by get_email and get_thread (#73).
 const STRIP_QUOTED_DESC =
@@ -873,7 +878,7 @@ const TOOLS = [
         name: 'get_email',
         description: 'Get one email by ID, with its plain-text body; the HTML is left out and bodyHtmlSize gives its size in bytes. A message with no non-empty plain-text body is read as its HTML converted to text, links kept as "text [address]", and flagged bodyTextFromHtml:true; fields:["bodyHtml"] returns the original. When no bodyText can be returned, bodyTextUnavailable says why. A draft is never converted: an HTML-only draft returns its HTML as bodyHtml. verbose=true adds the HTML body, which can be very large; raw=true returns the JMAP object. ' + MEMO_FIELD_DESC + ' stripQuoted drops quoted reply history from bodyText. date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + MINTED_CID_NONDURABILITY +
           ' READING A DRAFT ALSO RETURNS bodyHash, which edit_draft needs to write or clear its body. This is the only read that issues one (draft_email\'s result and a body edit\'s result carry one too); get_thread never does, and raw:true returns neither field. When it cannot be issued, bodyHashWithheld says why, never silence. Two reasons name the read to make, because this one did not show the whole body: a read that left out a body part the draft carries (a DEFAULT read of a draft with text and HTML parts among them: read fields:["bodyText","bodyHtml","bodyHash"] or verbose:true), and stripQuoted:true. The others say to recreate the draft, since no hash could be spent on it: a part returned truncated or with an encoding problem, a body part no read returns, or two parts of one text type in a list. ' +
-          FIELDS_TOOL_DESC + ' Here fields:["bodyHtml"] returns the HTML body ALONE, the way to read a large HTML draft within the output limit. A projection naming a body field or bodyHash brings bodyHash or bodyHashWithheld along; on a draft this server wrote, which stores a text part beside its HTML, fields:["bodyHtml"] withholds the hash and names the read to make.',
+          MISSING_FLAGS_NO_ATTACHMENT_DESC + ' ' + FIELDS_TOOL_DESC + ' Here fields:["bodyHtml"] returns the HTML body ALONE, the way to read a large HTML draft within the output limit. A projection naming a body field or bodyHash brings bodyHash or bodyHashWithheld along; on a draft this server wrote, which stores a text part beside its HTML, fields:["bodyHtml"] withholds the hash and names the read to make.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1578,7 +1583,7 @@ const TOOLS = [
       },
       {
         name: 'update_calendar_event',
-        description: `Update a single (non-repeating) event. A field left out is unchanged, and everything else stored (attendees, alarms, other properties) is kept. A repeating event is refused whatever is passed (change it in the Fastmail web interface), and so is one stored with an event nested inside another component. A blank title, description or location is refused; clearFields deletes description, location or transparency. ` +
+        description: `Update a single (non-repeating) event. A field left out is unchanged, and everything else stored (attendees, alarms, other properties) is kept. A repeating event is refused whatever is passed (change it in the Fastmail web interface), and so are one stored with an event nested inside another component, an event organised by an address that is not this account's (answer it with respond_to_calendar_event if it lists you and has not ended) and one whose organizer line names no mail address this server can read. On an event that lists attendees but has no organizer, participants is refused, as iCalendar requires an organizer there; adding guests to an event with none makes this account the organizer, as create_calendar_event does. A blank title, description or location is refused; clearFields deletes description, location or transparency. ` +
           `A NEW TIME IS WRITTEN IN THE EVENT'S OWN ZONE: a wall clock (no Z or offset) is read in \`timeZone\`, or else the configured zone, a Z/offset value names its own instant, and either is written as that instant on the clock of the zone that side is stored in, so an event stored at 09:00 Pacific/Auckland moved to "06:00" on an Australia/Sydney account is written as 08:00 Pacific/Auckland. On a floating event a wall clock stays floating and a Z/offset value is written in the configured zone. A value for a side stored in UTC is written in the configured zone, or in the named zone the other side keeps, and a UTC side left alone is rewritten to the same instant on that clock (both stay in UTC where that instant is a second pass through a repeated hour). A wall clock the zone skips when daylight saving starts is moved forward by the gap; one it repeats is read as its first pass; a Z/offset value in the second pass is written in UTC only when both values end up in UTC, and is refused otherwise. Spellings are as \`start\` gives them. ` +
           `A new value must end up in the same form as the start or end it sits beside, passed or stored, with end later than start, so moving an event to another day takes both start and end; ends in two different named zones are ordered by instant (Rome 10:00 to New York 08:00 the same day is written), and not ordered at all where either zone cannot be resolved. An event stored with a DURATION keeps it when only start changes, so its end moves with the start; passing end replaces the DURATION. A stored start or end that is malformed, or in a zone this server cannot resolve, refuses a write into it, the error saying what to pass. FREE/BUSY CHANGES ONLY THROUGH \`transparency\` OR clearFields, never as a side effect, even when the event switches between all-day and timed. The response gives each side written on the configured clock and where it was written: a zone (and its clock there, where not the configured one), UTC, floating or all-day. ` +
           `MAIL FOLLOWS \`notify\` (see it). WARNING: \`participants\` replaces the attendee list and each attendee's data (status, role), except that an attendee who stays keeps whether they are silent; participants: [] removes all attendees. Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
@@ -1626,7 +1631,7 @@ const TOOLS = [
             ),
             notify: {
               type: ['boolean', 'string'],
-              description: lenientBool('Whether the server\'s scheduling mail runs for this change: invitations, updates and cancellations to the attendees of an event you organise, or your reply to the organizer of an invitation you received. Omitted, it is on only when the event has not ended (judged on the end this change leaves) and, for an event you organise, at least one attendee is mailed, that is, not shown `silent: true` by get_calendar_event; for an invitation you received it is on until the event ends, unless its organizer line leaves mail to another client. It is off for an event with no organizer, whose attendees were never mailed, and for participants: [], which removes the organizer, so the server mails no one (measured). Even on, the server may send nothing for an event that ended long ago. false suppresses this one write\'s mail and marks nothing on the event. true on an event you organise also clears the silent mark from every attendee, which invites them; passed alone, that is an update in itself, and notify alone is otherwise refused as changing nothing. The response says what was asked of the server and why; it cannot say whether mail went'),
+              description: lenientBool('Whether the server\'s scheduling mail runs for this change: invitations, updates and cancellations to the attendees of an event you organise. Omitted, it is on only when the event has not ended (judged on the end this change leaves) and at least one attendee is mailed, that is, not shown `silent: true` by get_calendar_event; on an event organised under the CalDAV login when the login is not one of this account\'s calendar addresses, the server schedules it as a received copy, and it is on until the event ends, unless its organizer line leaves mail to another client. It is off for an event with no organizer, whose attendees were never mailed, and for participants: [], which removes the organizer, so the server mails no one (measured). Even on, the server may send nothing for an event that ended long ago. false suppresses this one write\'s mail and marks nothing on the event. true on an event you organise also clears the silent mark from every attendee, which invites them; passed alone, that is an update in itself, and notify alone is otherwise refused as changing nothing. The response says what was asked of the server and why; it cannot say whether mail went'),
             },
             clearFields: {
               type: ['array', 'string'],
@@ -1673,7 +1678,7 @@ const TOOLS = [
           ' SENDS MAIL: Fastmail\'s calendar server emails the organizer your reply as soon as it is written, one email for each of your addresses it answers, with no send_draft call.' +
           ' Only your own attendee status changes; every other line of the event stays as stored. Each of this account\'s calendar addresses the invitation lists is answered. Answering with the status you already have writes and sends nothing and returns `unchanged: true`; otherwise `answered` lists the addresses answered.' +
           ' Refused, with nothing written: a repeating event (answer it in the Fastmail web interface), one that has ended or cannot be placed in time, your own event, one with no organizer, one not listing you, a cancelled one, one whose organizer or your line leaves scheduling to another client, and one stored with an event nested inside another component.' +
-          ' Nothing else about an invitation can be changed here: update_calendar_event\'s participants would replace every attendee.' +
+          ' Nothing else about an invitation can be changed, here or by update_calendar_event, which refuses an event organised by an address that is not this account\'s.' +
           ' A collection broken in the calendar listing was not searched: the copy found is answered, with a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" naming its path; a "Calendar event not found" error carries it too.',
         inputSchema: {
           type: 'object',
@@ -1905,7 +1910,7 @@ const TOOLS = [
       },
       {
         name: 'get_thread',
-        description: 'Get every email in a conversation thread: metadata and preview, no bodies, unless includeBodies=true, which returns each message\'s text body in the SAME call. Use that (ideally with stripQuoted) to read a whole conversation rather than one get_email per message. raw=true returns the JMAP objects. ' + MEMO_FIELD_DESC + ' date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' Drafts are excluded by default; a note says how many are hidden, so you can tell a draft reply exists, except under raw=true, where they are hidden silently. A draft only in Trash is neither shown nor counted. includeDrafts=true includes them. ' + COMPACT_ATTACHMENT_DESC + ' Under includeBodies each message also carries its attachment entries. ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + FIELDS_TOOL_DESC,
+        description: 'Get every email in a conversation thread: metadata and preview, no bodies, unless includeBodies=true, which returns each message\'s text body in the SAME call. Use that (ideally with stripQuoted) to read a whole conversation rather than one get_email per message. raw=true returns the JMAP objects. ' + MEMO_FIELD_DESC + ' date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' Drafts are excluded by default; a note says how many are hidden, so you can tell a draft reply exists, except under raw=true, where they are hidden silently. A draft only in Trash is neither shown nor counted. includeDrafts=true includes them. ' + COMPACT_ATTACHMENT_DESC + ' Under includeBodies each message carries its attachment entries in place of hasAttachment, and none means no parts. ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + FIELDS_TOOL_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1957,7 +1962,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_mark_read',
-        description: 'Mark several emails read or unread in one write (their $seen keyword); nothing else changes, and only the ids given, not their conversations. If the server rejects some ids, the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.',
+        description: 'Mark several emails read or unread in one write (their $seen keyword); nothing else changes, and only the ids given, not their conversations. ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1977,7 +1982,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_pin',
-        description: 'Pin or unpin several emails in one write (their $flagged keyword); nothing else changes, and only the ids given, not their conversations. If the server rejects some ids, the call fails saying how many succeeded and why the rest failed, and the ones updated stay updated; if it rejects the whole write, it fails with the server\'s error and nothing changes.',
+        description: 'Pin or unpin several emails in one write (their $flagged keyword); nothing else changes, and only the ids given, not their conversations. ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1997,7 +2002,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_move',
-        description: 'Move several emails to a mailbox. ' + membershipReplaceDesc('bulk_add_labels') + ' ' + SEEN_AGGREGATE_DESC,
+        description: 'Move several emails to a mailbox. ' + membershipReplaceDesc('bulk_add_labels') + ' ' + SEEN_AGGREGATE_DESC + ' ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -2016,7 +2021,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_delete',
-        description: 'Delete several emails by moving them to Trash.' + TRASH_REPLACES_MEMBERSHIP_DESC + ' ' + SEEN_AGGREGATE_DESC,
+        description: 'Delete several emails by moving them to Trash.' + TRASH_REPLACES_MEMBERSHIP_DESC + ' ' + SEEN_AGGREGATE_DESC + ' ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -2031,7 +2036,7 @@ const TOOLS = [
       },
       {
         name: 'bulk_add_labels',
-        description: 'Add labels (mailboxes) to several emails, keeping the ones they have.' + LABEL_NAMESPACE_DESC,
+        description: 'Add labels (mailboxes) to several emails, keeping the ones they have.' + LABEL_NAMESPACE_DESC + ' ' + BULK_PARTIAL_FAILURE_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -2438,9 +2443,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'archive_email': {
-        // Strict, not the lenient coerceStringArray: that one would send `emailIds: [null]`
-        // as the literal id "null", reported as notFound, which this tool promises means
-        // the server did not know the id.
         const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
@@ -2467,7 +2469,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'add_labels': {
         const { emailId } = args as any;
-        const mailboxIds = coerceStringArray((args as any).mailboxes);
+        const mailboxIds = coerceStringArrayStrict((args as any).mailboxes, 'mailboxes');
         if (!emailId) {
           throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
         }
@@ -2488,7 +2490,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'remove_labels': {
         const { emailId } = args as any;
-        const mailboxIds = coerceStringArray((args as any).mailboxes);
+        const mailboxIds = coerceStringArrayStrict((args as any).mailboxes, 'mailboxes');
         if (!emailId) {
           throw new McpError(ErrorCode.InvalidParams, 'emailId is required');
         }
@@ -2618,7 +2620,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'bulk_mark_read': {
         const read = coerceBool((args as any).read, 'read') ?? true;
-        const emailIds = coerceStringArray((args as any).emailIds);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2636,7 +2638,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'bulk_pin': {
         const pinned = coerceBool((args as any).pinned, 'pinned') ?? true;
-        const emailIds = coerceStringArray((args as any).emailIds);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2654,7 +2656,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'bulk_move': {
         const { targetMailbox } = args as any;
-        const emailIds = coerceStringArray((args as any).emailIds);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2674,7 +2676,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'bulk_delete': {
-        const emailIds = coerceStringArray((args as any).emailIds);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2691,8 +2693,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'bulk_add_labels': {
-        const emailIds = coerceStringArray((args as any).emailIds);
-        const mailboxIds = coerceStringArray((args as any).mailboxes);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
+        const mailboxIds = coerceStringArrayStrict((args as any).mailboxes, 'mailboxes');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
@@ -2712,8 +2714,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'bulk_remove_labels': {
-        const emailIds = coerceStringArray((args as any).emailIds);
-        const mailboxIds = coerceStringArray((args as any).mailboxes);
+        const emailIds = coerceStringArrayStrict((args as any).emailIds, 'emailIds');
+        const mailboxIds = coerceStringArrayStrict((args as any).mailboxes, 'mailboxes');
         if (!emailIds || emailIds.length === 0) {
           throw new McpError(ErrorCode.InvalidParams, 'emailIds array is required and must not be empty');
         }
