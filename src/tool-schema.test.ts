@@ -77,7 +77,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildExclusionNote } from './response-formatters.js';
 import { SNOOZE_TOOLS } from './snooze.js';
-import { MISSING_FLAGS_DESC, MISSING_FLAGS_FIELDS_DESC, MISSING_FLAGS_NO_ATTACHMENT_DESC } from './email-formatter.js';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_FILE = join(SRC_DIR, 'index.ts');
@@ -1674,8 +1673,8 @@ describe('no surface says a signature expansion withholds the body hash', () => 
 });
 
 // simplifyEmail leaves six flags out when false (DROP_WHEN_FALSE), so each tool whose rows it
-// builds must say a missing one means false. The constants are read from source, and which one
-// each description carries is read as text, since index.ts has no seam to import.
+// builds must say a missing one means false. Which constant each description carries is read as
+// text, since index.ts has no seam to import; email-formatter.test.ts pins what each constant says.
 describe('every tool returning simplified rows says a missing flag means false (#277)', () => {
   const descriptionOf = (file: string, tool: string): string => {
     const lines = readLines(file);
@@ -1701,14 +1700,6 @@ describe('every tool returning simplified rows says a missing flag means false (
 
   it('finds each tool that returns simplified rows', () => {
     for (const [file, tool] of SITES) descriptionOf(file, tool);
-  });
-
-  it('states the rule, with its exceptions, in each constant', () => {
-    const flags = /hasAttachment, isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless raw=true/;
-    assert.match(MISSING_FLAGS_DESC, new RegExp(`^A missing ${flags.source}\\.$`));
-    assert.match(MISSING_FLAGS_FIELDS_DESC, new RegExp(`^A missing ${flags.source} or \`fields\` did not name it\\.$`));
-    assert.equal(MISSING_FLAGS_NO_ATTACHMENT_DESC,
-      'A missing isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless raw=true or `fields` did not name it.');
   });
 
   it('carries the constant in each description', () => {
