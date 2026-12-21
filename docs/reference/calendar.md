@@ -247,7 +247,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 
 **Changing the reminders of an event that follows its calendar's defaults ends that.** The server stops supplying the defaults to that event, its reminders become the ones stored on it, and the response says so. No tool here puts an event back on its calendar's defaults; do that in Fastmail.
 
-A reminder change is not a scheduling change: it sends guests nothing and leaves `SEQUENCE` alone.
+A reminder change leaves `SEQUENCE` alone. On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests for a change to reminders alone is not measured, and `notify: false` rules it out.
 
 ## One `eventId` can name more than one record
 

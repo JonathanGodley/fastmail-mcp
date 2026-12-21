@@ -141,7 +141,7 @@ describe('create_calendar_event writes reminders (#200)', () => {
     const alarmLines = lines.slice(from, lines.indexOf('END:VEVENT')).map(l => (l.startsWith('UID:') ? 'UID:*' : l));
     assert.deepEqual(alarmLines, [
       'BEGIN:VALARM', 'UID:*', 'TRIGGER;RELATED=START:-PT30M', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM',
-      'BEGIN:VALARM', 'UID:*', 'TRIGGER;RELATED=START:-P1D', 'ACTION:EMAIL', `ATTENDEE:mailto:${LOGIN}`, 'SUMMARY:Reminder', 'DESCRIPTION:Reminder', 'END:VALARM',
+      'BEGIN:VALARM', 'UID:*', 'TRIGGER;RELATED=START:-P1D', 'ACTION:EMAIL', `ATTENDEE:mailto:${LOGIN}`, 'END:VALARM',
     ]);
     const uids = lines.filter(l => l.startsWith('UID:')).slice(1);
     assert.equal(new Set(uids).size, 2);
@@ -167,10 +167,17 @@ describe('update_calendar_event changes reminders (#200)', () => {
     const result = await client.updateCalendarEvent(UID, { reminders: [{ trigger: '-PT60M' }, { trigger: '-PT10M', action: 'email' }] });
     const data = written(dav);
     assert.ok(data.includes(block(POPUP_1H)) && data.includes(block(AUDIO)));
-    assert.match(data, /END:VALARM\r\nBEGIN:VALARM\r\nUID:[0-9a-f-]{36}\r\nTRIGGER;RELATED=START:-PT10M\r\nACTION:EMAIL\r\nATTENDEE:mailto:owner@example\.com\r\nSUMMARY:Reminder\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\nEND:VEVENT/);
+    assert.match(data, /END:VALARM\r\nBEGIN:VALARM\r\nUID:[0-9a-f-]{36}\r\nTRIGGER;RELATED=START:-PT10M\r\nACTION:EMAIL\r\nATTENDEE:mailto:owner@example\.com\r\nEND:VALARM\r\nEND:VEVENT/);
     assert.deepEqual(result.reminders, { removed: [], leftDefaults: false, unsupportedKept: 0 });
-    // A reminder change is not one the guests hear about.
-    assert.ok(data.includes('SEQUENCE:0'));
+  });
+
+  it('leaves SEQUENCE alone on an event with guests', async () => {
+    const guests = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.com'];
+    const { client, dav } = clientOver(eventWith(guests, POPUP_1H));
+    await client.updateCalendarEvent(UID, { reminders: [], replaceReminders: true });
+    const data = written(dav);
+    assert.ok(!data.includes('BEGIN:VALARM'));
+    assert.ok(data.includes('SEQUENCE:0') && !data.includes('SEQUENCE:1'));
   });
 
   it('refuses to drop a stored reminder without replaceReminders, and writes nothing', async () => {
@@ -316,7 +323,7 @@ describe('applyReminders', () => {
     const login = `${'a'.repeat(70)}@example.com`;
     const out = applyReminders(eventWith().replace(/\r\n/g, '\n'), wanted([{ trigger: '-PT5M', action: 'email' }]), false, login, '\n', () => 'u');
     assert.ok(!out.data.includes('\r'));
-    assert.match(out.data, /\nATTENDEE:mailto:a+\n a+@example\.com\nSUMMARY:Reminder\n/);
+    assert.match(out.data, /\nATTENDEE:mailto:a+\n a+@example\.com\nEND:VALARM\n/);
     assert.ok(out.data.split('\n').every(line => line.length <= 75));
   });
 

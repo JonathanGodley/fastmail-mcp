@@ -635,8 +635,8 @@ raw CalDAV `GET` and `PUT` in collections the probe made and deleted.
   alert had no `X-JMAP-USEDEFAULTALERTS` line. Each alarm had a `UID` and
   `TRIGGER;RELATED=START:<duration>`; a `DISPLAY` alarm carried `DESCRIPTION:Reminder`; the `EMAIL`
   alarm carried one `ATTENDEE` equal to the CalDAV login and no `SUMMARY` or `DESCRIPTION`. This
-  server writes the same lines, and adds the `SUMMARY` and `DESCRIPTION` RFC 5545 §3.6.6 requires on
-  an `EMAIL` alarm.
+  server writes the same lines, the `EMAIL` alarm's missing `SUMMARY` and `DESCRIPTION` included,
+  though RFC 5545 §3.6.6 asks for both.
 - **What is stored on one account.** Of 924 event resources, 760 held at least one alarm and 21 had
   the flag `TRUE`; the most alarms on one resource was 9. Nearly every alarm was a relative
   trigger; both `DISPLAY` and `EMAIL` occur, as do triggers after the start and `EMAIL` alarms

@@ -273,9 +273,9 @@ describe('reminderLines', () => {
     ]);
   });
 
-  it('writes an email reminder to the login, with the summary and description the RFC requires', () => {
+  it('writes an email reminder to the login, with no text of its own, as the Fastmail client does', () => {
     assert.deepEqual(reminderLines({ trigger: 'PT0S', action: 'email', relativeTo: 'end' }, LOGIN, 'u-2'), [
-      'BEGIN:VALARM', 'UID:u-2', 'TRIGGER;RELATED=END:PT0S', 'ACTION:EMAIL', `ATTENDEE:mailto:${LOGIN}`, 'SUMMARY:Reminder', 'DESCRIPTION:Reminder', 'END:VALARM',
+      'BEGIN:VALARM', 'UID:u-2', 'TRIGGER;RELATED=END:PT0S', 'ACTION:EMAIL', `ATTENDEE:mailto:${LOGIN}`, 'END:VALARM',
     ]);
   });
 

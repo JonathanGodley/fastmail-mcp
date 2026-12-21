@@ -3,7 +3,7 @@
 // the text surgery. What Fastmail does with each shape is measured in
 // docs/fastmail-action-availability.md.
 
-import { InvalidInputError, describeUntrusted, toolJson } from './coerce.js';
+import { InvalidInputError, describeUntrusted, joinCapped, toolJson } from './coerce.js';
 
 /** A reminder as `get_calendar_event` shows it. The first three keys are also the write shape. */
 export interface CalendarReminder {
@@ -93,7 +93,7 @@ export function coerceReminders(value: unknown): ReminderSpec[] | undefined {
     const entry = item as Record<string, unknown>;
     const unknown = Object.keys(entry).filter(k => !ENTRY_KEYS.has(k));
     if (unknown.length > 0) {
-      throw new InvalidInputError(`reminders[${i}] has unknown key(s): ${unknown.map(k => `"${describeUntrusted(k)}"`).join(', ')}. Valid: trigger, action, relativeTo.`);
+      throw new InvalidInputError(`reminders[${i}] has unknown key(s): ${joinCapped(unknown.map(k => `"${describeUntrusted(k)}"`))}. Valid: trigger, action, relativeTo.`);
     }
     if (typeof entry.trigger !== 'string' || !entry.trigger.trim()) {
       throw new InvalidInputError(`reminders[${i}] is missing 'trigger': ${TRIGGER_HELP}.`);
@@ -220,10 +220,10 @@ export function planReminders(stored: StoredReminder[], wanted: ReminderSpec[], 
 }
 
 /**
- * The unfolded lines of a new VALARM, in the order the Fastmail web client writes them
- * (docs/fastmail-action-availability.md). An email reminder goes to `login` and carries the
- * SUMMARY and DESCRIPTION RFC 5545 §3.6.6 requires; the text is fixed, so it cannot go stale
- * when the event is retitled.
+ * The unfolded lines of a new VALARM, exactly as the Fastmail web client writes one
+ * (docs/fastmail-action-availability.md). An email reminder goes to `login` and, as the
+ * client's does, carries no SUMMARY or DESCRIPTION though RFC 5545 §3.6.6 asks for both: the
+ * server composes the mail, and text written here could only replace what it would say.
  */
 export function reminderLines(spec: ReminderSpec, login: string, uid: string): string[] {
   return [
@@ -231,8 +231,7 @@ export function reminderLines(spec: ReminderSpec, login: string, uid: string): s
     `UID:${uid}`,
     `TRIGGER;RELATED=${spec.relativeTo === 'end' ? 'END' : 'START'}:${spec.trigger}`,
     `ACTION:${spec.action.toUpperCase()}`,
-    ...(spec.action === 'email' ? [`ATTENDEE:mailto:${login}`, 'SUMMARY:Reminder'] : []),
-    'DESCRIPTION:Reminder',
+    spec.action === 'email' ? `ATTENDEE:mailto:${login}` : 'DESCRIPTION:Reminder',
     'END:VALARM',
   ];
 }
