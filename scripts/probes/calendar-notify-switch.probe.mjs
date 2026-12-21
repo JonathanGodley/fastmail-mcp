@@ -52,6 +52,9 @@ const GROUPS = [
   { id: 'E1Q', kind: 'org', when: 'future', guests: ['gq'], needs: ['E1'], steps: [
     { phase: 1, case: '1q', op: 'create', notify: false, guests: ['gq'] },
     { phase: 2, case: '7q', op: 'update', args: { participants: [], notify: false } }] },
+  { id: 'E13', kind: 'org', when: 'future', guests: ['u'], steps: [
+    { phase: 1, case: 'u0', op: 'create', guests: [] },
+    { phase: 1, case: '13', op: 'update', args: { participants: ['u'] } }] },
   { id: 'E2', kind: 'org', when: 'future', guests: ['s'], steps: [
     { phase: 1, case: 's0', op: 'create', notify: false, guests: ['s'] },
     { phase: 2, case: '2', op: 'update', args: { notify: true } }] },
@@ -96,6 +99,10 @@ const CASES = [
     parts: [{ who: 'gq', what: 'any, first seen in phase 1', f: b => b.phase === 1, want: 0 }], controls: ['1'] },
   { label: '7q', group: 'E1Q', call: 'update_calendar_event { participants: [], notify: false } on case 1q\'s event (phase 2)',
     parts: [{ who: 'gq', what: 'any, phase 2', f: b => b.phase === 2, want: 0 }], controls: ['7'] },
+  { label: 'u0', group: 'E13', setup: true, call: 'create_calendar_event with no participants',
+    parts: [] },
+  { label: '13', group: 'E13', call: 'update_calendar_event { participants: [U] } on an event with none, default notify (gives it its first ORGANIZER)',
+    parts: [{ who: 'u', what: 'REQUEST', f: b => b.method === 'REQUEST', want: 1, firm: 1 }] },
   { label: 's0', group: 'E2', setup: true, call: 'create_calendar_event { notify: false }, guest S',
     parts: [{ who: 's', what: 'any, first seen in phase 1', f: b => b.phase === 1, want: 0 }] },
   { label: '2', group: 'E2', call: 'update_calendar_event { notify: true } only, on the silent event s0 made (phase 2)',
