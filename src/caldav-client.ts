@@ -1578,7 +1578,7 @@ function scanAlarmBlocks(lines: string[]): { blocks: AlarmBlock[]; veventEnd: nu
       }
       if (depth === 0) return { blocks, veventEnd: i };
     } else if (open && depth === 2) {
-      open.lines.push(lines[i].replace(/\r$/, ''));
+      open.lines.push(lines[i]);
     }
   }
   throw new Error('scanAlarmBlocks: END:VEVENT not found');

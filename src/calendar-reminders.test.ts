@@ -30,6 +30,14 @@ describe('durationKey', () => {
     assert.equal(durationKey('-P1DT2H'), '-1d7200s');
   });
 
+  it('reads every unit at any width, ignoring surrounding space', () => {
+    assert.equal(durationKey('PT5M'), '+0d300s');
+    assert.equal(durationKey(' -P1D '), '-1d0s');
+    assert.equal(durationKey('-PT90S'), '-0d90s');
+    assert.equal(durationKey('-P10W'), '-70d0s');
+    assert.equal(durationKey('-P10DT10H10M10S'), '-10d36610s');
+  });
+
   it('keeps a nominal day apart from 24 hours, and before apart from after', () => {
     assert.notEqual(durationKey('-P1D'), durationKey('-PT24H'));
     assert.notEqual(durationKey('-PT30M'), durationKey('PT30M'));
@@ -59,6 +67,15 @@ describe('coerceReminders', () => {
       { trigger: '-PT30M', action: 'display' },
       { trigger: '-P1D', action: 'email' },
     ]);
+  });
+
+  it('trims the action, and both fields of an entry marked unsupported', () => {
+    assert.deepEqual(coerceReminders([{ trigger: '-PT5M', action: ' Email ' }]), [{ trigger: '-PT5M', action: 'email' }]);
+    assert.deepEqual(coerceReminders([{ trigger: ' -PT5M ', action: ' AUDIO ', unsupported: true }]), [{ trigger: '-PT5M', action: 'audio', unsupported: true }]);
+  });
+
+  it('names every unknown key', () => {
+    refused(() => coerceReminders([{ trigger: '-PT30M', minutes: 30, sound: 'x' }]), /unknown key\(s\): "minutes", "sound"\./);
   });
 
   it('carries relativeTo only when it is the end', () => {
@@ -160,6 +177,23 @@ describe('classifyAlarm', () => {
     }
   });
 
+  it('reads property names and parameters in any case, past padding and blank lines', () => {
+    assert.deepEqual(stored(['trigger;related=end:-pt5m', '', 'action:display ', ' ']), { reminder: { trigger: '-PT5M', action: 'display', relativeTo: 'end' }, key: 'display|end|-0d300s' });
+    assert.ok(stored(['TRIGGER;VALUE=DURATION:-PT5M', 'ACTION:DISPLAY']).key);
+  });
+
+  it('accepts every property the Fastmail client and server put on a reminder', () => {
+    const got = stored(['UID:u', 'X-JMAP-ID:u', 'TRIGGER:-PT5M', 'ACTION:EMAIL', `ATTENDEE:mailto:${LOGIN}`, 'SUMMARY:s', 'DESCRIPTION:d', 'ACKNOWLEDGED:20270101T000000Z', 'X-JMAP-DEFAULT-ALARM:FALSE'], true);
+    assert.deepEqual(got, { reminder: { trigger: '-PT5M', action: 'email' }, key: 'email|start|-0d300s' });
+  });
+
+  it('marks unsupported a trigger with an unknown parameter, a trigger that is no duration, and a second action', () => {
+    assert.deepEqual(stored(['TRIGGER;X-OTHER=1:-PT5M', 'ACTION:DISPLAY']), { reminder: { trigger: '-PT5M', action: 'display', unsupported: true } });
+    assert.deepEqual(stored(['TRIGGER:soon', 'ACTION:DISPLAY']), { reminder: { trigger: 'soon', action: 'display', unsupported: true } });
+    assert.deepEqual(stored(['TRIGGER:-PT5M', 'ACTION:DISPLAY', 'ACTION:AUDIO']), { reminder: { trigger: '-PT5M', action: 'display', unsupported: true } });
+    assert.deepEqual(stored(['TRIGGER:-pt5m', 'ACTION:AUDIO']), { reminder: { trigger: '-pt5m', action: 'audio', unsupported: true } });
+  });
+
   it('marks an alarm holding a component unsupported', () => {
     assert.equal(classifyAlarm(display('-PT5M'), LOGIN, false, true).reminder.unsupported, true);
   });
@@ -223,6 +257,7 @@ describe('planReminders', () => {
     refused(() => planReminders(three, wanted([{ trigger: '-PT9M', action: 'audio', unsupported: true }]), true), /reminders\[0\] is marked unsupported and matches no reminder stored/);
     refused(() => planReminders(three, wanted([{ trigger: '-PT1H', action: 'display', unsupported: true }]), true), /reminders\[0\] is marked unsupported/);
     refused(() => planReminders(three, wanted([{ trigger: '-PT5M', action: 'audio', relativeTo: 'end', unsupported: true }]), true), /reminders\[0\] is marked unsupported/);
+    refused(() => planReminders(three, wanted([{ trigger: '-PT5M', action: 'procedure', unsupported: true }]), true), /reminders\[0\] is marked unsupported/);
   });
 
   it('does not match a writable entry to an unsupported stored reminder with the same trigger', () => {

@@ -151,6 +151,7 @@ describe('create_calendar_event writes reminders (#200)', () => {
 
   it('will not address an email reminder to a login that is not an address', async () => {
     await assert.rejects(() => createdWith([{ trigger: '-PT5M', action: 'email' }], 'test'), /configured CalDAV username is not usable/);
+    await assert.rejects(() => createdWith([{ trigger: '-PT9M' }, { trigger: '-PT5M', action: 'email' }], 'test'), /configured CalDAV username is not usable/);
     assert.ok((await createdWith([{ trigger: '-PT5M' }], 'test')).includes('ACTION:DISPLAY'));
   });
 });
@@ -212,6 +213,20 @@ describe('update_calendar_event changes reminders (#200)', () => {
     assert.match(updateCalendarEventContent(result, '')[0].text, /\. The event no longer follows its calendar's default reminders: its reminders are now the ones stored on it\.$/);
   });
 
+  it('says both things, as two text items, when a removal lands on an event that followed the defaults', async () => {
+    const { client } = clientOver(eventWith([FLAG], DEFAULT_1H, AUDIO));
+    const result = await client.updateCalendarEvent(UID, { reminders: [], replaceReminders: true, notify: false });
+    const content = updateCalendarEventContent(result, '');
+    assert.deepEqual(content.map(c => c.type), ['text', 'text']);
+    assert.match(content[0].text, /are now the ones stored on it\. One reminder this server cannot write was kept; remove it in Fastmail\.$/);
+    assert.deepEqual(updateCalendarEventContent({ eventId: UID }, '').map(c => c.type), ['text']);
+  });
+
+  it('names replaceReminders when its value is not a boolean', async () => {
+    const { client } = clientOver(eventWith(POPUP_1H));
+    await refused(() => client.updateCalendarEvent(UID, { reminders: [], replaceReminders: 'perhaps' }), /replaceReminders/);
+  });
+
   it('counts several kept reminders in the plural', async () => {
     const { client } = clientOver(eventWith(POPUP_1H, AUDIO, AUDIO));
     const result = await client.updateCalendarEvent(UID, { reminders: [], replaceReminders: true });
@@ -265,6 +280,39 @@ describe('applyReminders', () => {
     const nested = ['BEGIN:VALARM', 'TRIGGER:-PT1H', 'ACTION:DISPLAY', 'BEGIN:X-INNER', 'X-A:1', 'END:X-INNER', 'END:VALARM'];
     const out = applyReminders(eventWith(nested), [], true, LOGIN, '\r\n');
     assert.deepEqual(out, { data: eventWith(nested) });
+  });
+
+  it('reads a folded action or trigger whole', () => {
+    const folded = ['BEGIN:VALARM', 'TRIGGER:-PT', ' 1H', 'ACTION:DIS', ' PLAY', 'END:VALARM'];
+    const data = eventWith(['DESCRIPTION:An event-level line', ' folded before any alarm'], folded);
+    assert.deepEqual(applyReminders(data, wanted([{ trigger: '-PT1H' }]), false, LOGIN, '\r\n'), { data });
+  });
+
+  it('counts only a VALARM directly inside the event', () => {
+    const wrapped = ['BEGIN:X-WRAP', 'X-A:1', ...POPUP_1H, 'END:X-WRAP'];
+    const other = ['BEGIN:X-OTHER', 'TRIGGER:-PT1H', 'ACTION:DISPLAY', 'END:X-OTHER'];
+    const data = eventWith(wrapped, other);
+    assert.deepEqual(applyReminders(data, [], true, LOGIN, '\r\n'), { data });
+  });
+
+  it('refuses a resource whose event never opens or never closes, and one with a folded marker', () => {
+    assert.throws(() => applyReminders('BEGIN:VCALENDAR\r\nEND:VCALENDAR', [], true, LOGIN, '\r\n'), /^Error: scanAlarmBlocks: BEGIN:VEVENT not found$/);
+    assert.throws(() => applyReminders('BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x', [], true, LOGIN, '\r\n'), /^Error: scanAlarmBlocks: END:VEVENT not found$/);
+    const hidden = eventWith(['BEGIN:VALARM', 'TRIGGER:-PT1H', 'ACTION:DISPLAY', 'END:VAL', ' ARM']);
+    assert.throws(() => applyReminders(hidden, [], true, LOGIN, '\r\n'), /component boundary hidden behind a folded line/);
+  });
+
+  it('checks the login only when an email reminder is being added', () => {
+    assert.ok(applyReminders(eventWith(), wanted([{ trigger: '-PT5M' }]), false, 'test', '\r\n').outcome);
+    assert.throws(() => applyReminders(eventWith(), wanted([{ trigger: '-PT5M' }, { trigger: '-PT9M', action: 'email' }]), false, 'test', '\r\n'), /configured CalDAV username is not usable/);
+  });
+
+  it('folds a long recipient line with the line ending it is given', () => {
+    const login = `${'a'.repeat(70)}@example.com`;
+    const out = applyReminders(eventWith().replace(/\r\n/g, '\n'), wanted([{ trigger: '-PT5M', action: 'email' }]), false, login, '\n', () => 'u');
+    assert.ok(!out.data.includes('\r'));
+    assert.match(out.data, /\nATTENDEE:mailto:a+\n a+@example\.com\nSUMMARY:Reminder\n/);
+    assert.ok(out.data.split('\n').every(line => line.length <= 75));
   });
 
   it('writes the line ending it is given', () => {
