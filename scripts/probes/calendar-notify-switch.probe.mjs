@@ -52,7 +52,7 @@ const GROUPS = [
   { id: 'E1Q', kind: 'org', when: 'future', guests: ['gq'], needs: ['E1'], steps: [
     { phase: 1, case: '1q', op: 'create', notify: false, guests: ['gq'] },
     { phase: 2, case: '7q', op: 'update', args: { participants: [], notify: false } }] },
-  { id: 'E2', kind: 'org', when: 'future', guests: ['s'], needs: ['E1'], steps: [
+  { id: 'E2', kind: 'org', when: 'future', guests: ['s'], steps: [
     { phase: 1, case: 's0', op: 'create', notify: false, guests: ['s'] },
     { phase: 2, case: '2', op: 'update', args: { notify: true } }] },
   { id: 'E3', kind: 'org', when: 'future', guests: ['k'], needs: ['EH'], steps: [

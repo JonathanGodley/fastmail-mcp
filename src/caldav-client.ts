@@ -6176,7 +6176,7 @@ export class CalDAVCalendarClient {
       // Removing every guest keeps the ORGANIZER and its own attendee line, as the Fastmail web
       // app does, so the server can send the removed guests a cancellation (#283).
       const organizerKey = writtenOrganizerKey(data);
-      const organizerLines = fields.participants.length > 0 || organizerKey === undefined ? []
+      const organizerLines = fields.participants.length > 0 ? []
         : parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').filter(line => {
           const split = splitPropertyLine(line);
           return !!split && calendarAddressKey(split.value) === organizerKey;
