@@ -1426,7 +1426,7 @@ interface AlarmBlock {
  */
 function scanAlarmBlocks(lines: string[]): { blocks: AlarmBlock[]; veventEnd: number } {
   const veventStart = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
-  if (veventStart === -1) throw new Error('scanAlarmBlocks: BEGIN:VEVENT not found');
+  if (veventStart === -1) throw new Error('scanAlarmBlocks: the stored record holds no event');
   const blocks: AlarmBlock[] = [];
   let open: AlarmBlock | undefined;
   let depth = 0;
@@ -1453,7 +1453,7 @@ function scanAlarmBlocks(lines: string[]): { blocks: AlarmBlock[]; veventEnd: nu
       open.lines.push(lines[i]);
     }
   }
-  throw new Error('scanAlarmBlocks: END:VEVENT not found');
+  throw new Error('scanAlarmBlocks: the stored event is never closed');
 }
 
 // TRUE on `X-JMAP-USEDEFAULTALERTS`: the server supplies the calendar's default reminders on
