@@ -973,7 +973,6 @@ function propertyName(text: string): string | undefined {
   return /^([A-Za-z0-9-]+)[;:]/.exec(text)?.[1].toUpperCase();
 }
 
-/** One property of an iCalendar block, as `icalProperties` reads it. */
 interface ICalProperty {
   /** Upper-cased; '' for a line that is not blank but has no name `propertyName` can read. */
   name: string;
