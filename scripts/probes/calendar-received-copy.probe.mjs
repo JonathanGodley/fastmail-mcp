@@ -134,7 +134,8 @@ async function server() {
   const url = found[0].url;
   const stored = async () => (await dav('GET', url)).text;
   const lines = (data, names) => unfold(data).filter(l => names.test(l)).map(redact);
-  const others = data => unfold(data).filter(l => !/^(TRANSP|BEGIN:VALARM|END:VALARM|UID:[0-9a-f-]{36}$|TRIGGER|ACTION|DESCRIPTION:Reminder|X-JMAP-USEDEFAULTALERTS)/i.test(l)).join('\n');
+  // LAST-MODIFIED is left out too: a copy stored without one gains it on the first accepted step.
+  const others = data => unfold(data).filter(l => !/^(LAST-MODIFIED|TRANSP|BEGIN:VALARM|END:VALARM|UID:[0-9a-f-]{36}$|TRIGGER|ACTION|DESCRIPTION:Reminder|X-JMAP-USEDEFAULTALERTS)/i.test(l)).join('\n');
   const client = createClient({ env: process.env });
   try {
     await client.init();
@@ -147,7 +148,12 @@ async function server() {
       const r = await call(args);
       const after = await stored();
       check(`${name}: ${accepted ? 'accepted' : 'refused'}`, r.ok === accepted, redact(r.text).slice(0, 300));
-      if (accepted) check(`${name}: nothing else stored changed`, others(before) === others(after));
+      if (accepted) {
+        check(`${name}: nothing else stored changed`, others(before) === others(after));
+        const value = n => unfold(after).find(l => l.startsWith(`${n}:`))?.slice(n.length + 1);
+        const had = unfold(before).find(l => l.startsWith('LAST-MODIFIED:'))?.slice(14);
+        check(`${name}: LAST-MODIFIED is ${had ? 'as it was' : 'now DTSTAMP\'s value'}`, value('LAST-MODIFIED') === (had ?? value('DTSTAMP')));
+      }
       else check(`${name}: stored bytes unchanged`, before === after);
       console.log(`RECORD ${name}: ${JSON.stringify(lines(after, /^(TRANSP|TRIGGER|ACTION|SEQUENCE|DTSTAMP|LAST-MODIFIED|ATTENDEE.*<account>)/i))}`);
       if (accepted) console.log(`RECORD ${name}: response mentions mail or scheduling: ${/mail|notif|schedul/i.test(r.text)}`);
