@@ -658,6 +658,25 @@ raw CalDAV `GET` and `PUT` in collections the probe made and deleted.
   event and takes recipients from the alarm's `ATTENDEE`; Fastmail's notifier is not in upstream, and
   no reminder was left to fire.
 
+## Availability: what the client offers on a received invitation
+
+The web client offers no way to change the guests, title or time of an invitation this account
+received, and `update_calendar_event` refuses those (#278). The client's Edit does change this
+account's copy in other ways: its calendar, its colour, "show as" (free or busy) and its reminders.
+`update_calendar_event` refuses every edit to such an invitation, `transparency` included. What the
+client writes when it saves one of those is unmeasured.
+
+**Measured on 21 December 2026** in the web client, one account. The event was written into a temporary
+calendar collection with a CalDAV `PUT`, organised by an address at `.invalid`, with a second `.invalid`
+guest and the account as a `NEEDS-ACTION` attendee; it had ended earlier the same day.
+
+- **The event's panel** shows Going, Maybe and Not going, the guest list, and Edit and Delete.
+- **Edit** offers the calendar, colour, "show as" and reminders, and nothing else.
+- **The menu beside Edit** offers Duplicate, Download and "Email everyone invited".
+
+**Unmeasured.** An invitation delivered by email rather than written by `PUT`, and one that has not
+ended, may show a different panel.
+
 ## Authoring: what the client writes for a memo
 
 A Fastmail memo is a message of its own in the `memos` mailbox, linked to the message it annotates.

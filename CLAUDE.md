@@ -39,6 +39,10 @@ Prefer batching related changes into one release: every shipped change pays the 
 
 Release notes AND the git tag annotation message are consumer-facing: describe each change and cite its public `#issue`; never use internal plan codenames. Match the style of the existing fork releases.
 
+## Match the Fastmail web app
+
+Where a tool does something the Fastmail web app also does, it does it the way the app does: the same mail goes out, and the same records are written. Measure what the app does before choosing a default or a behaviour, and never derive it from the RFCs or the server alone. A departure from the app needs the operator's ruling.
+
 ## Where design rationale lives
 
 Per-feature behaviour rationale lives in the relevant fork GitHub issue, e.g. `edit_draft` coupling (#4), reply-quote sanitiser posture (#7), the html→text fallback reject rule (#15), faithful draft recreate (#16), attachment confinement (#1). Cross-cutting rationale lives in `docs/*.md`, listed in CONTRIBUTING.md. `docs/fastmail-action-availability.md` is the authority for any "what does Fastmail mean by this verb" question; extend it by measuring a view, never by inferring from a role's name. Live measurements are made with the probes in `scripts/probes/` (see its README).
