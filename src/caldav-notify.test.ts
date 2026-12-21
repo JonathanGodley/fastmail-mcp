@@ -1105,6 +1105,12 @@ describe('update_calendar_event on an event this account does not organise (#278
       assert.match(cleared.params.calendarObject.data!, /\r\nDTSTAMP:20261201T000000Z\r\n/);
     });
 
+    it('gives a copy with no LAST-MODIFIED one equal to its DTSTAMP, as the web app does', async () => {
+      const { params } = await update(ical('e1', [...received(), MAILED_ALICE]), { transparency: 'free' });
+      const stamps = params.calendarObject.data!.split('\r\n').filter((l: string) => /^(DTSTAMP|LAST-MODIFIED)/.test(l));
+      assert.deepEqual(stamps.sort(), ['DTSTAMP:20261201T000000Z', 'LAST-MODIFIED:20261201T000000Z']);
+    });
+
     it('still stamps an event this account organises', async () => {
       const { params } = await update(ical('e1', [...organised([MAILED_ALICE]), 'LAST-MODIFIED:20261202T000000Z']), { transparency: 'free' });
       const stamps = params.calendarObject.data!.split('\r\n').filter((l: string) => /^(DTSTAMP|LAST-MODIFIED)/.test(l));

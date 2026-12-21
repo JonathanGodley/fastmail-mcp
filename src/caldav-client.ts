@@ -6612,8 +6612,13 @@ export class CalDAVCalendarClient {
       data = replaceICalProperty(data, 'SEQUENCE', `SEQUENCE:${existingSeq + 1}`);
     }
 
-    // The web app's save of an own-copy edit leaves both stamps as they were (#287).
-    if (!ownCopyEdit) {
+    // The web app's save of an own-copy edit leaves DTSTAMP alone, and LAST-MODIFIED too once the
+    // copy has one; a copy without one comes back carrying DTSTAMP's value (measured, #287).
+    if (ownCopyEdit) {
+      const vevent = extractVEvent(data) ?? '';
+      const stamp = parseICalValue(vevent, 'DTSTAMP');
+      if (stamp && !parseICalValue(vevent, 'LAST-MODIFIED')) data = replaceICalProperty(data, 'LAST-MODIFIED', `LAST-MODIFIED:${stamp}`);
+    } else {
       const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
       data = replaceICalProperty(data, 'DTSTAMP', `DTSTAMP:${now}`);
       data = replaceICalProperty(data, 'LAST-MODIFIED', `LAST-MODIFIED:${now}`);
