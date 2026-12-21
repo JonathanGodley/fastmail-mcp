@@ -605,6 +605,105 @@ the bounce from the `.invalid` organizer carried an attached original with `METH
   `respond_to_calendar_event` refuses an event as soon as it has ended, which is stricter than that
   cut-off.
 
+## The platform: reminders on a calendar event
+
+A reminder is a `VALARM` inside the `VEVENT`. The `reminders` parameter of the calendar write tools
+(#200) rests on how Fastmail stores one, and on a second mechanism: an event can follow its
+calendar's default reminders instead of carrying its own.
+
+**Measured on 21 December 2026** by `scripts/probes/calendar-alarms.probe.mjs`, one account, with
+raw CalDAV `GET` and `PUT` in collections the probe made and deleted.
+
+- **A new event with no alarm and no flag has no reminder.** It is stored as sent.
+- **`X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE` on a new event makes it follow the defaults.** Sent
+  with no alarm, it read back with one alarm the server added: `ACTION:DISPLAY`, a `UID`,
+  `X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE`, and a `DESCRIPTION` equal to the event's `SUMMARY`. The
+  flag line gained an `X-JMAP-ATAG` parameter. The alarm did not come from the collection's CalDAV
+  `default-alarm-vevent-datetime` property, which the probe had set to a different offset.
+- **The flag and an explicit alarm do not combine on a new event.** Sent with both, the event read
+  back with the server's default alarm only.
+- **A flagged event written back as read, with a new `SUMMARY`, keeps following the defaults**: one
+  alarm, whose `DESCRIPTION` is the new summary.
+- **Any write that changes a flagged event's alarms turns the flag off.** As read plus one more alarm
+  gave two alarms and the flag `FALSE`; as read without the default alarm gave none; alarms stripped
+  with a plain `TRUE` flag gave none. On an event with an explicit alarm and no flag, stripping the
+  alarm and adding a `TRUE` flag also gave none. So a `PUT` cannot put an existing event back on its
+  calendar's defaults.
+- **Explicit alarms are stored as sent**: a `DISPLAY` alarm, an `EMAIL` alarm with an `ATTENDEE` equal
+  to the CalDAV login, and an `EMAIL` alarm with no `ATTENDEE`.
+- **What the web client writes.** One event made there with an alert, an email reminder and a second
+  alert had no `X-JMAP-USEDEFAULTALERTS` line. Each alarm had a `UID` and
+  `TRIGGER;RELATED=START:<duration>`; a `DISPLAY` alarm carried `DESCRIPTION:Reminder`; the `EMAIL`
+  alarm carried one `ATTENDEE` equal to the CalDAV login and no `SUMMARY` or `DESCRIPTION`. This
+  server writes the same lines, the `EMAIL` alarm's missing `SUMMARY` and `DESCRIPTION` included,
+  though RFC 5545 §3.6.6 asks for both.
+- **What is stored on one account.** Of 924 event resources, 760 held at least one alarm and 21 had
+  the flag `TRUE`; the most alarms on one resource was 9. Nearly every alarm was a relative
+  trigger; both `DISPLAY` and `EMAIL` occur, as do triggers after the start and `EMAIL` alarms
+  addressed to someone other than the login.
+- **The tools' own write path agrees** (the probe's `server` phase, through the built server, which
+  writes with `If-Match`). A create with no `reminders` read back with the server's default alarm and
+  `usesDefaultReminders`; with `[]`, no alarm and no flag; with a pop-up and an email reminder, those
+  two alarms as written. An update that added a reminder kept the stored alarms, and the read list
+  passed back unchanged left them byte for byte the same. A removal was refused without
+  `replaceReminders`, leaving the stored bytes untouched, and applied with it. Adding a reminder to
+  the event that followed the defaults left the flag `FALSE` and both alarms stored.
+
+**Unmeasured.**
+
+- **Which calendars have defaults, and what they are.** Upstream Cyrus keeps them per calendar and per
+  user, separately for timed and all-day events; a flagged event can have no alarm at all (see the
+  client-authored events above).
+- **What an email reminder says and who receives it.** Upstream Cyrus builds the message from the
+  event and takes recipients from the alarm's `ATTENDEE`; Fastmail's notifier is not in upstream, and
+  no reminder was left to fire.
+
+## Availability: what the client offers on a received invitation
+
+The web client offers no way to change the guests, title or time of an invitation this account
+received, and `update_calendar_event` refuses those (#278). The client's Edit does change this
+account's copy in other ways: its calendar, its colour, "show as" (free or busy) and its reminders.
+`update_calendar_event` writes two of those, `transparency` and `reminders`, as the client does
+(#287), and has no parameter for the other two.
+
+**Measured on 21 December 2026** in the web client, one account. The event was written into a temporary
+calendar collection with a CalDAV `PUT`, organised by an address at `.invalid`, with a second `.invalid`
+guest and the account as a `NEEDS-ACTION` attendee; it had ended earlier the same day.
+
+- **The event's panel** shows Going, Maybe and Not going, the guest list, and Edit and Delete.
+- **Edit** offers the calendar, colour, "show as" and reminders, and nothing else.
+- **The menu beside Edit** offers Duplicate, Download and "Email everyone invited".
+
+**What each Edit setting writes**, measured the same day with
+`scripts/probes/calendar-received-copy.probe.mjs` on an event of the same make that had not ended,
+reading the stored iCalendar after each save:
+
+- **Show as.** Free stored `TRANSP:TRANSPARENT`; back to Busy stored `TRANSP:OPAQUE`, not the
+  property's removal.
+- **Reminders.** A "1 hour before" alert stored one `VALARM` with `UID`, `TRIGGER;RELATED=START:-PT1H`,
+  `ACTION:DISPLAY` and `DESCRIPTION:Reminder`, the shape the client writes on an event of its own.
+  Removing it removed the block. No `X-JMAP-USEDEFAULTALERTS` line appeared either way.
+- **Colour.** Stored `COLOR` on the event with a hex value; the collection's own colour property did
+  not change.
+- **Calendar.** The event left the first temporary collection and appeared in the second with the
+  same `UID`, attendees and stamps.
+- **In every save** `SEQUENCE`, this account's `PARTSTAT` and `DTSTAMP` stayed as stored, and the
+  other properties kept their values; the client re-ordered them and added `CALSCALE`. The hand-made
+  copy had no `LAST-MODIFIED`: after the first save it carried one equal to `DTSTAMP`, which later
+  saves left alone.
+- **Mail.** No message naming the organiser's `.invalid` address or the event's title reached the
+  account that day, in any mailbox, Trash and Spam included. That address cannot receive, so a reply
+  the server had tried to send would have come back as a delivery failure; that none was sent is
+  inferred from that.
+- **The built server**, on the same event: `transparency` to free and to busy, a reminder added and
+  a reminder removed were each accepted and changed nothing else stored; `title` alone,
+  `transparency` with `title` and `reminders` with `notify` were each refused with the stored bytes
+  unchanged.
+
+**Unmeasured.** An email reminder on a received invitation, in the client or through the tool: only
+a pop-up was saved. An invitation delivered by email rather than written by `PUT` may show a different
+panel, and may start out following its calendar's default reminders, which the hand-made copy did not.
+
 ## Authoring: what the client writes for a memo
 
 A Fastmail memo is a message of its own in the `memos` mailbox, linked to the message it annotates.

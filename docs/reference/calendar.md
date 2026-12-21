@@ -16,7 +16,11 @@ A calendar write can make the server email people from this account: an invitati
 
 **Which event is which.** `get_calendar_event`'s `organizer` tells the two cases apart. Where it is one of this account's scheduling addresses (the CalDAV `calendar-user-address-set`, which the server matches it against, so an alias counts), the event is yours: a delete with notify on asks the server to cancel it for its attendees. Where it is anyone else, the event is an invitation you received: a delete with notify on asks the server to send that organizer a **decline**, so pass `notify: false` to drop one quietly. An update or delete of an event with an `ORGANIZER` reads that address set first, and refuses, changing nothing, when it cannot be read; the approval preview then says it cannot tell. An event with no organizer has nothing to schedule.
 
+**On an invitation someone else organises, only `transparency` and `reminders` can be changed** ([#287](https://github.com/JonathanGodley/fastmail-mcp/issues/287)), in a call that passes nothing else (`replaceReminders` and `clearFields: ["transparency"]` included); any other field, `notify` among them, refuses the whole call. That is what the Fastmail web app's Edit changes on a received invitation, beside its calendar and colour, which no tool here sets. Such a write always goes with scheduling off, so it mails no one, and it leaves `SEQUENCE`, `DTSTAMP` and `LAST-MODIFIED` as stored (a copy with no `LAST-MODIFIED` gets one equal to its `DTSTAMP`, as the web app's save gives it).
+
 This is the one hole in the draft-first posture, and it matters most if you are relying on tool names for permissions: gating `send_draft` gates every message you *compose*, and gates none of this. A caller that can reach the three write tools can pass `notify: true`, and `respond_to_calendar_event` always mails (it takes no `notify`). An operator who needs the guarantee that nothing leaves the account has to deny `create_calendar_event`, `update_calendar_event`, `respond_to_calendar_event` **and `delete_calendar_event`** alongside `send_draft`; delete belongs on that list because it takes no `participants` and so reads like a local removal. Deleting one occurrence of a repeating event (`occurrence`) never sends mail, because a series with attendees or an organizer is refused.
+
+An email reminder ([Reminders](#reminders)) is also mail the server sends with no `send_draft` call, but only to this account's own CalDAV login, never to a guest, and `notify` does not govern it.
 
 ## Answering an invitation
 
@@ -208,6 +212,38 @@ The caller-facing values are **`busy`** and **`free`** — what the `transparenc
 
 **`update_calendar_event` changes free/busy only when you ask it to.** `transparency` sets or replaces the value; `clearFields: ["transparency"]` removes the property, which leaves the event reading as busy without saying so. Omit both and the stored value survives everything else the call does — **including a change of frame, in either direction**. An all-day event you convert to a meeting stays marked free, and a timed event you convert to all-day keeps whatever it had, so pass `transparency` alongside the new dates when the converted event should read differently.
 
+## Reminders
+
+`create_calendar_event` and `update_calendar_event` take `reminders`, and `get_calendar_event` shows them ([#200](https://github.com/JonathanGodley/fastmail-mcp/issues/200)). `list_calendar_events` rows never carry them.
+
+**One reminder is `{ trigger, action?, relativeTo? }`.**
+
+- `trigger` is a signed iCalendar duration counted from the event's start, **negative for before it**: `"-PT30M"` is 30 minutes before, `"-P1D"` a day before, `"PT0S"` at the start. `"PT30M"`, with no minus sign, is 30 minutes *after* the start. A reminder at a fixed date and time cannot be set.
+- `action` is `"display"` (a notification on your devices, the default) or `"email"`. An email reminder is mailed by the server to this account's own CalDAV login at that time, with no `send_draft` call; it cannot be addressed to anyone else.
+- `relativeTo: "end"` counts the trigger from the event's end instead.
+
+At most 20 reminders are accepted in one call. Any other key in an entry is refused by name.
+
+**On create, leaving `reminders` out makes the event follow its calendar's default reminders**, if the calendar has any, as an event made in the Fastmail client does. `reminders: []` makes an event with none, and a list makes an event with exactly those.
+
+**On a read**, `reminders` lists each stored reminder in the same shape, with two marks:
+
+- `default: true`: the server supplies this reminder from the calendar's defaults. `usesDefaultReminders: true` on the event says it follows those defaults, which may be none, so the flag can appear with no `reminders` at all.
+- `unsupported: true`: a reminder this server cannot write, shown with its stored `action` and `trigger`. That is one at a fixed time, one that repeats, one with a sound or another action, an email reminder to any address other than this account's login, or one carrying a property this server does not know.
+
+**On update, `reminders` is the whole list.** Read the event, change the list, and pass it back. `default` is accepted and ignored. `unsupported` is not ignored: an entry carrying it stands for the stored reminder it was shown on, and is refused when it matches none, while the same entry without the mark is added as a new reminder beside the stored one.
+
+- A reminder that stays keeps everything stored on it. Two triggers are the same reminder when they are the same length of time (`"-PT60M"` and `"-PT1H"`), with the same `action` and `relativeTo`; `"-P1D"` and `"-PT24H"` are different reminders, since a day is not always 24 hours.
+- A call that only adds needs nothing else.
+- A call that would **remove** a stored reminder is refused unless `replaceReminders: true` is passed. The refusal lists the reminders that would go, in the shape above, and changes nothing. With the flag, the response carries a second item, `{"removedReminders": [...]}`, holding each removed reminder as it was stored.
+- `reminders: []` with the flag removes every reminder this server can write.
+- A reminder shown as `unsupported` is never removed here and need not be passed; the response says how many were kept. Remove one in Fastmail.
+- Leaving `reminders` out leaves the stored reminders alone. `replaceReminders` without `reminders` is refused.
+
+**Changing the reminders of an event that follows its calendar's defaults ends that.** The server stops supplying the defaults to that event, its reminders become the ones stored on it, and the response says so. No tool here puts an event back on its calendar's defaults; do that in Fastmail.
+
+A reminder change leaves `SEQUENCE` alone. On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests for a change to reminders alone is not measured, and `notify: false` rules it out.
+
 ## One `eventId` can name more than one record
 
 A `UID` is unique inside **one calendar**, not across the account, so two calendars can hold the same id. The three tools answer that differently, and the split is deliberate ([#101](https://github.com/JonathanGodley/fastmail-mcp/issues/101)).
@@ -270,4 +306,5 @@ Single (non-repeating) events are unaffected.
 
 - **Recurring events, on read**: `list_calendar_events` always expands recurrences, while `get_calendar_event` returns the series master at its original date. How rows are windowed, and the cases that put a row outside the window or keep one out of it, are in the `list_calendar_events` and `get_calendar_event` entries in [tools.md](tools.md#calendar-tools).
 - **Recurring events, on write**: only deleting one occurrence is supported — see [Repeating events: only one occurrence can be deleted](#repeating-events-only-one-occurrence-can-be-deleted) above.
+- **Reminders**: not shown on `list_calendar_events` rows, and not settable on a repeating event, since `update_calendar_event` refuses one — see [Reminders](#reminders).
 - **Attendee parameters**: RSVP, ROLE, CUTYPE and other attendee parameters are parsed on read but not settable on create/update — only `email` and `name` are accepted.

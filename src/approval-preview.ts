@@ -134,6 +134,7 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'received': 'a received invitation that has not ended',
   'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
   'no-organizer': 'this call leaves the event with no organizer, so the server mails no one',
+  'own-copy': 'this changes only your copy of an invitation you received',
 };
 
 const FATE_TEXT: Record<GuestFate, string> = {
@@ -180,9 +181,9 @@ type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>
  * step by hand: tool-schema.test.ts reads that handler's own destructure as text.
  */
 function updateEventFields(args: any): UpdateEventFields {
-  const { title, description, start, end, location, timeZone, transparency, notify } = args;
+  const { title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders } = args;
   return {
-    title, description, start, end, location, timeZone, transparency, notify,
+    title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders,
     participants: coerceParticipants(args.participants),
     clearFields: coerceStringArrayStrict(args.clearFields, 'clearFields'),
   };
