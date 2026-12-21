@@ -235,7 +235,7 @@ async function eventFields(
     '2_when': one ? shown(args.occurrence) : [eventWhen(event), ends].filter(Boolean).join(', '),
     ...(plan ? planFields(plan, verb === 'change' && args.participants !== undefined)
       : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
-    // Removing yourself from someone else's event can send them a reply.
+    // Deleting someone else's event can send them a decline.
     '6_organizer': event.organizer && `${person(event.organizer)}${whose}`,
   };
 }

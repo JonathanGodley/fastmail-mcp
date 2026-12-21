@@ -309,7 +309,7 @@ describe('CalDAVCalendarClient.respondToCalendarEvent', () => {
 
   it('refuses an event nested inside another component with the answer verb', async () => {
     const data = invite({ extra: ['BEGIN:VALARM', 'BEGIN:VEVENT', 'END:VEVENT', 'END:VALARM'] });
-    await refused({ objects: [{ data, url: URL, etag: ETAG }] }, /this server will not answer an event stored that way/);
+    await refused({ objects: [{ data, url: URL, etag: ETAG }] }, /: "Planning" is stored in a malformed form, so this server will not answer it\.$/);
   });
 
   it('refuses a match that came back without its etag, which the write needs for If-Match', async () => {

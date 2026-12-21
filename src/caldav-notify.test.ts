@@ -1101,6 +1101,25 @@ describe('update_calendar_event on an event this account does not organise (#278
     assert.equal(dav.fetchCalendarUserAddresses.mock.callCount(), 1);
   });
 
+  it('refuses a create with guests when the address set cannot be read or holds no mail address', async () => {
+    const event = {
+      calendarId: 'Personal', title: 'T', start: '2027-01-10T09:00:00Z', end: '2027-01-10T10:00:00Z', participants: [{ email: 'alice@example.com' }],
+    };
+    const unreadable = makeClient();
+    unreadable.dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });
+    await assert.rejects(unreadable.client.createCalendarEvent(event), (e: Error) => {
+      assert.equal(e.message, 'Cannot create: this server could not read this account\'s calendar addresses, so it cannot tell whether the CalDAV login is one of them. Nothing was changed. Retry the call.');
+      return true;
+    });
+    assert.equal(unreadable.dav.createCalendarObject.mock.callCount(), 0);
+    const noMail = makeClient(undefined, ['/principals/me/']);
+    await assert.rejects(noMail.client.createCalendarEvent(event), (e: Error) => {
+      assert.equal(e.message, 'Cannot create: this account\'s calendar address set holds no mail address, so it cannot tell whether the CalDAV login is one of them. Nothing was changed.');
+      return true;
+    });
+    assert.equal(noMail.dav.createCalendarObject.mock.callCount(), 0);
+  });
+
   it('refuses a login that reads back as no address, as the server cuts it at a NUL', async () => {
     const { client, dav } = makeClient(undefined, ['mailto:me@example.com', 'mailto:me'], 'me%00@example.com');
     await assert.rejects(client.createCalendarEvent({

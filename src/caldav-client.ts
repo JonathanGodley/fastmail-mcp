@@ -622,9 +622,7 @@ function walkICalComponents(icalData: string, onProperty: (line: string, stack: 
  */
 function hiddenLayoutRefusal(action: EventWriteAction, title: string): InvalidInputError {
   return new InvalidInputError(
-    `"${echoCallerText(title)}" is stored with an event nested inside another component, a component closed out of order, `
-    + 'or a BEGIN or END line carrying parameters, '
-    + `and this server will not ${action === 'update' ? 'write to' : actionVerb(action)} an event stored that way. Nothing was changed.`,
+    `"${echoCallerText(title)}" is stored in a malformed form, so this server will not ${action === 'update' ? 'change' : actionVerb(action)} it.`,
   );
 }
 
@@ -6549,8 +6547,10 @@ export class CalDAVCalendarClient {
    * answer under an address outside the set would write a status and mail nobody. Fails closed.
    */
   private async schedulingAddresses(client: DAVClient, collectionUrl: string, action = 'answer'): Promise<Map<string, string>> {
-    const unreadable = () => new Error(
-      `Cannot ${action}: this server could not read this account's calendar addresses (the CalDAV `
+    const loginTest = 'so it cannot tell whether the CalDAV login is one of them. Nothing was changed.';
+    const unreadable = () => new Error(action === 'create'
+      ? `Cannot create: this server could not read this account's calendar addresses, ${loginTest} Retry the call.`
+      : `Cannot ${action}: this server could not read this account's calendar addresses (the CalDAV `
       + `calendar-user-address-set), so it cannot tell ${action === 'answer' ? 'which attendee is you' : action === 'update' ? 'how the server schedules this event' : 'whether you organise this event'}. Nothing was changed. Retry the call.`,
     );
     let hrefs: string[] | undefined;
@@ -6575,8 +6575,9 @@ export class CalDAVCalendarClient {
       if (address && !addresses.has(asciiLower(address))) addresses.set(asciiLower(address), addressText(address));
     }
     if (addresses.size === 0) {
-      throw new Error(
-        `Cannot ${action}: this account's calendar address set holds no mail address, so ${action === 'update' ? 'it cannot tell how the server schedules this event' : `no ${action === 'answer' ? 'attendee' : 'organizer'} line can be yours`}. Nothing was changed.`,
+      throw new Error(action === 'create'
+        ? `Cannot create: this account's calendar address set holds no mail address, ${loginTest}`
+        : `Cannot ${action}: this account's calendar address set holds no mail address, so ${action === 'update' ? 'it cannot tell how the server schedules this event' : `no ${action === 'answer' ? 'attendee' : 'organizer'} line can be yours`}. Nothing was changed.`,
       );
     }
     return addresses;

@@ -6199,9 +6199,7 @@ describe('update and whole-event delete refuse a VEVENT nested inside the stored
     assert.ok(err instanceof Error && err.name === 'InvalidInputError', `expected InvalidInputError, got ${err}`);
     assert.equal(
       (err as Error).message,
-      `"Hidden 'x Separately" is stored with an event nested inside another component, a component closed out of order, `
-        + 'or a BEGIN or END line carrying parameters, '
-        + `and this server will not ${action} an event stored that way. Nothing was changed.`,
+      `"Hidden 'x Separately" is stored in a malformed form, so this server will not ${action} it.`,
     );
     assert.doesNotMatch((err as Error).message, /web interface|Fastmail client/i);
     return true;
@@ -6225,7 +6223,7 @@ describe('update and whole-event delete refuse a VEVENT nested inside the stored
 
   it('an update of a meeting whose ATTENDEE follows a nested VEVENT is refused', async () => {
     const { c, m } = client(MEETING);
-    await assert.rejects(() => c.updateCalendarEvent(UID, { start: '2026-08-22T11:00:00Z', end: '2026-08-22T12:00:00Z' }), refusal('write to'));
+    await assert.rejects(() => c.updateCalendarEvent(UID, { start: '2026-08-22T11:00:00Z', end: '2026-08-22T12:00:00Z' }), refusal('change'));
     nothingWritten(m);
   });
 
@@ -6236,13 +6234,13 @@ describe('update and whole-event delete refuse a VEVENT nested inside the stored
     await assert.rejects(() => del.c.deleteCalendarEvent(UID), refusal('delete'));
     nothingWritten(del.m);
     const upd = client(stored(['BEGIN;X-P=1:VEVENT', 'END;X-P=1:VEVENT'], ['ATTENDEE:mailto:guest@example.com']));
-    await assert.rejects(() => upd.c.updateCalendarEvent(UID, { title: 'New' }), refusal('write to'));
+    await assert.rejects(() => upd.c.updateCalendarEvent(UID, { title: 'New' }), refusal('change'));
     nothingWritten(upd.m);
   });
 
   it('an update of a series whose RRULE follows a nested VEVENT is refused', async () => {
     const { c, m } = client(SERIES);
-    await assert.rejects(() => c.updateCalendarEvent(UID, { title: 'New' }), refusal('write to'));
+    await assert.rejects(() => c.updateCalendarEvent(UID, { title: 'New' }), refusal('change'));
     nothingWritten(m);
   });
 });
