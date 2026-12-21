@@ -5724,7 +5724,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     }
 
     // A component the per-block scan cannot see past must not hide a line from the gates.
-    const NESTED = /its components are not nested the way iCalendar requires/;
+    const NESTED = /it is stored in a malformed form/;
     const afterMasterSequence = (lines: string[]) => mutate('SEQUENCE:1\r\nBEGIN:VALARM', ['SEQUENCE:1', ...lines, 'BEGIN:VALARM'].join('\r\n'));
     for (const [label, stored, reason] of [
       ['an ORGANIZER and ATTENDEE after a VEVENT nested in an X- component',

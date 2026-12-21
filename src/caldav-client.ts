@@ -657,10 +657,7 @@ function resourcePropertyNames(icalData: string): string[] | undefined {
 function assessOccurrenceSeries(icalData: string): { series: OccurrenceSeries } | { reason: string } {
   const names = resourcePropertyNames(icalData);
   if (!names) {
-    return {
-      reason: 'its components are not nested the way iCalendar requires (an event inside another component, a component '
-        + 'closed out of order, or a BEGIN or END line carrying parameters), so which event each line belongs to cannot be read',
-    };
+    return { reason: 'it is stored in a malformed form' };
   }
   const count = (name: string) => names.filter(n => n === name).length;
   const blocks = extractVEventBlocks(icalData);
