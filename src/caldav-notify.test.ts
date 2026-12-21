@@ -1102,6 +1102,17 @@ describe('update_calendar_event on an event this account does not organise (#278
     assert.equal(dav.updateCalendarObject.mock.callCount(), 1);
   });
 
+  it('sees an ORGANIZER whose name is split across a line fold', async () => {
+    const stored = ical('e1', [startFor(FUTURE_END), FUTURE_END, 'ORGAN', ' IZER;CN=Boss:mailto:boss@example.com', 'ATTENDEE:mailto:me@example.com']);
+    await refused(stored, { title: 'New' }, RECEIVED_REFUSAL);
+    assert.equal(eventSchedulingFacts(stored, IS_ME, 'UTC', NOW).role, 'received');
+  });
+
+  it('sees an ATTENDEE whose name is split across a line fold', async () => {
+    const stored = ical('e1', [startFor(FUTURE_END), FUTURE_END, 'ATTEN', ' DEE;CN=Alice:mailto:alice@example.com']);
+    await refused(stored, { participants: [{ email: 'bob@example.com' }] }, NO_ORGANIZER_REFUSAL);
+  });
+
   it('shows the refusal in the approval preview, instead of saying it cannot tell', async () => {
     const received_ = await previewOf(ical('e1', [...received(), MAILED_ALICE]), 'update_calendar_event', { title: 'New' });
     assert.match(received_.fields['3_refused'] ?? '', /is organised by an address that is not this account's/);

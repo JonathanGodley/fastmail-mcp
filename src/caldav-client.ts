@@ -1064,6 +1064,25 @@ export function parseAllICalProperties(vevent: string, key: string): string[] {
 }
 
 /**
+ * `parseAllICalProperties`, except that the name is matched on the unfolded line, so a name split
+ * across a fold (`ORGAN\r\n IZER:`) is still found, as the server finds it. Who organises an event
+ * and who its guests are is read through this.
+ */
+function ownUnfoldedProperties(vevent: string, key: string): string[] {
+  const lines = icalContentLines(vevent).map(l => l.text);
+  const own = ownPropertyLines(lines);
+  const regex = new RegExp(`^${key}[;:]`, 'i');
+  const results: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!own[i]) continue;
+    let fullLine = lines[i].replace(/\r$/, '');
+    for (let j = i + 1; j < lines.length && isFoldedContinuation(lines[j]); j++) fullLine += lines[j].substring(1);
+    if (regex.test(fullLine)) results.push(fullLine);
+  }
+  return results;
+}
+
+/**
  * Parse a raw ATTENDEE or ORGANIZER line into a Participant.
  */
 export function parseAttendee(rawLine: string): Participant {
@@ -4932,7 +4951,7 @@ export function eventSchedulingFacts(
   data: string, isOwn: ((key: string) => boolean) | undefined, configuredZone: string, nowMs: number,
 ): SchedulingFacts & { isSelf: (key: string) => boolean; isOwn: (key: string) => boolean } {
   const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
-  const organizerLine = parseAllICalProperties(vevent, 'ORGANIZER')[0];
+  const organizerLine = ownUnfoldedProperties(vevent, 'ORGANIZER')[0];
   const organizerSplit = organizerLine === undefined ? undefined : splitPropertyLine(organizerLine);
   const organizerAt = organizerSplit && organizerAddress(organizerSplit.value);
   const organizerKey = organizerAt === undefined ? undefined : asciiLower(organizerAt);
@@ -4965,7 +4984,7 @@ export function eventSchedulingFacts(
  */
 function attendeesByAddress(vevent: string): Map<string, { line: string; guest: Participant }> {
   const byAddress = new Map<string, { line: string; guest: Participant }>();
-  for (const line of parseAllICalProperties(vevent, 'ATTENDEE')) {
+  for (const line of ownUnfoldedProperties(vevent, 'ATTENDEE')) {
     const split = splitPropertyLine(line);
     if (!split) continue;
     const key = calendarAddressKey(split.value);
@@ -4996,7 +5015,7 @@ function refuseUpdateNotOrganised(
 ): void {
   const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
   const name = `"${echoCallerText(calendarObjectTitle(data, eventId))}"`;
-  if (parseAllICalProperties(vevent, 'ORGANIZER').length > 0 && writtenOrganizerKey(vevent) === undefined) {
+  if (ownUnfoldedProperties(vevent, 'ORGANIZER').length > 0 && writtenOrganizerKey(vevent) === undefined) {
     throw new UpdateNotOrganisedError(name,
       'has an ORGANIZER line that names no mail address this server can read, so it cannot tell whether this '
       + 'account organises it. Nothing was changed. To remove it from your calendar, use delete_calendar_event.',
@@ -5026,7 +5045,7 @@ function organizerIsLogin(vevent: string, login: string): boolean {
 }
 
 function writtenOrganizerKey(data: string): string | undefined {
-  const line = parseAllICalProperties(extractVEvent(data) ?? '', 'ORGANIZER')[0];
+  const line = ownUnfoldedProperties(extractVEvent(data) ?? '', 'ORGANIZER')[0];
   const split = line === undefined ? undefined : splitPropertyLine(line);
   const at = split && organizerAddress(split.value);
   return at === undefined ? undefined : asciiLower(at);
