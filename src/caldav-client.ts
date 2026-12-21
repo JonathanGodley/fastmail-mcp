@@ -6153,15 +6153,23 @@ export class CalDAVCalendarClient {
       data = replaceICalProperty(data, 'LOCATION', fold(`LOCATION:${escapeICalText(location)}`));
     }
 
-    // "Ended" is judged on the end this write leaves. Guests being added to an event with none
-    // make it organised, with no guest yet mailed, so the default is silent.
+    // "Ended" is judged on the end this write leaves. Guests added to an event with none make this
+    // account its organizer, and are invited by default, as on create (#282).
     const endAfter = veventEnd(extractVEvent(data) ?? '', configuredZone, nowMs);
+    const gainsOrganizer = storedFacts.role === 'none' && (fields.participants?.length ?? 0) > 0;
     const facts: SchedulingFacts = {
       ...storedFacts,
-      role: storedFacts.role === 'none' && (fields.participants?.length ?? 0) > 0 ? 'organised' : storedFacts.role,
+      role: gainsOrganizer ? 'organised' : storedFacts.role,
       ended: endAfter.ended,
     };
-    const { notify, outcome } = decideNotify(facts, notifyArg);
+    const { notify, outcome } = gainsOrganizer
+      ? {
+        notify: notifyArg ?? true,
+        outcome: notifyArg === undefined
+          ? { notify: true, source: 'default' as const, reason: 'create' as const, role: 'organised' as const }
+          : { notify: notifyArg, source: 'caller' as const, role: 'organised' as const },
+      }
+      : decideNotify(facts, notifyArg);
     const inviteSilent = notifyArg === true && facts.role === 'organised';
     let silentGuests = 0;
     let unsilenced = 0;
@@ -6183,8 +6191,23 @@ export class CalDAVCalendarClient {
         });
       data = removeAllICalProperties(data, 'ATTENDEE');
       if (organizerLines.length > 0) data = insertBeforeEndVEvent(data, organizerLines.map(fold).join(lineEnding));
+      // The ORGANIZER this write gives an event with none, and its accepted line when the guests
+      // are invited, as create writes them.
+      let organizerLine: string | undefined;
+      let acceptedLine: string | undefined;
+      if (gainsOrganizer) {
+        const caldavUsername = this.config.username;
+        validateOrganizerUsername(caldavUsername);
+        await this.assertLoginIsCalendarAddress(client, matches[0].calendar.url, 'update');
+        const cnPart = `;CN=${quoteParamValue(resolveDisplayName(this.config.displayName, caldavUsername))}`;
+        organizerLine = fold(`ORGANIZER${cnPart}:mailto:${caldavUsername}`);
+        if (notify) acceptedLine = fold(`ATTENDEE${cnPart};PARTSTAT=ACCEPTED:mailto:${caldavUsername}`);
+      }
+      const loginKey = calendarAddressKey(this.config.username ?? '');
       if (fields.participants.length > 0) {
-        const attendeeLines = fields.participants.map(p => {
+        const attendeeLines = [...(acceptedLine ? [acceptedLine] : []), ...fields.participants
+          .filter(p => !acceptedLine || calendarAddressKey(p.email) !== loginKey)
+          .map(p => {
           const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
           const key = calendarAddressKey(p.email);
           const stored = storedGuests.get(key);
@@ -6197,18 +6220,11 @@ export class CalDAVCalendarClient {
             silentGuests++;
           }
           return fold(`ATTENDEE${cnParam}${agent === undefined ? '' : `;SCHEDULE-AGENT=${agent}`}:mailto:${p.email}`);
-        }).join(lineEnding);
+        })].join(lineEnding);
         data = insertBeforeEndVEvent(data, attendeeLines);
       }
       // RFC 5545 §3.8.4.1.
-      if (fields.participants.length > 0 && !hasOwnICalProperty(extractVEvent(data) || '', 'ORGANIZER')) {
-        const caldavUsername = this.config.username;
-        validateOrganizerUsername(caldavUsername);
-        await this.assertLoginIsCalendarAddress(client, matches[0].calendar.url, 'update');
-        const displayName = resolveDisplayName(this.config.displayName, caldavUsername);
-        const cnPart = `;CN=${quoteParamValue(displayName)}`;
-        data = replaceICalProperty(data, 'ORGANIZER', fold(`ORGANIZER${cnPart}:mailto:${caldavUsername}`));
-      }
+      if (organizerLine) data = replaceICalProperty(data, 'ORGANIZER', organizerLine);
     } else if (inviteSilent && storedFacts.silent.length > 0) {
       const lines = parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').map(line => {
         const split = splitPropertyLine(line);

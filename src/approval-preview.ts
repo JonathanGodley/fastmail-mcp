@@ -127,7 +127,7 @@ async function emailFields(
 }
 
 const REASON_TEXT: Record<SchedulingReason, string> = {
-  'create': '',
+  'create': 'guests added to an event with none are invited',
   'mailed-guests': 'a guest is one the server mails and the event has not ended',
   'no-mailed-guests': 'no guest is one the server mails',
   'ended': 'the event has ended',

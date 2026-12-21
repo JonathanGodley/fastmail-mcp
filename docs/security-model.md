@@ -264,12 +264,13 @@ is the event — but it is a real one, and it is reachable with `send_draft` ful
 outright, and the tools' purpose includes inviting people. So the write tools take `notify`
 (#114, #271, #282). A create invites its attendees by default, as the Fastmail web app does;
 `notify: false` writes each attendee with `SCHEDULE-AGENT=NONE` (RFC 6638 section 7.1), which
-Fastmail was measured to honour through every later write. An update or delete suppresses
+Fastmail was measured to honour through every later write. An update that adds attendees to an
+event with none invites them by default too. Otherwise an update or delete suppresses
 scheduling with a request header unless
 the event has not ended and either already has an attendee the server mails or, on a delete,
 is an invitation you received (an update refuses one organised by someone else, #278). `scripts/probes/calendar-schedule-agent.probe.mjs` measured each mechanism. The
 switch is a default, not a guard: a caller that reaches the tools can pass `notify: true`, and a
-create needs no `notify` at all to send. An
+create, or an update adding attendees to an event with none, needs no `notify` at all to send. An
 operator who needs the guarantee that nothing leaves the account has to deny
 `create_calendar_event`, `update_calendar_event`, `delete_calendar_event` and
 `respond_to_calendar_event` alongside `send_draft`. `respond_to_calendar_event` exists to
