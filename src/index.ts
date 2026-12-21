@@ -1528,7 +1528,7 @@ const TOOLS = [
       {
         name: 'create_calendar_event',
         description: `Create a single (non-repeating) event. A date-only start and end make an all-day event, and end is exclusive: a one-day event on 2026-04-01 has end 2026-04-02. AN ALL-DAY EVENT IS CREATED FREE AND A TIMED ONE BUSY, unless \`transparency\` says otherwise. start and end are both dates or both times, end later than start. A time with no Z or offset is a wall clock in \`timeZone\`, or else the configured zone; one with Z or an offset names its own instant. Both are written in that one zone, so an event whose ends sit in different zones cannot be made here. A wall clock the zone skips when daylight saving starts is moved forward by the gap (02:30 is written as 03:30); one it repeats is read as its first pass. A Z/offset value in the second pass of a repeated hour has no clock there: with both values Z/offset, both are written in UTC; beside a wall clock it is refused. Spellings are as \`start\` gives them. The response gives the stored start and end on the configured clock, each with where it was written: a zone (and its clock there, where not the configured one), UTC, or all-day. ` +
-          `PARTICIPANTS ARE NOT EMAILED UNLESS notify: true (see \`notify\`). Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
+          `PARTICIPANTS ARE EMAILED AN INVITATION UNLESS notify: false (see \`notify\`). Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
           'A collection broken in the calendar listing cannot be the target: naming it is refused as "Calendar not found", listing the calendars that answered and its path. A write elsewhere succeeds with a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" naming it.',
         inputSchema: {
           type: 'object',
@@ -1570,12 +1570,12 @@ const TOOLS = [
               description: `IANA zone name (e.g. "Australia/Sydney") that a start/end with no Z, offset or date-only form is read in, and the event written in. Omitted, the account's configured zone (${CONFIGURED_TIMEZONE}) is used; this tool never writes a floating time. The name must contain a region slash or be "UTC", so an abbreviation such as "EST" is refused, and so is a name this server cannot resolve, such as a Windows zone name a read can return. An Etc/GMT name carries the POSIX sign, the inverse of its offset: "Etc/GMT+10" is UTC-10:00. The zone is written in its canonical IANA spelling ("us/pacific" as "America/Los_Angeles"). Refused beside a value with Z, an offset or a date only, and as null or blank. An event spanning more than a century, starting before 3 January of year 2 or ending in year 10000 or later (UTC) cannot carry a time zone definition and is refused, the error stating the bound.`,
             },
             participants: participantsSchemaProperty(
-              `Event participants (optional, at most ${MAX_ICAL_PARTICIPANTS}); this account is added as organizer.`,
+              `Event participants (optional, at most ${MAX_ICAL_PARTICIPANTS}); this account is added as organizer, and, when they are invited, as an accepted participant.`,
               '',
             ),
             notify: {
               type: ['boolean', 'string'],
-              description: lenientBool('Whether the participants are emailed an invitation. Default false: each attendee is written silent (get_calendar_event shows `silent: true`), so the server mails them nothing now and nothing on any later update or delete, until update_calendar_event with notify: true invites them. true writes ordinary attendees, whom the server invites as soon as the event is written. Ignored without participants. The response says which was asked of the server; it cannot say whether mail went'),
+              description: lenientBool('Whether the participants are emailed an invitation. Default true: the server invites them as soon as the event is written. false writes each attendee silent (get_calendar_event shows `silent: true`), so the server mails them nothing now and nothing on any later update or delete, until update_calendar_event with notify: true invites them. Ignored without participants. The response says which was asked of the server; it cannot say whether mail went'),
             },
           },
           required: ['calendarId', 'title', 'start', 'end'],

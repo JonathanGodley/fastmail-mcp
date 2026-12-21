@@ -276,7 +276,7 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Recor
   const wanted = String(args.calendarId).trim();
   const calendar = calendars.find(c => c.id === wanted) ?? calendars.find(c => c.displayName === wanted);
   const guests = people(coerceParticipants(args.participants));
-  const notify = coerceBool(args.notify, 'notify') ?? false;
+  const notify = coerceBool(args.notify, 'notify') ?? true;
   return {
     '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found',
     [notify ? '2_will_email' : '2_will_not_email']: guests,

@@ -102,22 +102,41 @@ async function remove(stored: string, notify?: unknown) {
   return { result, params: callArguments(dav.deleteCalendarObject)[0] };
 }
 
+// The organizer's own attendee line create writes beside invited guests, as the Fastmail web app does.
+const ORGANIZER_ACCEPTED = `ATTENDEE;CN=${ME};PARTSTAT=ACCEPTED:mailto:${ME}`;
+
 describe('create_calendar_event notify', () => {
-  it('by default writes each guest silent and suppresses scheduling on the request', async () => {
+  it('by default invites each guest and lists the organizer as an accepted attendee (#282)', async () => {
     const { result, params, lines } = await create([{ email: 'alice@example.com', name: 'Alice' }, { email: 'bob@example.com' }]);
+    assert.deepEqual(lines, [
+      ORGANIZER_ACCEPTED,
+      'ATTENDEE;CN=Alice:mailto:alice@example.com',
+      'ATTENDEE:mailto:bob@example.com',
+    ]);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'create', role: 'organised' });
+  });
+
+  it('with notify: true writes the same as the default', async () => {
+    const { result, params, lines } = await create([{ email: 'alice@example.com', name: 'Alice' }], true);
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE;CN=Alice:mailto:alice@example.com']);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, { notify: true, source: 'caller', role: 'organised' });
+  });
+
+  it('writes one accepted line for a participant at the organizer\'s own address', async () => {
+    const { lines } = await create([{ email: 'ME@example.com', name: 'Me' }, { email: 'alice@example.com' }]);
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE:mailto:alice@example.com']);
+  });
+
+  it('with notify: false writes each guest silent, no organizer attendee line, and suppresses the request', async () => {
+    const { result, params, lines } = await create([{ email: 'alice@example.com', name: 'Alice' }, { email: 'bob@example.com' }], false);
     assert.deepEqual(lines, [
       'ATTENDEE;CN=Alice;SCHEDULE-AGENT=NONE:mailto:alice@example.com',
       'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:bob@example.com',
     ]);
     assert.deepEqual(params.headers, SUPPRESS);
-    assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'create', role: 'organised', silentGuests: 2 });
-  });
-
-  it('with notify: true writes plain guest lines and no header', async () => {
-    const { result, params, lines } = await create([{ email: 'alice@example.com', name: 'Alice' }], true);
-    assert.deepEqual(lines, ['ATTENDEE;CN=Alice:mailto:alice@example.com']);
-    assert.equal(params.headers, undefined);
-    assert.deepEqual(result.scheduling, { notify: true, source: 'caller', role: 'organised' });
+    assert.deepEqual(result.scheduling, { notify: false, source: 'caller', role: 'organised', silentGuests: 2 });
   });
 
   it('with no participants accepts notify and does nothing with it', async () => {
@@ -137,7 +156,7 @@ describe('create_calendar_event notify', () => {
     await client.createCalendarEvent({ ...base, notify: 'TRUE' });
     assert.equal(callArguments(dav.createCalendarObject, 1)[0].headers, undefined);
     await client.createCalendarEvent({ ...base, notify: null });
-    assert.deepEqual(callArguments(dav.createCalendarObject, 2)[0].headers, SUPPRESS);
+    assert.equal(callArguments(dav.createCalendarObject, 2)[0].headers, undefined);
     await assert.rejects(client.createCalendarEvent({ ...base, notify: 'yes' }), /notify must be true or false/);
     assert.equal(dav.createCalendarObject.mock.callCount(), 3);
   });
@@ -339,7 +358,7 @@ describe('update_calendar_event participants under notify', () => {
     assert.deepEqual(lines, ['ATTENDEE:mailto:bob@example.com', 'ATTENDEE:mailto:carol@example.com']);
   });
 
-  it('adding guests to an event with none defaults to silent, as create does', async () => {
+  it('adding guests to an event with none defaults to silent', async () => {
     const { lines, params, result } = await update(ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]), {
       participants: [{ email: 'carol@example.com' }],
     });

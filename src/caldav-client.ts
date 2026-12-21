@@ -5788,11 +5788,11 @@ export class CalDAVCalendarClient {
     timeZone?: string | null;
     /** Free/busy (#194); overrides the all-day default. See the TRANSP block below. */
     transparency?: string;
-    /** Whether the guests are invited (#114); coerced leniently, default false. */
+    /** Whether the guests are invited (#114, #282); coerced leniently, default true. */
     notify?: unknown;
   }): Promise<CreateCalendarEventResult> {
     const notifyArg = coerceBool(event.notify, 'notify');
-    const notify = notifyArg ?? false;
+    const notify = notifyArg ?? true;
     // Before discovery, and by update's rules.
     assertTextType('title', event.title);
     const title = requireNonEmptyText(event.title, 'title', 'pass the event title');
@@ -5904,10 +5904,16 @@ export class CalDAVCalendarClient {
       const cnPart = `;CN=${quoteParamValue(displayName)}`;
       icalLines.push(foldICalLine(`ORGANIZER${cnPart}:mailto:${caldavUsername}`));
 
+      // The Fastmail web app lists the organizer as an accepted attendee beside the guests it
+      // invites (#282); a participant at the login's address is that line, not a second one.
+      const loginKey = calendarAddressKey(caldavUsername);
+      if (notify) icalLines.push(foldICalLine(`ATTENDEE${cnPart};PARTSTAT=ACCEPTED:mailto:${caldavUsername}`));
+
       // No RSVP=TRUE by default (RFC 5545 §3.2.17 defaults to FALSE). NONE keeps a guest silent
       // through every later write too, which the request header alone would not.
       const agentParam = notify ? '' : ';SCHEDULE-AGENT=NONE';
       for (const p of event.participants) {
+        if (notify && calendarAddressKey(p.email) === loginKey) continue;
         const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
         icalLines.push(foldICalLine(`ATTENDEE${cnParam}${agentParam}:mailto:${p.email}`));
       }
@@ -5929,11 +5935,12 @@ export class CalDAVCalendarClient {
     assertDavOk(createResp, 'create calendar event');
 
     const guestCount = event.participants?.length ?? 0;
-    const scheduling: SchedulingOutcome | undefined = !hasGuests ? undefined
-      : notifyArg === undefined
-        ? { notify, source: 'default', reason: 'create', role: 'organised', silentGuests: guestCount }
-        : notify ? { notify, source: 'caller', role: 'organised' }
-          : { notify, source: 'caller', role: 'organised', silentGuests: guestCount };
+    const scheduling: SchedulingOutcome | undefined = !hasGuests ? undefined : {
+      notify,
+      ...(notifyArg === undefined ? { source: 'default' as const, reason: 'create' as const } : { source: 'caller' as const }),
+      role: 'organised',
+      ...(notify ? {} : { silentGuests: guestCount }),
+    };
     return {
       eventId: uid,
       start: classifyWrittenLine(startLine, configuredZone),
@@ -6157,7 +6164,7 @@ export class CalDAVCalendarClient {
     }
 
     // "Ended" is judged on the end this write leaves. Guests being added to an event with none
-    // make it organised, with no guest yet mailed, so the default is create's: silent.
+    // make it organised, with no guest yet mailed, so the default is silent.
     const endAfter = veventEnd(extractVEvent(data) ?? '', configuredZone, nowMs);
     const facts: SchedulingFacts = {
       ...storedFacts,
