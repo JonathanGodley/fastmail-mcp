@@ -347,14 +347,14 @@ const CALENDAR_ID_MATCHING_DESC =
  * resolve the id through one lookup (#137).
  */
 const CALENDAR_EVENT_ID_DESC =
-  ' Takes the event\'s `id` (its UID) or the `url` from a list_calendar_events row, which addresses one record.';
+  ' Takes the event\'s `id` or the `url` from a list_calendar_events row, which addresses one record.';
 
 /**
  * How the three write tools refuse an id (#101, #239). get_calendar_event answers these cases
  * instead, and says so in its own description.
  */
 const CALENDAR_WRITE_ID_DESC =
-  ' An id two calendars share, a url that is also another record\'s UID, or an id matched to a record that did not ' +
+  ' An id two calendars share, a url that is also another record\'s id, or an id matched to a record that did not ' +
   'come back whole is refused with nothing changed, naming each record and, where one exists, the id or url that ' +
   'reaches one alone.';
 
@@ -1587,7 +1587,7 @@ const TOOLS = [
           `A NEW TIME IS WRITTEN IN THE EVENT'S OWN ZONE: a wall clock (no Z or offset) is read in \`timeZone\`, or else the configured zone, a Z/offset value names its own instant, and either is written as that instant on the clock of the zone that side is stored in, so an event stored at 09:00 Pacific/Auckland moved to "06:00" on an Australia/Sydney account is written as 08:00 Pacific/Auckland. On a floating event a wall clock stays floating and a Z/offset value is written in the configured zone. A value for a side stored in UTC is written in the configured zone, or in the named zone the other side keeps, and a UTC side left alone is rewritten to the same instant on that clock (both stay in UTC where that instant is a second pass through a repeated hour). A wall clock the zone skips when daylight saving starts is moved forward by the gap; one it repeats is read as its first pass; a Z/offset value in the second pass is written in UTC only when both values end up in UTC, and is refused otherwise. Spellings are as \`start\` gives them. ` +
           `A new value must end up in the same form as the start or end it sits beside, passed or stored, with end later than start, so moving an event to another day takes both start and end; ends in two different named zones are ordered by instant (Rome 10:00 to New York 08:00 the same day is written), and not ordered at all where either zone cannot be resolved. An event stored with a length instead of an end keeps that length when only start changes, so its end moves with the start; passing end replaces the length. A stored start or end that is malformed, or in a zone this server cannot resolve, refuses a write into it, the error saying what to pass. FREE/BUSY CHANGES ONLY THROUGH \`transparency\` OR clearFields, never as a side effect, even when the event switches between all-day and timed. The response gives each side written on the configured clock and where it was written: a zone (and its clock there, where not the configured one), UTC, floating or all-day. ` +
           `MAIL FOLLOWS \`notify\` (see it). WARNING: \`participants\` replaces the attendee list and each attendee's data (status, role), except that an attendee who stays keeps whether they are silent; participants: [] removes all attendees. Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
-          'A collection broken in the calendar listing was not searched: the copy found elsewhere is patched, a copy with the same UID in that collection is not, and a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" names its path; a "Calendar event not found" error carries it too.',
+          'A collection broken in the calendar listing was not searched: the copy found elsewhere is patched, a copy with the same id in that collection is not, and a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" names its path; a "Calendar event not found" error carries it too.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1646,11 +1646,11 @@ const TOOLS = [
         name: 'delete_calendar_event',
         description:
           'Delete a calendar event by id, or with `occurrence` one occurrence of a repeating event.' +
-          ' Deleting a whole event is irreversible: it does not go to Trash, and only its UID and url are echoed back. A wrong id that names a real single event still deletes it, so call get_calendar_event first if the id might be wrong; that response is the only copy you will have, and it shows who will be mailed.' +
+          ' Deleting a whole event is irreversible: it does not go to Trash, and only its id and url are echoed back. A wrong id that names a real single event still deletes it, so call get_calendar_event first if the id might be wrong; that response is the only copy you will have, and it shows who will be mailed.' +
           ' CAN SEND MAIL, as `notify` says: deleting an event you organise asks the server to email its attendees a cancellation from this account, and deleting an invitation you received asks it to email the organizer a DECLINE, with no send_draft call; pass notify: false to drop one quietly.' +
           ' A whole repeating event is refused whatever is passed.' +
           ' With `occurrence`, the series gains one exclusion and every other occurrence survives; it sends no mail. If the write lands but the occurrence is not shown gone, the call still returns, its first line saying NOT REMOVED (the server still lists it, and the exclusion may have removed a different one) or NOT CONFIRMED (the check after the write could not show it gone); either way the exclusion is written. The response echoes the stored record before the write, raw, as `previousICalendar`: create_calendar_event can remake the occurrence from it as a single event outside the series, without alarms or anything else it has no parameter for, but no tool removes an exclusion, so the occurrence cannot be put back into the series.' +
-          ' A collection broken in the calendar listing was not searched: a copy with the same UID there survives, and a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" names its path; a "Calendar event not found" error carries it too.',
+          ' A collection broken in the calendar listing was not searched: a copy with the same id there survives, and a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" names its path; a "Calendar event not found" error carries it too.',
         inputSchema: {
           type: 'object',
           properties: {

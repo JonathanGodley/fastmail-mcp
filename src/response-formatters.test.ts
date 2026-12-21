@@ -2831,14 +2831,14 @@ describe('buildAmbiguousEventNote', () => {
   // actually reads wrong ("one other record ... carry that same text") completely unpinned.
   it('agrees in number on the addressed branch too, verb included', () => {
     const one = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true);
-    assert.match(one, /one other record in this account carries that same text as a UID/);
+    assert.match(one, /one other record in this account carries that same text as an id/);
     assert.match(one, /2 records answer to it in all/);
     assert.doesNotMatch(one, /record in this account carry/);
     const two = buildAmbiguousEventNote(
       [{ calendar: 'Work', url: WORK }, { calendar: 'Shared', url: PERSONAL }],
       true,
     );
-    assert.match(two, /2 other records in this account carry that same text as a UID/);
+    assert.match(two, /2 other records in this account carry that same text as an id/);
     assert.doesNotMatch(two, /other record[^s]/);
     assert.doesNotMatch(two, /records in this account carries/);
   });
@@ -2851,8 +2851,8 @@ describe('buildAmbiguousEventNote', () => {
     assert.match(note, /the record AT that url, not one picked from the set/);
     assert.doesNotMatch(note, /act on that same record/);
     assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE this id/);
-    assert.match(note, /Pass the event's own `id` \(its UID\) to act on the event above/);
-    assert.match(note, /Pass the event's own `id` \(its UID\) to act on the event above, or pass the `url` of one of the others to act on that one\.$/);
+    assert.match(note, /Pass the event's own `id` to act on the event above/);
+    assert.match(note, /Pass the event's own `id` to act on the event above, or pass the `url` of one of the others to act on that one\.$/);
     assert.ok(note.includes(`"Work" ("${WORK}")`), note);
   });
 
@@ -2860,7 +2860,7 @@ describe('buildAmbiguousEventNote', () => {
   it('offers no UID when none reaches the addressed record alone', () => {
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true, { addressedUid: undefined });
     assert.match(note, /REFUSE this id\. No event id reaches the event above alone through this server; pass the `url` of one of the others to act on that one\.$/);
-    assert.doesNotMatch(note, /its UID/);
+    assert.doesNotMatch(note, /own `id`/);
     assert.doesNotMatch(note, /web interface|Fastmail client/i);
   });
 

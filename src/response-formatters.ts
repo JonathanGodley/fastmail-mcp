@@ -324,13 +324,13 @@ export function buildAmbiguousEventNote(
   if (addressedByUrl) {
     return (
       `\n\nNote: this event id is a resource url, and ${others} in this account ${othersCarry} `
-      + `that same text as a UID — ${total} records answer to it in all: `
+      + `that same text as an id — ${total} records answer to it in all: `
       + `${describeEventCopies(otherCopies)}. The event above is the record AT that url, not one `
       + (addressCollision
         ? 'picked from the set. Because the listing shows another record under this same id, '
           + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE this id. '
           + (addressCollision.addressedUid
-            ? 'Pass the event\'s own `id` (its UID) to act on the event above, or'
+            ? 'Pass the event\'s own `id` to act on the event above, or'
             : 'No event id reaches the event above alone through this server;')
           + ' pass the `url` of one of the others to act on that one.'
         : 'picked from the set, and update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that '

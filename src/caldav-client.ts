@@ -702,7 +702,8 @@ function assessOccurrenceSeries(icalData: string): { series: OccurrenceSeries } 
     }
     const key = ids.length === 1 ? readOccurrenceKey(ids[0]) : undefined;
     if (!key || key.kind !== start.kind) {
-      const raw = ids[0] === undefined ? '' : ` "${describeUntrustedAt(ids[0], ZONE_ECHO_LIMIT)}"`;
+      const valueAt = ids[0] === undefined ? -1 : findValueBoundary(ids[0]);
+      const raw = valueAt === -1 ? '' : ` "${describeUntrustedAt(ids[0].slice(valueAt + 1), ZONE_ECHO_LIMIT)}"`;
       return { reason: `which occurrence an edited occurrence${raw} replaces cannot be read` };
     }
     overrideKeys.push(key);
@@ -932,6 +933,9 @@ function storedParamFault(line: string): 'quote' | 'no-value' | 'name-space' | u
   return 'no-value';
 }
 
+/** The caller's name for a stored start or end property. */
+const sideOf = (prop: 'DTSTART' | 'DTEND') => (prop === 'DTSTART' ? 'start' : 'end');
+
 /**
  * The TZID read from a stored DTSTART/DTEND line, for an update to write into or a deleted
  * occurrence to repeat, or a refusal when that line
@@ -942,22 +946,17 @@ function storedParamFault(line: string): 'quote' | 'no-value' | 'name-space' | u
  * Deliberately not RFC 5545 §3.2's grammar: an unquoted comma (`TZID=Eastern Time (US & Canada),
  * Bogota`) or an empty `TZID=` breaks it but round-trips, so it is read as before.
  */
-/** The caller's name for a stored start or end property. */
-const sideOf = (prop: 'DTSTART' | 'DTEND') => (prop === 'DTSTART' ? 'start' : 'end');
-
 function inheritableStoredTzid(storedProp: 'DTSTART' | 'DTEND', line: string): string | undefined {
   const paramFault = storedParamFault(line);
   const tzid = paramFault === undefined ? extractTzidParam(line) : undefined;
   let reason: string;
   let echoed = '';
   if (paramFault !== undefined) {
-    // What was parsed is not the TZID, so the raw parameter text is shown instead.
-    const firstSemicolon = line.indexOf(';');
-    const firstColon = line.indexOf(':');
-    const params = firstSemicolon === -1 ? '' : line.slice(firstSemicolon + 1, firstColon === -1 ? undefined : firstColon);
+    // What was parsed may not be the TZID, so the zone is shown as written, up to the next ; or :.
+    const written = /;\s*TZID\s*=([^;:]*)/i.exec(line)?.[1];
     reason = paramFault === 'quote' ? 'a quote in its parameters is misplaced'
       : paramFault === 'name-space' ? 'a parameter name has whitespace beside it' : 'it has no value';
-    if (params !== '') echoed = ` (parameters "${describeUntrustedAt(params, ZONE_ECHO_LIMIT)}")`;
+    if (written) echoed = ` (time zone "${describeUntrustedAt(written, ZONE_ECHO_LIMIT)}")`;
   } else if (tzid !== undefined && /[\x00-\x08\x0A-\x1F\x7F]/.test(tzid)) {
     reason = 'its time zone contains a control character';
     echoed = ` (time zone "${describeUntrustedAt(tzid, ZONE_ECHO_LIMIT)}")`;
@@ -2359,7 +2358,7 @@ export function validateAndFormatICalDate(value: string, fieldName: string): str
   return utc;
 }
 
-const YEAR_RANGE = 'the year must be 0001-9999, since an iCalendar year has four digits and the Gregorian calendar has no year 0';
+const YEAR_RANGE = 'the year must be 0001-9999';
 
 /**
  * Reject a YYYY-MM-DD that names a day its month does not have; `new Date` would silently
@@ -2899,7 +2898,7 @@ function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFram
     const startDate = formatICalDate(start.value) ?? start.value;
     const suggestion = nextDay(startDate);
     throw new InvalidInputError(
-      `end is exclusive — for a one-day event on "${echoCallerText(startDate)}", ` +
+      `end is the day after the last day — for a one-day event on "${echoCallerText(startDate)}", ` +
       (suggestion === undefined ? 'pass an end one day later.' : `pass end: "${suggestion}"`)
     );
   }
@@ -4519,7 +4518,7 @@ function refuseUnreadableMatches(eventId: string, action: EventWriteAction, look
   const byUid = unreadable.filter(h => !h.addressed);
   const parts: string[] = [];
   if (records(atUrl).length > 0) {
-    parts.push('The record at that url came back missing its event data, an event with a UID, '
+    parts.push('The record at that url came back missing its event data, an event with an id, '
       + `or its entity tag: ${describeEventCopies(records(atUrl))}.`);
   }
   if (answers(atUrl).length > 0) {
@@ -4530,7 +4529,7 @@ function refuseUnreadableMatches(eventId: string, action: EventWriteAction, look
     parts.push((matched.length === 1
       ? 'It matched a record that came back missing its url, '
       : `It matched ${matched.length} records, each of which came back missing its url, `)
-      + `its event data, an event with a UID, or its entity tag: ${describeEventCopies(matched)}.`);
+      + `its event data, an event with an id, or its entity tag: ${describeEventCopies(matched)}.`);
   }
   if (answers(byUid).length > 0) {
     parts.push(`The answer from ${describeCalendars(answers(byUid))} to the search for it could not be read.`);
@@ -4547,7 +4546,7 @@ function refuseUnreadableMatches(eventId: string, action: EventWriteAction, look
   if (addressedUid !== undefined) {
     throw new InvalidInputError(
       `${lead} To act on the record at that url, ${describeEventCopies(matchesToCopies(matches.slice(0, 1)))}, `
-      + `pass its own UID "${echoCallerText(addressedUid, CALENDAR_UID_ECHO_LIMIT)}" as eventId; it reaches that `
+      + `pass its own id "${echoCallerText(addressedUid, CALENDAR_UID_ECHO_LIMIT)}" as eventId; it reaches that `
       + `record alone.${broken}`,
     );
   }
@@ -4577,10 +4576,10 @@ export function addressCollisionError(
 ): InvalidInputError {
   const [addressed, ...others] = copies;
   const reach = addressedUid
-    ? `pass its own UID "${echoCallerText(addressedUid, CALENDAR_UID_ECHO_LIMIT)}" as eventId to act on it`
+    ? `pass its own id "${echoCallerText(addressedUid, CALENDAR_UID_ECHO_LIMIT)}" as eventId to act on it`
     : 'no event id reaches that record alone through this server';
   return new InvalidInputError(
-    `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}" is the url of one record and the UID of `
+    `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}" is the url of one record and the id of `
     + `another, and this server will not ${actionVerb(action)} either without being told which. `
     + `The record at that url is ${describeEventCopies([addressed])}; ${reach}. `
     + `Other records it names: ${describeEventCopies(others)}; pass the url of the one you mean as eventId.`

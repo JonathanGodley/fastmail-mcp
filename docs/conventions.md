@@ -1874,7 +1874,7 @@ Three properties of the implementation are load-bearing and easy to undo by acci
   and landing New York is a legal VEVENT whose wall clocks read backwards, so the values'
   TEXT says nothing about their order in either direction. Both names are resolved and both values placed on the UTC scale instead, so Rome 10:00 to New
   York 08:00 the same day passes and New York 07:00 to Rome 08:00 is refused with the ordinary
-  "DTEND must be later than DTSTART" wording.
+  "end must be later than start" wording.
   **The one remaining stand-down is a name ICU cannot resolve**: real records carry vendor TZIDs (`AUS Eastern Standard Time`), which name no zone, so
   there is no instant to order on and refusing would reject a record the account already holds.
   The resolvability test is `isUsableTimezone`, run before anything is resolved:
