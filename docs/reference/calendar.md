@@ -236,7 +236,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 - `default: true`: the server supplies this reminder from the calendar's defaults. `usesDefaultReminders: true` on the event says it follows those defaults, which may be none, so the flag can appear with no `reminders` at all.
 - `unsupported: true`: a reminder this server cannot write, shown with its stored `action` and `trigger`. That is one at a fixed time, one that repeats, one with a sound or another action, an email reminder to any address other than this account's login, or one carrying a property this server does not know.
 
-**On update, `reminders` is the whole list.** Read the event, change the list, and pass it back; the two marks are accepted and ignored.
+**On update, `reminders` is the whole list.** Read the event, change the list, and pass it back. `default` is accepted and ignored. `unsupported` is not ignored: an entry carrying it stands for the stored reminder it was shown on, and is refused when it matches none, while the same entry without the mark is added as a new reminder beside the stored one.
 
 - A reminder that stays keeps everything stored on it. Two triggers are the same reminder when they are the same length of time (`"-PT60M"` and `"-PT1H"`), with the same `action` and `relativeTo`; `"-P1D"` and `"-PT24H"` are different reminders, since a day is not always 24 hours.
 - A call that only adds needs nothing else.

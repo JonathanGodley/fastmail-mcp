@@ -1659,7 +1659,7 @@ const TOOLS = [
             },
             reminders: remindersSchemaProperty(
               'THE WHOLE LIST: a stored reminder left out is removed, which is refused unless replaceReminders is true, the refusal listing what would go. ' +
-              'Pass get_calendar_event\'s `reminders` back with your change (its `default` and `unsupported` marks are accepted): a reminder that stays keeps everything stored on it, and a call that only adds needs no flag. ' +
+              'Pass get_calendar_event\'s `reminders` back with your change (`default` is ignored; KEEP `unsupported` ON AN ENTRY SHOWN WITH IT, since without it the entry is added as a new reminder): a reminder that stays keeps everything stored on it, and a call that only adds needs no flag. ' +
               'One shown `unsupported` is never removed here and need not be passed. Omitted, the reminders are untouched; [] removes them all. ' +
               'ANY CHANGE TO AN EVENT THAT FOLLOWS ITS CALENDAR\'S DEFAULTS ENDS THAT: its reminders become the ones stored on it, the response says so, and no tool here puts it back.',
             ),
