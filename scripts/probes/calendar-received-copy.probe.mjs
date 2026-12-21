@@ -13,8 +13,8 @@
 //            each minted collection's colour property.
 //   server   Through the BUILT server (run npm run build first), on the event `setup` made:
 //            transparency alone, reminders alone and a reminder removal are accepted and
-//            change nothing else stored; title alone, and transparency with title, are
-//            refused with the stored bytes unchanged.
+//            change nothing else stored; title alone, transparency with title, and reminders
+//            with notify are refused with the stored bytes unchanged.
 //   cleanup  Deletes every event in the minted collections with scheduling off, then the
 //            collections.
 //

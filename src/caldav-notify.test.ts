@@ -1074,7 +1074,7 @@ describe('update_calendar_event on an event this account does not organise (#278
   describe('free/busy and reminders on an invitation someone else organises (#287)', () => {
     const stored = ical('e1', [...received(), MAILED_ALICE, 'SEQUENCE:3', 'LAST-MODIFIED:20261202T000000Z']);
     // Everything stored but the lines the two own-copy fields write.
-    const rest = (data: string) => data.split('\r\n').filter(l => !/^(TRANSP|BEGIN:VALARM|END:VALARM|UID:[0-9a-f-]{36}$|TRIGGER|ACTION|DESCRIPTION:Reminder)/.test(l));
+    const rest = (data: string) => data.replace(/BEGIN:VALARM\r\n[\s\S]*?END:VALARM\r\n/g, '').split('\r\n').filter(l => !l.startsWith('TRANSP'));
 
     it('writes each with scheduling off, reports no scheduling, and leaves every other line, the stamps included', async () => {
       const cases: Array<[Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1], RegExp]> = [
@@ -1082,6 +1082,7 @@ describe('update_calendar_event on an event this account does not organise (#278
         [{ transparency: 'busy' }, /\r\nTRANSP:OPAQUE\r\n/],
         [{ reminders: [{ trigger: '-PT1H' }] }, /\r\nBEGIN:VALARM\r\nUID:[0-9a-f-]{36}\r\nTRIGGER;RELATED=START:-PT1H\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n/],
         [{ transparency: 'free', reminders: [{ trigger: '-PT1H' }] }, /\r\nTRANSP:TRANSPARENT\r\n[\s\S]*BEGIN:VALARM/],
+        [{ reminders: [{ trigger: '-P1D', action: 'email' }] }, /\r\nTRIGGER;RELATED=START:-P1D\r\nACTION:EMAIL\r\nATTENDEE:mailto:me@example\.com\r\nEND:VALARM\r\n/],
       ];
       for (const [fields, written] of cases) {
         const { result, params } = await update(stored, fields);
@@ -1106,7 +1107,7 @@ describe('update_calendar_event on an event this account does not organise (#278
 
     it('still stamps an event this account organises', async () => {
       const { params } = await update(ical('e1', [...organised([MAILED_ALICE]), 'LAST-MODIFIED:20261202T000000Z']), { transparency: 'free' });
-      const stamps = params.calendarObject.data!.split('\r\n').filter(l => /^(DTSTAMP|LAST-MODIFIED)/.test(l));
+      const stamps = params.calendarObject.data!.split('\r\n').filter((l: string) => /^(DTSTAMP|LAST-MODIFIED)/.test(l));
       assert.equal(stamps.length, 2);
       assert.match(stamps[0], /^DTSTAMP:\d{8}T\d{6}Z$/);
       assert.equal(stamps[1], stamps[0].replace('DTSTAMP', 'LAST-MODIFIED'));

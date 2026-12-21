@@ -687,8 +687,10 @@ reading the stored iCalendar after each save:
   not change.
 - **Calendar.** The event left the first temporary collection and appeared in the second with the
   same `UID`, attendees and stamps.
-- **In every save** `SEQUENCE`, this account's `PARTSTAT`, `DTSTAMP` and `LAST-MODIFIED` stayed as
-  stored, and the other properties kept their values; the client re-ordered them and added `CALSCALE`.
+- **In every save** `SEQUENCE`, this account's `PARTSTAT` and `DTSTAMP` stayed as stored, and the
+  other properties kept their values; the client re-ordered them and added `CALSCALE`. The hand-made
+  copy had no `LAST-MODIFIED`: after the first save it carried one equal to `DTSTAMP`, which later
+  saves left alone.
 - **Mail.** No message naming the organiser's `.invalid` address or the event's title reached the
   account that day, in any mailbox, Trash and Spam included. That address cannot receive, so a reply
   the server had tried to send would have come back as a delivery failure; that none was sent is
@@ -698,7 +700,8 @@ reading the stored iCalendar after each save:
   `transparency` with `title` and `reminders` with `notify` were each refused with the stored bytes
   unchanged.
 
-**Unmeasured.** An invitation delivered by email rather than written by `PUT` may show a different
+**Unmeasured.** An email reminder on a received invitation, in the client or through the tool: only
+a pop-up was saved. An invitation delivered by email rather than written by `PUT` may show a different
 panel, and may start out following its calendar's default reminders, which the hand-made copy did not.
 
 ## Authoring: what the client writes for a memo
