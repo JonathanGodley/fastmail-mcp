@@ -474,12 +474,10 @@ input. `src/approval-preview.ts` puts them there
   told of the change, cancelled, silent, or not mailed by this write), both taken from the write
   itself run up to its request, so the prompt and the wire cannot disagree. Beside them are the
   rule's inputs: whether the event has ended (in `2_when`) and whether the organizer is this
-  account. An update the write refuses because this account does not organise the event
-  (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. On a
-  received copy an update still writes (one organised under the CalDAV login when the address
-  set lacks it), the guests are the organizer's list, which this write does not mail, and a
-  call that drops this account's own line says it may send the organizer a reply. Since the inputs are fields, an event that ends between the prompt and the call no
-  longer matches, and the call is refused.
+  account. An update the write refuses because this account cannot be shown to organise the
+  event (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell.
+  Since the inputs are fields, an event that ends between the prompt and the call no longer
+  matches, and the call is refused.
 
 A new tool that sends, deletes or moves by id, or that mails anyone, gets an entry in `PREVIEWS`.
 Four existing tools have none on purpose. `edit_draft` sends nothing, its input carries the new

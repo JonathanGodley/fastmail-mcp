@@ -62,7 +62,7 @@ import { describeUntrustedAt, registerSecret } from './coerce.js';
 import { DAVClient, fetchCalendars as tsdavFetchCalendars, propfind as tsdavPropfind, calendarQuery as tsdavCalendarQuery, calendarMultiGet as tsdavCalendarMultiGet, fetchCalendarObjects as tsdavFetchCalendarObjects } from 'tsdav';
 import type { DAVAccount, DAVCalendarObject, DAVResponse } from 'tsdav';
 import { callArguments } from './testing/mock-calls.js';
-import { defaultCalendarMultiGet, FIXTURE_OWNER_ADDRESS, makeMockDAVClient } from './testing/caldav-mock.js';
+import { defaultCalendarMultiGet, FIXTURE_OWNER_ADDRESS, makeMockDAVClient, scheduleAddressStubs } from './testing/caldav-mock.js';
 // The calendar window's local-day resolution reads the deployment's configured zone from
 // the single place it is stored, so a test that asserts on a window has to pin that zone.
 import { setDefaultTimezone } from './email-formatter.js';
@@ -4140,6 +4140,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
   function createMockedPatchClient(calendarObjects: Array<{ data: string; url: string; etag?: string }>) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs([`mailto:${FIXTURE_OWNER_ADDRESS}`, 'mailto:test@example.com']),
       fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => withEtags(calendarObjects)),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
@@ -6363,6 +6364,7 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
   function createMockedCreateClient() {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       createCalendarObject: mock.fn(async (_params: CreateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -6644,6 +6646,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
   function createMockedClient(calendarObjects: Array<{ data: string; url: string }>) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs([`mailto:${FIXTURE_OWNER_ADDRESS}`, 'mailto:test@example.com']),
       fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => withEtags(calendarObjects)),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
@@ -7219,6 +7222,7 @@ describe('ORGANIZER display name comes from the client config', () => {
       displayName,
     });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       createCalendarObject: mock.fn(async (_params: CreateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -7253,6 +7257,7 @@ describe('ORGANIZER display name comes from the client config', () => {
       displayName,
     });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: NO_ORGANIZER_ICAL, url: '/cal/noorg-cn.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
@@ -7322,6 +7327,7 @@ describe('createCalendarEvent start/end frame and ordering agreement', () => {
   function createMockedCreateClient() {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       createCalendarObject: mock.fn(async (_params: CreateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -7456,6 +7462,7 @@ describe('createCalendarEvent rejects date spellings that would be resolved by g
   function createMockedCreateClient() {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       createCalendarObject: mock.fn(async (_params: CreateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
