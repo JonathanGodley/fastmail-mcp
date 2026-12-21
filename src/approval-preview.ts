@@ -182,9 +182,9 @@ type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>
  * step by hand: tool-schema.test.ts reads that handler's own destructure as text.
  */
 function updateEventFields(args: any): UpdateEventFields {
-  const { title, description, start, end, location, timeZone, transparency, notify } = args;
+  const { title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders } = args;
   return {
-    title, description, start, end, location, timeZone, transparency, notify,
+    title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders,
     participants: coerceParticipants(args.participants),
     clearFields: coerceStringArrayStrict(args.clearFields, 'clearFields'),
   };

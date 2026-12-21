@@ -864,14 +864,14 @@ describe('no source file outside coerce.ts calls the lenient string-array coerce
 // UID, which updateCalendarEvent returns, not the caller's own argument. The record's author
 // wrote that UID, so it is quoted through describeUntrustedAt.
 describe('update_calendar_event echoes the resolved event id', () => {
-  it('reports result.eventId, not the eventId argument, through describeUntrustedAt', () => {
+  // The sentence lives in updateCalendarEventContent, whose echo of result.eventId is pinned in
+  // caldav-reminders.test.ts; this pins that the case hands it the client's result.
+  it('reports its result through updateCalendarEventContent', () => {
     const body = collectCaseBodies().get('update_calendar_event');
     assert.ok(body, 'could not find the update_calendar_event case in src/index.ts');
     const code = body.join('\n');
-    assert.match(
-      code,
-      /Calendar event updated\. Event ID: "\$\{describeUntrustedAt\(result\.eventId, CALENDAR_UID_ECHO_LIMIT\)\}"/,
-    );
+    assert.match(code, /const result = await davClient\.updateCalendarEvent\(eventId, fields\);/);
+    assert.match(code, /content: updateCalendarEventContent\(result, buildBrokenCollectionNote\(result\.brokenCollections, 'write'\)\)/);
   });
 
   // The sentences live in deleteCalendarEventContent, whose echo of deleted.eventId and the url

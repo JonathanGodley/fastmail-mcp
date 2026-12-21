@@ -4269,6 +4269,34 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
     assert.ok(updatedData.includes('SEQUENCE:0'));
   });
 
+  it('does NOT increment SEQUENCE when the only ATTENDEE is an email reminder\'s recipient', async () => {
+    const emailReminderIcal = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:solo-reminder@fm',
+      'DTSTART:20260401T100000Z',
+      'DTEND:20260401T110000Z',
+      'SUMMARY:Solo Event',
+      'SEQUENCE:0',
+      'BEGIN:VALARM',
+      'TRIGGER:-PT30M',
+      'ACTION:EMAIL',
+      'ATTENDEE:mailto:owner@example.com',
+      'SUMMARY:Reminder',
+      'DESCRIPTION:Reminder',
+      'END:VALARM',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const { client, mockDAVClient } = createMockedPatchClient([{ data: emailReminderIcal, url: '/cal/solo-reminder.ics' }]);
+
+    await client.updateCalendarEvent('solo-reminder@fm', { start: '2026-04-01T10:30:00Z' });
+
+    const updatedData = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data;
+    assert.ok(updatedData.includes('SEQUENCE:0'));
+    assert.ok(!updatedData.includes('SEQUENCE:1'));
+  });
+
   it('removes DURATION when setting end', async () => {
     const durationIcal = [
       'BEGIN:VCALENDAR',

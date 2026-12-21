@@ -260,6 +260,12 @@ and location, under the account's own identity. That is a smaller surface than a
 message — the recipient sees a meeting invitation rather than free-form mail, and the body
 is the event — but it is a real one, and it is reachable with `send_draft` fully denied.
 
+An email reminder (`reminders` with `action: "email"` on create or update, #200) is server-sent
+mail as well, with a narrower reach: the tools write its recipient as the configured CalDAV
+login and take no address from the caller, so it reaches this account alone. What the message
+says is the server's; upstream Cyrus builds it from the event's own title, and Fastmail's
+notifier is not measured.
+
 **Why it is switched rather than blocked.** Refusing attendees would remove the feature
 outright, and the tools' purpose includes inviting people. So the write tools take `notify`
 (#114, #271), and its defaults lean quiet: a create writes each attendee with

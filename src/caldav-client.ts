@@ -11,6 +11,9 @@ import { foldICalLine } from './ical-fold.js';
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
 import { generateVTimezone } from './vtimezone.js';
+import { randomUUID } from 'node:crypto';
+import { classifyAlarm, coerceReminders, planReminders, reminderLines } from './calendar-reminders.js';
+import type { CalendarReminder, StoredReminder } from './calendar-reminders.js';
 
 export interface CalDAVConfig {
   username: string;
@@ -98,6 +101,10 @@ export interface CalendarEvent {
   // `Transparency` union, because the account can hold tokens this server never writes.
   // Always present from `get_calendar_event`; listed rows carry it only when not busy.
   transparency?: string;
+  // ---- reminders (#200), from `get_calendar_event` only ----
+  reminders?: CalendarReminder[];
+  // The event follows its calendar's default reminders, which may be none.
+  usesDefaultReminders?: true;
   // Set when the payload this row was read from fails `walkICalComponents`, the structure the
   // writes refuse (#237): fields read block by block may be missing. `buildMalformedStructureNote`
   // owns the wording. Never on an `unreadable` row, which already reads nothing.
@@ -1531,6 +1538,112 @@ export function insertBeforeEndVEvent(icalData: string, newLine: string): string
   return lines.join(lineEnding);
 }
 
+interface AlarmBlock {
+  /** Physical line indexes of BEGIN:VALARM and END:VALARM. */
+  start: number;
+  end: number;
+  /** The alarm's own properties, unfolded. */
+  lines: string[];
+  /** The alarm holds a component of its own. */
+  nested: boolean;
+}
+
+/**
+ * The VALARM blocks directly inside the first VEVENT of `lines` (physical lines), and the index
+ * of that VEVENT's END line. Callers that splice run `refuseFoldedComponentMarkers` first.
+ */
+function scanAlarmBlocks(lines: string[]): { blocks: AlarmBlock[]; veventEnd: number } {
+  const veventStart = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
+  if (veventStart === -1) throw new Error('scanAlarmBlocks: BEGIN:VEVENT not found');
+  const blocks: AlarmBlock[] = [];
+  let open: AlarmBlock | undefined;
+  let depth = 0;
+  for (let i = veventStart; i < lines.length; i++) {
+    const marker = markerLine(lines[i]);
+    if (marker === null) {
+      // A continuation of the alarm's own property above it.
+      if (open && depth === 2 && open.lines.length > 0) open.lines[open.lines.length - 1] += lines[i].slice(1);
+      continue;
+    }
+    if (marker.startsWith('BEGIN:')) {
+      depth++;
+      if (depth === 2 && marker === 'BEGIN:VALARM') open = { start: i, end: i, lines: [], nested: false };
+      else if (open) open.nested = true;
+    } else if (marker.startsWith('END:')) {
+      depth--;
+      if (depth === 1 && open) {
+        open.end = i;
+        blocks.push(open);
+        open = undefined;
+      }
+      if (depth === 0) return { blocks, veventEnd: i };
+    } else if (open && depth === 2) {
+      open.lines.push(lines[i]);
+    }
+  }
+  throw new Error('scanAlarmBlocks: END:VEVENT not found');
+}
+
+// TRUE on `X-JMAP-USEDEFAULTALERTS`: the server supplies the calendar's default reminders on
+// every read (docs/fastmail-action-availability.md).
+const DEFAULT_REMINDERS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
+
+function followsDefaultReminders(vevent: string): boolean {
+  return parseICalValue(vevent, 'X-JMAP-USEDEFAULTALERTS')?.trim().toUpperCase() === 'TRUE';
+}
+
+function storedReminders(text: string, login: string): { stored: StoredReminder[]; followsDefaults: boolean } {
+  const vevent = extractVEvent(text) ?? '';
+  const followsDefaults = followsDefaultReminders(vevent);
+  const { blocks } = scanAlarmBlocks(text.split(/\r?\n/));
+  return { stored: blocks.map(b => classifyAlarm(b.lines, login, followsDefaults, b.nested)), followsDefaults };
+}
+
+/** What a `reminders` write did, for the response (#200). */
+export interface ReminderOutcome {
+  /** The removed alarms, raw as stored: the only copy of what the write took away. */
+  removed: string[];
+  /** The event followed its calendar's defaults until this write changed its reminders. */
+  leftDefaults: boolean;
+  /** Stored reminders this server cannot write, kept beside a removal. */
+  unsupportedKept: number;
+}
+
+/**
+ * Make the first VEVENT's reminders the `wanted` list (#200): stored alarms that stay keep
+ * their bytes, the rest are removed (`planReminders` refuses that without `replace`), and new
+ * ones go last in the VEVENT. A list equal to what is stored returns `data` untouched. The
+ * `X-JMAP-USEDEFAULTALERTS` line is never edited: the server turns it off itself when an
+ * update changes the alarms (measured, docs/fastmail-action-availability.md).
+ */
+export function applyReminders(
+  data: string, wanted: ReturnType<typeof coerceReminders> & object, replace: boolean, login: string,
+  lineEnding: string, newUid: () => string = randomUUID,
+): { data: string; outcome?: ReminderOutcome } {
+  const lines = data.split(/\r?\n/);
+  refuseFoldedComponentMarkers(lines);
+  const { blocks, veventEnd } = scanAlarmBlocks(lines);
+  const { stored, followsDefaults } = storedReminders(data, login);
+  const plan = planReminders(stored, wanted, replace);
+  if (plan.add.length === 0 && plan.remove.length === 0) return { data };
+  if (plan.add.some(spec => spec.action === 'email')) validateOrganizerUsername(login);
+
+  const removed = plan.remove.map(at => lines.slice(blocks[at].start, blocks[at].end + 1).join(lineEnding));
+  let insertAt = veventEnd;
+  for (const at of [...plan.remove].reverse()) {
+    const count = blocks[at].end - blocks[at].start + 1;
+    lines.splice(blocks[at].start, count);
+    insertAt -= count;
+  }
+  const added = plan.add.flatMap(spec => reminderLines(spec, login, newUid()))
+    .flatMap(line => foldICalLine(line, lineEnding).split(/\r?\n/));
+  lines.splice(insertAt, 0, ...added);
+  return {
+    data: lines.join(lineEnding),
+    outcome: { removed, leftDefaults: followsDefaults, unsupportedKept: removed.length > 0 ? plan.unsupportedKept : 0 },
+  };
+}
+
 /**
  * Remove orphaned VTIMEZONE blocks whose TZID has no remaining references
  * in the file (outside VTIMEZONE blocks themselves).
@@ -1924,7 +2037,7 @@ function extractAllVEvents(data: string): string[] {
  */
 export function parseCalendarObjects(
   obj: DAVCalendarObject,
-  options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; blocks?: string[]; includeDefaultTransparency?: boolean },
+  options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; blocks?: string[]; includeDefaultTransparency?: boolean; reminderLogin?: string },
 ): ParsedCalendarEvent[] {
   // `blocks` lets the listing path, which counts blocks first (CALENDAR_MAX_OCCURRENCES_PER_SERIES),
   // pass its extraction through: one walk of a large payload, one definition of a block.
@@ -1948,7 +2061,7 @@ export function parseCalendarObjects(
 function parseVEventBlocks(
   obj: DAVCalendarObject,
   blocks: string[],
-  options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean },
+  options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean; reminderLogin?: string },
 ): ParsedCalendarEvent[] {
   if (options?.expanded) {
     const events = blocks.map(b => parseVEvent(obj, b, options));
@@ -2011,14 +2124,14 @@ function readsAsRecurringSeries(icalData: string): boolean {
 /**
  * Parse ONE event out of a resource: for an unexpanded resource, the series master.
  */
-export function parseCalendarObject(obj: DAVCalendarObject, options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean }): ParsedCalendarEvent {
+export function parseCalendarObject(obj: DAVCalendarObject, options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean; reminderLogin?: string }): ParsedCalendarEvent {
   return parseCalendarObjects(obj, options)[0];
 }
 
 function parseVEvent(
   obj: DAVCalendarObject,
   vevent: string,
-  options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean },
+  options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean; reminderLogin?: string },
 ): ParsedCalendarEvent {
   const title = parseICalValue(vevent, 'SUMMARY') || 'Untitled';
   const description = parseICalValue(vevent, 'DESCRIPTION');
@@ -2059,6 +2172,7 @@ function parseVEvent(
           if (options?.includeParticipants) {
             addParticipantsToEvent(event, vevent);
           }
+          attachReminders(event, vevent, options?.reminderLogin);
           return event;
         }
       }
@@ -2081,8 +2195,28 @@ function parseVEvent(
   if (options?.includeParticipants) {
     addParticipantsToEvent(event, vevent);
   }
+  attachReminders(event, vevent, options?.reminderLogin);
 
   return event;
+}
+
+/**
+ * Put `reminders` and `usesDefaultReminders` on an event (#200), when the read asked for them
+ * by naming the login an email reminder is judged against. BOTH return paths of `parseVEvent`
+ * call this, as for `attachTransparency`.
+ */
+function attachReminders(event: ParsedCalendarEvent, vevent: string, login: string | undefined): void {
+  if (login === undefined) return;
+  let read: ReturnType<typeof storedReminders>;
+  try {
+    read = storedReminders(vevent, login);
+  } catch {
+    // A block whose components do not close: `malformedStructure` already says the read may be incomplete.
+    return;
+  }
+  const { stored, followsDefaults } = read;
+  if (stored.length > 0) event.reminders = stored.map(s => s.reminder);
+  if (followsDefaults) event.usesDefaultReminders = true;
 }
 
 /**
@@ -4815,6 +4949,8 @@ export interface UpdateCalendarEventResult {
   end?: CalendarZoneWriteInfo;
   /** Absent when the event has neither an organizer nor guests. */
   scheduling?: SchedulingOutcome;
+  /** Set when this call changed the event's reminders (#200). */
+  reminders?: ReminderOutcome;
   /** Set, and nothing written, on a dry run. */
   plan?: WritePlan;
   /** Collections that failed to list, so were not searched for another copy (#136). */
@@ -5342,9 +5478,35 @@ export function describeCreateCalendarEventResult(result: CreateCalendarEventRes
 
 // As above, for the sides the update wrote.
 export function describeUpdateCalendarEventResult(result: UpdateCalendarEventResult): string {
-  const text = [describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling)]
+  const text = [describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
     .filter(Boolean).join(' ');
   return text === '' ? '' : `. ${text}`;
+}
+
+// Only what the caller could not work out: that the calendar's defaults stopped applying, and
+// what a removal left behind.
+function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
+  if (!outcome) return '';
+  return [
+    outcome.leftDefaults ? 'The event no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.' : '',
+    outcome.unsupportedKept > 0
+      ? `${outcome.unsupportedKept === 1 ? 'One reminder' : `${outcome.unsupportedKept} reminders`} this server cannot write ${outcome.unsupportedKept === 1 ? 'was' : 'were'} kept; remove ${outcome.unsupportedKept === 1 ? 'it' : 'them'} in Fastmail.`
+      : '',
+  ].filter(Boolean).join(' ');
+}
+
+/**
+ * update_calendar_event's result content: the confirmation sentence with `brokenNote` appended,
+ * and for a reminders removal a second item carrying the removed alarms raw, as data
+ * (docs/conventions.md, "Writing a record the tool can only partly see").
+ */
+export function updateCalendarEventContent(
+  result: UpdateCalendarEventResult,
+  brokenNote: string,
+): Array<{ type: 'text'; text: string }> {
+  const text = `Calendar event updated. Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${brokenNote}`;
+  const removed = result.reminders?.removed ?? [];
+  return removed.length === 0 ? [{ type: 'text', text }] : [{ type: 'text', text }, { type: 'text', text: toolJson({ removedReminders: removed }) }];
 }
 
 /**
@@ -5917,7 +6079,7 @@ export class CalDAVCalendarClient {
     }
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     // Always states free/busy (#194): on a single event, absence cannot mean "busy".
-    const parsed = parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone });
+    const parsed = parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone, reminderLogin: this.config.username });
     const event = presentCalendarEvent(parsed, configuredZone);
     const isOwn = await this.ownAddressTest(await this.getClient(), matches[0].calendar.url, obj.data ?? '');
     const { isSelf: _isSelf, ...facts } = eventSchedulingFacts(obj.data ?? '', isOwn, configuredZone, (this.config.now ?? Date.now)());
@@ -5954,9 +6116,17 @@ export class CalDAVCalendarClient {
     transparency?: string;
     /** Whether the guests are invited (#114); coerced leniently, default false. */
     notify?: unknown;
+    /** The event's reminders (#200); omitted, it follows its calendar's defaults. */
+    reminders?: unknown;
   }): Promise<CreateCalendarEventResult> {
     const notifyArg = coerceBool(event.notify, 'notify');
     const notify = notifyArg ?? false;
+    const reminders = coerceReminders(event.reminders);
+    const unwritable = reminders?.findIndex(spec => spec.unsupported) ?? -1;
+    if (unwritable !== -1) {
+      throw new InvalidInputError(`reminders[${unwritable}] is marked unsupported; a new event takes only reminders this server can write.`);
+    }
+    if (reminders?.some(spec => spec.action === 'email')) validateOrganizerUsername(this.config.username);
     // Before discovery, and by update's rules.
     assertTextType('title', event.title);
     const title = requireNonEmptyText(event.title, 'title', 'pass the event title');
@@ -6077,6 +6247,17 @@ export class CalDAVCalendarClient {
     }
     const hasGuests = !!event.participants && event.participants.length > 0;
 
+    // NO LIST FOLLOWS THE CALENDAR'S DEFAULTS, as an event made in the Fastmail client does
+    // (#200). The flag and an explicit alarm never go together: on a new event the server keeps
+    // the flag and drops the alarm (docs/fastmail-action-availability.md).
+    if (reminders === undefined) {
+      icalLines.push(DEFAULT_REMINDERS_FLAG);
+    } else {
+      for (const spec of reminders) {
+        icalLines.push(...reminderLines(spec, this.config.username, randomUUID()).map(line => foldICalLine(line)));
+      }
+    }
+
     icalLines.push('END:VEVENT');
     icalLines.push('END:VCALENDAR');
 
@@ -6125,8 +6306,17 @@ export class CalDAVCalendarClient {
     transparency?: string;
     /** Whether the server's scheduling runs for this write (#271); coerced leniently. */
     notify?: unknown;
+    /** The whole reminder list (#200); omitted leaves the stored reminders alone. */
+    reminders?: unknown;
+    /** Allows `reminders` to remove a stored reminder; coerced leniently. */
+    replaceReminders?: unknown;
   }, options: { dryRun?: boolean } = {}): Promise<UpdateCalendarEventResult> {
     const notifyArg = coerceBool(fields.notify, 'notify');
+    const reminders = coerceReminders(fields.reminders);
+    const replaceReminders = coerceBool(fields.replaceReminders, 'replaceReminders');
+    if (replaceReminders !== undefined && reminders === undefined) {
+      throw new InvalidInputError('replaceReminders changes nothing by itself: it says the reminders list passed beside it may remove a stored reminder. Pass reminders too.');
+    }
     const client = await this.getClient();
     // PROCEEDS ON THE COPY IT FOUND, naming the collection it could not check (#136). Refusing
     // every write while one collection is unhealthy is NOT the safe default here: it guards only
@@ -6174,7 +6364,7 @@ export class CalDAVCalendarClient {
     const onlyNotify = fields.title === undefined && fields.description === undefined && fields.start === undefined
       && fields.end === undefined && fields.location === undefined && fields.participants === undefined
       && !(fields.clearFields && fields.clearFields.length > 0) && fields.timeZone === undefined
-      && fields.transparency === undefined;
+      && fields.transparency === undefined && reminders === undefined;
     // Explicit notify: true is itself a change on an organised event with a silent guest: it invites them.
     if (fields.notify !== undefined && onlyNotify
       && !(notifyArg && storedFacts.role === 'organised' && storedFacts.silent.length > 0)) {
@@ -6390,7 +6580,13 @@ export class CalDAVCalendarClient {
       data = insertBeforeEndVEvent(data, lines.join(lineEnding));
     }
 
-    const hasAttendees = hasICalProperty(originalVevent, 'ATTENDEE');
+    let reminderOutcome: ReminderOutcome | undefined;
+    if (reminders !== undefined) {
+      ({ data, outcome: reminderOutcome } = applyReminders(data, reminders, replaceReminders ?? false, this.config.username, lineEnding));
+    }
+
+    // The event's own attendees: an email reminder's ATTENDEE is its recipient, not a guest (#284).
+    const hasAttendees = parseAllICalProperties(originalVevent, 'ATTENDEE').length > 0;
     const schedulingSignificant = fields.start !== undefined || fields.end !== undefined ||
       fields.participants !== undefined || fields.location !== undefined;
 
@@ -6442,6 +6638,7 @@ export class CalDAVCalendarClient {
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
       end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
       ...(outcome ? { scheduling: { ...outcome, ...(silentGuests ? { silentGuests } : {}), ...(unsilenced ? { unsilenced } : {}) } } : {}),
+      ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
