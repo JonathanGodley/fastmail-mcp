@@ -7845,7 +7845,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     const { client, mockDAVClient } = mockClient(backwards);
     await assert.rejects(
       () => inConfiguredZone('America/New_York', () => client.updateCalendarEvent('back@fm', { start: '2026-03-20T07:00:00' })),
-      /DTEND must be later than DTSTART per RFC 5545 §3\.8\.2\.2/
+      /DTEND must be later than DTSTART — /
     );
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
   });
@@ -14249,7 +14249,7 @@ describe('a stored date value rendered into a refusal (#190)', () => {
       storedEvent(`DTSTART;VALUE=DATE:${forged}`, 'DTEND;VALUE=DATE:20260318'),
       { end: '2026-03-18' },
     );
-    assert.match(message, /DTEND is exclusive per RFC 5545/);
+    assert.match(message, /DTEND is exclusive — /);
     assert.doesNotMatch(message, /pass end: '/, message);
     assert.ok(message.includes(`on "${forged}"`), message);
     // The suggested day is asserted by SHAPE, not by value: it is computed from a value the
@@ -14266,7 +14266,7 @@ describe('a stored date value rendered into a refusal (#190)', () => {
       storedEvent('DTSTART;VALUE=DATE:9999-99-99', 'DTEND;VALUE=DATE:20260318'),
       { end: '2026-03-18' },
     );
-    assert.match(message, /DTEND is exclusive per RFC 5545/);
+    assert.match(message, /DTEND is exclusive — /);
     assert.ok(message.includes('"9999-99-99"'), message);
     assert.doesNotMatch(message, /pass end:/, message);
     assert.match(message, /pass an end one day later/, message);
@@ -14291,7 +14291,7 @@ describe('a stored date value rendered into a refusal (#190)', () => {
         storedEvent(`DTSTART;VALUE=DATE:${stored}`, 'DTEND;VALUE=DATE:20260318'),
         { end: '2026-03-18' },
       );
-      assert.match(message, /DTEND is exclusive per RFC 5545/);
+      assert.match(message, /DTEND is exclusive — /);
       assert.ok(message.includes(`on "${stored}"`), message);
       if (offered === null) {
         assert.doesNotMatch(message, /pass end:/, message);
@@ -16741,7 +16741,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
       await assert.rejects(
         () => update(AUCKLAND, { end: '2027-03-17T06:00:00' }),
         (err: Error) => {
-          assert.equal(err.message, 'DTEND must be later than DTSTART per RFC 5545 §3.8.2.2 — the stored start "2027-03-17T07:00:00" '
+          assert.equal(err.message, 'DTEND must be later than DTSTART — the stored start "2027-03-17T07:00:00" '
             + '(stored as 2027-03-17T09:00:00 in time zone "Pacific/Auckland") is not before end "2027-03-17T06:00:00" '
             + '(read as 2027-03-17T06:00:00 in time zone "Australia/Sydney"). Pass an end later than the start.');
           return true;
@@ -16782,7 +16782,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
       await assert.rejects(
         () => update(stored('DTSTART:20261004T023000', 'DTEND:20261004T040000'), { end: '2026-10-04T01:00:00' }),
         (err: Error) => {
-          assert.equal(err.message, 'DTEND must be later than DTSTART per RFC 5545 §3.8.2.2 — the stored start "2026-10-04T02:30:00" '
+          assert.equal(err.message, 'DTEND must be later than DTSTART — the stored start "2026-10-04T02:30:00" '
             + 'is not before end "2026-10-04T01:00:00". Pass an end later than the start.');
           return true;
         },

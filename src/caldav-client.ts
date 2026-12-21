@@ -3022,7 +3022,7 @@ function describeFrame(d: DatePropertyFrame): string {
 function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFrame): void {
   if (start.frame !== end.frame) {
     throw new InvalidInputError(
-      `DTSTART and DTEND must use the same date/time form per RFC 5545 §3.6.1 — ` +
+      `DTSTART and DTEND must use the same date/time form — ` +
       `${describeSideValue('start', start)} is ${start.input === undefined ? '' : 'written as '}${describeFrame(start)} ` +
       `but ${describeSideValue('end', end)} is ${end.input === undefined ? '' : 'written as '}${describeFrame(end)}. ` +
       `Pass start and end together, both date-only (2026-03-20) or both with no Z or offset ` +
@@ -3052,12 +3052,12 @@ function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFram
     const startDate = formatICalDate(start.value) ?? start.value;
     const suggestion = nextDay(startDate);
     throw new InvalidInputError(
-      `DTEND is exclusive per RFC 5545 — for a one-day event on "${echoCallerText(startDate)}", ` +
+      `DTEND is exclusive — for a one-day event on "${echoCallerText(startDate)}", ` +
       (suggestion === undefined ? 'pass an end one day later.' : `pass end: "${suggestion}"`)
     );
   }
   throw new InvalidInputError(
-    `DTEND must be later than DTSTART per RFC 5545 §3.8.2.2 — ${describeSideValue('start', start)} ` +
+    `DTEND must be later than DTSTART — ${describeSideValue('start', start)} ` +
     `is not before ${describeSideValue('end', end)}. Pass an end later than the start.`
   );
 }
@@ -6296,7 +6296,7 @@ export class CalDAVCalendarClient {
         const start = startFrame;
         if (duration && start.frame === 'date' && duration.includes('T')) {
           throw new InvalidInputError(
-            `A date-only DTSTART takes only a whole-day DURATION per RFC 5545 §3.6.1 — start "${echoCallerText(start.input ?? start.display)}" `
+            `A date-only DTSTART takes only a whole-day DURATION — start "${echoCallerText(start.input ?? start.display)}" `
             + `is ${describeFrame(start)} but the stored DURATION "${echoCallerText(duration)}" has a time part. `
             + 'Pass start with a time, or pass end as well, which replaces the DURATION.',
           );
