@@ -1062,8 +1062,7 @@ export function parseAllICalProperties(vevent: string, key: string): string[] {
 
 /**
  * `parseAllICalProperties`, except that the name is matched on the unfolded line, so a name split
- * across a fold (`ORGAN\r\n IZER:`) is still found, as the server finds it. Who organises an event
- * and who its guests are is read through this.
+ * across a fold (`ORGAN\r\n IZER:`) is still found, as the server finds it.
  */
 function ownUnfoldedProperties(vevent: string, key: string): string[] {
   const lines = icalContentLines(vevent).map(l => l.text);

@@ -22,7 +22,7 @@ interface Scanned {
 /**
  * The string and template literals and the comments of one TypeScript file. A `/` is read as
  * a regular expression unless it follows a value (a name that is not a keyword, a number, a
- * literal, `)` or `]`), which is how the language decides it in every form this code uses.
+ * literal, `)` or `]`).
  */
 function scanSource(source: string): { literals: Scanned[]; comments: Scanned[]; balanced: boolean } {
   const literals: Scanned[] = [];
