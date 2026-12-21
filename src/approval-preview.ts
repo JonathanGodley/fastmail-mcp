@@ -133,7 +133,6 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'ended': 'the event has ended',
   'received': 'a received invitation that has not ended',
   'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
-  'no-organizer': 'this call leaves the event with no organizer, so the server mails no one',
 };
 
 const FATE_TEXT: Record<GuestFate, string> = {
@@ -154,9 +153,7 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
   const { outcome } = plan;
   const email = outcome === undefined ? undefined
     : outcome.source === 'caller'
-      ? (!outcome.notify ? 'no: notify is false'
-        : outcome.noOrganizer ? 'notify is true, but this call leaves the event with no organizer, so the server mails no one'
-          : 'yes: notify is true')
+      ? (outcome.notify ? 'yes: notify is true' : 'no: notify is false')
       : `${outcome.notify ? 'yes' : 'no'} by default: ${REASON_TEXT[outcome.reason!]}`;
   if (plan.role === 'received') {
     const list = guestList(plan.guests, () => '');

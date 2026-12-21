@@ -572,7 +572,7 @@ server on purpose, and the difference is which mistake is cheaper:
 | --- | --- | --- |
 | `update_contact` | REJECTED, naming `clearFields` | `emails: []` is indistinguishable from a mapping bug that produced no entries, and the two outcomes differ by a whole field of the card. |
 | `create_contact` | REJECTED, naming the omission | Same read, minus the clear: a card being created has nothing to clear, so the only honest advice is to leave the field out. Accepting `[]` on create while rejecting it on update would make the pair inconsistent for no gain. |
-| `update_calendar_event` | `participants: []` REMOVES every attendee | Long-standing published behaviour, stated in the tool description; changing it would break callers that rely on it. |
+| `update_calendar_event` | `participants: []` REMOVES every guest, keeping the organizer | Long-standing published behaviour, stated in the tool description; changing it would break callers that rely on it. |
 | `edit_draft` | no bare-array clear at all — `clearFields` only | Same reasoning as `update_contact`. |
 
 `clearFields` is the shape all three agree on: it can only be written deliberately. When

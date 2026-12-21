@@ -4702,7 +4702,7 @@ export interface SchedulingFacts {
   ended: boolean;
 }
 
-export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'organizer-silent' | 'no-organizer';
+export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'organizer-silent';
 
 /** What a write asked of the server's scheduling, as its result reports it. Never that mail went. */
 export interface SchedulingOutcome {
@@ -4715,12 +4715,6 @@ export interface SchedulingOutcome {
   silentGuests?: number;
   /** Silent guests whose SCHEDULE-AGENT this write removed, which invites them. */
   unsilenced?: number;
-  /**
-   * The write leaves the event with no ORGANIZER (`participants: []`), and Cyrus schedules from the
-   * ORGANIZER of the copy it is sent (http_caldav.c caldav_put), so it mails no one (measured,
-   * calendar-notify-switch.probe.mjs case 7t).
-   */
-  noOrganizer?: true;
 }
 
 // The widest offset from UTC any zone uses.
@@ -4969,7 +4963,6 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'ended': ', by default, because the event has ended',
   'received': ', by default, because this is an invitation you received and it has not ended, so the organizer can be sent your reply (on a delete, a decline)',
   'organizer-silent': ', by default, because the organizer line tells the server to leave this event\'s mail to another client',
-  'no-organizer': ', by default, because this write leaves the event with no organizer, so the server mails no one',
 };
 
 /** The sentence a calendar write's result carries about scheduling; '' when it has nothing to say. */
@@ -4985,9 +4978,6 @@ export function describeScheduling(outcome: SchedulingOutcome | undefined): stri
   }
   if (outcome.unsilenced) {
     text += ` ${plural(outcome.unsilenced, 'silent guest', 'silent guests')} had the silent mark removed, which asks the server to invite them.`;
-  }
-  if (outcome.noOrganizer && outcome.notify) {
-    text += ' This write leaves the event with no organizer, so the server has none to schedule from and mails no one.';
   }
   return text;
 }
@@ -6171,16 +6161,7 @@ export class CalDAVCalendarClient {
       role: storedFacts.role === 'none' && (fields.participants?.length ?? 0) > 0 ? 'organised' : storedFacts.role,
       ended: endAfter.ended,
     };
-    // `participants: []` drops the ORGANIZER, so the written copy schedules nothing: the default is
-    // off, and the outcome says why even when the caller asked for mail.
-    const dropsOrganizer = fields.participants?.length === 0 && storedFacts.role === 'organised';
-    const { notify, outcome } = !dropsOrganizer ? decideNotify(facts, notifyArg) : {
-      notify: notifyArg ?? false,
-      outcome: {
-        notify: notifyArg ?? false, role: 'organised' as const, noOrganizer: true as const,
-        ...(notifyArg === undefined ? { source: 'default' as const, reason: 'no-organizer' as const } : { source: 'caller' as const }),
-      },
-    };
+    const { notify, outcome } = decideNotify(facts, notifyArg);
     const inviteSilent = notifyArg === true && facts.role === 'organised';
     let silentGuests = 0;
     let unsilenced = 0;
@@ -6192,11 +6173,16 @@ export class CalDAVCalendarClient {
       // A guest who stays keeps their stored agent: marking an invited guest NONE sends them a
       // cancel, and dropping a NONE invites them.
       const storedGuests = attendeesByAddress(originalVevent);
+      // Removing every guest keeps the ORGANIZER and its own attendee line, as the Fastmail web
+      // app does, so the server can send the removed guests a cancellation (#283).
+      const organizerKey = writtenOrganizerKey(data);
+      const organizerLines = fields.participants.length > 0 || organizerKey === undefined ? []
+        : parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').filter(line => {
+          const split = splitPropertyLine(line);
+          return !!split && calendarAddressKey(split.value) === organizerKey;
+        });
       data = removeAllICalProperties(data, 'ATTENDEE');
-      // An ORGANIZER with no ATTENDEEs is a malformed scheduling VEVENT (RFC 5545 §3.8.4.3).
-      if (fields.participants.length === 0) {
-        data = removeAllICalProperties(data, 'ORGANIZER');
-      }
+      if (organizerLines.length > 0) data = insertBeforeEndVEvent(data, organizerLines.map(fold).join(lineEnding));
       if (fields.participants.length > 0) {
         const attendeeLines = fields.participants.map(p => {
           const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
@@ -6255,18 +6241,15 @@ export class CalDAVCalendarClient {
     }
 
     if (options.dryRun) {
-      // Cyrus schedules on the ORGANIZER of the copy it is sent (http_caldav.c caldav_put), so
-      // `participants: []`, which drops the ORGANIZER, mails no one: not even the removed guests.
-      const writtenRole = writtenOrganizerKey(data) === undefined ? 'none' : facts.role;
       return {
         eventId: existingUid,
         plan: {
           notify,
           ...(outcome ? { outcome } : {}),
-          role: writtenRole,
+          role: facts.role,
           ended: facts.ended,
           endKnown: endAfter.endMs !== undefined,
-          ...planGuests(originalVevent, extractVEvent(data) ?? '', storedFacts.role, writtenRole, notify, {
+          ...planGuests(originalVevent, extractVEvent(data) ?? '', storedFacts.role, facts.role, notify, {
             ...storedFacts,
             // The ORGANIZER this write gives an event that had none is its own line, not a guest.
             isSelf: key => storedFacts.isSelf(key) || key === writtenOrganizerKey(data),

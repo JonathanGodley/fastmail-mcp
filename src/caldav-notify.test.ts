@@ -702,20 +702,45 @@ describe('notify: the preview reads the write\'s own plan', () => {
     assert.match((await previewOf(future, 'update_calendar_event', { title: 'New' })).fields['2_when'], /, has not ended$/);
   }));
 
-  it('says participants: [] mails no one, since the write drops the ORGANIZER', async () => {
-    const stored = ical('e1', organised([MAILED_ALICE]));
+  it('participants: [] keeps the organizer and its own line, and cancels a mailed guest by default (#283)', async () => {
+    // The organizer's own line is kept, folded as stored lines are; an alias's line is not the organizer's.
+    const self = `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:MAILTO:${ME.toUpperCase()}`;
+    const stored = ical('e1', organised([self, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:alias@example.com', MAILED_ALICE]));
     const { fields } = await previewOf(stored, 'update_calendar_event', { participants: [] });
-    assert.equal(fields['3_email'], 'no by default: this call leaves the event with no organizer, so the server mails no one');
+    assert.equal(fields['3_email'], 'yes by default: a guest is one the server mails and the event has not ended');
+    assert.equal(fields['4_removed'], 'Alice <alice@example.com> (cancelled)');
+    const { params, result, lines } = await update(stored, { participants: [] });
+    assert.match(params.calendarObject.data!, new RegExp(`\\r\\nORGANIZER;CN=Me:mailto:${ME}\\r\\n`));
+    assert.deepEqual(lines, [self]);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'mailed-guests', role: 'organised' });
+    assert.match(describeUpdateCalendarEventResult(result), /Scheduling was left on, by default, because the event has a guest the server mails and has not ended/);
+  });
+
+  it('participants: [] with no organizer line among the attendees keeps the organizer alone', async () => {
+    const stored = ical('e1', organised([MAILED_ALICE]));
+    const { params, lines } = await update(stored, { participants: [] });
+    assert.match(params.calendarObject.data!, new RegExp(`\\r\\nORGANIZER;CN=Me:mailto:${ME}\\r\\n`));
+    assert.deepEqual(lines, []);
+    assert.equal(params.headers, undefined);
+  });
+
+  it('participants: [] with notify: false keeps the organizer and suppresses the request', async () => {
+    const stored = ical('e1', organised([MAILED_ALICE]));
+    const { fields } = await previewOf(stored, 'update_calendar_event', { participants: [], notify: false });
+    assert.equal(fields['3_email'], 'no: notify is false');
     assert.equal(fields['4_removed'], 'Alice <alice@example.com> (not mailed by this write)');
-    const { params, result } = await update(stored, { participants: [] });
-    assert.doesNotMatch(params.calendarObject.data!, /\r\nORGANIZER/);
+    const { params, result, lines } = await update(stored, { participants: [], notify: false });
+    assert.match(params.calendarObject.data!, new RegExp(`\\r\\nORGANIZER;CN=Me:mailto:${ME}\\r\\n`));
+    assert.deepEqual(lines, []);
     assert.deepEqual(params.headers, SUPPRESS);
-    assert.match(describeUpdateCalendarEventResult(result), /Scheduling was suppressed, by default, because this write leaves the event with no organizer, so the server mails no one/);
-    const asked = await update(stored, { participants: [], notify: true });
-    assert.equal(asked.params.headers, undefined);
-    assert.match(describeUpdateCalendarEventResult(asked.result), /left on, as you asked: .* no organizer, so the server has none to schedule from and mails no one\./);
-    assert.equal((await previewOf(stored, 'update_calendar_event', { participants: [], notify: true })).fields['3_email'],
-      'notify is true, but this call leaves the event with no organizer, so the server mails no one');
+    assert.deepEqual(result.scheduling, { notify: false, source: 'caller', role: 'organised' });
+  });
+
+  it('participants: [] defaults off when every removed guest is silent', async () => {
+    const { params, result } = await update(ical('e1', organised([SILENT_BOB])), { participants: [] });
+    assert.deepEqual(params.headers, SUPPRESS);
+    assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' });
   });
 });
 
@@ -948,7 +973,6 @@ describe('notify: what a write decides and says', () => {
       'Scheduling was left on, by default, because the event has a guest the server mails and has not ended: the calendar server decides what to mail.');
     assert.match(describeScheduling({ ...base, notify: false, silentGuests: 1 }), / 1 guest was written silent, /);
     assert.match(describeScheduling({ ...base, unsilenced: 2 }), / 2 silent guests had the silent mark removed/);
-    assert.doesNotMatch(describeScheduling({ ...base, noOrganizer: true, notify: false }), /no organizer/);
   });
 
   it('joins the written times and the scheduling sentence with a space', async () => {
@@ -996,9 +1020,9 @@ describe('notify: what a write decides and says', () => {
     assert.equal(result.scheduling?.unsilenced, 2);
   });
 
-  it('plans participants: [] as leaving the event with no role', async () => {
+  it('plans participants: [] as leaving the event organised', async () => {
     const { client } = makeClient(ical('e1', organised([MAILED_ALICE])));
-    assert.equal((await client.planCalendarUpdate('e1', { participants: [] })).role, 'none');
+    assert.equal((await client.planCalendarUpdate('e1', { participants: [] })).role, 'organised');
   });
 
   it('names what it could not tell when the address set cannot be read or holds no mail address', async () => {
