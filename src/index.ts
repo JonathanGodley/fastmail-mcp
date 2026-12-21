@@ -11,7 +11,7 @@ import {
 import { FastmailAuth, FastmailConfig } from './auth.js';
 import { EMAIL_SORT_VALUES, JmapClient, QueryResult } from './jmap-client.js';
 import { ContactsCalendarClient } from './contacts-calendar.js';
-import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, TRANSPARENCY_VALUES, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
+import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, TRANSPARENCY_VALUES, updateCalendarEventContent, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
 import { MISSING_FLAGS_FIELDS_DESC, MISSING_FLAGS_NO_ATTACHMENT_DESC, setDefaultTimezone } from './email-formatter.js';
 import { buildBrokenCollectionNote, buildAmbiguousEventNote, buildUnusableCopiesNote, calendarEventBody, excludedCountPhrase, UNCONFIRMED_COUNT_PHRASE, NOT_EXCLUDED_PHRASE, buildAttachmentListContent, simplifyIdentity, formatDraftEmailResult, formatEditDraftResult, formatSendDraftResult, formatArchiveResult, formatLabelRemoval, formatBulkEmailResult, formatSavedAttachment } from './response-formatters.js';
 import { coerceStringArrayStrict, coerceBool, LENIENT_BOOL_DESC, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, clampLimit, redactSecrets, redactedJson, toolJson, registerSecret, assertKnownParams, coerceParticipants, PathAccessError, InvalidInputError, resolveUsableTimezone, resolveConfiguredTimezone } from './coerce.js';
@@ -19,6 +19,7 @@ import { composeDraftEmail } from './draft-email-handler.js';
 import { sendDraftAndMaintainKeywords } from './send-draft-handler.js';
 import { editDraft } from './edit-draft-handler.js';
 import { assertICalTextLimits, MAX_ICAL_FIELD_BYTES, MAX_ICAL_PARTICIPANTS, MAX_ICAL_TOTAL_BYTES } from './ical-limits.js';
+import { MAX_REMINDERS } from './calendar-reminders.js';
 import { readThread } from './thread-handler.js';
 import { runBulkReadTest } from './bulk-test-handler.js';
 import { listMailboxes, createMailbox, deleteMailbox } from './mailbox-handler.js';
@@ -329,6 +330,27 @@ function participantsSchemaProperty(leadIn: string, omitted: string) {
       ` CAN SEND MAIL: the server can email attendees from this account (an invitation, an update, a cancellation), with no send_draft call, as \`notify\` decides.${omitted ? ` ${omitted}` : ''}` +
       ` Each entry is { email, name? } or a bare email-address string; any other shape is refused naming its position (participants[2]).` +
       ` The whole array may also be sent as a JSON string ('[{"email":"a@example.com"}]'); a comma-joined list is refused.`,
+  };
+}
+
+/** The `reminders` parameter of the two calendar write tools (#200); `rules` is each tool's own. */
+function remindersSchemaProperty(rules: string) {
+  return {
+    type: ['array', 'string'],
+    items: {
+      type: 'object',
+      properties: {
+        trigger: { type: 'string', description: 'Signed iCalendar duration from the start: "-PT30M", "-P1D", "PT0S".' },
+        action: { type: 'string', enum: ['display', 'email'], description: '"display" (default) or "email".' },
+        relativeTo: { type: 'string', enum: ['start', 'end'], description: '"end" counts the trigger from the end.' },
+      },
+      required: ['trigger'],
+    },
+    description:
+      `Reminders (at most ${MAX_REMINDERS}), each { trigger, action?, relativeTo? }. \`trigger\` is a signed iCalendar duration from the start, NEGATIVE FOR BEFORE IT: ` +
+      '"-PT30M" is 30 minutes before, "-P1D" a day before, "PT0S" at the start, and "PT30M" with no minus sign is 30 minutes AFTER the start. ' +
+      '`action` is "display" (a notification, the default) or "email": the server emails this account at that time, with no send_draft call. ' +
+      `\`relativeTo: "end"\` counts from the end instead. ${rules} The whole array may also be sent as a JSON string.`,
   };
 }
 
@@ -1512,6 +1534,7 @@ const TOOLS = [
           'A repeating event comes back as the SERIES MASTER, unexpanded: `isRecurring` is set and start/end are the series\' original dates, not the next occurrence; list_calendar_events with a window gives the occurrences. A record holding only edited occurrences returns one of them with a `recurrenceId`, so a `recurrenceId` here means this is not the master. ' + CALENDAR_RECURRENCE_RULE + ' The id is the series id: update_calendar_event and respond_to_calendar_event refuse it, and delete_calendar_event deletes one occurrence of it given `occurrence`. ' +
           `${CALENDAR_READ_TIMES} \`unresolvedTimeZone\` names a zone this server cannot resolve that \`start\` is in: \`start\`, and \`end\` unless stored otherwise, are on that zone's clock, unconverted (\`unresolvedEndTimeZone\` for an \`end\` in another zone). ` +
           '`transparency` is always present: "busy" or "free", or a nonstandard stored token verbatim; a record that says nothing is reported "busy", derived from RFC 5545 rather than read. ' +
+          '`reminders` lists each reminder as { trigger, action, relativeTo? }, the shape update_calendar_event takes: `default: true` marks one the calendar\'s default reminders supply, `unsupported: true` one this server cannot write, shown as stored. `usesDefaultReminders` says the event follows its calendar\'s defaults, which may be none. ' +
           'An id two calendars share returns the FIRST copy (the one at the url, when a url is passed) and adds `otherCopies`, naming each other copy\'s calendar and `url`, with a trailing "Note:" line; the write tools refuse that id, so pass a copy\'s `url` to act on it alone. A record holding this id that this server could not use as the event is named in `unreadableCopies` beside the event it could use, with a "Note:" line, and the write tools refuse the id while one is there; with no usable event the call fails naming them. ' +
           'A collection broken in the calendar listing was not searched: a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" gives its path, and a "Calendar event not found" error carries it too, since the event may be there. An answer that cannot be parsed fails the call, never reads as not found.',
         inputSchema: {
@@ -1528,7 +1551,7 @@ const TOOLS = [
       {
         name: 'create_calendar_event',
         description: `Create a single (non-repeating) event. A date-only start and end make an all-day event, and end is exclusive: a one-day event on 2026-04-01 has end 2026-04-02. AN ALL-DAY EVENT IS CREATED FREE AND A TIMED ONE BUSY, unless \`transparency\` says otherwise. start and end are both dates or both times, end later than start. A time with no Z or offset is a wall clock in \`timeZone\`, or else the configured zone; one with Z or an offset names its own instant. Both are written in that one zone, so an event whose ends sit in different zones cannot be made here. A wall clock the zone skips when daylight saving starts is moved forward by the gap (02:30 is written as 03:30); one it repeats is read as its first pass. A Z/offset value in the second pass of a repeated hour has no clock there: with both values Z/offset, both are written in UTC; beside a wall clock it is refused. Spellings are as \`start\` gives them. The response gives the stored start and end on the configured clock, each with where it was written: a zone (and its clock there, where not the configured one), UTC, or all-day. ` +
-          `PARTICIPANTS ARE NOT EMAILED UNLESS notify: true (see \`notify\`). Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
+          `PARTICIPANTS ARE NOT EMAILED UNLESS notify: true (see \`notify\`). WITH NO \`reminders\`, THE EVENT FOLLOWS ITS CALENDAR'S DEFAULT REMINDERS (see \`reminders\`). Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
           'A collection broken in the calendar listing cannot be the target: naming it is refused as "Calendar not found", listing the calendars that answered and its path. A write elsewhere succeeds with a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" naming it.',
         inputSchema: {
           type: 'object',
@@ -1577,13 +1600,14 @@ const TOOLS = [
               type: ['boolean', 'string'],
               description: lenientBool('Whether the participants are emailed an invitation. Default false: each attendee is written silent (get_calendar_event shows `silent: true`), so the server mails them nothing now and nothing on any later update or delete, until update_calendar_event with notify: true invites them. true writes ordinary attendees, whom the server invites as soon as the event is written. Ignored without participants. The response says which was asked of the server; it cannot say whether mail went'),
             },
+            reminders: remindersSchemaProperty('OMITTED, THE EVENT FOLLOWS ITS CALENDAR\'S DEFAULT REMINDERS, if the calendar has any, as an event made in Fastmail does; [] makes an event with none.'),
           },
           required: ['calendarId', 'title', 'start', 'end'],
         },
       },
       {
         name: 'update_calendar_event',
-        description: `Update a single (non-repeating) event. A field left out is unchanged, and everything else stored (attendees, alarms, other properties) is kept. A repeating event is refused whatever is passed (change it in the Fastmail web interface), and so are one stored with an event nested inside another component, an event organised by an address that is not this account's (answer it with respond_to_calendar_event if it lists you and has not ended) and one whose organizer line names no mail address this server can read. On an event that lists attendees but has no organizer, participants is refused, as iCalendar requires an organizer there; adding guests to an event with none makes this account the organizer, as create_calendar_event does. A blank title, description or location is refused; clearFields deletes description, location or transparency. ` +
+        description: `Update a single (non-repeating) event. A field left out is unchanged, and everything else stored (attendees, other properties) is kept; reminders change only through \`reminders\`. A repeating event is refused whatever is passed (change it in the Fastmail web interface), and so are one stored with an event nested inside another component, an event organised by an address that is not this account's (answer it with respond_to_calendar_event if it lists you and has not ended) and one whose organizer line names no mail address this server can read. On an event that lists attendees but has no organizer, participants is refused, as iCalendar requires an organizer there; adding guests to an event with none makes this account the organizer, as create_calendar_event does. A blank title, description or location is refused; clearFields deletes description, location or transparency. ` +
           `A NEW TIME IS WRITTEN IN THE EVENT'S OWN ZONE: a wall clock (no Z or offset) is read in \`timeZone\`, or else the configured zone, a Z/offset value names its own instant, and either is written as that instant on the clock of the zone that side is stored in, so an event stored at 09:00 Pacific/Auckland moved to "06:00" on an Australia/Sydney account is written as 08:00 Pacific/Auckland. On a floating event a wall clock stays floating and a Z/offset value is written in the configured zone. A value for a side stored in UTC is written in the configured zone, or in the named zone the other side keeps, and a UTC side left alone is rewritten to the same instant on that clock (both stay in UTC where that instant is a second pass through a repeated hour). A wall clock the zone skips when daylight saving starts is moved forward by the gap; one it repeats is read as its first pass; a Z/offset value in the second pass is written in UTC only when both values end up in UTC, and is refused otherwise. Spellings are as \`start\` gives them. ` +
           `A new value must end up in the same form as the start or end it sits beside, passed or stored, with end later than start, so moving an event to another day takes both start and end; ends in two different named zones are ordered by instant (Rome 10:00 to New York 08:00 the same day is written), and not ordered at all where either zone cannot be resolved. An event stored with a DURATION keeps it when only start changes, so its end moves with the start; passing end replaces the DURATION. A stored start or end that is malformed, or in a zone this server cannot resolve, refuses a write into it, the error saying what to pass. FREE/BUSY CHANGES ONLY THROUGH \`transparency\` OR clearFields, never as a side effect, even when the event switches between all-day and timed. The response gives each side written on the configured clock and where it was written: a zone (and its clock there, where not the configured one), UTC, floating or all-day. ` +
           `MAIL FOLLOWS \`notify\` (see it). WARNING: \`participants\` replaces the attendee list and each attendee's data (status, role), except that an attendee who stays keeps whether they are silent; participants: [] removes all attendees. Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
@@ -1633,6 +1657,16 @@ const TOOLS = [
               type: ['boolean', 'string'],
               description: lenientBool('Whether the server\'s scheduling mail runs for this change: invitations, updates and cancellations to the attendees of an event you organise. Omitted, it is on only when the event has not ended (judged on the end this change leaves) and at least one attendee is mailed, that is, not shown `silent: true` by get_calendar_event; on an event organised under the CalDAV login when the login is not one of this account\'s calendar addresses, the server schedules it as a received copy, and it is on until the event ends, unless its organizer line leaves mail to another client. It is off for an event with no organizer, whose attendees were never mailed, and for participants: [], which removes the organizer, so the server mails no one (measured). Even on, the server may send nothing for an event that ended long ago. false suppresses this one write\'s mail and marks nothing on the event. true on an event you organise also clears the silent mark from every attendee, which invites them; passed alone, that is an update in itself, and notify alone is otherwise refused as changing nothing. The response says what was asked of the server and why; it cannot say whether mail went'),
             },
+            reminders: remindersSchemaProperty(
+              'THE WHOLE LIST: a stored reminder left out is removed, which is refused unless replaceReminders is true, the refusal listing what would go. ' +
+              'Pass get_calendar_event\'s `reminders` back with your change (its `default` and `unsupported` marks are accepted): a reminder that stays keeps everything stored on it, and a call that only adds needs no flag. ' +
+              'One shown `unsupported` is never removed here and need not be passed. Omitted, the reminders are untouched; [] removes them all. ' +
+              'ANY CHANGE TO AN EVENT THAT FOLLOWS ITS CALENDAR\'S DEFAULTS ENDS THAT: its reminders become the ones stored on it, the response says so, and no tool here puts it back.',
+            ),
+            replaceReminders: {
+              type: ['boolean', 'string'],
+              description: lenientBool('Lets `reminders` remove stored reminders; the response then returns each removed one as it was stored. Refused without `reminders`'),
+            },
             clearFields: {
               type: ['array', 'string'],
               items: { type: 'string', enum: ['description', 'location', 'transparency'] },
@@ -1649,7 +1683,7 @@ const TOOLS = [
           ' Deleting a whole event is irreversible: it does not go to Trash, and only its UID and url are echoed back. A wrong id that names a real single event still deletes it, so call get_calendar_event first if the id might be wrong; that response is the only copy you will have, and it shows who will be mailed.' +
           ' CAN SEND MAIL, as `notify` says: deleting an event you organise asks the server to email its attendees a cancellation from this account, and deleting an invitation you received asks it to email the organizer a DECLINE, with no send_draft call; pass notify: false to drop one quietly.' +
           ' A whole repeating event is refused whatever is passed, and so is an event stored with an event nested inside another component.' +
-          ' With `occurrence`, the series gains one exclusion (an EXDATE) and every other occurrence survives; it sends no mail. If the write lands but the occurrence is not shown gone, the call still returns, its first line saying NOT REMOVED (the server still lists it, and the exclusion may have removed a different one) or NOT CONFIRMED (the check after the write could not show it gone); either way the exclusion is written. The response echoes the stored record before the write, raw, as `previousICalendar`: create_calendar_event can remake the occurrence from it as a single event outside the series, without alarms or anything else it has no parameter for, but no tool removes an exclusion, so the occurrence cannot be put back into the series.' +
+          ' With `occurrence`, the series gains one exclusion (an EXDATE) and every other occurrence survives; it sends no mail. If the write lands but the occurrence is not shown gone, the call still returns, its first line saying NOT REMOVED (the server still lists it, and the exclusion may have removed a different one) or NOT CONFIRMED (the check after the write could not show it gone); either way the exclusion is written. The response echoes the stored record before the write, raw, as `previousICalendar`: create_calendar_event can remake the occurrence from it as a single event outside the series, without anything it has no parameter for, but no tool removes an exclusion, so the occurrence cannot be put back into the series.' +
           ' A collection broken in the calendar listing was not searched: a copy with the same UID there survives, and a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" names its path; a "Calendar event not found" error carries it too.',
         inputSchema: {
           type: 'object',
@@ -2281,7 +2315,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'create_calendar_event': {
-        const { calendarId, title, description, start, end, location, timeZone, transparency, notify } = args as any;
+        const { calendarId, title, description, start, end, location, timeZone, transparency, notify, reminders } = args as any;
         // Coerce BEFORE the size guard below, so it measures the real array rather than a
         // lenient client's JSON string, which would slip through unmeasured.
         const participants = coerceParticipants((args as any).participants);
@@ -2295,13 +2329,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD in the environment or in ~/.fastmail-mcp/.env.');
         }
         const result = await davClient.createCalendarEvent({
-          calendarId, title, description, start, end, location, participants, timeZone, transparency, notify,
+          calendarId, title, description, start, end, location, participants, timeZone, transparency, notify, reminders,
         });
         return { content: [{ type: 'text', text: `Calendar event created. Event ID: ${result.eventId}.${describeCreateCalendarEventResult(result)}${buildBrokenCollectionNote(result.brokenCollections, 'create')}` }] };
       }
 
       case 'update_calendar_event': {
-        const { eventId, title, description, start, end, location, timeZone, transparency, notify } = args as any;
+        const { eventId, title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders } = args as any;
         // Same coercion, ordering and bound as create_calendar_event. An omitted
         // participants stays undefined ("leave the attendees alone").
         const participants = coerceParticipants((args as any).participants);
@@ -2314,16 +2348,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // timeZone and notify count as fields here so a call with only one reaches
         // updateCalendarEvent's own rejection, or for notify: true its one valid use,
         // instead of this generic message masking it.
-        if (title === undefined && description === undefined && start === undefined && end === undefined && location === undefined && participants === undefined && timeZone === undefined && transparency === undefined && notify === undefined && !hasClearFields) {
-          throw new McpError(ErrorCode.InvalidParams, 'At least one field to update must be provided (title, description, start, end, location, participants, timeZone, transparency, clearFields, or notify)');
+        if (title === undefined && description === undefined && start === undefined && end === undefined && location === undefined && participants === undefined && timeZone === undefined && transparency === undefined && notify === undefined && reminders === undefined && replaceReminders === undefined && !hasClearFields) {
+          throw new McpError(ErrorCode.InvalidParams, 'At least one field to update must be provided (title, description, start, end, location, participants, timeZone, transparency, reminders, clearFields, or notify)');
         }
         const davClient = initializeCalDAVClient();
         if (!davClient) {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD in the environment or in ~/.fastmail-mcp/.env.');
         }
-        const fields = { title, description, start, end, location, participants, clearFields, timeZone, transparency, notify };
+        const fields = { title, description, start, end, location, participants, clearFields, timeZone, transparency, notify, reminders, replaceReminders };
         const result = await davClient.updateCalendarEvent(eventId, fields);
-        return { content: [{ type: 'text', text: `Calendar event updated. Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${buildBrokenCollectionNote(result.brokenCollections, 'write')}` }] };
+        return { content: updateCalendarEventContent(result, buildBrokenCollectionNote(result.brokenCollections, 'write')) };
       }
 
       case 'delete_calendar_event': {

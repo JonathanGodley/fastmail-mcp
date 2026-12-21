@@ -567,7 +567,10 @@ readily as it retries with corrected arguments, so a flag records that a lossy w
 meant — it cannot prevent one. What makes a wrong write survivable is having the previous
 state in the response. Such a flag is the right tool when a write would drop stored data:
 refuse without it, echo what would be dropped, and echo it again on success. Do not treat the
-flag as the protection, and do not drop an echo as redundant.
+flag as the protection, and do not drop an echo as redundant. `update_calendar_event`'s
+`replaceReminders` (#200) is the second instance: without it a `reminders` list that leaves a
+stored reminder out is refused, listing what would go, and with it the response returns each
+removed reminder as it was stored.
 
 **Where an empty array means "clear", and where it does not.** These diverge across the
 server on purpose, and the difference is which mistake is cheaper:
@@ -577,6 +580,8 @@ server on purpose, and the difference is which mistake is cheaper:
 | `update_contact` | REJECTED, naming `clearFields` | `emails: []` is indistinguishable from a mapping bug that produced no entries, and the two outcomes differ by a whole field of the card. |
 | `create_contact` | REJECTED, naming the omission | Same read, minus the clear: a card being created has nothing to clear, so the only honest advice is to leave the field out. Accepting `[]` on create while rejecting it on update would make the pair inconsistent for no gain. |
 | `update_calendar_event` | `participants: []` REMOVES every attendee | Long-standing published behaviour, stated in the tool description; changing it would break callers that rely on it. |
+| `update_calendar_event` | `reminders: []` removes every reminder the tool can write, and only with `replaceReminders: true` | The list is the whole set, so the empty list is the honest spelling of "none"; a mapping bug that produced no entries meets the same refusal as any other removal, which lists what would go. |
+| `create_calendar_event` | `reminders: []` makes an event with no reminders | Leaving the parameter out already means something else, the calendar's defaults, so "none" needs its own spelling and a new event has nothing to lose. |
 | `edit_draft` | no bare-array clear at all — `clearFields` only | Same reasoning as `update_contact`. |
 
 `clearFields` is the shape all three agree on: it can only be written deliberately. When

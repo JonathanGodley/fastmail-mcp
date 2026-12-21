@@ -605,6 +605,59 @@ the bounce from the `.invalid` organizer carried an attached original with `METH
   `respond_to_calendar_event` refuses an event as soon as it has ended, which is stricter than that
   cut-off.
 
+## The platform: reminders on a calendar event
+
+A reminder is a `VALARM` inside the `VEVENT`. The `reminders` parameter of the calendar write tools
+(#200) rests on how Fastmail stores one, and on a second mechanism: an event can follow its
+calendar's default reminders instead of carrying its own.
+
+**Measured on 21 December 2026** by `scripts/probes/calendar-alarms.probe.mjs`, one account, with
+raw CalDAV `GET` and `PUT` in collections the probe made and deleted.
+
+- **A new event with no alarm and no flag has no reminder.** It is stored as sent.
+- **`X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE` on a new event makes it follow the defaults.** Sent
+  with no alarm, it read back with one alarm the server added: `ACTION:DISPLAY`, a `UID`,
+  `X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE`, and a `DESCRIPTION` equal to the event's `SUMMARY`. The
+  flag line gained an `X-JMAP-ATAG` parameter. The alarm did not come from the collection's CalDAV
+  `default-alarm-vevent-datetime` property, which the probe had set to a different offset.
+- **The flag and an explicit alarm do not combine on a new event.** Sent with both, the event read
+  back with the server's default alarm only.
+- **A flagged event written back as read, with a new `SUMMARY`, keeps following the defaults**: one
+  alarm, whose `DESCRIPTION` is the new summary.
+- **Any write that changes a flagged event's alarms turns the flag off.** As read plus one more alarm
+  gave two alarms and the flag `FALSE`; as read without the default alarm gave none; alarms stripped
+  with a plain `TRUE` flag gave none. On an event with an explicit alarm and no flag, stripping the
+  alarm and adding a `TRUE` flag also gave none. So a `PUT` cannot put an existing event back on its
+  calendar's defaults.
+- **Explicit alarms are stored as sent**: a `DISPLAY` alarm, an `EMAIL` alarm with an `ATTENDEE` equal
+  to the CalDAV login, and an `EMAIL` alarm with no `ATTENDEE`.
+- **What the web client writes.** One event made there with an alert, an email reminder and a second
+  alert had no `X-JMAP-USEDEFAULTALERTS` line. Each alarm had a `UID` and
+  `TRIGGER;RELATED=START:<duration>`; a `DISPLAY` alarm carried `DESCRIPTION:Reminder`; the `EMAIL`
+  alarm carried one `ATTENDEE` equal to the CalDAV login and no `SUMMARY` or `DESCRIPTION`. This
+  server writes the same lines, and adds the `SUMMARY` and `DESCRIPTION` RFC 5545 §3.6.6 requires on
+  an `EMAIL` alarm.
+- **What is stored on one account.** Of 924 event resources, 760 held at least one alarm and 21 had
+  the flag `TRUE`; the most alarms on one resource was 9. Nearly every alarm was a relative
+  trigger; both `DISPLAY` and `EMAIL` occur, as do triggers after the start and `EMAIL` alarms
+  addressed to someone other than the login.
+- **The tools' own write path agrees** (the probe's `server` phase, through the built server, which
+  writes with `If-Match`). A create with no `reminders` read back with the server's default alarm and
+  `usesDefaultReminders`; with `[]`, no alarm and no flag; with a pop-up and an email reminder, those
+  two alarms as written. An update that added a reminder kept the stored alarms, and the read list
+  passed back unchanged left them byte for byte the same. A removal was refused without
+  `replaceReminders`, leaving the stored bytes untouched, and applied with it. Adding a reminder to
+  the event that followed the defaults left the flag `FALSE` and both alarms stored.
+
+**Unmeasured.**
+
+- **Which calendars have defaults, and what they are.** Upstream Cyrus keeps them per calendar and per
+  user, separately for timed and all-day events; a flagged event can have no alarm at all (see the
+  client-authored events above).
+- **What an email reminder says and who receives it.** Upstream Cyrus builds the message from the
+  event and takes recipients from the alarm's `ATTENDEE`; Fastmail's notifier is not in upstream, and
+  no reminder was left to fire.
+
 ## Authoring: what the client writes for a memo
 
 A Fastmail memo is a message of its own in the `memos` mailbox, linked to the message it annotates.
