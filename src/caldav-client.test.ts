@@ -9285,8 +9285,13 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
   });
 
   it('echoes the time zone, not another parameter whose name ends in TZID', async () => {
-    const err = await refusalFor(storedEvent('DTSTART;TZID="Bad;X-TZID=Decoy:20260401T100000', 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
-    assert.match(err.message, /misplaced \(time zone "'Bad"\), so/);
+    for (const line of [
+      'DTSTART;TZID="Bad;X-TZID=Decoy:20260401T100000',
+      'DTSTART;X-TZID=Decoy;TZID="Bad:20260401T100000',
+    ]) {
+      const err = await refusalFor(storedEvent(line, 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
+      assert.match(err.message, /misplaced \(time zone "'Bad"\), so/, line);
+    }
   });
 
   it('echoes nothing for a line with a misplaced quote and no time zone', async () => {
