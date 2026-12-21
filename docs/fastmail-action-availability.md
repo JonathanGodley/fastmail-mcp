@@ -663,8 +663,8 @@ raw CalDAV `GET` and `PUT` in collections the probe made and deleted.
 The web client offers no way to change the guests, title or time of an invitation this account
 received, and `update_calendar_event` refuses those (#278). The client's Edit does change this
 account's copy in other ways: its calendar, its colour, "show as" (free or busy) and its reminders.
-`update_calendar_event` refuses every edit to such an invitation, `transparency` included. What the
-client writes when it saves one of those is unmeasured.
+`update_calendar_event` writes two of those, `transparency` and `reminders`, as the client does
+(#287), and has no parameter for the other two.
 
 **Measured on 21 December 2026** in the web client, one account. The event was written into a temporary
 calendar collection with a CalDAV `PUT`, organised by an address at `.invalid`, with a second `.invalid`
@@ -674,8 +674,32 @@ guest and the account as a `NEEDS-ACTION` attendee; it had ended earlier the sam
 - **Edit** offers the calendar, colour, "show as" and reminders, and nothing else.
 - **The menu beside Edit** offers Duplicate, Download and "Email everyone invited".
 
-**Unmeasured.** An invitation delivered by email rather than written by `PUT`, and one that has not
-ended, may show a different panel.
+**What each Edit setting writes**, measured the same day with
+`scripts/probes/calendar-received-copy.probe.mjs` on an event of the same make that had not ended,
+reading the stored iCalendar after each save:
+
+- **Show as.** Free stored `TRANSP:TRANSPARENT`; back to Busy stored `TRANSP:OPAQUE`, not the
+  property's removal.
+- **Reminders.** A "1 hour before" alert stored one `VALARM` with `UID`, `TRIGGER;RELATED=START:-PT1H`,
+  `ACTION:DISPLAY` and `DESCRIPTION:Reminder`, the shape the client writes on an event of its own.
+  Removing it removed the block. No `X-JMAP-USEDEFAULTALERTS` line appeared either way.
+- **Colour.** Stored `COLOR` on the event with a hex value; the collection's own colour property did
+  not change.
+- **Calendar.** The event left the first temporary collection and appeared in the second with the
+  same `UID`, attendees and stamps.
+- **In every save** `SEQUENCE`, this account's `PARTSTAT`, `DTSTAMP` and `LAST-MODIFIED` stayed as
+  stored, and the other properties kept their values; the client re-ordered them and added `CALSCALE`.
+- **Mail.** No message naming the organiser's `.invalid` address or the event's title reached the
+  account that day, in any mailbox, Trash and Spam included. That address cannot receive, so a reply
+  the server had tried to send would have come back as a delivery failure; that none was sent is
+  inferred from that.
+- **The built server**, on the same event: `transparency` to free and to busy, a reminder added and
+  a reminder removed were each accepted and changed nothing else stored; `title` alone,
+  `transparency` with `title` and `reminders` with `notify` were each refused with the stored bytes
+  unchanged.
+
+**Unmeasured.** An invitation delivered by email rather than written by `PUT` may show a different
+panel, and may start out following its calendar's default reminders, which the hand-made copy did not.
 
 ## Authoring: what the client writes for a memo
 

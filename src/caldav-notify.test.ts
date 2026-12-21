@@ -1059,8 +1059,62 @@ describe('update_calendar_event on an event this account does not organise (#278
     assert.equal(dav.updateCalendarObject.mock.callCount(), 0, JSON.stringify(fields));
   }
 
-  it('refuses every field of an invitation someone else organises, notify alone included', async () => {
-    for (const fields of EVERY_FIELD) await refused(ical('e1', [...received(), MAILED_ALICE]), fields, RECEIVED_REFUSAL);
+  it('refuses every field of an invitation someone else organises but its own free/busy and reminders, notify alone included', async () => {
+    const mixed: typeof EVERY_FIELD = [
+      { transparency: 'free', title: 'New' }, { transparency: 'free', notify: false }, { reminders: [{ trigger: '-PT5M' }], notify: true },
+      { reminders: [], replaceReminders: true, location: 'L' }, { clearFields: ['transparency', 'location'] }, { transparency: 'free', timeZone: 'UTC' },
+    ];
+    for (const fields of [...EVERY_FIELD.filter(f => f.transparency === undefined), ...mixed]) {
+      await refused(ical('e1', [...received(), MAILED_ALICE]), fields, RECEIVED_REFUSAL);
+    }
+  });
+
+  describe('free/busy and reminders on an invitation someone else organises (#287)', () => {
+    const stored = ical('e1', [...received(), MAILED_ALICE, 'SEQUENCE:3', 'LAST-MODIFIED:20261202T000000Z']);
+    // Everything stored but the lines the two own-copy fields write.
+    const rest = (data: string) => data.split('\r\n').filter(l => !/^(TRANSP|BEGIN:VALARM|END:VALARM|UID:[0-9a-f-]{36}$|TRIGGER|ACTION|DESCRIPTION:Reminder)/.test(l));
+
+    it('writes each with scheduling off, reports no scheduling, and leaves every other line, the stamps included', async () => {
+      const cases: Array<[Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1], RegExp]> = [
+        [{ transparency: 'free' }, /\r\nTRANSP:TRANSPARENT\r\n/],
+        [{ transparency: 'busy' }, /\r\nTRANSP:OPAQUE\r\n/],
+        [{ reminders: [{ trigger: '-PT1H' }] }, /\r\nBEGIN:VALARM\r\nUID:[0-9a-f-]{36}\r\nTRIGGER;RELATED=START:-PT1H\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n/],
+        [{ transparency: 'free', reminders: [{ trigger: '-PT1H' }] }, /\r\nTRANSP:TRANSPARENT\r\n[\s\S]*BEGIN:VALARM/],
+      ];
+      for (const [fields, written] of cases) {
+        const { result, params } = await update(stored, fields);
+        assert.match(params.calendarObject.data!, written, JSON.stringify(fields));
+        assert.deepEqual(rest(params.calendarObject.data!), rest(stored), JSON.stringify(fields));
+        assert.deepEqual(params.headers, SUPPRESS, JSON.stringify(fields));
+        assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'own-copy', role: 'received' }, JSON.stringify(fields));
+      }
+    });
+
+    it('removes a reminder with replaceReminders, and clears a stored transparency', async () => {
+      const withBoth = ical('e1', [...received(), MAILED_ALICE, 'TRANSP:TRANSPARENT',
+        'BEGIN:VALARM', 'UID:00000000-0000-4000-8000-000000000000', 'TRIGGER;RELATED=START:-PT1H', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM']);
+      const removed = await update(withBoth, { reminders: [], replaceReminders: true });
+      assert.doesNotMatch(removed.params.calendarObject.data!, /VALARM/);
+      assert.equal(removed.result.reminders?.removed.length, 1);
+      assert.deepEqual(removed.params.headers, SUPPRESS);
+      const cleared = await update(withBoth, { clearFields: ['transparency'] });
+      assert.doesNotMatch(cleared.params.calendarObject.data!, /TRANSP/);
+      assert.match(cleared.params.calendarObject.data!, /\r\nDTSTAMP:20261201T000000Z\r\n/);
+    });
+
+    it('still stamps an event this account organises', async () => {
+      const { params } = await update(ical('e1', organised([MAILED_ALICE])), { transparency: 'free' });
+      assert.doesNotMatch(params.calendarObject.data!, /\r\nDTSTAMP:20261201T000000Z\r\n/);
+      assert.match(params.calendarObject.data!, /\r\nLAST-MODIFIED:/);
+    });
+
+    it('is not refused in the approval preview, which says no mail goes', async () => {
+      const { fields } = await previewOf(stored, 'update_calendar_event', { transparency: 'free' });
+      assert.ok(!('3_refused' in fields));
+      assert.equal(fields['3_email'], 'no by default: this changes only your copy of an invitation you received');
+      assert.equal(describeScheduling({ notify: false, source: 'default', reason: 'own-copy', role: 'received' }),
+        'Scheduling was suppressed, as always for a change to your own copy of an invitation you received (Scheduling-Enabled: F): the calendar server was asked to mail no one about this write.');
+    });
   });
 
   it('refuses it whichever ORGANIZER parameters or case the line carries', async () => {
@@ -1145,6 +1199,7 @@ describe('the update refusals and the login test, word for word (#278)', () => {
       [[...received(), MAILED_ALICE], { title: 'New' },
         '"Planning" is organised by an address that is not this account\'s, so this server does not edit it: a change would alter '
         + 'only this account\'s copy, not the organiser\'s event or any other guest\'s. Nothing was changed. '
+        + 'Only its reminders and its transparency are this account\'s own: a call that passes nothing but those is accepted. '
         + 'To answer it, use respond_to_calendar_event if it lists you and has not ended; to remove it from your calendar, '
         + 'use delete_calendar_event.'],
       [[startFor(FUTURE_END), FUTURE_END, 'ORGANIZER:urn:uuid:x', MAILED_ALICE], { title: 'New' },

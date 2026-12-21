@@ -4979,7 +4979,7 @@ export interface SchedulingFacts {
   ended: boolean;
 }
 
-export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'login-received' | 'organizer-silent' | 'no-organizer';
+export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'login-received' | 'organizer-silent' | 'no-organizer' | 'own-copy';
 
 /** What a write asked of the server's scheduling, as its result reports it. Never that mail went. */
 export interface SchedulingOutcome {
@@ -5112,6 +5112,9 @@ function attendeesByAddress(vevent: string): Map<string, { line: string; guest: 
   return byAddress;
 }
 
+/** The update parameters that change only this account's copy of an invitation someone else organised (#287). */
+const OWN_COPY_FIELDS = new Set(['transparency', 'reminders', 'replaceReminders', 'clearFields']);
+
 /** An update refused because this account does not organise the event (#278); the approval preview shows its message. */
 export class UpdateNotOrganisedError extends InvalidInputError {
   /** The reason without the event's title, which the preview already shows. */
@@ -5128,8 +5131,8 @@ export class UpdateNotOrganisedError extends InvalidInputError {
  * scheduling address set, since create writes it as the ORGANIZER and the set is not known to hold it.
  */
 function refuseUpdateNotOrganised(
-  data: string, eventId: string, role: SchedulingRole, login: string, changesParticipants: boolean,
-): void {
+  data: string, eventId: string, role: SchedulingRole, login: string, changesParticipants: boolean, ownCopyOnly: boolean,
+): boolean {
   const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
   const name = `"${echoCallerText(calendarObjectTitle(data, eventId))}"`;
   if (parseAllICalProperties(vevent, 'ORGANIZER').length > 0 && writtenOrganizerKey(vevent) === undefined) {
@@ -5139,9 +5142,11 @@ function refuseUpdateNotOrganised(
     );
   }
   if (role === 'received' && !organizerIsLogin(vevent, login)) {
+    if (ownCopyOnly) return true;
     throw new UpdateNotOrganisedError(name,
       'is organised by an address that is not this account\'s, so this server does not edit it: a change would alter '
       + 'only this account\'s copy, not the organiser\'s event or any other guest\'s. Nothing was changed. '
+      + 'Only its reminders and its transparency are this account\'s own: a call that passes nothing but those is accepted. '
       + 'To answer it, use respond_to_calendar_event if it lists you and has not ended; to remove it from your calendar, '
       + 'use delete_calendar_event.',
     );
@@ -5153,6 +5158,7 @@ function refuseUpdateNotOrganised(
       + 'field can still be updated.',
     );
   }
+  return false;
 }
 
 /** Whether a VEVENT's first ORGANIZER is the configured CalDAV login. */
@@ -5267,6 +5273,7 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'login-received': ', by default, because this event is organised under this account\'s CalDAV login, which is not among its calendar addresses, so the server schedules it as a received copy, and it has not ended',
   'organizer-silent': ', by default, because the organizer line tells the server to leave this event\'s mail to another client',
   'no-organizer': ', by default, because this write leaves the event with no organizer, so the server mails no one',
+  'own-copy': ', as always for a change to your own copy of an invitation you received',
 };
 
 /** The sentence a calendar write's result carries about scheduling; '' when it has nothing to say. */
@@ -6360,7 +6367,15 @@ export class CalDAVCalendarClient {
     const configuredZoneForFacts = resolveUsableTimezone(getDefaultTimezone());
     const isOwn = await this.ownAddressTest(client, matches[0].calendar.url, obj.data, 'update');
     const storedFacts = eventSchedulingFacts(obj.data, isOwn, configuredZoneForFacts, nowMs);
-    refuseUpdateNotOrganised(obj.data, eventId, storedFacts.role, this.config.username, fields.participants !== undefined);
+    // Reminders and free/busy are this account's own on an invitation someone else organised:
+    // the Fastmail web app edits those there and nothing else this tool can set (#287).
+    // `notify` is not among them, since such a write is sent with scheduling off. Judged on the
+    // keys passed, so a field added to this tool later is refused there until it is allowed here.
+    const passed = Object.entries(fields).filter(([, value]) => value !== undefined).map(([key]) => key);
+    const ownCopyOnly = passed.every(key => OWN_COPY_FIELDS.has(key))
+      && (fields.clearFields ?? []).every(field => field === 'transparency')
+      && (fields.transparency !== undefined || reminders !== undefined || (fields.clearFields?.length ?? 0) > 0);
+    const ownCopyEdit = refuseUpdateNotOrganised(obj.data, eventId, storedFacts.role, this.config.username, fields.participants !== undefined, ownCopyOnly);
     const onlyNotify = fields.title === undefined && fields.description === undefined && fields.start === undefined
       && fields.end === undefined && fields.location === undefined && fields.participants === undefined
       && !(fields.clearFields && fields.clearFields.length > 0) && fields.timeZone === undefined
@@ -6517,7 +6532,9 @@ export class CalDAVCalendarClient {
     // `participants: []` drops the ORGANIZER, so the written copy schedules nothing: the default is
     // off, and the outcome says why even when the caller asked for mail.
     const dropsOrganizer = fields.participants?.length === 0 && (storedFacts.role === 'organised' || storedFacts.role === 'received');
-    const { notify, outcome: decided } = !dropsOrganizer ? decideNotify(facts, notifyArg) : {
+    // An edit to this account's copy of someone else's event always goes with scheduling off.
+    const ownCopyOutcome: SchedulingOutcome = { notify: false, source: 'default', reason: 'own-copy', role: 'received' };
+    const { notify, outcome: decided } = ownCopyEdit ? { notify: false, outcome: ownCopyOutcome } : !dropsOrganizer ? decideNotify(facts, notifyArg) : {
       notify: notifyArg ?? false,
       outcome: {
         notify: notifyArg ?? false, role: storedFacts.role as 'organised' | 'received', noOrganizer: true as const,
@@ -6595,9 +6612,12 @@ export class CalDAVCalendarClient {
       data = replaceICalProperty(data, 'SEQUENCE', `SEQUENCE:${existingSeq + 1}`);
     }
 
-    const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-    data = replaceICalProperty(data, 'DTSTAMP', `DTSTAMP:${now}`);
-    data = replaceICalProperty(data, 'LAST-MODIFIED', `LAST-MODIFIED:${now}`);
+    // The web app's save of an own-copy edit leaves both stamps as they were (#287).
+    if (!ownCopyEdit) {
+      const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+      data = replaceICalProperty(data, 'DTSTAMP', `DTSTAMP:${now}`);
+      data = replaceICalProperty(data, 'LAST-MODIFIED', `LAST-MODIFIED:${now}`);
+    }
 
     // LAST, after every patch; regeneration before the orphan sweep.
     if (timeChanged) {

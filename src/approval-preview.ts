@@ -135,6 +135,7 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'login-received': 'organised under your CalDAV login, which the server schedules as a received copy, and not ended',
   'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
   'no-organizer': 'this call leaves the event with no organizer, so the server mails no one',
+  'own-copy': 'this changes only your copy of an invitation you received',
 };
 
 const FATE_TEXT: Record<GuestFate, string> = {

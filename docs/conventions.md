@@ -476,7 +476,9 @@ input. `src/approval-preview.ts` puts them there
   itself run up to its request, so the prompt and the wire cannot disagree. Beside them are the
   rule's inputs: whether the event has ended (in `2_when`) and whether the organizer is this
   account. An update the write refuses because this account does not organise the event
-  (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. On a
+  (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. A change
+  to this account's own free/busy or reminders on an invitation it received (#287) shows
+  `3_email` as no, by default, since that write always goes with scheduling off. On a
   received copy an update still writes (one organised under the CalDAV login when the address
   set lacks it), the guests are the organizer's list, which this write does not mail, and a
   call that drops this account's own line says it may send the organizer a reply. Since the inputs are fields, an event that ends between the prompt and the call no
