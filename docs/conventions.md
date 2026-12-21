@@ -462,9 +462,10 @@ input. `src/approval-preview.ts` puts them there
   them, and where no hook ran the second lookup refuses anything untrue.
 - **A failed lookup still asks.** The prompt then carries one fixed sentence saying so, and the
   tool accepts that sentence only word for word, because it is the one field it cannot check.
-- **This is not the confirmation handshake ruled out for flags**
-  ([below](#writing-a-record-the-tool-can-only-partly-see)). It does not try to stop a model
-  from acting; it keeps what a person reads true.
+- **This is not a confirmation step for the model.** A flag such as `allowEntryReplace` records
+  that a lossy write was meant ([below](#writing-a-record-the-tool-can-only-partly-see)); this
+  preview does neither that nor try to stop a model from acting. It keeps what a person reads
+  true.
 - **Text a recipient may not see is still shown.** The opening is read from the html, hidden text
   included, so a long hidden preheader can fill it. An address the clean-up changed is marked,
   since the mail goes to the stored one.
@@ -564,8 +565,9 @@ and this server and the Fastmail apps can end up disagreeing on one entry. Writi
 have are the same lesson from both sides: a model retries a rejected call with a flag as
 readily as it retries with corrected arguments, so a flag records that a lossy write was
 meant — it cannot prevent one. What makes a wrong write survivable is having the previous
-state in the response. Do not "strengthen" such a flag into a confirmation handshake, and
-do not drop an echo as redundant.
+state in the response. Such a flag is the right tool when a write would drop stored data:
+refuse without it, echo what would be dropped, and echo it again on success. Do not treat the
+flag as the protection, and do not drop an echo as redundant.
 
 **Where an empty array means "clear", and where it does not.** These diverge across the
 server on purpose, and the difference is which mistake is cheaper:
