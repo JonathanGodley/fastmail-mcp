@@ -6390,7 +6390,8 @@ export class CalDAVCalendarClient {
       data = insertBeforeEndVEvent(data, lines.join(lineEnding));
     }
 
-    const hasAttendees = hasICalProperty(originalVevent, 'ATTENDEE');
+    // The event's own attendees: an email reminder's ATTENDEE is its recipient, not a guest (#284).
+    const hasAttendees = parseAllICalProperties(originalVevent, 'ATTENDEE').length > 0;
     const schedulingSignificant = fields.start !== undefined || fields.end !== undefined ||
       fields.participants !== undefined || fields.location !== undefined;
 
