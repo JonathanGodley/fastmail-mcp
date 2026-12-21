@@ -45,8 +45,8 @@ const ENTRY_KEYS = new Set(['trigger', 'action', 'relativeTo', 'default', 'unsup
 const ENTRY_SHAPE = '{ trigger, action?, relativeTo? }';
 const TRIGGER_HELP = 'a signed iCalendar duration such as "-PT30M" (30 minutes before), "-P1D" (a day before) or "PT0S" (at the start)';
 
-// RFC 5545 §3.3.6 dur-value: weeks alone, or days and/or a time part.
-const DURATION = /^([+-]?)P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/;
+// RFC 5545 §3.3.6 dur-value: weeks alone, or days and/or a time part, which is never a bare T.
+const DURATION = /^([+-]?)P(?:(\d+)W|(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/;
 
 /**
  * A duration as (sign, days, seconds), or undefined when it is not one. Days stay apart from
