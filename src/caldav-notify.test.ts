@@ -373,6 +373,18 @@ describe('update_calendar_event participants under notify', () => {
     assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'create', role: 'organised' });
   });
 
+  it('replacing the guests keeps the organizer\'s own line, once, even when the list names it', async () => {
+    const self = `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:${ME}`;
+    const stored = ical('e1', organised([self, MAILED_ALICE]));
+    const replaced = await update(stored, { participants: [{ email: 'bob@example.com' }] });
+    assert.deepEqual(replaced.lines, [self, 'ATTENDEE:mailto:bob@example.com']);
+    const named = await update(stored, { participants: [{ email: ME.toUpperCase(), name: 'X' }, { email: 'bob@example.com' }] });
+    assert.deepEqual(named.lines, [self, 'ATTENDEE:mailto:bob@example.com']);
+    // With no line of its own stored, an organizer the list names is written as passed.
+    const bare = await update(ical('e1', organised([MAILED_ALICE])), { participants: [{ email: ME }, { email: 'bob@example.com' }] });
+    assert.deepEqual(bare.lines, [`ATTENDEE:mailto:${ME}`, 'ATTENDEE:mailto:bob@example.com']);
+  });
+
   it('adding guests to an event with none with notify: false keeps them silent and writes no accepted line', async () => {
     const { lines, params, result } = await update(ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]), {
       participants: [{ email: 'carol@example.com' }], notify: false,
@@ -561,7 +573,7 @@ describe('notify: how agents, organizers and the address set are read', () => {
     const { lines, params } = await update(created.params.iCalString.replace(/UID:[^\r\n]+/, 'UID:e1'), {
       participants: [{ email: 'ann@example.com', name }, { email: 'carol@example.com' }],
     });
-    assert.deepEqual(lines, ['ATTENDEE;CN="Ann;SCHEDULE-AGENT=NONE;y":mailto:ann@example.com', 'ATTENDEE:mailto:carol@example.com']);
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE;CN="Ann;SCHEDULE-AGENT=NONE;y":mailto:ann@example.com', 'ATTENDEE:mailto:carol@example.com']);
     assert.equal(params.headers, undefined);
   });
 

@@ -6181,14 +6181,13 @@ export class CalDAVCalendarClient {
       // A guest who stays keeps their stored agent: marking an invited guest NONE sends them a
       // cancel, and dropping a NONE invites them.
       const storedGuests = attendeesByAddress(originalVevent);
-      // Removing every guest keeps the ORGANIZER and its own attendee line, as the Fastmail web
-      // app does, so the server can send the removed guests a cancellation (#283).
+      // A replacement keeps the ORGANIZER's own attendee lines, as the Fastmail web app does (#283);
+      // the new list naming that address does not add a second line.
       const organizerKey = writtenOrganizerKey(data);
-      const organizerLines = fields.participants.length > 0 ? []
-        : parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').filter(line => {
-          const split = splitPropertyLine(line);
-          return !!split && calendarAddressKey(split.value) === organizerKey;
-        });
+      const organizerLines = parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').filter(line => {
+        const split = splitPropertyLine(line);
+        return !!split && calendarAddressKey(split.value) === organizerKey;
+      });
       data = removeAllICalProperties(data, 'ATTENDEE');
       if (organizerLines.length > 0) data = insertBeforeEndVEvent(data, organizerLines.map(fold).join(lineEnding));
       // The ORGANIZER this write gives an event with none, and its accepted line when the guests
@@ -6207,6 +6206,7 @@ export class CalDAVCalendarClient {
       if (fields.participants.length > 0) {
         const attendeeLines = [...(acceptedLine ? [acceptedLine] : []), ...fields.participants
           .filter(p => !acceptedLine || calendarAddressKey(p.email) !== loginKey)
+          .filter(p => organizerLines.length === 0 || calendarAddressKey(p.email) !== organizerKey)
           .map(p => {
           const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
           const key = calendarAddressKey(p.email);
