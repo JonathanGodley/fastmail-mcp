@@ -44,7 +44,7 @@ describe('durationKey', () => {
   });
 
   it('is undefined for anything that is not a duration', () => {
-    for (const value of ['', 'P', 'PT', '-P', '30', '30 minutes', '-PT30', '20270112T090000Z', '-P1W2D', 'PT1.5H', '-PT30M x']) {
+    for (const value of ['', 'P', 'PT', '-P', '30', 'X-PT30M', '30 minutes', '-PT30', '20270112T090000Z', '-P1W2D', 'PT1.5H', '-PT30M x']) {
       assert.equal(durationKey(value), undefined, value);
     }
   });
@@ -97,7 +97,7 @@ describe('coerceReminders', () => {
   });
 
   it('refuses a value that is not a list of objects', () => {
-    refused(() => coerceReminders('-PT30M'), /reminders must be an array/);
+    refused(() => coerceReminders('-PT30M'), /reminders must be an array of \{ trigger, action\?, relativeTo\? \} objects\./);
     refused(() => coerceReminders({ trigger: '-PT30M' }), /reminders must be an array/);
     refused(() => coerceReminders(['-PT30M']), /reminders\[0\] must be an object/);
     refused(() => coerceReminders([null]), /reminders\[0\] must be an object/);

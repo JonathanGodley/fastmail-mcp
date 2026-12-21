@@ -102,6 +102,11 @@ describe('get_calendar_event shows reminders (#200)', () => {
     assert.deepEqual(event.reminders, [{ trigger: '-PT1H', action: 'display' }]);
   });
 
+  it('does not count a VALARM nested inside another component', async () => {
+    const { event } = await clientOver(eventWith(['BEGIN:X-WRAP', ...POPUP_1H, 'END:X-WRAP'])).client.getCalendarEventById(UID);
+    assert.ok(!('reminders' in event));
+  });
+
   it('leaves reminders off list rows', async () => {
     const { events } = await clientOver(eventWith(POPUP_1H)).client.getCalendarEvents(undefined, 50, '2027-01-12T00:00:00Z', '2027-01-13T00:00:00Z');
     assert.equal(events.length, 1);
