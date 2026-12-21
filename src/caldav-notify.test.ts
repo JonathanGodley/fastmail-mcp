@@ -703,7 +703,7 @@ describe('notify: the preview reads the write\'s own plan', () => {
   }));
 
   it('participants: [] keeps the organizer and its own line, and cancels a mailed guest by default (#283)', async () => {
-    // The organizer's own line is kept, folded as stored lines are; an alias's line is not the organizer's.
+    // An alias's line is not the organizer's, so it goes with the guests.
     const self = `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:MAILTO:${ME.toUpperCase()}`;
     const stored = ical('e1', organised([self, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:alias@example.com', MAILED_ALICE]));
     const { fields } = await previewOf(stored, 'update_calendar_event', { participants: [] });
