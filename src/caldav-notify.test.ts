@@ -1071,6 +1071,13 @@ describe('update_calendar_event on an event this account does not organise (#278
     assert.match(own.params.calendarObject.data!, /\r\nSUMMARY:New\r\n/);
   });
 
+  it('keeps the organizer of an event organised from an alias when it changes the guests', async () => {
+    const { params } = await update(ical('e1', [...NO_GUESTS, 'ORGANIZER;CN=Me:mailto:alias@example.com', MAILED_ALICE]),
+      { participants: [{ email: 'alice@example.com' }, { email: 'bob@example.com' }] });
+    assert.match(params.calendarObject.data!, /\r\nORGANIZER;CN=Me:mailto:alias@example\.com\r\n/);
+    assert.doesNotMatch(params.calendarObject.data!, /ORGANIZER[^\r\n]*:mailto:me@example\.com/);
+  });
+
   it('does not count an attendee inside an alarm as a guest, so adding guests makes this account the organiser', async () => {
     const stored = ical('e1', [...NO_GUESTS,
       'BEGIN:VALARM', 'ACTION:EMAIL', 'TRIGGER:-PT15M', 'SUMMARY:R', 'DESCRIPTION:R', 'ATTENDEE:mailto:alarm@example.com', 'END:VALARM']);
