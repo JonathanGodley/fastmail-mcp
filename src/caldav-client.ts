@@ -970,12 +970,12 @@ function inheritableStoredTzid(storedProp: string, line: string): string | undef
 
 /** A property's name, upper-cased, read off its unfolded line; undefined for a line that is none. */
 function propertyName(text: string): string | undefined {
-  return /^([A-Za-z0-9-]+)[;:]/.exec(text)?.[1]?.toUpperCase();
+  return /^([A-Za-z0-9-]+)[;:]/.exec(text)?.[1].toUpperCase();
 }
 
 /** One property of an iCalendar block, as `icalProperties` reads it. */
 interface ICalProperty {
-  /** Upper-cased. */
+  /** Upper-cased; '' for a line that is not blank but has no name `propertyName` can read. */
   name: string;
   /** The logical line: its physical lines unfolded, with no trailing CR. */
   text: string;
@@ -1014,8 +1014,8 @@ function icalProperties(lines: string[]): ICalProperty[] {
     let text = lines[i].replace(/\r$/, '');
     while (last + 1 < lines.length && isFoldedContinuation(lines[last + 1])) text += lines[++last].substring(1);
     text = text.replace(/\r$/, '');
-    const name = propertyName(text);
-    if (name !== undefined) out.push({ name, text, first: i, last, components: [...components], own: components.length <= (base ?? 0) });
+    const name = propertyName(text) ?? '';
+    if (text !== '') out.push({ name, text, first: i, last, components: [...components], own: components.length <= (base ?? 0) });
     i = last;
   }
   return out;
@@ -1254,7 +1254,7 @@ function veventProperties(data: string, name: string): StoredProperty[] {
         text: p.text,
         start: lines[p.first].start,
         end: lines[p.last].end,
-        ending: data.startsWith('\r\n', after) ? '\r\n' : data[after] === '\n' ? '\n' : detectLineEnding(data),
+        ending: data[after] === '\n' ? '\n' : detectLineEnding(data),
       };
     });
 }
@@ -5994,7 +5994,10 @@ export class CalDAVCalendarClient {
       throw new Error('Cannot update event: no iCal data found');
     }
 
-    if (!walkICalComponents(obj.data)) {
+    // A line whose name cannot be read could be an ORGANIZER to the server (#278).
+    const unnamed = icalProperties(icalContentLines(extractVEvent(normalizeMasterVEventFirst(obj.data)) ?? '').map(l => l.text))
+      .some(p => p.own && p.name === '');
+    if (!walkICalComponents(obj.data) || unnamed) {
       throw hiddenLayoutRefusal('update', calendarObjectTitle(obj.data, eventId));
     }
 
@@ -6206,7 +6209,7 @@ export class CalDAVCalendarClient {
         data = insertBeforeEndVEvent(data, attendeeLines);
       }
       // RFC 5545 §3.8.4.1.
-      if (fields.participants.length > 0 && !hasICalProperty(extractVEvent(data) || '', 'ORGANIZER')) {
+      if (fields.participants.length > 0 && !hasOwnICalProperty(extractVEvent(data) || '', 'ORGANIZER')) {
         const caldavUsername = this.config.username;
         validateOrganizerUsername(caldavUsername);
         await this.assertLoginIsCalendarAddress(client, matches[0].calendar.url, 'update');

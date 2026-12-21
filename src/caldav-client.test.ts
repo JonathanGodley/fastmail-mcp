@@ -3249,6 +3249,43 @@ describe('a VALARM\'s properties are its own, not the event\'s', () => {
   });
 });
 
+describe('the write helpers find the first VEVENT and its properties on whole lines', () => {
+  const ev = (lines: string[]) => ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:w@fm', ...lines, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const ALARM = ['BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT1M', 'DESCRIPTION:R', 'END:VALARM'];
+  const HELPERS: Array<[string, (data: string) => string]> = [
+    ['replaceICalProperty', data => replaceICalProperty(data, 'SUMMARY', 'SUMMARY:s')],
+    ['removeAllICalProperties', data => removeAllICalProperties(data, 'SUMMARY')],
+    ['insertBeforeEndVEvent', data => insertBeforeEndVEvent(data, 'SUMMARY:s')],
+  ];
+
+  it('names the helper when there is no VEVENT, or it never ends', () => {
+    for (const [name, helper] of HELPERS) {
+      assert.throws(() => helper('BEGIN:VCALENDAR\r\nEND:VCALENDAR'), { message: `${name}: BEGIN:VEVENT not found` });
+      assert.throws(() => helper('BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x'), { message: `${name}: END:VEVENT not found` });
+    }
+  });
+
+  it('writes a new line folded with LF in the payload\'s own line ending', () => {
+    assert.ok(replaceICalProperty(ev([]), 'DESCRIPTION', 'DESCRIPTION:a\n b').includes('\r\nDESCRIPTION:a\r\n b\r\n'));
+    assert.ok(insertBeforeEndVEvent(ev([]), 'X-A:a\n b').includes('\r\nX-A:a\r\n b\r\n'));
+  });
+
+  it('puts a new property before the first of several alarms', () => {
+    const data = ev([...ALARM, ...ALARM]);
+    for (const written of [insertBeforeEndVEvent(data, 'X-A:a'), replaceICalProperty(data, 'X-A', 'X-A:a')]) {
+      assert.ok(written.indexOf('X-A:a') < written.indexOf('BEGIN:VALARM'), written);
+    }
+  });
+
+  it('replaces and removes an event property that follows an alarm', () => {
+    const data = ev([...ALARM, 'LOCATION:Room A']);
+    const replaced = replaceICalProperty(data, 'LOCATION', 'LOCATION:Room B');
+    assert.equal(replaced.split('LOCATION:').length - 1, 1, replaced);
+    assert.ok(replaced.includes('LOCATION:Room B'));
+    assert.ok(!removeAllICalProperties(data, 'LOCATION').includes('LOCATION'));
+  });
+});
+
 describe('parseAttendee', () => {
   it('parses simple ATTENDEE with CN', () => {
     const result = parseAttendee('ATTENDEE;CN=Alice:mailto:alice@example.com');

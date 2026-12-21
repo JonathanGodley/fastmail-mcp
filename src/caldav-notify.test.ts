@@ -1218,3 +1218,41 @@ describe('a property whose name is split across a line fold is read and written 
     assert.equal(result.scheduling?.unsilenced, 1);
   });
 });
+
+describe('update refuses what it cannot read as an event this account may change (#278)', () => {
+  const NO_GUESTS = [startFor(FUTURE_END), FUTURE_END];
+  const MALFORMED = '"Planning" is stored in a malformed form, so this server will not change it.';
+
+  it('makes this account the organizer when it adds guests to an event whose only ORGANIZER is in an alarm', async () => {
+    const stored = ical('e1', [...NO_GUESTS,
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT15M', 'DESCRIPTION:R', 'ORGANIZER:mailto:boss@example.com', 'END:VALARM']);
+    const { params } = await update(stored, { participants: [{ email: 'guest@example.com' }] });
+    assert.match(params.calendarObject.data!, /\r\nORGANIZER[^\r\n]*:mailto:me@example\.com\r\n(?:[^\r\n]*\r\n)*BEGIN:VALARM/);
+  });
+
+  for (const line of ['A.ORGANIZER:mailto:boss@example.com', 'ORGANIZER :mailto:boss@example.com']) {
+    it(`refuses an event with a line whose property name cannot be read: ${line}`, async () => {
+      const { client, dav } = makeClient(ical('e1', [...NO_GUESTS, line]));
+      await assert.rejects(client.updateCalendarEvent('e1', { title: 'New' }), (e: Error) => {
+        assert.equal(e.message, MALFORMED);
+        return true;
+      });
+      assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+    });
+  }
+
+  it('names update when it cannot read the addresses it needs to add guests', async () => {
+    const { client, dav } = makeClient(ical('e1', NO_GUESTS));
+    dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });
+    await assert.rejects(client.updateCalendarEvent('e1', { participants: [{ email: 'guest@example.com' }] }),
+      /^Error: Cannot update: this server could not read this account's calendar addresses/);
+    assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+  });
+
+  it('still updates an event with a blank line, or a nameless line inside an alarm', async () => {
+    const blank = await update(ical('e1', [...NO_GUESTS, '']), { title: 'New' });
+    assert.match(blank.params.calendarObject.data!, /\r\nSUMMARY:New\r\n/);
+    const alarm = await update(ical('e1', [...NO_GUESTS, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT15M', 'DESCRIPTION:R', 'A.X:1', 'END:VALARM']), { title: 'New' });
+    assert.match(alarm.params.calendarObject.data!, /\r\nSUMMARY:New\r\n/);
+  });
+});
