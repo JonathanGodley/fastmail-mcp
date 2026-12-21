@@ -1063,6 +1063,8 @@ describe('update_calendar_event on an event this account does not organise (#278
     const mixed: typeof EVERY_FIELD = [
       { transparency: 'free', title: 'New' }, { transparency: 'free', notify: false }, { reminders: [{ trigger: '-PT5M' }], notify: true },
       { reminders: [], replaceReminders: true, location: 'L' }, { clearFields: ['transparency', 'location'] }, { transparency: 'free', timeZone: 'UTC' },
+      // Nothing of its own to change is not an own-copy edit.
+      {}, { clearFields: [] },
     ];
     for (const fields of [...EVERY_FIELD.filter(f => f.transparency === undefined), ...mixed]) {
       await refused(ical('e1', [...received(), MAILED_ALICE]), fields, RECEIVED_REFUSAL);
@@ -1103,9 +1105,12 @@ describe('update_calendar_event on an event this account does not organise (#278
     });
 
     it('still stamps an event this account organises', async () => {
-      const { params } = await update(ical('e1', organised([MAILED_ALICE])), { transparency: 'free' });
-      assert.doesNotMatch(params.calendarObject.data!, /\r\nDTSTAMP:20261201T000000Z\r\n/);
-      assert.match(params.calendarObject.data!, /\r\nLAST-MODIFIED:/);
+      const { params } = await update(ical('e1', [...organised([MAILED_ALICE]), 'LAST-MODIFIED:20261202T000000Z']), { transparency: 'free' });
+      const stamps = params.calendarObject.data!.split('\r\n').filter(l => /^(DTSTAMP|LAST-MODIFIED)/.test(l));
+      assert.equal(stamps.length, 2);
+      assert.match(stamps[0], /^DTSTAMP:\d{8}T\d{6}Z$/);
+      assert.equal(stamps[1], stamps[0].replace('DTSTAMP', 'LAST-MODIFIED'));
+      assert.notEqual(stamps[0], 'DTSTAMP:20261201T000000Z');
     });
 
     it('is not refused in the approval preview, which says no mail goes', async () => {
