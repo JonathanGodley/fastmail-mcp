@@ -352,15 +352,11 @@ function isFoldedContinuation(line: string): boolean {
  * the recurrence refusal on update/delete and the ORGANIZER/ATTENDEE patch routing.
  *
  * CASE-INSENSITIVE (RFC 5545 §3.1): libical upper-cases names, but a third party can PUT
- * `rrule:`, and missing a real rule lets a delete destroy a series it should refuse.
- *
- * UNFOLDS FIRST rather than skipping continuations as the structural scans do: skipping reads
- * a name split across a fold (`RRU\r\n LE:`) as absent, which fails open. A continuation is
- * appended to the line above, so it still cannot begin a logical line.
+ * `rrule:`, and missing a real rule lets a delete destroy a series it should refuse. At any
+ * depth, a VALARM's included.
  */
 export function hasICalProperty(block: string, key: string): boolean {
-  const test = new RegExp(`^${key}[;:]`, 'i');
-  return unfoldedICalLines(block).some(line => test.test(line));
+  return propertiesNamed(block, key).length > 0;
 }
 
 /**
@@ -451,7 +447,7 @@ export function extractVEvent(data: string): string | null {
  * `blockCountProvesSeries` counts, so the two halves agree on what a series is.
  *
  * The scan is VEVENT-WIDE, not position-aware, so a marker inside a VALARM counts. The reads
- * are position-aware (`ownPropertyLines`) and ignore it, so such an event reads as one-off
+ * are position-aware (`ICalProperty.own`) and ignore it, so such an event reads as one-off
  * while update/delete refuse it as repeating. The split is deliberate: the payload is
  * malformed, and refusing an irreversible write is the fail-closed direction. For the same
  * reason a marker hidden behind a fold throws: the block count cannot see the VEVENT it opens.
@@ -635,7 +631,7 @@ function hiddenLayoutRefusal(action: EventWriteAction, title: string): InvalidIn
 function resourcePropertyNames(icalData: string): string[] | undefined {
   const names: string[] = [];
   const nests = walkICalComponents(icalData, (line, stack) => {
-    const name = /^([A-Za-z0-9-]+)[;:]/.exec(line)?.[1]?.toUpperCase();
+    const name = propertyName(line);
     const daylightRule = stack[0] === 'VCALENDAR' && stack[1] === 'VTIMEZONE' && (name === 'RRULE' || name === 'RDATE');
     if (name && !daylightRule) names.push(name);
   });
@@ -972,23 +968,63 @@ function inheritableStoredTzid(storedProp: string, line: string): string | undef
   );
 }
 
+/** A property's name, upper-cased, read off its unfolded line; undefined for a line that is none. */
+function propertyName(text: string): string | undefined {
+  return /^([A-Za-z0-9-]+)[;:]/.exec(text)?.[1]?.toUpperCase();
+}
+
+/** One property of an iCalendar block, as `icalProperties` reads it. */
+interface ICalProperty {
+  /** Upper-cased. */
+  name: string;
+  /** The logical line: its physical lines unfolded, with no trailing CR. */
+  text: string;
+  /** Indices of its first and last physical line in the lines read. */
+  first: number;
+  last: number;
+  /** The components it sits in, outermost first. */
+  components: string[];
+  /**
+   * A property of the block itself, not of a component nested in it. A VALARM's DESCRIPTION,
+   * ATTENDEE, DURATION or UID is the alarm's; read as the event's, an update writes the alarm's
+   * recipient back as a real ATTENDEE. The block may open with its own BEGIN: line or be bare
+   * properties.
+   */
+  own: boolean;
+}
+
 /**
- * Which content lines start a property of the block itself: not a folded continuation, not a
- * BEGIN:/END: marker, and not inside a nested component. A VALARM's DESCRIPTION, ATTENDEE,
- * DURATION or UID is the alarm's; read as the event's, an update writes the alarm's recipient
- * back as a real ATTENDEE. The block may open with its own BEGIN: line or be bare properties.
+ * Every property in a block's content lines, each read on its WHOLE LOGICAL LINE: the name is
+ * matched after unfolding, so a name split across a fold (`ORGAN\r\n IZER:`) is found where the
+ * server finds it, and an edit replaces every physical line the property spans. Every read and
+ * edit in this file that finds a property by name goes through here. Component markers are
+ * read on physical lines (see the line model above).
  */
-function ownPropertyLines(lines: string[]): boolean[] {
-  let depth = 0;
+function icalProperties(lines: string[]): ICalProperty[] {
+  const out: ICalProperty[] = [];
+  const components: string[] = [];
   let base: number | undefined;
-  return lines.map((text) => {
-    const marker = markerLine(text);
-    if (marker === null) return false;
+  for (let i = 0; i < lines.length; i++) {
+    const marker = markerLine(lines[i]);
+    if (marker === null) continue;
     if (base === undefined && marker !== '') base = marker.startsWith('BEGIN:') ? 1 : 0;
-    if (marker.startsWith('BEGIN:')) { depth++; return false; }
-    if (marker.startsWith('END:')) { depth--; return false; }
-    return depth <= (base ?? 0);
-  });
+    if (marker.startsWith('BEGIN:')) { components.push(marker.slice('BEGIN:'.length)); continue; }
+    if (marker.startsWith('END:')) { components.pop(); continue; }
+    let last = i;
+    let text = lines[i].replace(/\r$/, '');
+    while (last + 1 < lines.length && isFoldedContinuation(lines[last + 1])) text += lines[++last].substring(1);
+    text = text.replace(/\r$/, '');
+    const name = propertyName(text);
+    if (name !== undefined) out.push({ name, text, first: i, last, components: [...components], own: components.length <= (base ?? 0) });
+    i = last;
+  }
+  return out;
+}
+
+/** The block's properties named `key` (any case), at any depth. */
+function propertiesNamed(block: string, key: string): ICalProperty[] {
+  const name = key.toUpperCase();
+  return icalProperties(icalContentLines(block).map(l => l.text)).filter(p => p.name === name);
 }
 
 /**
@@ -999,81 +1035,16 @@ function ownPropertyLines(lines: string[]): boolean[] {
  * read and the write it feeds agree on which line is the property.
  */
 export function parseICalValue(vevent: string, key: string): string | undefined {
-  const lines = icalContentLines(vevent).map(l => l.text);
-  const own = ownPropertyLines(lines);
-  const test = new RegExp(`^${key}[;:]`, 'i');
-
-  for (let i = 0; i < lines.length; i++) {
-    if (!own[i]) continue;
-    const line = lines[i].replace(/\r$/, '');
-    if (!test.test(line)) continue;
-
-    let fullLine = line;
-    for (let j = i + 1; j < lines.length; j++) {
-      if (!isFoldedContinuation(lines[j])) break;
-      fullLine += lines[j].substring(1);
-    }
-    // A lone `\r` survives `icalContentLines`, and the strip above ran on the first physical
-    // line only, so strip one from the last continuation too.
-    fullLine = fullLine.replace(/\r$/, '');
-
-    const colonIdx = findValueBoundary(fullLine);
-    if (colonIdx === -1) return undefined;
-    // Not trimmed: whitespace inside a value is significant. Callers needing an exact match
-    // (a UID equality check) trim at their own call site.
-    return fullLine.substring(colonIdx + 1);
-  }
-
-  return undefined;
+  const text = parseAllICalProperties(vevent, key)[0];
+  const colonIdx = text === undefined ? -1 : findValueBoundary(text);
+  // Not trimmed: whitespace inside a value is significant. Callers needing an exact match
+  // (a UID equality check) trim at their own call site.
+  return colonIdx === -1 ? undefined : text!.substring(colonIdx + 1);
 }
 
-/**
- * Every occurrence of a property as a full unfolded raw line (ATTENDEE, EXDATE and others
- * repeat). Same line model as parseICalValue.
- */
+/** Every occurrence of the block's own property `key` as its unfolded line (ATTENDEE, EXDATE and others repeat). */
 export function parseAllICalProperties(vevent: string, key: string): string[] {
-  const lines = icalContentLines(vevent).map(l => l.text);
-  const own = ownPropertyLines(lines);
-  const regex = new RegExp(`^${key}[;:]`, 'i');
-  const results: string[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    if (!own[i]) continue;
-    const line = lines[i].replace(/\r$/, '');
-    if (!regex.test(line)) continue;
-
-    let fullLine = line;
-    for (let j = i + 1; j < lines.length; j++) {
-      const next = lines[j];
-      if (isFoldedContinuation(next)) {
-        fullLine += next.substring(1);
-        i = j; // skip continuation lines in outer loop
-      } else {
-        break;
-      }
-    }
-    results.push(fullLine);
-  }
-
-  return results;
-}
-
-/**
- * `parseAllICalProperties`, except that the name is matched on the unfolded line, so a name split
- * across a fold (`ORGAN\r\n IZER:`) is still found, as the server finds it.
- */
-function ownUnfoldedProperties(vevent: string, key: string): string[] {
-  const lines = icalContentLines(vevent).map(l => l.text);
-  const own = ownPropertyLines(lines);
-  const regex = new RegExp(`^${key}[;:]`, 'i');
-  const results: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!own[i]) continue;
-    let fullLine = lines[i].replace(/\r$/, '');
-    for (let j = i + 1; j < lines.length && isFoldedContinuation(lines[j]); j++) fullLine += lines[j].substring(1);
-    if (regex.test(fullLine)) results.push(fullLine);
-  }
-  return results;
+  return propertiesNamed(vevent, key).filter(p => p.own).map(p => p.text);
 }
 
 /**
@@ -1192,139 +1163,66 @@ export function detectLineEnding(data: string): string {
 }
 
 /**
- * Replace or insert an iCal property within the first VEVENT block.
- * Operates on lines only within the first BEGIN:VEVENT/END:VEVENT pair,
- * skipping nested sub-components (VALARM etc.).
+ * The first VEVENT's marker lines in a payload's physical lines, and its first nested component
+ * (where a new property goes, since RFC 5545 puts event properties before alarms). Refuses a
+ * marker hidden behind a fold, which a physical-line scan cannot place.
+ */
+function firstVEventBounds(lines: string[], caller: string): { start: number; end: number; firstNested: number } {
+  refuseFoldedComponentMarkers(lines);
+  // structuralLine, not `.trim()`: a trimmed compare reads a FOLDED continuation
+  // (` BEGIN:VEVENT`) as a component marker.
+  const start = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
+  if (start === -1) throw new Error(`${caller}: BEGIN:VEVENT not found`);
+  let firstNested = -1;
+  let depth = 0;
+  for (let i = start; i < lines.length; i++) {
+    const marker = markerLine(lines[i]);
+    if (marker === null) continue;
+    if (marker.startsWith('BEGIN:')) {
+      depth++;
+      if (depth === 2 && firstNested === -1) firstNested = i;
+    }
+    if (marker.startsWith('END:')) {
+      depth--;
+      if (depth === 0) return { start, end: i, firstNested };
+    }
+  }
+  throw new Error(`${caller}: END:VEVENT not found`);
+}
+
+/** The first VEVENT's own properties named `key`, with physical line indices into `lines`. */
+function firstVEventProperties(lines: string[], key: string, caller: string) {
+  const bounds = firstVEventBounds(lines, caller);
+  const name = key.toUpperCase();
+  const properties = icalProperties(lines.slice(bounds.start, bounds.end + 1))
+    .filter(p => p.own && p.name === name)
+    .map(p => ({ ...p, first: p.first + bounds.start, last: p.last + bounds.start }));
+  return { bounds, properties };
+}
+
+/**
+ * Replace or insert an iCal property within the first VEVENT block, never inside a nested
+ * component (VALARM etc.). The whole logical line is replaced, continuations included.
  * @param newLine Pre-folded replacement line, or null to remove the property.
  */
 export function replaceICalProperty(icalData: string, key: string, newLine: string | null): string {
   if (!icalData) throw new Error('replaceICalProperty: empty input');
-
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
-  refuseFoldedComponentMarkers(lines);
-
-  // structuralLine, not `.trim()`: a trimmed compare reads a FOLDED continuation
-  // (` BEGIN:VEVENT`) as a component marker.
-  const veventStart = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
-  if (veventStart === -1) throw new Error('replaceICalProperty: BEGIN:VEVENT not found');
-
-  let veventEnd = -1;
-  let depth = 0;
-  for (let i = veventStart; i < lines.length; i++) {
-    const trimmed = markerLine(lines[i]);
-    if (trimmed === null) continue;
-    if (trimmed.startsWith('BEGIN:')) depth++;
-    if (trimmed.startsWith('END:')) {
-      depth--;
-      if (depth === 0) {
-        veventEnd = i;
-        break;
-      }
-    }
-  }
-  if (veventEnd === -1) throw new Error('replaceICalProperty: END:VEVENT not found');
-
-  const propRegex = new RegExp(`^${key}[;:]`, 'i');
-  let foundIdx = -1;
-  let foundEndIdx = -1;
-  let nestDepth = 0;
-
-  for (let i = veventStart + 1; i < veventEnd; i++) {
-    const trimmed = markerLine(lines[i]);
-    if (trimmed === null) continue;
-    if (trimmed.startsWith('BEGIN:')) { nestDepth++; continue; }
-    if (trimmed.startsWith('END:')) { nestDepth--; continue; }
-    if (nestDepth > 0) continue;
-
-    if (propRegex.test(lines[i])) {
-      foundIdx = i;
-      foundEndIdx = i + 1;
-      while (foundEndIdx < veventEnd && (lines[foundEndIdx].startsWith(' ') || lines[foundEndIdx].startsWith('\t'))) {
-        foundEndIdx++;
-      }
-      break;
-    }
-  }
-
-  if (foundIdx >= 0) {
-    const newLines = newLine !== null ? newLine.split(/\r?\n/) : [];
-    lines.splice(foundIdx, foundEndIdx - foundIdx, ...newLines);
-  } else if (newLine !== null) {
-    // Insert before the first sub-component (e.g. VALARM) when present —
-    // RFC 5545 ABNF is `eventprop *alarmc`, so properties must precede alarms.
-    let insertAt = veventEnd;
-    for (let i = veventStart + 1; i < veventEnd; i++) {
-      // structuralLine: a trimmed compare would read a folded ` BEGIN:...` as a sub-component
-      // and splice the new property into the middle of the one above.
-      if (markerLine(lines[i])?.startsWith('BEGIN:')) { insertAt = i; break; }
-    }
-    const newLines = newLine.split(/\r?\n/);
-    lines.splice(insertAt, 0, ...newLines);
-  }
-
+  const { bounds, properties: [found] } = firstVEventProperties(lines, key, 'replaceICalProperty');
+  const newLines = newLine === null ? [] : newLine.split(/\r?\n/);
+  if (found) lines.splice(found.first, found.last - found.first + 1, ...newLines);
+  else lines.splice(bounds.firstNested !== -1 ? bounds.firstNested : bounds.end, 0, ...newLines);
   return lines.join(lineEnding);
 }
 
-/**
- * Remove ALL occurrences of a property within the first VEVENT block.
- * Skips nested sub-components.
- */
+/** Remove ALL occurrences of a property within the first VEVENT block, never inside a nested component. */
 export function removeAllICalProperties(icalData: string, key: string): string {
   if (!icalData) throw new Error('removeAllICalProperties: empty input');
-
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
-  refuseFoldedComponentMarkers(lines);
-
-  // structuralLine, not `.trim()`: a trimmed compare reads a FOLDED continuation
-  // (` BEGIN:VEVENT`) as a component marker.
-  const veventStart = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
-  if (veventStart === -1) throw new Error('removeAllICalProperties: BEGIN:VEVENT not found');
-
-  let veventEnd = -1;
-  let depth = 0;
-  for (let i = veventStart; i < lines.length; i++) {
-    const trimmed = markerLine(lines[i]);
-    if (trimmed === null) continue;
-    if (trimmed.startsWith('BEGIN:')) depth++;
-    if (trimmed.startsWith('END:')) {
-      depth--;
-      if (depth === 0) {
-        veventEnd = i;
-        break;
-      }
-    }
-  }
-  if (veventEnd === -1) throw new Error('removeAllICalProperties: END:VEVENT not found');
-
-  const propRegex = new RegExp(`^${key}[;:]`, 'i');
-  const toRemove: Array<[number, number]> = [];
-  let nestDepth = 0;
-
-  for (let i = veventStart + 1; i < veventEnd; i++) {
-    const trimmed = markerLine(lines[i]);
-    if (trimmed === null) continue;
-    if (trimmed.startsWith('BEGIN:')) { nestDepth++; continue; }
-    if (trimmed.startsWith('END:')) { nestDepth--; continue; }
-    if (nestDepth > 0) continue;
-
-    if (propRegex.test(lines[i])) {
-      const startIdx = i;
-      let endIdx = i + 1;
-      while (endIdx < veventEnd && (lines[endIdx].startsWith(' ') || lines[endIdx].startsWith('\t'))) {
-        endIdx++;
-      }
-      toRemove.push([startIdx, endIdx - startIdx]);
-      i = endIdx - 1; // skip past continuation lines
-    }
-  }
-
-  // Remove in reverse to preserve indices
-  for (let r = toRemove.length - 1; r >= 0; r--) {
-    lines.splice(toRemove[r][0], toRemove[r][1]);
-  }
-
+  const { properties } = firstVEventProperties(lines, key, 'removeAllICalProperties');
+  for (const p of [...properties].reverse()) lines.splice(p.first, p.last - p.first + 1);
   return lines.join(lineEnding);
 }
 
@@ -1347,30 +1245,18 @@ interface StoredProperty {
  */
 function veventProperties(data: string, name: string): StoredProperty[] {
   const lines = icalContentLines(data);
-  const test = new RegExp(`^${name}[;:]`, 'i');
-  const stack: string[] = [];
-  const out: StoredProperty[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const marker = markerLine(lines[i].text);
-    if (marker === null) continue;
-    const begin = /^BEGIN:(.+)$/.exec(marker);
-    if (begin) { stack.push(begin[1]); continue; }
-    if (marker.startsWith('END:')) { stack.pop(); continue; }
-    let j = i + 1;
-    while (j < lines.length && isFoldedContinuation(lines[j].text)) j++;
-    const text = lines[i].text + lines.slice(i + 1, j).map(l => l.text.slice(1)).join('');
-    const first = i;
-    i = j - 1;
-    if (stack[stack.length - 1] !== 'VEVENT' || !test.test(text)) continue;
-    const after = lines[first].end;
-    out.push({
-      text,
-      start: lines[first].start,
-      end: lines[j - 1].end,
-      ending: data.startsWith('\r\n', after) ? '\r\n' : data[after] === '\n' ? '\n' : detectLineEnding(data),
+  const key = name.toUpperCase();
+  return icalProperties(lines.map(l => l.text))
+    .filter(p => p.name === key && p.components[p.components.length - 1] === 'VEVENT')
+    .map(p => {
+      const after = lines[p.first].end;
+      return {
+        text: p.text,
+        start: lines[p.first].start,
+        end: lines[p.last].end,
+        ending: data.startsWith('\r\n', after) ? '\r\n' : data[after] === '\n' ? '\n' : detectLineEnding(data),
+      };
     });
-  }
-  return out;
 }
 
 /** A property line split at its unquoted semicolons up to the value: `head` is [name, ...params]. */
@@ -1511,36 +1397,8 @@ export function setAttendeePartstat(
 export function insertBeforeEndVEvent(icalData: string, newLine: string): string {
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
-  refuseFoldedComponentMarkers(lines);
-
-  // structuralLine, not `.trim()`: a trimmed compare reads a FOLDED continuation
-  // (` BEGIN:VEVENT`) as a component marker.
-  const veventStart = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
-  if (veventStart === -1) throw new Error('insertBeforeEndVEvent: BEGIN:VEVENT not found');
-
-  let veventEnd = -1;
-  let firstSubComponent = -1;
-  let depth = 0;
-  for (let i = veventStart; i < lines.length; i++) {
-    const trimmed = markerLine(lines[i]);
-    if (trimmed === null) continue;
-    if (trimmed.startsWith('BEGIN:')) {
-      depth++;
-      // Track first nested sub-component (depth 2 = inside VEVENT)
-      if (depth === 2 && firstSubComponent === -1) {
-        firstSubComponent = i;
-      }
-    }
-    if (trimmed.startsWith('END:')) {
-      depth--;
-      if (depth === 0) { veventEnd = i; break; }
-    }
-  }
-  if (veventEnd === -1) throw new Error('insertBeforeEndVEvent: END:VEVENT not found');
-
-  const insertIdx = firstSubComponent !== -1 ? firstSubComponent : veventEnd;
-  const newLines = newLine.split(/\r?\n/);
-  lines.splice(insertIdx, 0, ...newLines);
+  const bounds = firstVEventBounds(lines, 'insertBeforeEndVEvent');
+  lines.splice(bounds.firstNested !== -1 ? bounds.firstNested : bounds.end, 0, ...newLine.split(/\r?\n/));
   return lines.join(lineEnding);
 }
 
@@ -1985,20 +1843,11 @@ function hasRecurrenceId(block: string): boolean {
 }
 
 /**
- * `hasICalProperty` over the block's own lines only (`ownPropertyLines`): a property inside a
+ * `hasICalProperty` over the block's own lines only (`ICalProperty.own`): a property inside a
  * nested VALARM is the alarm's.
  */
 function hasOwnICalProperty(block: string, key: string): boolean {
-  const test = new RegExp(`^${key}[;:]`, 'i');
-  const lines = icalContentLines(block).map(l => l.text);
-  const own = ownPropertyLines(lines);
-  for (let i = 0; i < lines.length; i++) {
-    if (!own[i]) continue;
-    let full = lines[i];
-    for (let j = i + 1; j < lines.length && isFoldedContinuation(lines[j]); j++) full += lines[j].slice(1);
-    if (test.test(full)) return true;
-  }
-  return false;
+  return propertiesNamed(block, key).some(p => p.own);
 }
 
 /**
@@ -2581,8 +2430,7 @@ export function normalizeTransparency(value: unknown, fieldName = 'transparency'
  * here but not cleared by `clearFields`. Left: it needs an already-malformed record.
  */
 function readTransparency(vevent: string): string {
-  const name = /^TRANSP[;:]/i;
-  const line = unfoldedICalLines(vevent).find(l => name.test(l));
+  const line = propertiesNamed(vevent, 'TRANSP')[0]?.text;
   const boundary = line === undefined ? -1 : findValueBoundary(line);
   // §3.1 case-insensitivity applies to the value as well as the property name.
   const raw = boundary === -1 ? undefined : line!.slice(boundary + 1).trim();
@@ -4943,7 +4791,7 @@ export function eventSchedulingFacts(
   data: string, isOwn: ((key: string) => boolean) | undefined, configuredZone: string, nowMs: number,
 ): SchedulingFacts & { isSelf: (key: string) => boolean } {
   const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
-  const organizerLine = ownUnfoldedProperties(vevent, 'ORGANIZER')[0];
+  const organizerLine = parseAllICalProperties(vevent, 'ORGANIZER')[0];
   const organizerSplit = organizerLine === undefined ? undefined : splitPropertyLine(organizerLine);
   const organizerAt = organizerSplit && organizerAddress(organizerSplit.value);
   const organizerKey = organizerAt === undefined ? undefined : asciiLower(organizerAt);
@@ -4975,7 +4823,7 @@ export function eventSchedulingFacts(
  */
 function attendeesByAddress(vevent: string): Map<string, { line: string; guest: Participant }> {
   const byAddress = new Map<string, { line: string; guest: Participant }>();
-  for (const line of ownUnfoldedProperties(vevent, 'ATTENDEE')) {
+  for (const line of parseAllICalProperties(vevent, 'ATTENDEE')) {
     const split = splitPropertyLine(line);
     if (!split) continue;
     const key = calendarAddressKey(split.value);
@@ -5005,8 +4853,8 @@ export class UpdateNotOrganisedError extends InvalidInputError {
  */
 function refuseUpdateNotOrganised(data: string, eventId: string, role: SchedulingRole): void {
   const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
-  const hasOrganizer = ownUnfoldedProperties(vevent, 'ORGANIZER').length > 0;
-  if (role === 'organised' || (!hasOrganizer && ownUnfoldedProperties(vevent, 'ATTENDEE').length === 0)) return;
+  const hasOrganizer = parseAllICalProperties(vevent, 'ORGANIZER').length > 0;
+  if (role === 'organised' || (!hasOrganizer && parseAllICalProperties(vevent, 'ATTENDEE').length === 0)) return;
   const name = `"${echoCallerText(calendarObjectTitle(data, eventId))}"`;
   if (!hasOrganizer) {
     const why = 'has guests but no organizer, so it cannot be edited. Remove it with delete_calendar_event.';
@@ -5024,7 +4872,7 @@ const LOGIN_NOT_ORGANIZER =
   'Guests cannot be added: the CalDAV login is not one of this account\'s calendar addresses, so it cannot be the organizer.';
 
 function writtenOrganizerKey(data: string): string | undefined {
-  const line = ownUnfoldedProperties(extractVEvent(data) ?? '', 'ORGANIZER')[0];
+  const line = parseAllICalProperties(extractVEvent(data) ?? '', 'ORGANIZER')[0];
   const split = line === undefined ? undefined : splitPropertyLine(line);
   const at = split && organizerAddress(split.value);
   return at === undefined ? undefined : asciiLower(at);

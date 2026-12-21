@@ -1167,3 +1167,54 @@ describe('an event organised under the login, when the address set lacks it', ()
     assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'received', role: 'received' });
   });
 });
+
+describe('a property whose name is split across a line fold is read and written whole', () => {
+  const FOLDED_ALICE = ['ATTEN', ' DEE;CN=Alice:mailto:alice@example.com'];
+  const FOLDED_SILENT_BOB = ['ATTEN', ' DEE;CN=Bob;SCHEDULE-AGENT=NONE:mailto:bob@example.com'];
+
+  it('replaces a folded ATTENDEE on a participants update', async () => {
+    const { params, lines } = await update(ical('e1', organised(FOLDED_ALICE)), { participants: [{ email: 'carol@example.com' }] });
+    assert.deepEqual(lines, ['ATTENDEE:mailto:carol@example.com']);
+    assert.doesNotMatch(params.calendarObject.data!, /alice@example\.com/);
+  });
+
+  it('replaces a folded property on a field update', async () => {
+    const stored = ical('e1', organised([MAILED_ALICE, 'LOCA', ' TION:Room A']));
+    const { params } = await update(stored, { location: 'Room B' });
+    assert.doesNotMatch(params.calendarObject.data!, /Room A/);
+    assert.match(params.calendarObject.data!, /\r\nLOCATION:Room B\r\n/);
+  });
+
+  it('shows a folded ORGANIZER and ATTENDEE on a read', async () => {
+    const stored = ical('e1', [startFor(FUTURE_END), FUTURE_END, 'ORGAN', ` IZER;CN=Me:mailto:${ME}`, ...FOLDED_ALICE]);
+    const { event } = await makeClient(stored).client.getCalendarEventById('e1');
+    assert.equal(event.organizer?.email, ME);
+    assert.deepEqual(event.participants?.map(p => p.email), ['alice@example.com']);
+  });
+
+  it('reads a folded property value on a read', async () => {
+    const stored = ical('e1', [startFor(FUTURE_END), FUTURE_END, 'LOCA', ' TION:Room A']);
+    const { event } = await makeClient(stored).client.getCalendarEventById('e1');
+    assert.equal(event.location, 'Room A');
+  });
+
+  it('reads and writes the same properties unfolded as it does folded', async () => {
+    const replaced = await update(ical('e1', organised([MAILED_ALICE])), { participants: [{ email: 'carol@example.com' }] });
+    assert.deepEqual(replaced.lines, ['ATTENDEE:mailto:carol@example.com']);
+    const relocated = await update(ical('e1', organised([MAILED_ALICE, 'LOCATION:Room A'])), { location: 'Room B' });
+    assert.doesNotMatch(relocated.params.calendarObject.data!, /Room A/);
+    const { event } = await makeClient(ical('e1', organised([MAILED_ALICE, 'LOCATION:Room A']))).client.getCalendarEventById('e1');
+    assert.equal(event.organizer?.email, ME);
+    assert.deepEqual(event.participants?.map(p => p.email), ['alice@example.com']);
+    assert.equal(event.location, 'Room A');
+    const unsilenced = await update(ical('e1', organised([SILENT_BOB])), { notify: true });
+    assert.deepEqual(unsilenced.lines, ['ATTENDEE;CN=Bob:mailto:bob@example.com']);
+    assert.equal(unsilenced.result.scheduling?.unsilenced, 1);
+  });
+
+  it('un-silences a folded silent ATTENDEE under notify: true', async () => {
+    const { result, lines } = await update(ical('e1', organised(FOLDED_SILENT_BOB)), { notify: true });
+    assert.deepEqual(lines, ['ATTENDEE;CN=Bob:mailto:bob@example.com']);
+    assert.equal(result.scheduling?.unsilenced, 1);
+  });
+});
