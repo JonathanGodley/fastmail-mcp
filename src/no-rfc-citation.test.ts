@@ -1,6 +1,7 @@
-// No text a caller sees cites an RFC by number: not a tool or parameter description, and not
-// a message. Every string and template literal in src/ outside tests is read, since each one
-// is either a description, a message or a value a message can carry; comments are not.
+// No text a caller sees cites an RFC by number or names an iCalendar property, parameter or
+// component: not a tool or parameter description, and not a message. Every string and template
+// literal in src/ outside tests is read, since each one is either a description, a message or a
+// value a message can carry; comments are not.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,6 +13,11 @@ const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 
 // A citation is RFC and a number; a literal ending in RFC counts too, as a number can be joined on.
 const CITATION = /RFC[\s-]*(\d|$)/;
+
+// iCalendar's own names for what a caller passes as start, end, participants and the rest. A
+// literal holding whitespace is prose; one without is stored data, such as a line being written.
+const ICAL_NAME = /\b(DTSTART|DTEND|DTSTAMP|DURATION|VEVENT|VALARM|VCALENDAR|VTIMEZONE|VTODO|VJOURNAL|VFREEBUSY|ORGANIZER|ATTENDEE|SCHEDULE-AGENT|SCHEDULE-STATUS|RRULE|RDATE|EXDATE|EXRULE|TZID|TZOFFSETFROM|TZOFFSETTO|TZNAME|PARTSTAT|RECURRENCE-ID|TRANSP|OPAQUE|TRANSPARENT|SEQUENCE|LAST-MODIFIED|SUMMARY|LOCATION|DESCRIPTION|RSVP|CUTYPE|PRODID|CALSCALE|TRIGGER)\b|\b(BEGIN|END):/;
+const isProse = (text: string) => /\s/.test(text);
 
 interface Scanned {
   file: string;
@@ -140,7 +146,7 @@ function scanAll() {
   return { files, literals, comments, unbalanced };
 }
 
-describe('no caller-visible text cites an RFC by number', () => {
+describe('no caller-visible text cites an RFC or names an iCalendar property', () => {
   const { files, literals, comments, unbalanced } = scanAll();
 
   it('reads every source file to its end, and sees its literals and comments apart', () => {
@@ -150,6 +156,11 @@ describe('no caller-visible text cites an RFC by number', () => {
     // Comments cite RFCs freely; finding them there shows comments were read and set aside.
     const cited = comments.filter(c => CITATION.test(c.text)).length;
     assert.ok(cited >= 50, `only ${cited} comments cite an RFC, so comments were not told apart from code`);
+    // The data the writes build names iCalendar properties; finding it shows the pattern matches.
+    const data = literals.filter(l => !isProse(l.text) && ICAL_NAME.test(l.text)).length;
+    assert.ok(data >= 100, `only ${data} data literals name an iCalendar property`);
+    const prose = literals.filter(l => isProse(l.text)).length;
+    assert.ok(prose >= 2000, `only ${prose} prose literals were read`);
   });
 
   it('reads a description for every tool', () => {
@@ -167,6 +178,11 @@ describe('no caller-visible text cites an RFC by number', () => {
 
   it('finds no citation in any literal', () => {
     const offenders = literals.filter(l => CITATION.test(l.text)).map(l => `src/${l.file}:${l.line}: ${l.text.slice(0, 120)}`);
+    assert.deepEqual(offenders, []);
+  });
+
+  it('finds no iCalendar name in any prose literal', () => {
+    const offenders = literals.filter(l => isProse(l.text) && ICAL_NAME.test(l.text)).map(l => `src/${l.file}:${l.line}: ${l.text.slice(0, 120)}`);
     assert.deepEqual(offenders, []);
   });
 });

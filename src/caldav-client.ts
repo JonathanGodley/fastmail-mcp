@@ -659,16 +659,16 @@ function assessOccurrenceSeries(icalData: string): { series: OccurrenceSeries } 
   const master = masters[0];
   const overrides = blocks.filter(b => hasRecurrenceId(b));
   if (masters.length !== 1 || count('RRULE') !== 1 || !hasOwnICalProperty(master, 'RRULE')) {
-    return { reason: 'it is not one series with a single repeat rule (RRULE) on one master event' };
+    return { reason: 'it is not one series with a single repeat rule on one main event' };
   }
   if (count('ATTENDEE') + count('ORGANIZER') > 0) {
     return { reason: 'it has attendees or an organizer, and this server writes no repeating event that could mail them' };
   }
   if (count('RDATE') > 0) {
-    return { reason: 'it lists extra occurrence dates (RDATE), which this server cannot verify' };
+    return { reason: 'it lists extra occurrence dates, which this server cannot verify' };
   }
   if (count('EXRULE') > 0) {
-    return { reason: 'it excludes occurrences by a rule (EXRULE), which this server cannot verify' };
+    return { reason: 'it excludes occurrences by a rule, which this server cannot verify' };
   }
   const starts = parseAllICalProperties(master, 'DTSTART');
   const start = starts.length === 1 ? readOccurrenceKey(starts[0]) : undefined;
@@ -698,12 +698,12 @@ function assessOccurrenceSeries(icalData: string): { series: OccurrenceSeries } 
     const ids = parseAllICalProperties(block, 'RECURRENCE-ID');
     const boundary = ids.length === 1 ? findValueBoundary(ids[0]) : -1;
     if (boundary !== -1 && /;RANGE=/i.test(ids[0].slice(0, boundary))) {
-      return { reason: 'an edited occurrence applies to a range of occurrences (RECURRENCE-ID with RANGE)' };
+      return { reason: 'an edited occurrence applies to a range of occurrences' };
     }
     const key = ids.length === 1 ? readOccurrenceKey(ids[0]) : undefined;
     if (!key || key.kind !== start.kind) {
       const raw = ids[0] === undefined ? '' : ` "${describeUntrustedAt(ids[0], ZONE_ECHO_LIMIT)}"`;
-      return { reason: `the RECURRENCE-ID of an edited occurrence${raw} cannot be read` };
+      return { reason: `which occurrence an edited occurrence${raw} replaces cannot be read` };
     }
     overrideKeys.push(key);
   }
@@ -942,7 +942,10 @@ function storedParamFault(line: string): 'quote' | 'no-value' | 'name-space' | u
  * Deliberately not RFC 5545 §3.2's grammar: an unquoted comma (`TZID=Eastern Time (US & Canada),
  * Bogota`) or an empty `TZID=` breaks it but round-trips, so it is read as before.
  */
-function inheritableStoredTzid(storedProp: string, line: string): string | undefined {
+/** The caller's name for a stored start or end property. */
+const sideOf = (prop: 'DTSTART' | 'DTEND') => (prop === 'DTSTART' ? 'start' : 'end');
+
+function inheritableStoredTzid(storedProp: 'DTSTART' | 'DTEND', line: string): string | undefined {
   const paramFault = storedParamFault(line);
   const tzid = paramFault === undefined ? extractTzidParam(line) : undefined;
   let reason: string;
@@ -956,13 +959,13 @@ function inheritableStoredTzid(storedProp: string, line: string): string | undef
       : paramFault === 'name-space' ? 'a parameter name has whitespace beside it' : 'it has no value';
     if (params !== '') echoed = ` (parameters "${describeUntrustedAt(params, ZONE_ECHO_LIMIT)}")`;
   } else if (tzid !== undefined && /[\x00-\x08\x0A-\x1F\x7F]/.test(tzid)) {
-    reason = 'its TZID contains a control character';
-    echoed = ` (TZID "${describeUntrustedAt(tzid, ZONE_ECHO_LIMIT)}")`;
+    reason = 'its time zone contains a control character';
+    echoed = ` (time zone "${describeUntrustedAt(tzid, ZONE_ECHO_LIMIT)}")`;
   } else {
     return tzid;
   }
   throw new InvalidInputError(
-    `The stored ${storedProp} is malformed: ${reason}${echoed}, so its time zone cannot be carried ` +
+    `The stored ${sideOf(storedProp)} is malformed: ${reason}${echoed}, so its time zone cannot be carried ` +
     `over to the new value. Pass both start and end with no Z or offset and with timeZone, ` +
     `or both as date-only values.`
   );
@@ -1171,7 +1174,7 @@ function firstVEventBounds(lines: string[], caller: string): { start: number; en
   // structuralLine, not `.trim()`: a trimmed compare reads a FOLDED continuation
   // (` BEGIN:VEVENT`) as a component marker.
   const start = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
-  if (start === -1) throw new Error(`${caller}: BEGIN:VEVENT not found`);
+  if (start === -1) throw new Error(`${caller}: the stored record holds no event`);
   let firstNested = -1;
   let depth = 0;
   for (let i = start; i < lines.length; i++) {
@@ -1186,7 +1189,7 @@ function firstVEventBounds(lines: string[], caller: string): { start: number; en
       if (depth === 0) return { start, end: i, firstNested };
     }
   }
-  throw new Error(`${caller}: END:VEVENT not found`);
+  throw new Error(`${caller}: the stored event is never closed`);
 }
 
 /** The first VEVENT's own properties named `key`, with physical line indices into `lines`. */
@@ -2468,7 +2471,7 @@ function validateOrganizerUsername(username: string): void {
     // `detail` is already echoed at its throw; do not echo the finished sentence
     // (docs/conventions.md, sanitise the value, never the sentence).
     const detail = e instanceof Error ? e.message : String(e);
-    throw new Error(`The configured CalDAV username is not usable as an ORGANIZER address. ${detail}`);
+    throw new Error(`The configured CalDAV username is not usable as the organizer's address. ${detail}`);
   }
 }
 
@@ -2557,7 +2560,7 @@ export function formatDateTimeProperty(
   configuredZone: string,
   lineEnding: string,
 ): FormattedDateProperty {
-  const serialized = validateAndFormatICalDate(value, propName);
+  const serialized = validateAndFormatICalDate(value, sideOf(propName));
   const fold = (line: string) => foldICalLine(line, lineEnding);
 
   if (/^\d{8}$/.test(serialized)) {
@@ -2583,7 +2586,7 @@ export function formatDateTimeProperty(
   const clock = plainClockIn(ms, zone);
   if (clock === 'out-of-range') {
     throw new InvalidInputError(
-      `${propName} falls outside years 0001-9999 on the clock of zone "${describeUntrustedAt(zone, ZONE_ECHO_LIMIT)}" it is written in; ${YEAR_RANGE} (got: "${echoCallerText(value)}")`,
+      `${sideOf(propName)} falls outside years 0001-9999 on the clock of zone "${describeUntrustedAt(zone, ZONE_ECHO_LIMIT)}" it is written in; ${YEAR_RANGE} (got: "${echoCallerText(value)}")`,
     );
   }
   if (clock === 'second-pass') return { line: fold(`${propName}:${icalUtc(ms)}`), secondPass: true, ...read };
@@ -2648,8 +2651,8 @@ function writeUpdatedTimes(
     kind: 'zone', tzid: configuredZone, zone: configuredZone, source: callerZone === undefined ? 'default' : 'configured',
   };
   const storedLine = (prop: 'DTSTART' | 'DTEND'): string | undefined => parseAllICalProperties(vevent, prop)[0];
-  const unresolvable = (prop: string, tzid: string, consequence: string) => new InvalidInputError(
-    `The stored ${prop} is in time zone "${describeUntrustedAt(tzid, ZONE_ECHO_LIMIT)}", which this server cannot resolve, ` +
+  const unresolvable = (prop: 'DTSTART' | 'DTEND', tzid: string, consequence: string) => new InvalidInputError(
+    `The stored ${sideOf(prop)} is in time zone "${describeUntrustedAt(tzid, ZONE_ECHO_LIMIT)}", which this server cannot resolve, ` +
     `so ${consequence}. Pass both start and end with no Z or offset and with timeZone, ` +
     'which writes the event in that zone instead, ' +
     'or both as date-only values.',
@@ -2666,7 +2669,7 @@ function writeUpdatedTimes(
       return put({ kind: 'zone', tzid: callerZone, zone: callerZone, source: 'caller' }, callerZone);
     }
     // A date-only value is written as it is, so it reads nothing stored.
-    if (/^\d{8}$/.test(validateAndFormatICalDate(value, propName))) return put(configured, readZone);
+    if (/^\d{8}$/.test(validateAndFormatICalDate(value, label))) return put(configured, readZone);
     // A DURATION-based event has no DTEND, so its end is in the start's frame.
     const ownProp = storedLine(propName) === undefined ? 'DTSTART' : propName;
     const line = storedLine(ownProp);
@@ -2678,7 +2681,7 @@ function writeUpdatedTimes(
       if (!isUsableTimezone(zone)) throw unresolvable(ownProp, stored.tzid!, `the new ${label} cannot be converted into it`);
       return put({ kind: 'zone', tzid, zone, source: 'stored' }, readZone);
     }
-    if (stored?.frame === 'floating' && !/Z$/.test(validateAndFormatICalDate(value, propName))) {
+    if (stored?.frame === 'floating' && !/Z$/.test(validateAndFormatICalDate(value, label))) {
       return put({ kind: 'floating' }, callerZone ?? null);
     }
     // A UTC side beside a side left alone in a named zone goes into that zone, not a third one.
@@ -2866,7 +2869,7 @@ function describeFrame(d: DatePropertyFrame): string {
 function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFrame): void {
   if (start.frame !== end.frame) {
     throw new InvalidInputError(
-      `DTSTART and DTEND must use the same date/time form — ` +
+      `start and end must use the same date/time form — ` +
       `${describeSideValue('start', start)} is ${start.input === undefined ? '' : 'written as '}${describeFrame(start)} ` +
       `but ${describeSideValue('end', end)} is ${end.input === undefined ? '' : 'written as '}${describeFrame(end)}. ` +
       `Pass start and end together, both date-only (2026-03-20) or both with no Z or offset ` +
@@ -2896,12 +2899,12 @@ function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFram
     const startDate = formatICalDate(start.value) ?? start.value;
     const suggestion = nextDay(startDate);
     throw new InvalidInputError(
-      `DTEND is exclusive — for a one-day event on "${echoCallerText(startDate)}", ` +
+      `end is exclusive — for a one-day event on "${echoCallerText(startDate)}", ` +
       (suggestion === undefined ? 'pass an end one day later.' : `pass end: "${suggestion}"`)
     );
   }
   throw new InvalidInputError(
-    `DTEND must be later than DTSTART — ${describeSideValue('start', start)} ` +
+    `end must be later than start — ${describeSideValue('start', start)} ` +
     `is not before ${describeSideValue('end', end)}. Pass an end later than the start.`
   );
 }
@@ -2933,7 +2936,7 @@ function collectZoneInstants(labeled: Array<{ label: string; frame: DateProperty
     if (frame.frame !== 'zoned' || !frame.tzid || !isUsableTimezone(frame.tzid)) continue;
     const ms = resolveCalendarInstantMs(formatICalDate(frame.value), frame.tzid);
     if (Number.isNaN(ms)) {
-      throw new InvalidInputError(`Cannot resolve ${label} to an instant for VTIMEZONE generation.`);
+      throw new InvalidInputError(`Cannot place ${label} in time in its time zone.`);
     }
     instants.push(ms);
   }
@@ -2988,7 +2991,7 @@ function extractVTimezoneBlocks(lines: string[]): Array<{ tzid: string; start: n
       if (stack[stack.length - 1] === name) stack.pop();
       if (candidateStart !== -1 && stack.length === candidateOpenDepth) {
         if (malformed) {
-          throw new InvalidInputError('Stored calendar resource has a malformed VTIMEZONE block.');
+          throw new InvalidInputError('The stored record has a malformed time zone definition.');
         }
         const tzid = (parseICalValue(lines.slice(candidateStart, i + 1).join('\n'), 'TZID') || '').trim();
         blocks.push({ tzid, start: candidateStart, end: i });
@@ -2997,7 +3000,7 @@ function extractVTimezoneBlocks(lines: string[]): Array<{ tzid: string; start: n
     }
   }
   if (candidateStart !== -1) {
-    throw new InvalidInputError('Stored calendar resource has an unterminated VTIMEZONE block.');
+    throw new InvalidInputError('The stored record has a time zone definition that is never closed.');
   }
   return blocks;
 }
@@ -3042,8 +3045,7 @@ export function regenerateVTimezones(icalData: string, lineEnding: string): stri
   // bug. A series-aware span is designed under #146.
   if (hasICalProperty(vevent, 'RRULE') || hasICalProperty(vevent, 'RDATE')) {
     throw new Error(
-      'Cannot compute a VTIMEZONE span for a recurring VEVENT (RRULE/RDATE present) — a single ' +
-      'occurrence\'s own DTSTART/DTEND is the wrong span for a series.'
+      'Cannot work out the time zone span of a repeating event: one occurrence\'s start and end are the wrong span for a series.'
     );
   }
 
@@ -3057,8 +3059,8 @@ export function regenerateVTimezones(icalData: string, lineEnding: string): stri
   if (zoneTzids.size === 0) return icalData;
 
   const labeled: Array<{ label: string; frame: DatePropertyFrame }> = [];
-  if (startFrame) labeled.push({ label: 'DTSTART', frame: startFrame });
-  if (endFrame) labeled.push({ label: 'DTEND', frame: endFrame });
+  if (startFrame) labeled.push({ label: 'start', frame: startFrame });
+  if (endFrame) labeled.push({ label: 'end', frame: endFrame });
   const instants = collectZoneInstants(labeled);
 
   // A DURATION end shares DTSTART's zone, so it extends the same span (#166).
@@ -3071,7 +3073,7 @@ export function regenerateVTimezones(icalData: string, lineEnding: string): stri
       const endMs = startIso ? resolveDurationEndMs(durationValue, startIso, startFrame.tzid) : undefined;
       if (endMs !== undefined) {
         if (Number.isNaN(endMs)) {
-          throw new InvalidInputError('Cannot resolve DURATION to an instant for VTIMEZONE generation.');
+          throw new InvalidInputError('Cannot place the end the event\'s stored length gives in time.');
         }
         instants.push(endMs);
       }
@@ -4980,10 +4982,10 @@ export function describeScheduling(outcome: SchedulingOutcome | undefined): stri
     ? `Scheduling was left on${why}: the calendar server decides what to mail.`
     : `Scheduling was suppressed${why} (Scheduling-Enabled: F): the calendar server was asked to mail no one about this write.`;
   if (outcome.silentGuests) {
-    text += ` ${plural(outcome.silentGuests, 'guest was', 'guests were')} written silent (SCHEDULE-AGENT=NONE), so later changes do not mail them either; notify: true on an update invites them.`;
+    text += ` ${plural(outcome.silentGuests, 'guest was', 'guests were')} written silent, so later changes do not mail them either; notify: true on an update invites them.`;
   }
   if (outcome.unsilenced) {
-    text += ` ${plural(outcome.unsilenced, 'silent guest', 'silent guests')} had SCHEDULE-AGENT removed, which asks the server to invite them.`;
+    text += ` ${plural(outcome.unsilenced, 'silent guest', 'silent guests')} had the silent mark removed, which asks the server to invite them.`;
   }
   if (outcome.noOrganizer && outcome.notify) {
     text += ' This write leaves the event with no organizer, so the server has none to schedule from and mails no one.';
@@ -5213,12 +5215,11 @@ export function deleteCalendarEventContent(
  * is a contradiction, and is rejected rather than ignored (docs/conventions.md). Runs before
  * anything is written.
  *
- * Validates under `DTSTART`/`DTEND`, as the formatting call downstream does, so a malformed date
+ * Validates under `start`/`end`, as the formatting call downstream does, so a malformed date
  * gets one rejection sentence whether or not `timeZone` was passed.
  */
 function rejectTimezoneConflict(value: string, label: 'start' | 'end', callerZone: string): void {
-  const propName = label === 'start' ? 'DTSTART' : 'DTEND';
-  const serialized = validateAndFormatICalDate(value, propName);
+  const serialized = validateAndFormatICalDate(value, label);
   // Echoed although validated: validation tested `value.trim()`, and `.trim()` strips U+2028,
   // so leading line separators survive into `value` itself.
   if (/^\d{8}$/.test(serialized)) {
@@ -6059,7 +6060,7 @@ export class CalDAVCalendarClient {
 
     const originalVevent = extractVEvent(normalizedData);
     if (!originalVevent) {
-      throw new Error('Cannot update event: no VEVENT block found');
+      throw new Error('Cannot update event: the stored record holds no event');
     }
 
     // Trimmed: returned as `eventId`, which a caller may feed to an exact-match lookup.
@@ -6143,9 +6144,9 @@ export class CalDAVCalendarClient {
         const start = startFrame;
         if (duration && start.frame === 'date' && duration.includes('T')) {
           throw new InvalidInputError(
-            `A date-only DTSTART takes only a whole-day DURATION — start "${echoCallerText(start.input ?? start.display)}" `
-            + `is ${describeFrame(start)} but the stored DURATION "${echoCallerText(duration)}" has a time part. `
-            + 'Pass start with a time, or pass end as well, which replaces the DURATION.',
+            `A date-only start takes only a length in whole days — start "${echoCallerText(start.input ?? start.display)}" `
+            + `is ${describeFrame(start)} but the stored length "${echoCallerText(duration)}" has a time part. `
+            + 'Pass start with a time, or pass end as well, which replaces the length.',
           );
         }
       }
@@ -6353,14 +6354,14 @@ export class CalDAVCalendarClient {
     for (const line of own) {
       const agent = nonServerAgent(line.head.slice(1));
       if (agent !== undefined) {
-        throw refuse(`lists you with SCHEDULE-AGENT="${echoCallerText(agent)}", which tells the calendar server to leave your replies `
+        throw refuse(`lists you with a scheduling agent of "${echoCallerText(agent)}", which tells the calendar server to leave your replies `
           + 'to another client, so an answer written here would email nobody.');
       }
     }
     for (const organizer of organizers) {
       const agent = nonServerAgent(organizer.params);
       if (agent !== undefined) {
-        throw refuse(`has an organizer with SCHEDULE-AGENT="${echoCallerText(agent)}", which tells the calendar server to leave replies `
+        throw refuse(`has an organizer with a scheduling agent of "${echoCallerText(agent)}", which tells the calendar server to leave replies `
           + 'to the organizer to another client, so an answer written here would email nobody.');
       }
     }
@@ -6591,7 +6592,7 @@ export class CalDAVCalendarClient {
 
     if (series.exclusions.some(key => sameOccurrence(key, resolved.target))) {
       throw new InvalidInputError(
-        `${quotedOccurrence} of "${echoCallerText(title)}" is already excluded by an EXDATE the series stores, so this server `
+        `${quotedOccurrence} of "${echoCallerText(title)}" is already excluded by the series, so this server `
         + 'will not write a second one. Nothing was deleted. Check the series with list_calendar_events.',
       );
     }
@@ -6690,7 +6691,7 @@ export class CalDAVCalendarClient {
     // From here the write has landed, so every outcome is returned with the recovery copy. Gone
     // needs positive evidence: the resource's response holding expanded events without the
     // target, or no response for it beside a second read that finds its first instance.
-    const exclusion = `an exclusion (EXDATE) for ${describeExcludedOccurrence(resolved.display, resolved.written, resolved.writtenAs)}`;
+    const exclusion = `an exclusion for ${describeExcludedOccurrence(resolved.display, resolved.written, resolved.writtenAs)}`;
     let failure: string | undefined;
     let unconfirmedWhy: string | undefined;
     try {

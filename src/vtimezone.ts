@@ -233,18 +233,18 @@ export function generateVTimezone(
   const lookbackStartMs = spanStartUtcMs - LOOKBACK_MS;
   if (lookbackStartMs < MIN_LOOKBACK_START_MS) {
     throw new InvalidInputError(
-      'Cannot generate a VTIMEZONE this far back: the event must start on or after 3 January of year 2 (UTC).'
+      'Cannot write a time zone definition this far back: the event must start on or after 3 January of year 2 (UTC).'
     );
   }
   const spanDays = Math.ceil((spanEndUtcMs - spanStartUtcMs) / DAY_MS);
   if (spanDays > MAX_VTIMEZONE_SPAN_DAYS) {
     throw new InvalidInputError(
-      `Event spans ${spanDays} days; VTIMEZONE generation is limited to ${MAX_VTIMEZONE_SPAN_DAYS} days. Shorten the event.`
+      `Event spans ${spanDays} days; a time zone definition can cover at most ${MAX_VTIMEZONE_SPAN_DAYS} days. Shorten the event.`
     );
   }
   if (spanEndUtcMs >= MAX_SPAN_END_MS) {
     throw new InvalidInputError(
-      'Cannot generate a VTIMEZONE this far ahead: the event must end before year 10000 (UTC).'
+      'Cannot write a time zone definition this far ahead: the event must end before year 10000 (UTC).'
     );
   }
   const priorTransitions = findTransitions(zone, lookbackStartMs, spanStartUtcMs);

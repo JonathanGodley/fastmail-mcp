@@ -927,8 +927,8 @@ describe('notify: what a write decides and says', () => {
     const base = { notify: true, source: 'default', reason: 'mailed-guests', role: 'organised' } as const;
     assert.equal(describeScheduling(base),
       'Scheduling was left on, by default, because the event has a guest the server mails and has not ended: the calendar server decides what to mail.');
-    assert.match(describeScheduling({ ...base, notify: false, silentGuests: 1 }), / 1 guest was written silent /);
-    assert.match(describeScheduling({ ...base, unsilenced: 2 }), / 2 silent guests had SCHEDULE-AGENT removed/);
+    assert.match(describeScheduling({ ...base, notify: false, silentGuests: 1 }), / 1 guest was written silent, /);
+    assert.match(describeScheduling({ ...base, unsilenced: 2 }), / 2 silent guests had the silent mark removed/);
     assert.doesNotMatch(describeScheduling({ ...base, noOrganizer: true, notify: false }), /no organizer/);
   });
 

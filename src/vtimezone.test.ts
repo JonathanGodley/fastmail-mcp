@@ -274,7 +274,7 @@ describe('generateVTimezone', () => {
     const refused = utc('0002-01-02T23:59:59Z');
     assert.throws(
       () => generateVTimezone('UTC', refused, refused + 1000),
-      /Cannot generate a VTIMEZONE this far back: the event must start on or after 3 January of year 2 \(UTC\)\./,
+      /Cannot write a time zone definition this far back: the event must start on or after 3 January of year 2 \(UTC\)\./,
     );
   });
 
@@ -302,7 +302,7 @@ describe('generateVTimezone', () => {
     assert.doesNotThrow(() => generateVTimezone('UTC', spanStart, spanStart + 36600 * DAY_MS));
     assert.throws(
       () => generateVTimezone('UTC', spanStart, spanStart + 36600 * DAY_MS + 1000),
-      /Event spans 36601 days; VTIMEZONE generation is limited to 36600 days\. Shorten the event\./,
+      /Event spans 36601 days; a time zone definition can cover at most 36600 days\. Shorten the event\./,
     );
   });
 
@@ -317,7 +317,7 @@ describe('generateVTimezone', () => {
     const refused = utcMsFromComponents(10000, 1, 1, 0, 0, 0);
     assert.throws(
       () => generateVTimezone('UTC', spanStart, refused),
-      /Cannot generate a VTIMEZONE this far ahead: the event must end before year 10000 \(UTC\)\./,
+      /Cannot write a time zone definition this far ahead: the event must end before year 10000 \(UTC\)\./,
     );
   });
 
