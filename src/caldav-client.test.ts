@@ -5752,6 +5752,9 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       ['a RECURRENCE-ID with RANGE', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Australia/Sydney:20260829T090000'), /: an edited occurrence applies to a range of occurrences/],
       ['an unreadable RECURRENCE-ID', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID:soon'), /: which occurrence an edited occurrence "soon" replaces cannot be read\. Nothing/],
       ['an unreadable RECURRENCE-ID with a parameter', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;VALUE=DATE-TIME:garbage'), /: which occurrence an edited occurrence "garbage" replaces cannot be read\. Nothing/],
+      // Neither carries a value to echo, so the reason names none.
+      ['an edited occurrence whose RECURRENCE-ID sits only in its alarm', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000\r\nDTSTAMP:20260822T000000Z', 'DTSTAMP:20260822T000000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nRECURRENCE-ID:20260829T090000\r\nEND:VALARM'), /: which occurrence an edited occurrence replaces cannot be read\. Nothing/],
+      ['a RECURRENCE-ID with no value', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;TZID=Australia/Sydney'), /: which occurrence an edited occurrence replaces cannot be read\. Nothing/],
       ['a date RECURRENCE-ID on a timed series', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;VALUE=DATE:20260829'), /cannot be read/],
     ] as Array<[string, string, RegExp]>) {
       it(`refuses ${label}, before reading the value`, async () => {
@@ -9279,6 +9282,16 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
     const err = await refusalFor(storedEvent('DTSTART;TZID =Europe/Paris:20260401T100000', 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
     assert.match(err.message, /^The stored start is malformed: a parameter name has whitespace beside it \(time zone "Europe\/Paris"\), so/);
     assert.doesNotMatch(err.message, /TZID/);
+  });
+
+  it('echoes the time zone, not another parameter whose name ends in TZID', async () => {
+    const err = await refusalFor(storedEvent('DTSTART;TZID="Bad;X-TZID=Decoy:20260401T100000', 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
+    assert.match(err.message, /misplaced \(time zone "'Bad"\), so/);
+  });
+
+  it('echoes nothing for a line with a misplaced quote and no time zone', async () => {
+    const err = await refusalFor(storedEvent('DTSTART;X-A=a"b":20260401T100000', 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
+    assert.match(err.message, /^The stored start is malformed: a quote in its parameters is misplaced, so its time zone cannot be carried over/);
   });
 
   it('echoes the time zone of a line with a misplaced quote neutralised, quote-swapped and cut', async () => {
