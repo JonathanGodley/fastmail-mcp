@@ -160,11 +160,11 @@ async function server() {
     };
     await step('transparency free', { transparency: 'free' }, true);
     await step('transparency busy', { transparency: 'busy' }, true);
-    await step('a pop-up reminder added', { reminders: [{ trigger: '-PT45M' }] }, true);
+    await step('a pop-up reminder added', { reminders: [{ amount: 45, unit: 'minutes' }] }, true);
     await step('the reminder removed', { reminders: [], replaceReminders: true }, true);
     await step('title alone', { title: 'MCP-287 renamed' }, false);
     await step('transparency with title', { transparency: 'free', title: 'MCP-287 renamed' }, false);
-    await step('reminders with notify', { reminders: [{ trigger: '-PT45M' }], notify: false }, false);
+    await step('reminders with notify', { reminders: [{ amount: 45, unit: 'minutes' }], notify: false }, false);
   } finally {
     client.close();
   }
