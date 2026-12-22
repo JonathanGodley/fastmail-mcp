@@ -35,12 +35,20 @@ export interface CalendarReminder {
 }
 
 /**
- * One entry of the `reminders` parameter, validated. `seconds` is the offset from the event's
- * start (or end), negative for before it; `form` is the event frame the entry was written for,
- * which `assertReminderForms` holds it to.
+ * How far a reminder is from the event's start (or end), both parts negative for before it.
+ * The parts stay apart because a day in an iCalendar duration is a calendar day (RFC 5545
+ * §3.3.6): `-P1D` is the same clock time the day before, which is 23 or 25 hours earlier
+ * across a daylight-saving change, and `-PT24H` is always 24.
+ */
+export interface ReminderOffset { days: number; seconds: number }
+
+/**
+ * One entry of the `reminders` parameter, validated. `form` is the event frame the entry was
+ * written for, which `assertReminderForms` holds it to, and `offset` is as that frame says it
+ * (`frameOffset`).
  */
 export type ReminderSpec =
-  | { form: 'timed' | 'allDay'; seconds: number; action: string; relativeTo?: 'end' }
+  | { form: 'timed' | 'allDay'; offset: ReminderOffset; action: string; relativeTo?: 'end' }
   /** Passed back from a read: matches a stored unsupported reminder and nothing else. */
   | { form: 'unsupported'; trigger: string; action: string; relativeTo?: 'end' };
 
@@ -58,8 +66,7 @@ export interface StoredReminder {
  */
 export const MAX_REMINDERS = 20;
 
-const MINUTE = 60, HOUR = 3600, DAY = 86400, WEEK = 604800;
-const UNIT_SECONDS: Record<ReminderUnit, number> = { minutes: MINUTE, hours: HOUR, days: DAY, weeks: WEEK };
+const MINUTE = 60, HOUR = 3600, DAY = 86400;
 const UNIT_NAMES: Record<string, ReminderUnit> = {
   minute: 'minutes', minutes: 'minutes', hour: 'hours', hours: 'hours', day: 'days', days: 'days', week: 'weeks', weeks: 'weeks',
 };
@@ -73,30 +80,41 @@ const ALL_DAY_HELP = `${ALL_DAY_SHAPE}, such as { daysBefore: 1, at: "09:00" } f
 // RFC 5545 §3.3.6 dur-value: weeks alone, or days and/or a time part, which is never a bare T.
 const DURATION = /^([+-]?)P(?:(\d+)W|(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/;
 
-/**
- * A stored duration as signed seconds, or undefined when it is not one. A day counts as 24
- * hours and a week as 7 days, as the Fastmail client counts them when it writes one.
- */
-export function durationSeconds(value: string): number | undefined {
+/** A stored duration's two parts, or undefined when it is not one. A week is 7 days. */
+export function parseDuration(value: string): ReminderOffset | undefined {
   const m = DURATION.exec(value.trim().toUpperCase());
   if (!m) return undefined;
   const [, sign, weeks, days, hours, minutes, seconds] = m;
   if (weeks === undefined && days === undefined && hours === undefined && minutes === undefined && seconds === undefined) return undefined;
-  const total = Number(weeks ?? 0) * WEEK + Number(days ?? 0) * DAY + Number(hours ?? 0) * HOUR + Number(minutes ?? 0) * MINUTE + Number(seconds ?? 0);
-  return sign === '-' && total > 0 ? -total : total;
+  const signed = (n: number) => (sign === '-' && n > 0 ? -n : n);
+  return {
+    days: signed(Number(weeks ?? 0) * 7 + Number(days ?? 0)),
+    seconds: signed(Number(hours ?? 0) * HOUR + Number(minutes ?? 0) * MINUTE + Number(seconds ?? 0)),
+  };
 }
 
 /**
- * Whole-minute signed seconds as the Fastmail client writes them: in weeks or days when they
- * divide the offset, otherwise in hours and minutes, and `PT0S` for none.
+ * The offset as an event of that frame can say it, or undefined when it cannot: a part of a
+ * minute, and on a timed event days and a time together. An all-day event's day has no clock
+ * to shift, so there days fold into the time and a whole number of them reads as days.
  */
-export function formatDuration(seconds: number): string {
-  const total = Math.abs(seconds);
-  if (total === 0) return 'PT0S';
-  const sign = seconds < 0 ? '-' : '';
-  if (total % WEEK === 0) return `${sign}P${total / WEEK}W`;
-  if (total % DAY === 0) return `${sign}P${total / DAY}D`;
-  const hours = Math.floor(total / HOUR), minutes = (total % HOUR) / MINUTE;
+export function frameOffset(offset: ReminderOffset, allDay: boolean): ReminderOffset | undefined {
+  if (offset.seconds % MINUTE !== 0) return undefined;
+  if (!allDay) return offset.days !== 0 && offset.seconds !== 0 ? undefined : offset;
+  const total = offset.days * DAY + offset.seconds;
+  return total % DAY === 0 ? { days: total / DAY, seconds: 0 } : { days: 0, seconds: total };
+}
+
+/**
+ * A frame's offset as the Fastmail client writes it: days in weeks when they divide, a time
+ * in hours and minutes, and `PT0S` for none.
+ */
+export function formatDuration(offset: ReminderOffset): string {
+  const days = Math.abs(offset.days), time = Math.abs(offset.seconds);
+  if (days === 0 && time === 0) return 'PT0S';
+  const sign = offset.days < 0 || offset.seconds < 0 ? '-' : '';
+  if (days !== 0) return days % 7 === 0 ? `${sign}P${days / 7}W` : `${sign}P${days}D`;
+  const hours = Math.floor(time / HOUR), minutes = (time % HOUR) / MINUTE;
   return `${sign}PT${hours ? `${hours}H` : ''}${minutes ? `${minutes}M` : ''}`;
 }
 
@@ -104,30 +122,30 @@ const clock = (secondsIntoDay: number) =>
   `${String(Math.floor(secondsIntoDay / HOUR)).padStart(2, '0')}:${String((secondsIntoDay % HOUR) / MINUTE).padStart(2, '0')}`;
 
 /**
- * The plain fields an offset reads as on an event of that frame, or undefined when neither
- * form can say it: a part of a minute, and on an all-day event a time after the day it starts
- * or one counted from its end.
+ * The plain fields a frame's offset reads as, or undefined when the form cannot say it: on an
+ * all-day event a time after the day it starts, or one counted from its end.
  */
-export function plainFields(seconds: number, allDay: boolean, relativeTo?: 'end'): Pick<CalendarReminder, 'amount' | 'unit' | 'when' | 'daysBefore' | 'at'> | undefined {
-  if (seconds % MINUTE !== 0) return undefined;
+export function plainFields(offset: ReminderOffset, allDay: boolean, relativeTo?: 'end'): Pick<CalendarReminder, 'amount' | 'unit' | 'when' | 'daysBefore' | 'at'> | undefined {
   if (allDay) {
     if (relativeTo === 'end') return undefined;
-    const intoDay = ((seconds % DAY) + DAY) % DAY;
-    const daysBefore = (intoDay - seconds) / DAY;
+    const total = offset.days * DAY + offset.seconds;
+    const intoDay = ((total % DAY) + DAY) % DAY;
+    const daysBefore = (intoDay - total) / DAY;
     return daysBefore < 0 ? undefined : { daysBefore, at: clock(intoDay) };
   }
-  const total = Math.abs(seconds);
-  if (total === 0) return { amount: 0, unit: 'minutes' };
-  const unit = (['weeks', 'days', 'hours', 'minutes'] as const).find(u => total % UNIT_SECONDS[u] === 0)!;
-  return { amount: total / UNIT_SECONDS[unit], unit, when: seconds < 0 ? 'before' : 'after' };
+  const days = Math.abs(offset.days), time = Math.abs(offset.seconds);
+  if (days === 0 && time === 0) return { amount: 0, unit: 'minutes' };
+  const when = offset.days < 0 || offset.seconds < 0 ? 'before' : 'after';
+  if (days !== 0) return days % 7 === 0 ? { amount: days / 7, unit: 'weeks', when } : { amount: days, unit: 'days', when };
+  return time % HOUR === 0 ? { amount: time / HOUR, unit: 'hours', when } : { amount: time / MINUTE, unit: 'minutes', when };
 }
 
-const reminderKey = (action: string, relativeTo: 'end' | undefined, seconds: number): string =>
-  `${action}|${relativeTo ?? 'start'}|${seconds}`;
+const reminderKey = (action: string, relativeTo: 'end' | undefined, offset: ReminderOffset): string =>
+  `${action}|${relativeTo ?? 'start'}|${offset.days}d|${offset.seconds}s`;
 
 /** A whole number of at least 0, from a number or a string of digits. */
 function wholeNumber(value: unknown): number | undefined {
-  const n = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  const n = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : NaN;
   return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 }
 
@@ -186,7 +204,8 @@ export function coerceReminders(value: unknown): ReminderSpec[] | undefined {
       const time = typeof entry.at === 'string' ? /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(entry.at.trim()) : null;
       if (!time) throw new InvalidInputError(`${at}.at must be a 24-hour clock time such as "09:00" or "17:30".`);
       if (relativeTo.relativeTo) throw new InvalidInputError(`${at}.relativeTo cannot go with daysBefore: an all-day reminder is placed on a day, at a clock time.`);
-      return { form: 'allDay' as const, seconds: Number(time[1]) * HOUR + Number(time[2]) * MINUTE - daysBefore * DAY, action: normalizedAction };
+      const offset = frameOffset({ days: 0, seconds: Number(time[1]) * HOUR + Number(time[2]) * MINUTE - daysBefore * DAY }, true)!;
+      return { form: 'allDay' as const, offset, action: normalizedAction };
     }
     const amount = wholeNumber(entry.amount);
     if (amount === undefined) throw new InvalidInputError(`${at}.amount must be a whole number, 0 for a reminder at the start itself.`);
@@ -194,8 +213,11 @@ export function coerceReminders(value: unknown): ReminderSpec[] | undefined {
     if (unit === undefined) throw new InvalidInputError(`${at}.unit must be "minutes", "hours", "days" or "weeks".`);
     const when = entry.when === undefined ? 'before' : typeof entry.when === 'string' ? entry.when.trim().toLowerCase() : '';
     if (when !== 'before' && when !== 'after') throw new InvalidInputError(`${at}.when must be "before" or "after".`);
-    const seconds = amount * UNIT_SECONDS[unit];
-    return { form: 'timed' as const, seconds: when === 'before' && seconds > 0 ? -seconds : seconds, action: normalizedAction, ...relativeTo };
+    const signed = when === 'before' && amount > 0 ? -amount : amount;
+    const offset = unit === 'weeks' ? { days: signed * 7, seconds: 0 }
+      : unit === 'days' ? { days: signed, seconds: 0 }
+        : { days: 0, seconds: signed * (unit === 'hours' ? HOUR : MINUTE) };
+    return { form: 'timed' as const, offset, action: normalizedAction, ...relativeTo };
   });
 }
 
@@ -229,7 +251,7 @@ export function specReminder(spec: ReminderSpec): CalendarReminder {
   if (spec.form === 'unsupported') {
     return { action: spec.action, ...(spec.relativeTo ? { relativeTo: spec.relativeTo } : {}), unsupported: true, trigger: spec.trigger };
   }
-  return { ...plainFields(spec.seconds, spec.form === 'allDay', spec.relativeTo), action: spec.action, ...(spec.relativeTo ? { relativeTo: spec.relativeTo } : {}) };
+  return { ...plainFields(spec.offset, spec.form === 'allDay', spec.relativeTo), action: spec.action, ...(spec.relativeTo ? { relativeTo: spec.relativeTo } : {}) };
 }
 
 /** A reminder in words, for a person approving the call. The stored text in it is untrusted. */
@@ -266,7 +288,7 @@ function splitLine(line: string): PropertyLine | undefined {
  * could write back (see `PLAIN_PROPERTIES`; an email reminder must go to `login` alone) and
  * its offset reads in plain fields. `nested` says the alarm holds a component.
  */
-export function classifyAlarm(lines: string[], login: string, followsDefaults: boolean, nested = false, allDay = false): StoredReminder {
+export function classifyAlarm(lines: string[], login: string, followsDefaults: boolean, nested: boolean, allDay: boolean): StoredReminder {
   const props = lines.filter(l => l.trim() !== '').map(splitLine);
   const all = (name: string) => props.filter((p): p is PropertyLine => p?.name === name);
   const [actionLine] = all('ACTION');
@@ -284,13 +306,14 @@ export function classifyAlarm(lines: string[], login: string, followsDefaults: b
     && (action === 'email'
       ? attendees.length === 1 && attendees[0].value.toLowerCase() === `mailto:${login.toLowerCase()}`
       : attendees.length === 0);
-  const seconds = plain ? durationSeconds(trigger) : undefined;
-  const fields = seconds === undefined ? undefined : plainFields(seconds, allDay, relativeTo.relativeTo);
+  const stored = plain ? parseDuration(trigger) : undefined;
+  const offset = stored && frameOffset(stored, allDay);
+  const fields = offset && plainFields(offset, allDay, relativeTo.relativeTo);
   const marks = isDefault ? { default: true as const } : {};
-  if (seconds === undefined || fields === undefined) {
+  if (!offset || !fields) {
     return { reminder: { action, ...relativeTo, ...marks, unsupported: true, trigger } };
   }
-  return { reminder: { ...fields, action, ...relativeTo, ...marks }, key: reminderKey(action, relativeTo.relativeTo, seconds) };
+  return { reminder: { ...fields, action, ...relativeTo, ...marks }, key: reminderKey(action, relativeTo.relativeTo, offset) };
 }
 
 export interface ReminderPlan {
@@ -314,7 +337,7 @@ export class ReminderRemovalError extends InvalidInputError {
 
 /**
  * Which stored alarms a `reminders` list keeps, adds and removes. Each passed entry takes one
- * stored partner of the same action, edge and length of time, so stored duplicates are matched
+ * stored partner of the same action, edge and offset, so stored duplicates are matched
  * one for one. An unsupported stored reminder is never removed and need not be passed.
  * Removing a writable one is refused without `replace`, naming what would go so the retry can
  * keep it (docs/conventions.md, "Writing a record the tool can only partly see").
@@ -325,7 +348,7 @@ export function planReminders(stored: StoredReminder[], wanted: ReminderSpec[], 
   wanted.forEach((spec, i) => {
     const partner = stored.findIndex((s, at) => !taken.has(at) && (spec.form === 'unsupported'
       ? s.key === undefined && s.reminder.trigger === spec.trigger && s.reminder.action === spec.action && s.reminder.relativeTo === spec.relativeTo
-      : s.key === reminderKey(spec.action, spec.relativeTo, spec.seconds)));
+      : s.key === reminderKey(spec.action, spec.relativeTo, spec.offset)));
     if (partner !== -1) taken.add(partner);
     else if (spec.form === 'unsupported') {
       throw new InvalidInputError(`reminders[${i}] is marked unsupported and matches no reminder stored on this event; an unsupported reminder can be kept, never added.`);
@@ -354,7 +377,7 @@ export function reminderLines(spec: WritableReminderSpec, login: string, uid: st
   return [
     'BEGIN:VALARM',
     `UID:${uid}`,
-    `TRIGGER;RELATED=${spec.relativeTo === 'end' ? 'END' : 'START'}:${formatDuration(spec.seconds)}`,
+    `TRIGGER;RELATED=${spec.relativeTo === 'end' ? 'END' : 'START'}:${formatDuration(spec.offset)}`,
     `ACTION:${spec.action.toUpperCase()}`,
     spec.action === 'email' ? `ATTENDEE:mailto:${login}` : 'DESCRIPTION:Reminder',
     'END:VALARM',

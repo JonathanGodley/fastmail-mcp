@@ -353,7 +353,7 @@ function remindersSchemaProperty(rules: string) {
     },
     description:
       `Reminders (at most ${MAX_REMINDERS}). On a timed event each is { amount, unit, when? }: { amount: 30, unit: "minutes" } is 30 minutes before the start, ` +
-      '{ amount: 1, unit: "days" } 24 hours before it, { amount: 10, unit: "minutes", when: "after" } 10 minutes after it, and adding `relativeTo: "end"` to that one makes it 10 minutes after the end. ' +
+      '{ amount: 1, unit: "days" } the same clock time the day before, { amount: 10, unit: "minutes", when: "after" } 10 minutes after it, and adding `relativeTo: "end"` to that one makes it 10 minutes after the end. ' +
       'On an all-day event each is { daysBefore, at }, both required: { daysBefore: 1, at: "09:00" } is 9am the day before, { daysBefore: 0, at: "08:00" } 8am on the day. The form for the other kind of event is refused. ' +
       '`action` is "display" (a notification, the default) or "email": the server emails this account at that time, with no send_draft call. ' +
       `${rules} The whole array may also be sent as a JSON string.`,
@@ -1666,7 +1666,7 @@ const TOOLS = [
             reminders: remindersSchemaProperty(
               'The whole list: a stored reminder left out is removed, which is refused unless replaceReminders is true, the refusal listing what would go. ' +
               'Pass get_calendar_event\'s `reminders` back with your change (`default` is ignored; an entry shown `unsupported` goes back exactly as shown): a reminder that stays keeps everything stored on it, and a call that only adds needs no flag. Changing a reminder\'s time or action is removing it and adding another, so it needs the flag. ' +
-              'One shown `unsupported` is never removed here and need not be passed. Omitted, the reminders are untouched; [] removes them all. ' +
+              'One shown `unsupported` is never removed here and need not be passed. Omitted, the reminders are untouched; [] removes them all. A call that also changes the event between all-day and timed is refused: make that change first. ' +
               'Any change to an event that follows its calendar\'s defaults ends that: its reminders become the ones stored on it, the response says so, and no tool here puts it back.',
             ),
             replaceReminders: {

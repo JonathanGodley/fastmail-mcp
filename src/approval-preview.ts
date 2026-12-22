@@ -292,7 +292,7 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Recor
   try {
     const reminders = coerceReminders(args.reminders);
     // A date-only start is the one spelling create makes an all-day event from.
-    const allDay = /^\d{4}-\d{2}-\d{2}$/.test(String(args.start ?? '').trim());
+    const allDay = /^\d{4}-\d{2}-\d{2}$/.test(String(args.start).trim());
     if (reminders) fields['3_reminders'] = reminderList(newEventReminders(reminders, allDay).map(specReminder)) ?? 'none';
   } catch (err) {
     fields['3_refused'] = shown((err as Error).message, REFUSAL_MAX);

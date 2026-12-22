@@ -2,13 +2,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MAX_REMINDERS, ReminderRemovalError, assertReminderForms, classifyAlarm, coerceReminders, describeReminder,
-  durationSeconds, formatDuration, plainFields, planReminders, reminderLines, specReminder,
+  formatDuration, frameOffset, parseDuration, plainFields, planReminders, reminderLines, specReminder,
 } from './calendar-reminders.js';
-import type { CalendarReminder, ReminderSpec, StoredReminder, WritableReminderSpec } from './calendar-reminders.js';
+import type { CalendarReminder, ReminderOffset, ReminderSpec, StoredReminder, WritableReminderSpec } from './calendar-reminders.js';
 import { InvalidInputError } from './coerce.js';
 
 const LOGIN = 'owner@example.com';
-const MIN = 60, HOUR = 3600, DAY = 86400, WEEK = 604800;
+const MIN = 60, HOUR = 3600, DAY = 86400;
+// An offset of calendar days, and one of seconds: the two never stand for each other.
+const d = (days: number): ReminderOffset => ({ days, seconds: 0 });
+const s = (seconds: number): ReminderOffset => ({ days: 0, seconds });
 
 // The class is asserted with the message: a plain Error maps to InternalError, not InvalidParams.
 function refused(fn: () => unknown, message: RegExp): void {
@@ -24,101 +27,137 @@ const stored = (lines: string[], followsDefaults = false, allDay = false): Store
 const wanted = (list: unknown) => coerceReminders(list) ?? [];
 const one = (entry: unknown): ReminderSpec => wanted([entry])[0];
 
-describe('durationSeconds', () => {
-  it('reads equal lengths written differently as one, a day as 24 hours and a week as 7 days', () => {
-    assert.equal(durationSeconds('-PT60M'), -HOUR);
-    assert.equal(durationSeconds('-PT1H'), -HOUR);
-    assert.equal(durationSeconds('-P1D'), -DAY);
-    assert.equal(durationSeconds('-PT24H'), -DAY);
-    assert.equal(durationSeconds('-P1W'), -WEEK);
-    assert.equal(durationSeconds('-P7D'), -WEEK);
-    assert.equal(durationSeconds('-P1DT2H'), -(DAY + 2 * HOUR));
+describe('parseDuration', () => {
+  it('keeps calendar days apart from hours: -P1D is a day, -PT24H is 24 hours', () => {
+    assert.deepEqual(parseDuration('-P1D'), d(-1));
+    assert.deepEqual(parseDuration('-PT24H'), s(-DAY));
+    assert.deepEqual(parseDuration('-P1DT2H'), { days: -1, seconds: -2 * HOUR });
+  });
+
+  it('reads equal times written differently as one, and a week as 7 days', () => {
+    assert.deepEqual(parseDuration('-PT60M'), s(-HOUR));
+    assert.deepEqual(parseDuration('-PT1H'), s(-HOUR));
+    assert.deepEqual(parseDuration('-P1W'), d(-7));
+    assert.deepEqual(parseDuration('-P7D'), d(-7));
   });
 
   it('reads every unit at any width and in any case, ignoring surrounding space, and a sign only on a length', () => {
-    assert.equal(durationSeconds('PT5M'), 5 * MIN);
-    assert.equal(durationSeconds('+PT5M'), 5 * MIN);
-    assert.equal(durationSeconds('-pt15m'), -15 * MIN);
-    assert.equal(durationSeconds(' -P1D '), -DAY);
-    assert.equal(durationSeconds('-PT90S'), -90);
-    assert.equal(durationSeconds('-P10W'), -10 * WEEK);
-    assert.equal(durationSeconds('-P10DT10H10M10S'), -(10 * DAY + 10 * HOUR + 10 * MIN + 10));
-    assert.ok(Object.is(durationSeconds('-PT0S'), 0));
-    assert.ok(Object.is(durationSeconds('PT0S'), 0));
+    assert.deepEqual(parseDuration('PT5M'), s(5 * MIN));
+    assert.deepEqual(parseDuration('+PT5M'), s(5 * MIN));
+    assert.deepEqual(parseDuration('-pt15m'), s(-15 * MIN));
+    assert.deepEqual(parseDuration(' -P1D '), d(-1));
+    assert.deepEqual(parseDuration('-PT90S'), s(-90));
+    assert.deepEqual(parseDuration('-P10W'), d(-70));
+    assert.deepEqual(parseDuration('-P10DT10H10M10S'), { days: -10, seconds: -(10 * HOUR + 10 * MIN + 10) });
+    for (const zero of ['-PT0S', 'PT0S', '-P0D']) {
+      const got = parseDuration(zero)!;
+      assert.ok(Object.is(got.days, 0) && Object.is(got.seconds, 0), zero);
+    }
   });
 
   it('keeps before apart from after', () => {
-    assert.equal(durationSeconds('-PT30M'), -30 * MIN);
-    assert.equal(durationSeconds('PT30M'), 30 * MIN);
+    assert.deepEqual(parseDuration('-PT30M'), s(-30 * MIN));
+    assert.deepEqual(parseDuration('PT30M'), s(30 * MIN));
   });
 
   it('is undefined for anything that is not a duration', () => {
     for (const value of ['', 'P', 'PT', '-P', '-P1DT', '30', 'X-PT30M', '30 minutes', '-PT30', '20270112T090000Z', '-P1W2D', 'PT1.5H', '-PT30M x']) {
-      assert.equal(durationSeconds(value), undefined, value);
+      assert.equal(parseDuration(value), undefined, value);
     }
   });
 });
 
-describe('formatDuration', () => {
-  it('writes each length as the Fastmail web app stores it', () => {
-    const cases: Array<[number, string]> = [
-      [0, 'PT0S'],
-      [-120 * MIN, '-PT2H'],
-      [90 * MIN, 'PT1H30M'],
-      [-36 * HOUR, '-PT36H'],
-      [25 * HOUR, 'PT25H'],
-      [-2 * DAY, '-P2D'],
-      [-3 * DAY, '-P3D'],
-      [-14 * DAY, '-P2W'],
-      [-WEEK, '-P1W'],
-      [9 * HOUR, 'PT9H'],
-      [-15 * HOUR, '-PT15H'],
-      [-DAY, '-P1D'],
-      [-159 * HOUR, '-PT159H'],
-      [-10 * MIN, '-PT10M'],
-      [-(DAY + 2 * HOUR), '-PT26H'],
-    ];
-    for (const [seconds, expected] of cases) assert.equal(formatDuration(seconds), expected, String(seconds));
+describe('frameOffset', () => {
+  it('passes a timed offset of days alone or a time alone unchanged', () => {
+    for (const offset of [d(-1), d(-14), s(-DAY), s(25 * HOUR), s(-90 * MIN), s(0)]) {
+      assert.deepEqual(frameOffset(offset, false), offset, JSON.stringify(offset));
+    }
   });
 
-  it('reads back as the length it was given', () => {
-    for (const seconds of [0, -30 * MIN, 90 * MIN, -DAY, -8 * DAY, 3 * WEEK, -(DAY + MIN)]) {
-      assert.equal(durationSeconds(formatDuration(seconds)), seconds, String(seconds));
+  it('is undefined for a part of a minute, and on a timed event for days and a time together', () => {
+    assert.equal(frameOffset(s(-30), false), undefined);
+    assert.equal(frameOffset(s(-30), true), undefined);
+    assert.equal(frameOffset({ days: -1, seconds: -2 * HOUR }, false), undefined);
+  });
+
+  it('folds days into the time on an all-day event, reading a whole number of days as days', () => {
+    assert.deepEqual(frameOffset(s(-DAY), true), d(-1));
+    assert.deepEqual(frameOffset(d(-1), true), d(-1));
+    assert.deepEqual(frameOffset(d(-7), true), d(-7));
+    assert.deepEqual(frameOffset(s(-15 * HOUR), true), s(-15 * HOUR));
+    assert.deepEqual(frameOffset({ days: -1, seconds: -9 * HOUR }, true), s(-33 * HOUR));
+    assert.deepEqual(frameOffset({ days: -1, seconds: 15 * HOUR }, true), s(-9 * HOUR));
+  });
+});
+
+describe('formatDuration', () => {
+  it('writes each offset as the Fastmail web app stores it, days as days and a time as hours and minutes', () => {
+    const cases: Array<[ReminderOffset, string]> = [
+      [s(0), 'PT0S'],
+      [d(0), 'PT0S'],
+      [s(-120 * MIN), '-PT2H'],
+      [s(90 * MIN), 'PT1H30M'],
+      [s(-36 * HOUR), '-PT36H'],
+      [s(25 * HOUR), 'PT25H'],
+      [s(-DAY), '-PT24H'],
+      [s(-7 * DAY), '-PT168H'],
+      [d(-1), '-P1D'],
+      [d(-2), '-P2D'],
+      [d(-3), '-P3D'],
+      [d(-14), '-P2W'],
+      [d(-7), '-P1W'],
+      [d(8), 'P8D'],
+      [s(9 * HOUR), 'PT9H'],
+      [s(-15 * HOUR), '-PT15H'],
+      [s(-159 * HOUR), '-PT159H'],
+      [s(-10 * MIN), '-PT10M'],
+    ];
+    for (const [offset, expected] of cases) assert.equal(formatDuration(offset), expected, JSON.stringify(offset));
+  });
+
+  it('reads back as the offset it was given', () => {
+    for (const offset of [s(0), s(-30 * MIN), s(90 * MIN), s(-DAY), s(-(DAY + MIN)), d(-1), d(-8), d(21)]) {
+      assert.deepEqual(parseDuration(formatDuration(offset)), offset, JSON.stringify(offset));
     }
   });
 });
 
 describe('plainFields', () => {
-  it('reads a timed offset in the largest unit that divides it, with its direction', () => {
-    assert.deepEqual(plainFields(-90 * MIN, false), { amount: 90, unit: 'minutes', when: 'before' });
-    assert.deepEqual(plainFields(-2 * HOUR, false), { amount: 2, unit: 'hours', when: 'before' });
-    assert.deepEqual(plainFields(25 * HOUR, false), { amount: 25, unit: 'hours', when: 'after' });
-    assert.deepEqual(plainFields(-DAY, false), { amount: 1, unit: 'days', when: 'before' });
-    assert.deepEqual(plainFields(-14 * DAY, false), { amount: 2, unit: 'weeks', when: 'before' });
-    assert.deepEqual(plainFields(-15 * MIN, false, 'end'), { amount: 15, unit: 'minutes', when: 'before' });
+  it('reads a timed offset with its direction: days as weeks or days, a time as hours or minutes', () => {
+    assert.deepEqual(plainFields(s(-90 * MIN), false), { amount: 90, unit: 'minutes', when: 'before' });
+    assert.deepEqual(plainFields(s(-2 * HOUR), false), { amount: 2, unit: 'hours', when: 'before' });
+    assert.deepEqual(plainFields(s(25 * HOUR), false), { amount: 25, unit: 'hours', when: 'after' });
+    assert.deepEqual(plainFields(d(-1), false), { amount: 1, unit: 'days', when: 'before' });
+    assert.deepEqual(plainFields(d(-14), false), { amount: 2, unit: 'weeks', when: 'before' });
+    assert.deepEqual(plainFields(d(-10), false), { amount: 10, unit: 'days', when: 'before' });
+    assert.deepEqual(plainFields(s(-15 * MIN), false, 'end'), { amount: 15, unit: 'minutes', when: 'before' });
+  });
+
+  it('reads 24 hours as hours and a day as days, never one as the other', () => {
+    assert.deepEqual(plainFields(s(-DAY), false), { amount: 24, unit: 'hours', when: 'before' });
+    assert.deepEqual(plainFields(s(-7 * DAY), false), { amount: 168, unit: 'hours', when: 'before' });
+    assert.deepEqual(plainFields(d(-1), false), { amount: 1, unit: 'days', when: 'before' });
   });
 
   it('reads no offset as at the start, with no direction', () => {
-    assert.deepEqual(plainFields(0, false), { amount: 0, unit: 'minutes' });
+    assert.deepEqual(plainFields(s(0), false), { amount: 0, unit: 'minutes' });
   });
 
   it('reads an all-day offset as a day before the start and a clock time on it', () => {
-    assert.deepEqual(plainFields(-15 * HOUR, true), { daysBefore: 1, at: '09:00' });
-    assert.deepEqual(plainFields(9 * HOUR, true), { daysBefore: 0, at: '09:00' });
-    assert.deepEqual(plainFields(-DAY, true), { daysBefore: 1, at: '00:00' });
-    assert.deepEqual(plainFields(-159 * HOUR, true), { daysBefore: 7, at: '09:00' });
-    assert.deepEqual(plainFields(0, true), { daysBefore: 0, at: '00:00' });
-    assert.deepEqual(plainFields(23 * HOUR + 59 * MIN, true), { daysBefore: 0, at: '23:59' });
-    assert.deepEqual(plainFields(-(DAY + 5 * MIN), true), { daysBefore: 2, at: '23:55' });
+    assert.deepEqual(plainFields(s(-15 * HOUR), true), { daysBefore: 1, at: '09:00' });
+    assert.deepEqual(plainFields(s(9 * HOUR), true), { daysBefore: 0, at: '09:00' });
+    assert.deepEqual(plainFields(d(-1), true), { daysBefore: 1, at: '00:00' });
+    assert.deepEqual(plainFields(s(-159 * HOUR), true), { daysBefore: 7, at: '09:00' });
+    assert.deepEqual(plainFields(s(0), true), { daysBefore: 0, at: '00:00' });
+    assert.deepEqual(plainFields(s(23 * HOUR + 59 * MIN), true), { daysBefore: 0, at: '23:59' });
+    assert.deepEqual(plainFields(s(-(DAY + 5 * MIN)), true), { daysBefore: 2, at: '23:55' });
   });
 
-  it('is undefined for a part of a minute, and on an all-day event for after the day or from the end', () => {
-    assert.equal(plainFields(-30, false), undefined);
-    assert.equal(plainFields(-30, true), undefined);
-    assert.equal(plainFields(DAY, true), undefined);
-    assert.equal(plainFields(25 * HOUR, true), undefined);
-    assert.equal(plainFields(-15 * MIN, true, 'end'), undefined);
-    assert.equal(plainFields(0, true, 'end'), undefined);
+  it('is undefined on an all-day event for after the day or from the end', () => {
+    assert.equal(plainFields(d(1), true), undefined);
+    assert.equal(plainFields(s(25 * HOUR), true), undefined);
+    assert.equal(plainFields(s(-15 * MIN), true, 'end'), undefined);
+    assert.equal(plainFields(s(0), true, 'end'), undefined);
   });
 });
 
@@ -134,7 +173,7 @@ describe('coerceReminders', () => {
     assert.deepEqual(coerceReminders('[]'), []);
   });
 
-  it('reads the timed form as signed seconds, before by default, and defaults the action to display', () => {
+  it('reads the timed form as an offset, before by default, and defaults the action to display', () => {
     assert.deepEqual(wanted([
       { amount: 30, unit: 'minutes' },
       { amount: 1, unit: 'days', action: 'EMAIL' },
@@ -143,16 +182,24 @@ describe('coerceReminders', () => {
       { amount: 0, unit: 'hours' },
       { amount: 5, unit: 'minutes', relativeTo: 'end' },
     ]), [
-      { form: 'timed', seconds: -30 * MIN, action: 'display' },
-      { form: 'timed', seconds: -DAY, action: 'email' },
-      { form: 'timed', seconds: 10 * MIN, action: 'display' },
-      { form: 'timed', seconds: -2 * WEEK, action: 'display' },
-      { form: 'timed', seconds: 0, action: 'display' },
-      { form: 'timed', seconds: -5 * MIN, action: 'display', relativeTo: 'end' },
+      { form: 'timed', offset: s(-30 * MIN), action: 'display' },
+      { form: 'timed', offset: d(-1), action: 'email' },
+      { form: 'timed', offset: s(10 * MIN), action: 'display' },
+      { form: 'timed', offset: d(-14), action: 'display' },
+      { form: 'timed', offset: s(0), action: 'display' },
+      { form: 'timed', offset: s(-5 * MIN), action: 'display', relativeTo: 'end' },
     ]);
   });
 
-  it('reads the all-day form as the clock time less the days before', () => {
+  it('reads days and weeks as calendar days, and hours and minutes as seconds', () => {
+    assert.deepEqual(one({ amount: 24, unit: 'hours' }), { form: 'timed', offset: s(-DAY), action: 'display' });
+    assert.deepEqual(one({ amount: 1440, unit: 'minutes' }), { form: 'timed', offset: s(-DAY), action: 'display' });
+    assert.deepEqual(one({ amount: 1, unit: 'days' }), { form: 'timed', offset: d(-1), action: 'display' });
+    assert.deepEqual(one({ amount: 7, unit: 'days' }), { form: 'timed', offset: d(-7), action: 'display' });
+    assert.deepEqual(one({ amount: 1, unit: 'weeks' }), { form: 'timed', offset: d(-7), action: 'display' });
+  });
+
+  it('reads the all-day form as the clock time less the days before, a whole number of days as days', () => {
     assert.deepEqual(wanted([
       { daysBefore: 1, at: '09:00' },
       { daysBefore: 0, at: '09:00', action: 'email' },
@@ -160,37 +207,37 @@ describe('coerceReminders', () => {
       { daysBefore: 7, at: '09:00' },
       { daysBefore: 0, at: '23:59' },
     ]), [
-      { form: 'allDay', seconds: -15 * HOUR, action: 'display' },
-      { form: 'allDay', seconds: 9 * HOUR, action: 'email' },
-      { form: 'allDay', seconds: -DAY, action: 'display' },
-      { form: 'allDay', seconds: -159 * HOUR, action: 'display' },
-      { form: 'allDay', seconds: 23 * HOUR + 59 * MIN, action: 'display' },
+      { form: 'allDay', offset: s(-15 * HOUR), action: 'display' },
+      { form: 'allDay', offset: s(9 * HOUR), action: 'email' },
+      { form: 'allDay', offset: d(-1), action: 'display' },
+      { form: 'allDay', offset: s(-159 * HOUR), action: 'display' },
+      { form: 'allDay', offset: s(23 * HOUR + 59 * MIN), action: 'display' },
     ]);
   });
 
   it('reads leniently: a number as a string, a singular or capitalised unit, a padded when and action, a one-digit hour', () => {
-    assert.deepEqual(one({ amount: '30', unit: 'Minute', when: ' After ', action: ' Email ' }), { form: 'timed', seconds: 30 * MIN, action: 'email' });
-    assert.deepEqual(one({ amount: ' 2 ', unit: 'HOUR' }), { form: 'timed', seconds: -2 * HOUR, action: 'display' });
-    assert.deepEqual(one({ amount: 1, unit: 'week' }), { form: 'timed', seconds: -WEEK, action: 'display' });
-    assert.deepEqual(one({ amount: 1, unit: ' day ' }), { form: 'timed', seconds: -DAY, action: 'display' });
-    assert.deepEqual(one({ daysBefore: '1', at: '9:05' }), { form: 'allDay', seconds: 9 * HOUR + 5 * MIN - DAY, action: 'display' });
-    assert.deepEqual(one({ daysBefore: 0, at: ' 17:30 ' }), { form: 'allDay', seconds: 17 * HOUR + 30 * MIN, action: 'display' });
+    assert.deepEqual(one({ amount: '30', unit: 'Minute', when: ' After ', action: ' Email ' }), { form: 'timed', offset: s(30 * MIN), action: 'email' });
+    assert.deepEqual(one({ amount: ' 2 ', unit: 'HOUR' }), { form: 'timed', offset: s(-2 * HOUR), action: 'display' });
+    assert.deepEqual(one({ amount: 1, unit: 'week' }), { form: 'timed', offset: d(-7), action: 'display' });
+    assert.deepEqual(one({ amount: 1, unit: ' day ' }), { form: 'timed', offset: d(-1), action: 'display' });
+    assert.deepEqual(one({ daysBefore: '1', at: '9:05' }), { form: 'allDay', offset: s(9 * HOUR + 5 * MIN - DAY), action: 'display' });
+    assert.deepEqual(one({ daysBefore: 0, at: ' 17:30 ' }), { form: 'allDay', offset: s(17 * HOUR + 30 * MIN), action: 'display' });
   });
 
   it('carries relativeTo only when it is the end', () => {
     assert.deepEqual(wanted([{ amount: 0, unit: 'minutes', relativeTo: 'end' }, { amount: 0, unit: 'minutes', relativeTo: 'start' }]), [
-      { form: 'timed', seconds: 0, action: 'display', relativeTo: 'end' },
-      { form: 'timed', seconds: 0, action: 'display' },
+      { form: 'timed', offset: s(0), action: 'display', relativeTo: 'end' },
+      { form: 'timed', offset: s(0), action: 'display' },
     ]);
-    assert.deepEqual(one({ daysBefore: 1, at: '09:00', relativeTo: 'start' }), { form: 'allDay', seconds: -15 * HOUR, action: 'display' });
+    assert.deepEqual(one({ daysBefore: 1, at: '09:00', relativeTo: 'start' }), { form: 'allDay', offset: s(-15 * HOUR), action: 'display' });
   });
 
   it('accepts the whole list as a JSON string', () => {
-    assert.deepEqual(coerceReminders('[{"amount":10,"unit":"minutes","action":"email"}]'), [{ form: 'timed', seconds: -10 * MIN, action: 'email' }]);
+    assert.deepEqual(coerceReminders('[{"amount":10,"unit":"minutes","action":"email"}]'), [{ form: 'timed', offset: s(-10 * MIN), action: 'email' }]);
   });
 
   it('drops the read-only default mark', () => {
-    assert.deepEqual(one({ amount: 1, unit: 'hours', when: 'before', action: 'display', default: true }), { form: 'timed', seconds: -HOUR, action: 'display' });
+    assert.deepEqual(one({ amount: 1, unit: 'hours', when: 'before', action: 'display', default: true }), { form: 'timed', offset: s(-HOUR), action: 'display' });
   });
 
   it('reads an entry marked unsupported by its trigger alone, trimmed, with any action and its edge', () => {
@@ -355,7 +402,7 @@ describe('describeReminder', () => {
 
 describe('classifyAlarm', () => {
   it('reads a pop-up reminder in the write shape', () => {
-    assert.deepEqual(stored(display('-PT30M')), { reminder: { amount: 30, unit: 'minutes', when: 'before', action: 'display' }, key: 'display|start|-1800' });
+    assert.deepEqual(stored(display('-PT30M')), { reminder: { amount: 30, unit: 'minutes', when: 'before', action: 'display' }, key: 'display|start|0d|-1800s' });
   });
 
   it('reads the Fastmail client shape, RELATED and UID included', () => {
@@ -373,7 +420,7 @@ describe('classifyAlarm', () => {
 
   it('reads an email reminder to the login alone, in any case', () => {
     const got = stored(['TRIGGER:-P1D', 'ACTION:EMAIL', 'ATTENDEE:MAILTO:Owner@Example.com', 'SUMMARY:Reminder', 'DESCRIPTION:Reminder']);
-    assert.deepEqual(got, { reminder: { amount: 1, unit: 'days', when: 'before', action: 'email' }, key: 'email|start|-86400' });
+    assert.deepEqual(got, { reminder: { amount: 1, unit: 'days', when: 'before', action: 'email' }, key: 'email|start|-1d|0s' });
   });
 
   it('marks an email reminder to anyone else, or to two addresses, unsupported', () => {
@@ -408,14 +455,14 @@ describe('classifyAlarm', () => {
 
   it('reads property names and parameters in any case, past padding and blank lines', () => {
     assert.deepEqual(stored(['trigger;related=end:-pt5m', '', 'action:display ', ' ']), {
-      reminder: { amount: 5, unit: 'minutes', when: 'before', action: 'display', relativeTo: 'end' }, key: 'display|end|-300',
+      reminder: { amount: 5, unit: 'minutes', when: 'before', action: 'display', relativeTo: 'end' }, key: 'display|end|0d|-300s',
     });
     assert.ok(stored(['TRIGGER;VALUE=DURATION:-PT5M', 'ACTION:DISPLAY']).key);
   });
 
   it('accepts every property the Fastmail client and server put on a reminder', () => {
     const got = stored(['UID:u', 'X-JMAP-ID:u', 'TRIGGER:-PT5M', 'ACTION:EMAIL', `ATTENDEE:mailto:${LOGIN}`, 'SUMMARY:s', 'DESCRIPTION:d', 'ACKNOWLEDGED:20270101T000000Z', 'X-JMAP-DEFAULT-ALARM:FALSE'], true);
-    assert.deepEqual(got, { reminder: { amount: 5, unit: 'minutes', when: 'before', action: 'email' }, key: 'email|start|-300' });
+    assert.deepEqual(got, { reminder: { amount: 5, unit: 'minutes', when: 'before', action: 'email' }, key: 'email|start|0d|-300s' });
   });
 
   it('marks unsupported a trigger with an unknown parameter, a trigger that is no duration, and a second action', () => {
@@ -426,7 +473,7 @@ describe('classifyAlarm', () => {
   });
 
   it('marks an alarm holding a component unsupported', () => {
-    assert.equal(classifyAlarm(display('-PT5M'), LOGIN, false, true).reminder.unsupported, true);
+    assert.equal(classifyAlarm(display('-PT5M'), LOGIN, false, true, false).reminder.unsupported, true);
   });
 
   it('marks a default only while the event follows its calendar, on a writable and an unsupported reminder', () => {
@@ -442,11 +489,23 @@ describe('classifyAlarm', () => {
     assert.ok(got.key);
   });
 
-  it('reads an all-day reminder as a day and a clock time, keyed by its length', () => {
-    assert.deepEqual(stored(display('-PT15H'), false, true), { reminder: { daysBefore: 1, at: '09:00', action: 'display' }, key: 'display|start|-54000' });
+  it('reads an all-day reminder as a day and a clock time, keyed by its offset in that frame', () => {
+    assert.deepEqual(stored(display('-PT15H'), false, true), { reminder: { daysBefore: 1, at: '09:00', action: 'display' }, key: 'display|start|0d|-54000s' });
     assert.deepEqual(stored(['TRIGGER;RELATED=START:PT9H', 'ACTION:EMAIL', `ATTENDEE:mailto:${LOGIN}`], false, true), {
-      reminder: { daysBefore: 0, at: '09:00', action: 'email' }, key: 'email|start|32400',
+      reminder: { daysBefore: 0, at: '09:00', action: 'email' }, key: 'email|start|0d|32400s',
     });
+    assert.deepEqual(stored(display('-PT24H'), false, true), { reminder: { daysBefore: 1, at: '00:00', action: 'display' }, key: 'display|start|-1d|0s' });
+    assert.deepEqual(stored(display('-P1DT9H'), false, true), { reminder: { daysBefore: 2, at: '15:00', action: 'display' }, key: 'display|start|0d|-118800s' });
+  });
+
+  it('reads a timed reminder of days as days and of 24 hours as hours, keyed apart', () => {
+    assert.deepEqual(stored(display('-P1D')), { reminder: { amount: 1, unit: 'days', when: 'before', action: 'display' }, key: 'display|start|-1d|0s' });
+    assert.deepEqual(stored(display('-PT24H')), { reminder: { amount: 24, unit: 'hours', when: 'before', action: 'display' }, key: 'display|start|0d|-86400s' });
+  });
+
+  it('marks unsupported on a timed event a trigger of days and a time together, and one with seconds', () => {
+    assert.deepEqual(stored(display('-P1DT2H')), { reminder: { action: 'display', unsupported: true, trigger: '-P1DT2H' } });
+    assert.deepEqual(stored(display('-PT1H30M10S')), { reminder: { action: 'display', unsupported: true, trigger: '-PT1H30M10S' } });
   });
 
   it('marks unsupported on an all-day event one after the day it starts and one counted from the end', () => {
@@ -470,7 +529,10 @@ describe('a reminder read and passed back is the one stored (#200)', () => {
     ['-PT90M', { amount: 90, unit: 'minutes', when: 'before' }],
     ['-PT1H30M', { amount: 90, unit: 'minutes', when: 'before' }],
     ['-P1D', { amount: 1, unit: 'days', when: 'before' }],
-    ['-PT24H', { amount: 1, unit: 'days', when: 'before' }],
+    ['-PT24H', { amount: 24, unit: 'hours', when: 'before' }],
+    ['-PT48H', { amount: 48, unit: 'hours', when: 'before' }],
+    ['-PT168H', { amount: 168, unit: 'hours', when: 'before' }],
+    ['-P2D', { amount: 2, unit: 'days', when: 'before' }],
     ['-P1W', { amount: 1, unit: 'weeks', when: 'before' }],
     ['-P7D', { amount: 1, unit: 'weeks', when: 'before' }],
     ['-P2W', { amount: 2, unit: 'weeks', when: 'before' }],
@@ -479,7 +541,6 @@ describe('a reminder read and passed back is the one stored (#200)', () => {
     ['-PT36H', { amount: 36, unit: 'hours', when: 'before' }],
     ['PT25H', { amount: 25, unit: 'hours', when: 'after' }],
     ['PT10M', { amount: 10, unit: 'minutes', when: 'after' }],
-    ['-P1DT2H', { amount: 26, unit: 'hours', when: 'before' }],
     ['-PT15M', { amount: 15, unit: 'minutes', when: 'before', relativeTo: 'end' }, true],
   ];
   for (const [trigger, fields, fromEnd] of timed) {
@@ -498,6 +559,8 @@ describe('a reminder read and passed back is the one stored (#200)', () => {
     ['-PT159H', { daysBefore: 7, at: '09:00' }],
     ['-P1W', { daysBefore: 7, at: '00:00' }],
     ['PT0S', { daysBefore: 0, at: '00:00' }],
+    ['-PT24H', { daysBefore: 1, at: '00:00' }],
+    ['-P1DT9H', { daysBefore: 2, at: '15:00' }],
   ];
   for (const [trigger, fields] of allDay) {
     it(`all-day ${trigger} reads as ${JSON.stringify(fields)} and matches itself`, () => {
@@ -510,6 +573,8 @@ describe('a reminder read and passed back is the one stored (#200)', () => {
 
   const unsupported: Array<[string, string[], boolean]> = [
     ['timed -PT30S', ['TRIGGER:-PT30S', 'ACTION:DISPLAY'], false],
+    ['timed -PT1H30M10S', ['TRIGGER:-PT1H30M10S', 'ACTION:DISPLAY'], false],
+    ['timed -P1DT2H', ['TRIGGER:-P1DT2H', 'ACTION:DISPLAY'], false],
     ['all-day PT25H', ['TRIGGER:PT25H', 'ACTION:DISPLAY'], true],
     ['all-day RELATED=END -PT15M', ['TRIGGER;RELATED=END:-PT15M', 'ACTION:EMAIL', `ATTENDEE:mailto:${LOGIN}`], true],
     ['timed absolute date-time', ['TRIGGER;VALUE=DATE-TIME:20270112T090000Z', 'ACTION:DISPLAY'], false],
@@ -536,21 +601,38 @@ describe('planReminders', () => {
 
   it('keeps every stored reminder passed back and adds the rest', () => {
     const plan = planReminders(three, wanted([{ amount: 60, unit: 'minutes' }, { amount: 1, unit: 'days', action: 'display' }, { amount: 10, unit: 'minutes', action: 'email' }]), false);
-    assert.deepEqual(plan, { remove: [], add: [{ form: 'timed', seconds: -10 * MIN, action: 'email' }], unsupportedKept: 1 });
+    assert.deepEqual(plan, { remove: [], add: [{ form: 'timed', offset: s(-10 * MIN), action: 'email' }], unsupportedKept: 1 });
   });
 
-  it('matches by length of time: 14 days a stored -P2W, 24 hours a stored -P1D, and the reverse', () => {
-    const weeks = [stored(display('-P2W'))];
-    assert.deepEqual(planReminders(weeks, wanted([{ amount: 14, unit: 'days' }]), false).add, []);
-    assert.deepEqual(planReminders(weeks, wanted([{ amount: 336, unit: 'hours' }]), false).add, []);
-    const day = [stored(display('-P1D'))];
-    assert.deepEqual(planReminders(day, wanted([{ amount: 24, unit: 'hours' }]), false).add, []);
-    assert.deepEqual(planReminders(day, wanted([{ amount: 1440, unit: 'minutes' }]), false).add, []);
-    assert.deepEqual(planReminders([stored(display('-PT24H'))], wanted([{ amount: 1, unit: 'days' }]), false).add, []);
-    assert.deepEqual(planReminders([stored(display('-P14D'))], wanted([{ amount: 2, unit: 'weeks' }]), false).add, []);
+  it('matches equal offsets written differently: 60 minutes a stored -PT1H, 14 days a stored -P2W, 7 days a stored -P1W', () => {
+    const nothing = { remove: [], add: [], unsupportedKept: 0 };
+    assert.deepEqual(planReminders([stored(display('-PT1H'))], wanted([{ amount: 60, unit: 'minutes' }]), false), nothing);
+    assert.deepEqual(planReminders([stored(display('-P2W'))], wanted([{ amount: 14, unit: 'days' }]), false), nothing);
+    assert.deepEqual(planReminders([stored(display('-P1W'))], wanted([{ amount: 7, unit: 'days' }]), false), nothing);
+    assert.deepEqual(planReminders([stored(display('-P14D'))], wanted([{ amount: 2, unit: 'weeks' }]), false), nothing);
+    assert.deepEqual(planReminders([stored(display('-PT24H'))], wanted([{ amount: 1440, unit: 'minutes' }]), false), nothing);
   });
 
-  it('matches an all-day entry by its length too', () => {
+  it('never matches days against hours: 1 day and a stored -PT24H, 24 hours and a stored -P1D, are a removal and an addition', () => {
+    const cases: Array<[string, unknown, CalendarReminder, ReminderOffset]> = [
+      ['-PT24H', { amount: 1, unit: 'days' }, { amount: 24, unit: 'hours', when: 'before', action: 'display' }, d(-1)],
+      ['-P1D', { amount: 24, unit: 'hours' }, { amount: 1, unit: 'days', when: 'before', action: 'display' }, s(-DAY)],
+      ['-P1D', { amount: 1440, unit: 'minutes' }, { amount: 1, unit: 'days', when: 'before', action: 'display' }, s(-DAY)],
+      ['-P2W', { amount: 336, unit: 'hours' }, { amount: 2, unit: 'weeks', when: 'before', action: 'display' }, s(-14 * DAY)],
+    ];
+    for (const [trigger, entry, going, offset] of cases) {
+      const label = `${JSON.stringify(entry)} against ${trigger}`;
+      const held = [stored(display(trigger))];
+      assert.deepEqual(planReminders(held, wanted([entry]), true), { remove: [0], add: [{ form: 'timed', offset, action: 'display' }], unsupportedKept: 0 }, label);
+      assert.throws(() => planReminders(held, wanted([entry]), false), (e: unknown) => {
+        assert.ok(e instanceof ReminderRemovalError, label);
+        assert.deepEqual(e.wouldRemove, [going], label);
+        return true;
+      });
+    }
+  });
+
+  it('matches an all-day entry by its offset too', () => {
     const s = [stored(display('-PT15H'), false, true)];
     assert.deepEqual(planReminders(s, wanted([{ daysBefore: 1, at: '09:00' }]), false), { remove: [], add: [], unsupportedKept: 0 });
     refused(() => planReminders(s, wanted([{ daysBefore: 1, at: '09:01' }]), false), /This would remove a reminder/);
@@ -613,7 +695,7 @@ describe('planReminders', () => {
   it('does not match a writable entry to an unsupported stored reminder of the same length', () => {
     const odd = [stored(display('-PT5M', ['REPEAT:2', 'DURATION:PT5M']))];
     assert.deepEqual(planReminders(odd, wanted([{ amount: 5, unit: 'minutes' }]), false), {
-      remove: [], add: [{ form: 'timed', seconds: -5 * MIN, action: 'display' }], unsupportedKept: 1,
+      remove: [], add: [{ form: 'timed', offset: s(-5 * MIN), action: 'display' }], unsupportedKept: 1,
     });
   });
 });
@@ -642,6 +724,14 @@ describe('reminderLines', () => {
       [{ amount: 14, unit: 'days' }, '-P2W'],
       [{ amount: 3, unit: 'days' }, '-P3D'],
       [{ amount: 1, unit: 'weeks' }, '-P1W'],
+      [{ amount: 2, unit: 'weeks' }, '-P2W'],
+      [{ amount: 1, unit: 'days' }, '-P1D'],
+      [{ amount: 2, unit: 'days' }, '-P2D'],
+      [{ amount: 7, unit: 'days' }, '-P1W'],
+      [{ amount: 24, unit: 'hours' }, '-PT24H'],
+      [{ amount: 48, unit: 'hours' }, '-PT48H'],
+      [{ amount: 168, unit: 'hours' }, '-PT168H'],
+      [{ amount: 1440, unit: 'minutes' }, '-PT24H'],
       [{ amount: 0, unit: 'minutes' }, 'PT0S'],
       [{ amount: 0, unit: 'days', when: 'after' }, 'PT0S'],
       [{ daysBefore: 1, at: '09:00' }, '-PT15H'],
@@ -654,7 +744,8 @@ describe('reminderLines', () => {
 
   it('writes what it reads back as writable and equal, on each frame', () => {
     const cases: Array<[unknown[], boolean]> = [
-      [[{ amount: 30, unit: 'minutes' }, { amount: 1, unit: 'days', action: 'email' }, { amount: 0, unit: 'minutes', relativeTo: 'end' }, { amount: 90, unit: 'minutes', when: 'after' }], false],
+      [[{ amount: 30, unit: 'minutes' }, { amount: 1, unit: 'days', action: 'email' }, { amount: 0, unit: 'minutes', relativeTo: 'end' }, { amount: 90, unit: 'minutes', when: 'after' },
+        { amount: 24, unit: 'hours' }, { amount: 7, unit: 'days' }], false],
       [[{ daysBefore: 1, at: '09:00' }, { daysBefore: 0, at: '17:30', action: 'email' }, { daysBefore: 7, at: '00:00' }], true],
     ];
     for (const [entries, allDay] of cases) {

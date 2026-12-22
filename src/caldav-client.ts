@@ -1508,7 +1508,6 @@ export function applyReminders(
   refuseFoldedComponentMarkers(lines);
   const { blocks, veventEnd } = scanAlarmBlocks(lines);
   const { stored, followsDefaults, allDay } = storedReminders(data, login);
-  // `data` already carries any new start this call writes, so the frame is the one the event ends up in.
   assertReminderForms(wanted, allDay);
   const plan = planReminders(stored, wanted, replace);
   const changes = { added: plan.add.map(specReminder), removed: plan.remove.map(at => stored[at].reminder) };
@@ -6493,6 +6492,10 @@ export class CalDAVCalendarClient {
     let reminderOutcome: ReminderOutcome | undefined;
     let reminderChanges: ReminderChanges | undefined;
     if (reminders !== undefined) {
+      // The caller read the reminders in the frame the event is leaving, and what is writable differs between the two.
+      if (startsOnADate(extractVEvent(normalizedData) ?? '') !== startsOnADate(extractVEvent(data) ?? '')) {
+        throw new InvalidInputError('This call changes the event between all-day and timed, and reminders are written differently on each. Make that change without reminders, read the event again, then pass reminders in a second call.');
+      }
       ({ data, outcome: reminderOutcome, changes: reminderChanges } = applyReminders(data, reminders, replaceReminders ?? false, this.config.username, lineEnding));
     }
 

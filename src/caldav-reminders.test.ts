@@ -64,6 +64,7 @@ async function refused(run: () => Promise<unknown>, message: RegExp): Promise<vo
 
 const TIMED_ON_ALL_DAY = /^reminders\[0\] gives amount and unit, and this event is all-day: give \{ daysBefore, at \}/;
 const ALL_DAY_ON_TIMED = /^reminders\[0\] gives daysBefore and at, and this event is not all-day: give \{ amount, unit, when\? \}/;
+const SWITCHES_FRAME = /^This call changes the event between all-day and timed/;
 
 describe('get_calendar_event shows reminders (#200)', () => {
   it('lists each stored reminder in the write shape, and marks what it cannot write', async () => {
@@ -155,13 +156,28 @@ describe('get_calendar_event shows reminders (#200)', () => {
   });
 
   it('reads the same stored offsets on a timed event in the timed form', async () => {
-    const data = eventWith(alarm('-PT15H'), alarm('PT25H'), alarm('-PT15M', 'END'), alarm('-P1DT2H'));
+    const data = eventWith(alarm('-PT15H'), alarm('PT25H'), alarm('-PT15M', 'END'), alarm('-P1D'));
     const { event } = await clientOver(data).client.getCalendarEventById(UID);
     assert.deepEqual(event.reminders, [
       { amount: 15, unit: 'hours', when: 'before', action: 'display' },
       { amount: 25, unit: 'hours', when: 'after', action: 'display' },
       { amount: 15, unit: 'minutes', when: 'before', action: 'display', relativeTo: 'end' },
-      { amount: 26, unit: 'hours', when: 'before', action: 'display' },
+      { amount: 1, unit: 'days', when: 'before', action: 'display' },
+    ]);
+  });
+
+  it('reads days as days and hours as hours on a timed event, and marks days with a time, or seconds, unsupported', async () => {
+    const data = eventWith(alarm('-PT24H'), alarm('-P1D'), alarm('-P7D'), alarm('-P1W'), alarm('-PT90M'), alarm('PT25H'), alarm('-P1DT2H'), alarm('-PT1H30M10S'));
+    const { event } = await clientOver(data).client.getCalendarEventById(UID);
+    assert.deepEqual(event.reminders, [
+      { amount: 24, unit: 'hours', when: 'before', action: 'display' },
+      { amount: 1, unit: 'days', when: 'before', action: 'display' },
+      { amount: 1, unit: 'weeks', when: 'before', action: 'display' },
+      { amount: 1, unit: 'weeks', when: 'before', action: 'display' },
+      { amount: 90, unit: 'minutes', when: 'before', action: 'display' },
+      { amount: 25, unit: 'hours', when: 'after', action: 'display' },
+      { action: 'display', unsupported: true, trigger: '-P1DT2H' },
+      { action: 'display', unsupported: true, trigger: '-PT1H30M10S' },
     ]);
   });
 });
@@ -305,14 +321,14 @@ describe('update_calendar_event changes reminders (#200)', () => {
 
   it('passes back every form a read shows, as JSON, and changes nothing, on a timed and an all-day event', async () => {
     const cases: Array<[string, string[][]]> = [
-      ['timed', [alarm('-PT90M'), alarm('-P1D'), alarm('-PT24H'), alarm('-P2W'), alarm('PT0S'), alarm('PT25H'), alarm('-P1DT2H'), alarm('-PT15M', 'END'), alarm('-PT30S'), EMAIL_1D, AUDIO]],
-      ['all-day', [alarm('-PT15H'), alarm('PT9H'), alarm('-P1D'), alarm('-PT159H'), alarm('PT25H'), alarm('-PT15M', 'END'), EMAIL_1D, AUDIO]],
+      ['timed', [alarm('-PT90M'), alarm('-P1D'), alarm('-PT24H'), alarm('-P7D'), alarm('-P1W'), alarm('-P2W'), alarm('PT0S'), alarm('PT25H'), alarm('-P1DT2H'), alarm('-PT1H30M10S'), alarm('-PT15M', 'END'), alarm('-PT30S'), EMAIL_1D, AUDIO]],
+      ['all-day', [alarm('-PT15H'), alarm('PT9H'), alarm('-P1D'), alarm('-PT24H'), alarm('-P1DT9H'), alarm('-PT159H'), alarm('PT25H'), alarm('-PT15M', 'END'), EMAIL_1D, AUDIO]],
     ];
     for (const [label, alarms] of cases) {
       const stored = label === 'timed' ? eventWith(...alarms) : allDayWith(...alarms);
       const { client, dav } = clientOver(stored);
       const { event } = await client.getCalendarEventById(UID);
-      const result = await client.updateCalendarEvent(UID, { reminders: JSON.stringify(event.reminders) });
+      const result = await client.updateCalendarEvent(UID, { reminders: JSON.stringify(event.reminders), replaceReminders: false });
       assert.equal(result.reminders, undefined, label);
       assert.deepEqual(triggers(written(dav)), triggers(stored), label);
       for (const a of alarms) assert.ok(written(dav).includes(block(a)), `${label}: ${a.join(' ')}`);
@@ -321,11 +337,32 @@ describe('update_calendar_event changes reminders (#200)', () => {
     }
   });
 
-  it('matches a stored reminder by its length of time: 14 days a -P2W, 24 hours a -P1D', async () => {
-    const { client, dav } = clientOver(eventWith(alarm('-P2W'), alarm('-P1D')));
-    const result = await client.updateCalendarEvent(UID, { reminders: [{ amount: 14, unit: 'days' }, { amount: 24, unit: 'hours' }] });
+  it('matches a stored reminder of the same offset written differently: 14 days a -P2W, 7 days a -P1W, 60 minutes a -PT1H', async () => {
+    const { client, dav } = clientOver(eventWith(alarm('-P2W'), alarm('-P1W'), alarm('-PT1H')));
+    const result = await client.updateCalendarEvent(UID, { reminders: [{ amount: 14, unit: 'days' }, { amount: 7, unit: 'days' }, { amount: 60, unit: 'minutes' }] });
     assert.equal(result.reminders, undefined);
-    assert.deepEqual(triggers(written(dav)), ['TRIGGER;RELATED=START:-P2W', 'TRIGGER;RELATED=START:-P1D']);
+    assert.deepEqual(triggers(written(dav)), ['TRIGGER;RELATED=START:-P2W', 'TRIGGER;RELATED=START:-P1W', 'TRIGGER;RELATED=START:-PT1H']);
+  });
+
+  it('never matches days against hours: 1 day and a stored -PT24H, 24 hours and a stored -P1D, refuse, then replace', async () => {
+    const cases: Array<[string, unknown, Record<string, unknown>, string]> = [
+      ['-PT24H', { amount: 1, unit: 'days' }, { amount: 24, unit: 'hours', when: 'before', action: 'display' }, '-P1D'],
+      ['-P1D', { amount: 24, unit: 'hours' }, { amount: 1, unit: 'days', when: 'before', action: 'display' }, '-PT24H'],
+    ];
+    for (const [trigger, entry, going, added] of cases) {
+      const label = `${JSON.stringify(entry)} against ${trigger}`;
+      const refusing = clientOver(eventWith(alarm(trigger)));
+      await assert.rejects(() => refusing.client.updateCalendarEvent(UID, { reminders: [entry] }), (e: unknown) => {
+        assert.ok(e instanceof ReminderRemovalError, label);
+        assert.deepEqual(e.wouldRemove, [going], label);
+        return true;
+      });
+      assert.equal(refusing.dav.updateCalendarObject.mock.calls.length, 0, label);
+      const { client, dav } = clientOver(eventWith(alarm(trigger)));
+      const result = await client.updateCalendarEvent(UID, { reminders: [entry], replaceReminders: true });
+      assert.deepEqual(triggers(written(dav)), [`TRIGGER;RELATED=START:${added}`], label);
+      assert.deepEqual(result.reminders, { removed: [block(alarm(trigger))], leftDefaults: false, unsupportedKept: 0 }, label);
+    }
   });
 
   it('says the event left its calendar\'s defaults, and never edits the flag line', async () => {
@@ -378,7 +415,7 @@ describe('update_calendar_event changes reminders (#200)', () => {
   });
 });
 
-describe('update_calendar_event holds each entry to the frame the event ends up in (#200)', () => {
+describe('update_calendar_event holds each entry to the event\'s frame, and refuses reminders in a call that changes it (#200)', () => {
   const toAllDay = { start: '2027-01-12', end: '2027-01-13' };
   const toTimed = { start: '2027-01-12T09:00:00Z', end: '2027-01-12T10:00:00Z' };
 
@@ -401,26 +438,44 @@ describe('update_calendar_event holds each entry to the frame the event ends up 
     assert.deepEqual(triggers(written(onTimed.dav)), ['TRIGGER;RELATED=START:-PT2H']);
   });
 
-  it('takes the all-day form, and refuses the timed one, in a call that makes a timed event all-day', async () => {
-    const refusing = clientOver(eventWith());
-    await refused(() => refusing.client.updateCalendarEvent(UID, { ...toAllDay, reminders: [{ amount: 30, unit: 'minutes' }] }), TIMED_ON_ALL_DAY);
-    assert.equal(refusing.dav.updateCalendarObject.mock.calls.length, 0);
-    const { client, dav } = clientOver(eventWith());
-    await client.updateCalendarEvent(UID, { ...toAllDay, reminders: [{ daysBefore: 1, at: '09:00' }] });
-    const data = written(dav);
-    assert.ok(data.includes('DTSTART;VALUE=DATE:20270112'), data);
-    assert.deepEqual(triggers(data), ['TRIGGER;RELATED=START:-PT15H']);
+  it('refuses reminders, in either form, in a call that makes a timed event all-day, writing nothing', async () => {
+    for (const fields of [
+      { reminders: [{ amount: 30, unit: 'minutes' }] },
+      { reminders: [{ daysBefore: 1, at: '09:00' }] },
+      { reminders: [], replaceReminders: true },
+    ]) {
+      const { client, dav } = clientOver(eventWith(alarm('-PT1H')));
+      await refused(() => client.updateCalendarEvent(UID, { ...toAllDay, ...fields }), SWITCHES_FRAME);
+      await refused(() => client.planCalendarUpdate(UID, { ...toAllDay, ...fields }), SWITCHES_FRAME);
+      assert.equal(dav.updateCalendarObject.mock.calls.length, 0, JSON.stringify(fields));
+    }
   });
 
-  it('takes the timed form, and refuses the all-day one, in a call that makes an all-day event timed', async () => {
-    const refusing = clientOver(allDayWith());
-    await refused(() => refusing.client.updateCalendarEvent(UID, { ...toTimed, reminders: [{ daysBefore: 1, at: '09:00' }] }), ALL_DAY_ON_TIMED);
-    assert.equal(refusing.dav.updateCalendarObject.mock.calls.length, 0);
-    const { client, dav } = clientOver(allDayWith());
-    await client.updateCalendarEvent(UID, { ...toTimed, reminders: [{ amount: 30, unit: 'minutes' }] });
-    const data = written(dav);
-    assert.ok(!data.includes('VALUE=DATE'), data);
-    assert.deepEqual(triggers(data), ['TRIGGER;RELATED=START:-PT30M']);
+  // PT25H is unsupported on the all-day event and would read as writable on the timed one.
+  it('refuses reminders, in either form, in a call that makes an all-day event timed, and leaves the stored alarm untouched', async () => {
+    for (const fields of [
+      { reminders: [{ daysBefore: 1, at: '09:00' }] },
+      { reminders: [{ amount: 30, unit: 'minutes' }] },
+      { reminders: [], replaceReminders: true },
+    ]) {
+      const { client, dav } = clientOver(allDayWith(['BEGIN:VALARM', 'TRIGGER:PT25H', 'ACTION:DISPLAY', 'END:VALARM']));
+      await refused(() => client.updateCalendarEvent(UID, { ...toTimed, ...fields }), SWITCHES_FRAME);
+      await refused(() => client.planCalendarUpdate(UID, { ...toTimed, ...fields }), SWITCHES_FRAME);
+      assert.equal(dav.updateCalendarObject.mock.calls.length, 0, JSON.stringify(fields));
+    }
+  });
+
+  it('makes the switch in either direction when reminders is not passed, keeping every stored alarm byte for byte', async () => {
+    const toTimedCall = clientOver(allDayWith(alarm('PT25H'), alarm('-PT15H')));
+    await toTimedCall.client.updateCalendarEvent(UID, toTimed);
+    const timedData = written(toTimedCall.dav);
+    assert.ok(!timedData.includes('VALUE=DATE'), timedData);
+    assert.ok(timedData.includes(`${block(alarm('PT25H'))}\r\n${block(alarm('-PT15H'))}`), timedData);
+    const toAllDayCall = clientOver(eventWith(alarm('-PT24H'), alarm('-P1DT2H')));
+    await toAllDayCall.client.updateCalendarEvent(UID, toAllDay);
+    const allDayData = written(toAllDayCall.dav);
+    assert.ok(allDayData.includes('DTSTART;VALUE=DATE:20270112'), allDayData);
+    assert.ok(allDayData.includes(`${block(alarm('-PT24H'))}\r\n${block(alarm('-P1DT2H'))}`), allDayData);
   });
 });
 

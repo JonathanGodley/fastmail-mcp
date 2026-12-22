@@ -617,6 +617,10 @@ describe('reminder details (#200)', () => {
     assert.equal(shown['3_reminders'], 'email 1 day before at 09:00; pop-up on the day at 08:00');
   });
 
+  it('takes a start that only ends in a date as timed', async () => {
+    assert.equal((await created([{ amount: 5, unit: 'minutes' }], 'x2027-01-10'))['3_reminders'], 'pop-up 5 minutes before');
+  });
+
   // The write refuses each of these, so the prompt must not word them as reminders it will set.
   it('shows the refusal for a list the create itself would refuse', async () => {
     const refusedFor = async (reminders: unknown, start?: string) => {

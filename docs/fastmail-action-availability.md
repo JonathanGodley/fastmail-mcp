@@ -659,8 +659,7 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 - **What it offers on an all-day event.** "On the day", or a number of days or weeks before, each
   **at a clock time**, 9:00 AM unless changed. There is no amount-and-unit form.
 - **What it stores** is the offset from the start, written in weeks or days when they divide it and
-  otherwise in hours and minutes. A day is 24 hours and a week 7 days: 14 days and 2 weeks are one
-  stored value. On an all-day event the offset counts from midnight at the start of the day.
+  otherwise in hours and minutes. 14 days and 2 weeks are one stored value. On an all-day event the offset counts from midnight at the start of the day.
 
   | Entered | Stored `TRIGGER` value |
   | --- | --- |
@@ -679,8 +678,10 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 
   The `reminders` parameter takes those two forms and writes these values: the probe's `server`
   phase, the same day, passed nine of the entries above through the built server and read the
-  same stored values back. Not entered in the client: 24 hours on a timed event, which the rule
-  above would store as `-P1D`.
+  same stored values back. Not entered in the client: a whole number of days given in hours
+  on a timed event, such as 24 hours. The server writes that as `-PT24H`, never `-P1D`: a day in
+  a duration is a calendar day (RFC 5545 §3.3.6), so the two fire an hour apart across a
+  daylight-saving change, and a stored `-PT24H` reads back as 24 hours.
 
 **Unmeasured.**
 
