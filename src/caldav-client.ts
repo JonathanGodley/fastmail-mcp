@@ -406,9 +406,6 @@ const isVEventBegin = (line: string) => {
   return marker !== null && marker.begin && marker.name === 'VEVENT';
 };
 
-/** A marker name the strict walks accept: not empty, and holding no character a regex `.` refuses. */
-const isWholeMarkerName = (name: string) => /^.+$/.test(name);
-
 /**
  * A line's text for STRUCTURAL comparison, or null if the line is a folded continuation.
  * Trailing whitespace (and a stray CR from `\r\r\n`) is trimmed; leading whitespace is not,
@@ -643,10 +640,10 @@ function walkICalComponents(icalData: string, onProperty: (line: string, stack: 
   for (const line of unfoldedICalLines(icalData)) {
     if (/^(BEGIN|END);/.test(markerLine(line) ?? '')) return false;
     const marker = componentMarker(line);
-    if (marker && isWholeMarkerName(marker.name) && marker.begin) {
+    if (marker?.begin) {
       if (marker.name === 'VEVENT' && (stack.length !== 1 || stack[0] !== 'VCALENDAR')) return false;
       stack.push(marker.name);
-    } else if (marker && isWholeMarkerName(marker.name)) {
+    } else if (marker) {
       if (stack.pop() !== marker.name) return false;
     } else {
       onProperty(line, stack);
@@ -3075,7 +3072,7 @@ function collectZoneInstants(labeled: Array<{ label: string; frame: DateProperty
  * one other than STANDARD/DAYLIGHT as direct children (RFC 5545 §3.6.5 allows no deeper
  * component); a BEGIN:/END: hidden behind a fold; and an unterminated block, which takes
  * precedence over "malformed". Component names compare case-insensitively
- * (#57, #111). A bare `BEGIN:`/`END:` is ignored.
+ * (#57, #111). Markers are read as `icalProperties` reads them, a bare `BEGIN:` included.
  */
 function extractVTimezoneBlocks(lines: string[]): Array<{ tzid: string; start: number; end: number }> {
   refuseFoldedComponentMarkers(lines);
@@ -3090,7 +3087,7 @@ function extractVTimezoneBlocks(lines: string[]): Array<{ tzid: string; start: n
 
   for (let i = 0; i < lines.length; i++) {
     const marker = componentMarker(lines[i]);
-    if (marker === null || !isWholeMarkerName(marker.name)) continue;
+    if (marker === null) continue;
     const name = marker.name;
 
     if (marker.begin) {
