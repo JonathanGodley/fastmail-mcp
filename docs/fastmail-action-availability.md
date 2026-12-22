@@ -678,10 +678,21 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 
   The `reminders` parameter takes those two forms and writes these values: the probe's `server`
   phase, the same day, passed nine of the entries above through the built server and read the
-  same stored values back. Not entered in the client: a whole number of days given in hours
-  on a timed event, such as 24 hours. The server writes that as `-PT24H`, never `-P1D`: a day in
-  a duration is a calendar day (RFC 5545 §3.3.6), so the two fire an hour apart across a
-  daylight-saving change, and a stored `-PT24H` reads back as 24 hours.
+  same stored values back.
+
+  A whole number of days is stored as days however it is entered. On a second test event the
+  same day, three custom reminders on a timed event stored:
+
+  | Entered | Stored `TRIGGER` value |
+  | --- | --- |
+  | 24 hours before | `-P1D` |
+  | 48 hours before | `-P2D` |
+  | 1440 minutes before | `-P1D` |
+
+  So the client counts a day as 24 hours when it writes, and the server does the same: 24 hours
+  and 1 day are one reminder. A day in a stored duration is a calendar day (RFC 5545 §3.3.6),
+  so such a reminder fires at the same clock time the day before, an hour off 24 across a
+  daylight-saving change, here as in the client.
 
 **Unmeasured.**
 

@@ -353,7 +353,7 @@ function remindersSchemaProperty(rules: string) {
     },
     description:
       `Reminders (at most ${MAX_REMINDERS}). On a timed event each is { amount, unit, when? }: { amount: 30, unit: "minutes" } is 30 minutes before the start, ` +
-      '{ amount: 1, unit: "days" } the same clock time the day before, { amount: 10, unit: "minutes", when: "after" } 10 minutes after it, and adding `relativeTo: "end"` to that one makes it 10 minutes after the end. ' +
+      '{ amount: 1, unit: "days" } or 24 hours the same clock time the day before, { amount: 10, unit: "minutes", when: "after" } 10 minutes after it, and adding `relativeTo: "end"` to that one makes it 10 minutes after the end. ' +
       'On an all-day event each is { daysBefore, at }, both required: { daysBefore: 1, at: "09:00" } is 9am the day before, { daysBefore: 0, at: "08:00" } 8am on the day. The form for the other kind of event is refused. ' +
       '`action` is "display" (a notification, the default) or "email": the server emails this account at that time, with no send_draft call. ' +
       `${rules} The whole array may also be sent as a JSON string.`,

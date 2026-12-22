@@ -2,14 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MAX_REMINDERS, ReminderRemovalError, assertReminderForms, classifyAlarm, coerceReminders, describeReminder,
-  formatDuration, frameOffset, parseDuration, plainFields, planReminders, reminderLines, specReminder,
+  clientOffset, formatDuration, parseDuration, plainFields, planReminders, reminderLines, specReminder,
 } from './calendar-reminders.js';
 import type { CalendarReminder, ReminderOffset, ReminderSpec, StoredReminder, WritableReminderSpec } from './calendar-reminders.js';
 import { InvalidInputError } from './coerce.js';
 
 const LOGIN = 'owner@example.com';
 const MIN = 60, HOUR = 3600, DAY = 86400;
-// An offset of calendar days, and one of seconds: the two never stand for each other.
+// An offset of days, and one of seconds.
 const d = (days: number): ReminderOffset => ({ days, seconds: 0 });
 const s = (seconds: number): ReminderOffset => ({ days: 0, seconds });
 
@@ -67,26 +67,32 @@ describe('parseDuration', () => {
   });
 });
 
-describe('frameOffset', () => {
-  it('passes a timed offset of days alone or a time alone unchanged', () => {
-    for (const offset of [d(-1), d(-14), s(-DAY), s(25 * HOUR), s(-90 * MIN), s(0)]) {
-      assert.deepEqual(frameOffset(offset, false), offset, JSON.stringify(offset));
+describe('clientOffset', () => {
+  it('passes days alone and a time that is not a whole number of days unchanged', () => {
+    for (const offset of [d(-1), d(-14), d(8), s(25 * HOUR), s(-36 * HOUR), s(-90 * MIN), s(-15 * HOUR), s(0)]) {
+      assert.deepEqual(clientOffset(offset), offset, JSON.stringify(offset));
     }
   });
 
-  it('is undefined for a part of a minute, and on a timed event for days and a time together', () => {
-    assert.equal(frameOffset(s(-30), false), undefined);
-    assert.equal(frameOffset(s(-30), true), undefined);
-    assert.equal(frameOffset({ days: -1, seconds: -2 * HOUR }, false), undefined);
+  it('reads a time of a whole number of days as days: 24, 48 and 168 hours, 1440 minutes', () => {
+    assert.deepEqual(clientOffset(s(-DAY)), d(-1));
+    assert.deepEqual(clientOffset(s(-2 * DAY)), d(-2));
+    assert.deepEqual(clientOffset(s(-7 * DAY)), d(-7));
+    assert.deepEqual(clientOffset(s(-1440 * MIN)), d(-1));
+    assert.deepEqual(clientOffset(s(3 * DAY)), d(3));
   });
 
-  it('folds days into the time on an all-day event, reading a whole number of days as days', () => {
-    assert.deepEqual(frameOffset(s(-DAY), true), d(-1));
-    assert.deepEqual(frameOffset(d(-1), true), d(-1));
-    assert.deepEqual(frameOffset(d(-7), true), d(-7));
-    assert.deepEqual(frameOffset(s(-15 * HOUR), true), s(-15 * HOUR));
-    assert.deepEqual(frameOffset({ days: -1, seconds: -9 * HOUR }, true), s(-33 * HOUR));
-    assert.deepEqual(frameOffset({ days: -1, seconds: 15 * HOUR }, true), s(-9 * HOUR));
+  it('folds days and a time together into one: days when they make whole days, else a time', () => {
+    assert.deepEqual(clientOffset({ days: -1, seconds: -2 * HOUR }), s(-26 * HOUR));
+    assert.deepEqual(clientOffset({ days: -1, seconds: -9 * HOUR }), s(-33 * HOUR));
+    assert.deepEqual(clientOffset({ days: -1, seconds: 15 * HOUR }), s(-9 * HOUR));
+    assert.deepEqual(clientOffset({ days: -1, seconds: -DAY }), d(-2));
+  });
+
+  it('is undefined for a part of a minute', () => {
+    assert.equal(clientOffset(s(-30)), undefined);
+    assert.equal(clientOffset(s(-(HOUR + 30 * MIN + 10))), undefined);
+    assert.equal(clientOffset({ days: -1, seconds: -10 }), undefined);
   });
 });
 
@@ -133,10 +139,10 @@ describe('plainFields', () => {
     assert.deepEqual(plainFields(s(-15 * MIN), false, 'end'), { amount: 15, unit: 'minutes', when: 'before' });
   });
 
-  it('reads 24 hours as hours and a day as days, never one as the other', () => {
-    assert.deepEqual(plainFields(s(-DAY), false), { amount: 24, unit: 'hours', when: 'before' });
-    assert.deepEqual(plainFields(s(-7 * DAY), false), { amount: 168, unit: 'hours', when: 'before' });
-    assert.deepEqual(plainFields(d(-1), false), { amount: 1, unit: 'days', when: 'before' });
+  it('reads 24 hours, through clientOffset, as 1 day, and 168 hours as 1 week', () => {
+    assert.deepEqual(plainFields(clientOffset(s(-DAY))!, false), { amount: 1, unit: 'days', when: 'before' });
+    assert.deepEqual(plainFields(clientOffset(s(-7 * DAY))!, false), { amount: 1, unit: 'weeks', when: 'before' });
+    assert.deepEqual(plainFields(clientOffset({ days: -1, seconds: -2 * HOUR })!, false), { amount: 26, unit: 'hours', when: 'before' });
   });
 
   it('reads no offset as at the start, with no direction', () => {
@@ -191,9 +197,12 @@ describe('coerceReminders', () => {
     ]);
   });
 
-  it('reads days and weeks as calendar days, and hours and minutes as seconds', () => {
-    assert.deepEqual(one({ amount: 24, unit: 'hours' }), { form: 'timed', offset: s(-DAY), action: 'display' });
-    assert.deepEqual(one({ amount: 1440, unit: 'minutes' }), { form: 'timed', offset: s(-DAY), action: 'display' });
+  it('reads a whole number of days as days however it is given, and anything else as seconds', () => {
+    assert.deepEqual(one({ amount: 24, unit: 'hours' }), { form: 'timed', offset: d(-1), action: 'display' });
+    assert.deepEqual(one({ amount: 1440, unit: 'minutes' }), { form: 'timed', offset: d(-1), action: 'display' });
+    assert.deepEqual(one({ amount: 48, unit: 'hours' }), { form: 'timed', offset: d(-2), action: 'display' });
+    assert.deepEqual(one({ amount: 168, unit: 'hours' }), { form: 'timed', offset: d(-7), action: 'display' });
+    assert.deepEqual(one({ amount: 36, unit: 'hours' }), { form: 'timed', offset: s(-36 * HOUR), action: 'display' });
     assert.deepEqual(one({ amount: 1, unit: 'days' }), { form: 'timed', offset: d(-1), action: 'display' });
     assert.deepEqual(one({ amount: 7, unit: 'days' }), { form: 'timed', offset: d(-7), action: 'display' });
     assert.deepEqual(one({ amount: 1, unit: 'weeks' }), { form: 'timed', offset: d(-7), action: 'display' });
@@ -505,13 +514,14 @@ describe('classifyAlarm', () => {
     assert.deepEqual(stored(display('-P1DT9H'), false, true), { reminder: { daysBefore: 2, at: '15:00', action: 'display' }, key: 'display|start|0d|-118800s' });
   });
 
-  it('reads a timed reminder of days as days and of 24 hours as hours, keyed apart', () => {
+  it('reads a timed reminder of 24 hours as 1 day and of 48 hours as 2 days, keyed as days', () => {
     assert.deepEqual(stored(display('-P1D')), { reminder: { amount: 1, unit: 'days', when: 'before', action: 'display' }, key: 'display|start|-1d|0s' });
-    assert.deepEqual(stored(display('-PT24H')), { reminder: { amount: 24, unit: 'hours', when: 'before', action: 'display' }, key: 'display|start|0d|-86400s' });
+    assert.deepEqual(stored(display('-PT24H')), { reminder: { amount: 1, unit: 'days', when: 'before', action: 'display' }, key: 'display|start|-1d|0s' });
+    assert.deepEqual(stored(display('-PT48H')), { reminder: { amount: 2, unit: 'days', when: 'before', action: 'display' }, key: 'display|start|-2d|0s' });
   });
 
-  it('marks unsupported on a timed event a trigger of days and a time together, and one with seconds', () => {
-    assert.deepEqual(stored(display('-P1DT2H')), { reminder: { action: 'display', unsupported: true, trigger: '-P1DT2H' } });
+  it('reads a timed trigger of days and a time together as hours, and marks one with seconds unsupported', () => {
+    assert.deepEqual(stored(display('-P1DT2H')), { reminder: { amount: 26, unit: 'hours', when: 'before', action: 'display' }, key: 'display|start|0d|-93600s' });
     assert.deepEqual(stored(display('-PT1H30M10S')), { reminder: { action: 'display', unsupported: true, trigger: '-PT1H30M10S' } });
   });
 
@@ -536,9 +546,11 @@ describe('a reminder read and passed back is the one stored (#200)', () => {
     ['-PT90M', { amount: 90, unit: 'minutes', when: 'before' }],
     ['-PT1H30M', { amount: 90, unit: 'minutes', when: 'before' }],
     ['-P1D', { amount: 1, unit: 'days', when: 'before' }],
-    ['-PT24H', { amount: 24, unit: 'hours', when: 'before' }],
-    ['-PT48H', { amount: 48, unit: 'hours', when: 'before' }],
-    ['-PT168H', { amount: 168, unit: 'hours', when: 'before' }],
+    ['-PT24H', { amount: 1, unit: 'days', when: 'before' }],
+    ['-PT1440M', { amount: 1, unit: 'days', when: 'before' }],
+    ['-PT48H', { amount: 2, unit: 'days', when: 'before' }],
+    ['-PT168H', { amount: 1, unit: 'weeks', when: 'before' }],
+    ['-P1DT2H', { amount: 26, unit: 'hours', when: 'before' }],
     ['-P2D', { amount: 2, unit: 'days', when: 'before' }],
     ['-P1W', { amount: 1, unit: 'weeks', when: 'before' }],
     ['-P7D', { amount: 1, unit: 'weeks', when: 'before' }],
@@ -581,7 +593,6 @@ describe('a reminder read and passed back is the one stored (#200)', () => {
   const unsupported: Array<[string, string[], boolean]> = [
     ['timed -PT30S', ['TRIGGER:-PT30S', 'ACTION:DISPLAY'], false],
     ['timed -PT1H30M10S', ['TRIGGER:-PT1H30M10S', 'ACTION:DISPLAY'], false],
-    ['timed -P1DT2H', ['TRIGGER:-P1DT2H', 'ACTION:DISPLAY'], false],
     ['all-day PT25H', ['TRIGGER:PT25H', 'ACTION:DISPLAY'], true],
     ['all-day RELATED=END -PT15M', ['TRIGGER;RELATED=END:-PT15M', 'ACTION:EMAIL', `ATTENDEE:mailto:${LOGIN}`], true],
     ['timed absolute date-time', ['TRIGGER;VALUE=DATE-TIME:20270112T090000Z', 'ACTION:DISPLAY'], false],
@@ -620,23 +631,24 @@ describe('planReminders', () => {
     assert.deepEqual(planReminders([stored(display('-PT24H'))], wanted([{ amount: 1440, unit: 'minutes' }]), false), nothing);
   });
 
-  it('never matches days against hours: 1 day and a stored -PT24H, 24 hours and a stored -P1D, are a removal and an addition', () => {
-    const cases: Array<[string, unknown, CalendarReminder, ReminderOffset]> = [
-      ['-PT24H', { amount: 1, unit: 'days' }, { amount: 24, unit: 'hours', when: 'before', action: 'display' }, d(-1)],
-      ['-P1D', { amount: 24, unit: 'hours' }, { amount: 1, unit: 'days', when: 'before', action: 'display' }, s(-DAY)],
-      ['-P1D', { amount: 1440, unit: 'minutes' }, { amount: 1, unit: 'days', when: 'before', action: 'display' }, s(-DAY)],
-      ['-P2W', { amount: 336, unit: 'hours' }, { amount: 2, unit: 'weeks', when: 'before', action: 'display' }, s(-14 * DAY)],
+  it('matches days against the same length in hours: 1 day and a stored -PT24H, 24 hours and a stored -P1D, 26 hours and a stored -P1DT2H', () => {
+    const nothing = { remove: [], add: [], unsupportedKept: 0 };
+    const cases: Array<[string, unknown]> = [
+      ['-PT24H', { amount: 1, unit: 'days' }],
+      ['-P1D', { amount: 24, unit: 'hours' }],
+      ['-P1D', { amount: 1440, unit: 'minutes' }],
+      ['-PT48H', { amount: 2, unit: 'days' }],
+      ['-P2W', { amount: 336, unit: 'hours' }],
+      ['-P1DT2H', { amount: 26, unit: 'hours' }],
     ];
-    for (const [trigger, entry, going, offset] of cases) {
-      const label = `${JSON.stringify(entry)} against ${trigger}`;
-      const held = [stored(display(trigger))];
-      assert.deepEqual(planReminders(held, wanted([entry]), true), { remove: [0], add: [{ form: 'timed', offset, action: 'display' }], unsupportedKept: 0 }, label);
-      assert.throws(() => planReminders(held, wanted([entry]), false), (e: unknown) => {
-        assert.ok(e instanceof ReminderRemovalError, label);
-        assert.deepEqual(e.wouldRemove, [going], label);
-        return true;
-      });
+    for (const [trigger, entry] of cases) {
+      assert.deepEqual(planReminders([stored(display(trigger))], wanted([entry]), false), nothing, `${JSON.stringify(entry)} against ${trigger}`);
     }
+  });
+
+  it('does not match a day against a day and a minute', () => {
+    const plan = planReminders([stored(display('-PT24H'))], wanted([{ amount: 1441, unit: 'minutes' }]), true);
+    assert.deepEqual(plan, { remove: [0], add: [{ form: 'timed', offset: s(-1441 * MIN), action: 'display' }], unsupportedKept: 0 });
   });
 
   it('matches an all-day entry by its offset too', () => {
@@ -735,10 +747,11 @@ describe('reminderLines', () => {
       [{ amount: 1, unit: 'days' }, '-P1D'],
       [{ amount: 2, unit: 'days' }, '-P2D'],
       [{ amount: 7, unit: 'days' }, '-P1W'],
-      [{ amount: 24, unit: 'hours' }, '-PT24H'],
-      [{ amount: 48, unit: 'hours' }, '-PT48H'],
-      [{ amount: 168, unit: 'hours' }, '-PT168H'],
-      [{ amount: 1440, unit: 'minutes' }, '-PT24H'],
+      [{ amount: 24, unit: 'hours' }, '-P1D'],
+      [{ amount: 48, unit: 'hours' }, '-P2D'],
+      [{ amount: 168, unit: 'hours' }, '-P1W'],
+      [{ amount: 1440, unit: 'minutes' }, '-P1D'],
+      [{ amount: 26, unit: 'hours' }, '-PT26H'],
       [{ amount: 0, unit: 'minutes' }, 'PT0S'],
       [{ amount: 0, unit: 'days', when: 'after' }, 'PT0S'],
       [{ daysBefore: 1, at: '09:00' }, '-PT15H'],

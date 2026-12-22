@@ -222,7 +222,7 @@ A reminder is written the way the Fastmail web app asks for one, in one of two f
 
 - `amount` is a whole number of `unit`, which is `"minutes"`, `"hours"`, `"days"` or `"weeks"`. `amount: 0` is a reminder at the start itself.
 - `when` is `"before"` (the default) or `"after"`. `{ amount: 30, unit: "minutes" }` is 30 minutes before the start.
-- A day is a calendar day and a week is 7 of them: `{ amount: 1, unit: "days" }` on a 2pm meeting fires at 2pm the day before, which is 23 or 25 hours earlier across a daylight-saving change. `{ amount: 24, unit: "hours" }` is always 24 hours, and is a different reminder.
+- A whole number of days is stored as days however it is given, as the Fastmail web app stores it: `{ amount: 24, unit: "hours" }` and `{ amount: 1, unit: "days" }` are the same reminder, which on a 2pm meeting fires at 2pm the day before. Across a daylight-saving change that is 23 or 25 hours earlier.
 - `relativeTo: "end"` counts from the event's end instead: with `when: "after"`, after it ends.
 
 **On an all-day event, one reminder is `{ daysBefore, at, action? }`**, both required.
@@ -237,14 +237,14 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 
 **On create, leaving `reminders` out makes the event follow its calendar's default reminders**, if the calendar has any, as an event made in the Fastmail client does. `reminders: []` makes an event with none, and a list makes an event with exactly those.
 
-**On a read**, `reminders` lists each stored reminder in the form for the event's kind, as it is stored: days as weeks when 7 divides them, hours and minutes as hours when they are whole (a stored 90 minutes reads as `{ amount: 90, unit: "minutes", when: "before" }`, a stored 48 hours as 48 hours), with two marks:
+**On a read**, `reminders` lists each stored reminder in the form for the event's kind, in the largest unit that divides it (a stored 90 minutes reads as `{ amount: 90, unit: "minutes", when: "before" }`, a stored 48 hours as 2 days), with two marks:
 
 - `default: true`: the server supplies this reminder from the calendar's defaults. `usesDefaultReminders: true` on the event says it follows those defaults, which may be none, so the flag can appear with no `reminders` at all.
-- `unsupported: true`: a reminder this server cannot write, shown with its stored `action` and, as `trigger`, its stored offset. That is one neither form can say (a part of a minute; on a timed event, days and hours together, such as a day and two hours; on an all-day event, a time after the day or one counted from the end), one at a fixed time, one that repeats, one with a sound or another action, an email reminder to any address other than this account's login, or one carrying a property this server does not know.
+- `unsupported: true`: a reminder this server cannot write, shown with its stored `action` and, as `trigger`, its stored offset. That is one neither form can say (a part of a minute; on an all-day event, a time after the day or one counted from the end), one at a fixed time, one that repeats, one with a sound or another action, an email reminder to any address other than this account's login, or one carrying a property this server does not know.
 
 **On update, `reminders` is the whole list.** Read the event, change the list, and pass it back. `default` is accepted and ignored. `unsupported` is not ignored: an entry carrying it stands for the stored reminder it was shown on, and is refused when it matches none, and the same entry without the mark is refused for its `trigger`. A call that also changes the event between all-day and timed is refused: make that change first, read the event again, then pass `reminders`.
 
-- A reminder that stays keeps everything stored on it. Two entries are the same reminder when they are the same offset (60 minutes and 1 hour, 14 days and 2 weeks; never 24 hours and 1 day), with the same `action` and `relativeTo`. Changing a reminder's time or action is therefore a removal and an addition.
+- A reminder that stays keeps everything stored on it. Two entries are the same reminder when they are the same offset (60 minutes and 1 hour, 14 days and 2 weeks, 24 hours and 1 day), with the same `action` and `relativeTo`. Changing a reminder's time or action is therefore a removal and an addition.
 - A call that only adds needs nothing else.
 - A call that would **remove** a stored reminder is refused unless `replaceReminders: true` is passed. The refusal lists the reminders that would go, in the shape above, and changes nothing. With the flag, the response carries a second item, `{"removedReminders": [...]}`, holding each removed reminder as it was stored.
 - `reminders: []` with the flag removes every reminder this server can write.

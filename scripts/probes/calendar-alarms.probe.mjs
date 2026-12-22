@@ -334,8 +334,8 @@ async function server() {
 
     // The values the web client stored for the same entries (docs/fastmail-action-availability.md).
     const triggers = data => alarmsOf(data).map(a => valueOf(a.find(l => propName(l) === 'TRIGGER') ?? ':?')).sort().join(' ');
-    const s4 = await make('S4 units', [{ amount: 120, unit: 'minutes' }, { amount: 90, unit: 'minutes', when: 'after' }, { amount: 36, unit: 'hours' }, { amount: 14, unit: 'days' }, { amount: 0, unit: 'minutes' }]);
-    check('S4 timed units are stored as the web client stores them', triggers(await stored(s4)) === '-P2W -PT2H -PT36H PT0S PT1H30M', triggers(await stored(s4)));
+    const s4 = await make('S4 units', [{ amount: 120, unit: 'minutes' }, { amount: 90, unit: 'minutes', when: 'after' }, { amount: 36, unit: 'hours' }, { amount: 14, unit: 'days' }, { amount: 0, unit: 'minutes' }, { amount: 48, unit: 'hours' }]);
+    check('S4 timed units are stored as the web client stores them', triggers(await stored(s4)) === '-P2D -P2W -PT2H -PT36H PT0S PT1H30M', triggers(await stored(s4)));
     const s4Back = await call('update_calendar_event', { eventId: s4, reminders: (await got(s4)).reminders });
     check('S4 list passed back unchanged: accepted', s4Back.ok, redact(s4Back.items[0] ?? '').slice(0, 300));
     const allDay = async (label, reminders) => call('create_calendar_event', { calendarId: calUrl, title: `MCP-200 ${label}`, start: day, end: new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10), reminders });

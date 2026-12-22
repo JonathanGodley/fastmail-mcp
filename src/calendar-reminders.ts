@@ -36,16 +36,14 @@ export interface CalendarReminder {
 
 /**
  * How far a reminder is from the event's start (or end), both parts negative for before it.
- * The parts stay apart because a day in an iCalendar duration is a calendar day (RFC 5545
- * §3.3.6): `-P1D` is the same clock time the day before, which is 23 or 25 hours earlier
- * across a daylight-saving change, and `-PT24H` is always 24.
+ * A stored duration has both; one that is read, matched or written has been through
+ * `clientOffset`, which leaves at most one of them set.
  */
 export interface ReminderOffset { days: number; seconds: number }
 
 /**
  * One entry of the `reminders` parameter, validated. `form` is the event frame the entry was
- * written for, which `assertReminderForms` holds it to, and `offset` is as that frame says it
- * (`frameOffset`).
+ * written for, which `assertReminderForms` holds it to.
  */
 export type ReminderSpec =
   | { form: 'timed' | 'allDay'; offset: ReminderOffset; action: string; relativeTo?: 'end' }
@@ -94,19 +92,19 @@ export function parseDuration(value: string): ReminderOffset | undefined {
 }
 
 /**
- * The offset as an event of that frame can say it, or undefined when it cannot: a part of a
- * minute, and on a timed event days and a time together. An all-day event's day has no clock
- * to shift, so there days fold into the time and a whole number of them reads as days.
+ * The offset as the Fastmail client counts it, or undefined for a part of a minute: a day is
+ * 24 hours, so a whole number of days is days however it was given and anything else is a
+ * time. The client stores 24 hours and 1440 minutes as `-P1D` and 48 hours as `-P2D`
+ * (measured, docs/fastmail-action-availability.md).
  */
-export function frameOffset(offset: ReminderOffset, allDay: boolean): ReminderOffset | undefined {
+export function clientOffset(offset: ReminderOffset): ReminderOffset | undefined {
   if (offset.seconds % MINUTE !== 0) return undefined;
-  if (!allDay) return offset.days !== 0 && offset.seconds !== 0 ? undefined : offset;
   const total = offset.days * DAY + offset.seconds;
   return total % DAY === 0 ? { days: total / DAY, seconds: 0 } : { days: 0, seconds: total };
 }
 
 /**
- * A frame's offset as the Fastmail client writes it: days in weeks when they divide, a time
+ * A `clientOffset` as the Fastmail client writes it: days in weeks when they divide, a time
  * in hours and minutes, and `PT0S` for none.
  */
 export function formatDuration(offset: ReminderOffset): string {
@@ -122,7 +120,7 @@ const clock = (secondsIntoDay: number) =>
   `${String(Math.floor(secondsIntoDay / HOUR)).padStart(2, '0')}:${String((secondsIntoDay % HOUR) / MINUTE).padStart(2, '0')}`;
 
 /**
- * The plain fields a frame's offset reads as, or undefined when the form cannot say it: on an
+ * The plain fields a `clientOffset` reads as on an event of that frame, or undefined when the form cannot say it: on an
  * all-day event a time after the day it starts, or one counted from its end.
  */
 export function plainFields(offset: ReminderOffset, allDay: boolean, relativeTo?: 'end'): Pick<CalendarReminder, 'amount' | 'unit' | 'when' | 'daysBefore' | 'at'> | undefined {
@@ -205,7 +203,7 @@ export function coerceReminders(value: unknown): ReminderSpec[] | undefined {
       const time = typeof entry.at === 'string' ? /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(entry.at.trim()) : null;
       if (!time) throw new InvalidInputError(`${at}.at must be a 24-hour clock time such as "09:00" or "17:30".`);
       if (relativeTo.relativeTo) throw new InvalidInputError(`${at}.relativeTo cannot go with daysBefore: an all-day reminder is placed on a day, at a clock time.`);
-      const offset = frameOffset({ days: 0, seconds: Number(time[1]) * HOUR + Number(time[2]) * MINUTE - daysBefore * DAY }, true)!;
+      const offset = clientOffset({ days: 0, seconds: Number(time[1]) * HOUR + Number(time[2]) * MINUTE - daysBefore * DAY })!;
       return { form: 'allDay' as const, offset, action: normalizedAction };
     }
     const amount = wholeNumber(entry.amount);
@@ -215,9 +213,9 @@ export function coerceReminders(value: unknown): ReminderSpec[] | undefined {
     const when = entry.when === undefined ? 'before' : typeof entry.when === 'string' ? entry.when.trim().toLowerCase() : '';
     if (when !== 'before' && when !== 'after') throw new InvalidInputError(`${at}.when must be "before" or "after".`);
     const signed = when === 'before' && amount > 0 ? -amount : amount;
-    const offset = unit === 'weeks' ? { days: signed * 7, seconds: 0 }
+    const offset = clientOffset(unit === 'weeks' ? { days: signed * 7, seconds: 0 }
       : unit === 'days' ? { days: signed, seconds: 0 }
-        : { days: 0, seconds: signed * (unit === 'hours' ? HOUR : MINUTE) };
+        : { days: 0, seconds: signed * (unit === 'hours' ? HOUR : MINUTE) })!;
     return { form: 'timed' as const, offset, action: normalizedAction, ...relativeTo };
   });
 }
@@ -308,7 +306,7 @@ export function classifyAlarm(lines: string[], login: string, followsDefaults: b
       ? attendees.length === 1 && attendees[0].value.toLowerCase() === `mailto:${login.toLowerCase()}`
       : attendees.length === 0);
   const stored = plain ? parseDuration(trigger) : undefined;
-  const offset = stored && frameOffset(stored, allDay);
+  const offset = stored && clientOffset(stored);
   const fields = offset && plainFields(offset, allDay, relativeTo.relativeTo);
   const marks = isDefault ? { default: true as const } : {};
   if (!offset || !fields) {

@@ -74,6 +74,12 @@ describe('get_calendar_event shows reminders (#200)', () => {
     assert.equal(event.usesDefaultReminders, undefined);
   });
 
+  it('still lists the reminders of a record with no start, in the timed form', async () => {
+    const noStart = eventWith(POPUP_1H).replace('DTSTART:20270112T090000Z\r\n', '');
+    const { event } = await clientOver(noStart).client.getCalendarEventById(UID);
+    assert.deepEqual(event.reminders, [HOUR_BEFORE]);
+  });
+
   it('marks a default reminder and says the event follows its calendar', async () => {
     const { client } = clientOver(eventWith([FLAG], DEFAULT_1H));
     const { event } = await client.getCalendarEventById(UID);
@@ -166,17 +172,18 @@ describe('get_calendar_event shows reminders (#200)', () => {
     ]);
   });
 
-  it('reads days as days and hours as hours on a timed event, and marks days with a time, or seconds, unsupported', async () => {
-    const data = eventWith(alarm('-PT24H'), alarm('-P1D'), alarm('-P7D'), alarm('-P1W'), alarm('-PT90M'), alarm('PT25H'), alarm('-P1DT2H'), alarm('-PT1H30M10S'));
+  it('reads a whole number of days as days on a timed event however it is stored, anything else as hours or minutes, and marks seconds unsupported', async () => {
+    const data = eventWith(alarm('-PT24H'), alarm('-P1D'), alarm('-PT48H'), alarm('-P7D'), alarm('-P1W'), alarm('-PT90M'), alarm('PT25H'), alarm('-P1DT2H'), alarm('-PT1H30M10S'));
     const { event } = await clientOver(data).client.getCalendarEventById(UID);
     assert.deepEqual(event.reminders, [
-      { amount: 24, unit: 'hours', when: 'before', action: 'display' },
       { amount: 1, unit: 'days', when: 'before', action: 'display' },
+      { amount: 1, unit: 'days', when: 'before', action: 'display' },
+      { amount: 2, unit: 'days', when: 'before', action: 'display' },
       { amount: 1, unit: 'weeks', when: 'before', action: 'display' },
       { amount: 1, unit: 'weeks', when: 'before', action: 'display' },
       { amount: 90, unit: 'minutes', when: 'before', action: 'display' },
       { amount: 25, unit: 'hours', when: 'after', action: 'display' },
-      { action: 'display', unsupported: true, trigger: '-P1DT2H' },
+      { amount: 26, unit: 'hours', when: 'before', action: 'display' },
       { action: 'display', unsupported: true, trigger: '-PT1H30M10S' },
     ]);
   });
@@ -220,10 +227,14 @@ describe('create_calendar_event writes reminders (#200)', () => {
     const lines = await createdWith([
       { amount: 120, unit: 'minutes' }, { amount: 90, unit: 'minutes', when: 'after' }, { amount: 36, unit: 'hours' },
       { amount: 14, unit: 'days' }, { amount: 3, unit: 'days' }, { amount: 0, unit: 'minutes' }, { amount: 15, unit: 'minutes', relativeTo: 'end' },
+      { amount: 24, unit: 'hours' }, { amount: 48, unit: 'hours' }, { amount: 168, unit: 'hours' }, { amount: 1440, unit: 'minutes' },
+      { amount: 25, unit: 'hours', when: 'after' },
     ]);
     assert.deepEqual(lines.filter(l => l.startsWith('TRIGGER')), [
       'TRIGGER;RELATED=START:-PT2H', 'TRIGGER;RELATED=START:PT1H30M', 'TRIGGER;RELATED=START:-PT36H',
       'TRIGGER;RELATED=START:-P2W', 'TRIGGER;RELATED=START:-P3D', 'TRIGGER;RELATED=START:PT0S', 'TRIGGER;RELATED=END:-PT15M',
+      'TRIGGER;RELATED=START:-P1D', 'TRIGGER;RELATED=START:-P2D', 'TRIGGER;RELATED=START:-P1W', 'TRIGGER;RELATED=START:-P1D',
+      'TRIGGER;RELATED=START:PT25H',
     ]);
   });
 
@@ -321,7 +332,7 @@ describe('update_calendar_event changes reminders (#200)', () => {
 
   it('passes back every form a read shows, as JSON, and changes nothing, on a timed and an all-day event', async () => {
     const cases: Array<[string, string[][]]> = [
-      ['timed', [alarm('-PT90M'), alarm('-P1D'), alarm('-PT24H'), alarm('-P7D'), alarm('-P1W'), alarm('-P2W'), alarm('PT0S'), alarm('PT25H'), alarm('-P1DT2H'), alarm('-PT1H30M10S'), alarm('-PT15M', 'END'), alarm('-PT30S'), EMAIL_1D, AUDIO]],
+      ['timed', [alarm('-PT90M'), alarm('-P1D'), alarm('-PT24H'), alarm('-PT48H'), alarm('-P7D'), alarm('-P1W'), alarm('-P2W'), alarm('PT0S'), alarm('PT25H'), alarm('-P1DT2H'), alarm('-PT1H30M10S'), alarm('-PT15M', 'END'), alarm('-PT30S'), EMAIL_1D, AUDIO]],
       ['all-day', [alarm('-PT15H'), alarm('PT9H'), alarm('-P1D'), alarm('-PT24H'), alarm('-P1DT9H'), alarm('-PT159H'), alarm('PT25H'), alarm('-PT15M', 'END'), EMAIL_1D, AUDIO]],
     ];
     for (const [label, alarms] of cases) {
@@ -344,24 +355,21 @@ describe('update_calendar_event changes reminders (#200)', () => {
     assert.deepEqual(triggers(written(dav)), ['TRIGGER;RELATED=START:-P2W', 'TRIGGER;RELATED=START:-P1W', 'TRIGGER;RELATED=START:-PT1H']);
   });
 
-  it('never matches days against hours: 1 day and a stored -PT24H, 24 hours and a stored -P1D, refuse, then replace', async () => {
-    const cases: Array<[string, unknown, Record<string, unknown>, string]> = [
-      ['-PT24H', { amount: 1, unit: 'days' }, { amount: 24, unit: 'hours', when: 'before', action: 'display' }, '-P1D'],
-      ['-P1D', { amount: 24, unit: 'hours' }, { amount: 1, unit: 'days', when: 'before', action: 'display' }, '-PT24H'],
+  it('matches days against the same length in hours, keeping the stored bytes: 1 day a -PT24H, 24 hours a -P1D, 26 hours a -P1DT2H', async () => {
+    const cases: Array<[string, unknown]> = [
+      ['-PT24H', { amount: 1, unit: 'days' }],
+      ['-P1D', { amount: 24, unit: 'hours' }],
+      ['-P1DT2H', { amount: 26, unit: 'hours' }],
     ];
-    for (const [trigger, entry, going, added] of cases) {
+    for (const [trigger, entry] of cases) {
       const label = `${JSON.stringify(entry)} against ${trigger}`;
-      const refusing = clientOver(eventWith(alarm(trigger)));
-      await assert.rejects(() => refusing.client.updateCalendarEvent(UID, { reminders: [entry] }), (e: unknown) => {
-        assert.ok(e instanceof ReminderRemovalError, label);
-        assert.deepEqual(e.wouldRemove, [going], label);
-        return true;
-      });
-      assert.equal(refusing.dav.updateCalendarObject.mock.calls.length, 0, label);
       const { client, dav } = clientOver(eventWith(alarm(trigger)));
-      const result = await client.updateCalendarEvent(UID, { reminders: [entry], replaceReminders: true });
-      assert.deepEqual(triggers(written(dav)), [`TRIGGER;RELATED=START:${added}`], label);
-      assert.deepEqual(result.reminders, { removed: [block(alarm(trigger))], leftDefaults: false, unsupportedKept: 0 }, label);
+      const plan = await client.planCalendarUpdate(UID, { reminders: [entry], replaceReminders: false });
+      assert.deepEqual(plan.reminders, { added: [], removed: [] }, label);
+      const result = await client.updateCalendarEvent(UID, { reminders: [entry], replaceReminders: false });
+      assert.equal(result.reminders, undefined, label);
+      assert.ok(written(dav).includes(`${block(alarm(trigger))}\r\nEND:VEVENT`), label);
+      assert.deepEqual(triggers(written(dav)), [`TRIGGER;RELATED=START:${trigger}`], label);
     }
   });
 

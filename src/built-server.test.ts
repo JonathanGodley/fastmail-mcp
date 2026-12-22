@@ -790,6 +790,7 @@ describe('the calendar write tools advertise reminders with their silent-failure
     it(`${name} says a reminder with no \`when\` is before the start, which form each event takes, and that email is server-sent`, () => {
       const { description } = property(name, 'reminders');
       assert.match(description, /On a timed event each is \{ amount, unit, when\? \}: \{ amount: 30, unit: "minutes" \} is 30 minutes before the start/i);
+      assert.match(description, /\{ amount: 1, unit: "days" \} or 24 hours the same clock time the day before/);
       assert.match(description, /\{ amount: 10, unit: "minutes", when: "after" \} 10 minutes after it/);
       assert.match(description, /adding `relativeTo: "end"` to that one makes it 10 minutes after the end/);
       assert.match(description, /On an all-day event each is \{ daysBefore, at \}, both required: \{ daysBefore: 1, at: "09:00" \} is 9am the day before/i);
