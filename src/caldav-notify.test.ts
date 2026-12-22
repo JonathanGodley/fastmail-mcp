@@ -1611,3 +1611,60 @@ describe('a replacement keeps every line of yours (#283)', () => {
     assert.deepEqual(lines, [alias, 'ATTENDEE:mailto:bob@example.com']);
   });
 });
+
+describe('guest writes: validation, address reads, kept lines and the shape written (#282, #283)', () => {
+  // Every physical line of a written resource is a property or a fold: no blank and no stray line.
+  const assertWellFormed = (data: string) => {
+    for (const line of data.split('\r\n')) assert.match(line, /^(?:[A-Za-z0-9-]+[;:]|[ \t])/, JSON.stringify(line));
+  };
+
+  it('refuses an invalid participant address on an update before writing', async () => {
+    const { client, dav } = makeClient(ical('e1', organised([MAILED_ALICE])));
+    await assert.rejects(client.updateCalendarEvent('e1', { participants: [{ email: 'not-an-address' }] }),
+      /^InvalidInputError: Invalid participant email: "not-an-address"$/);
+    assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+  });
+
+  it('reads the address set only to give an event with no organizer its first guests', async () => {
+    const none = makeClient(ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]));
+    none.dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });
+    await none.client.updateCalendarEvent('e1', { participants: [] });
+    assert.equal(none.dav.updateCalendarObject.mock.callCount(), 1);
+    const organisedEvent = makeClient(ical('e1', organised([MAILED_ALICE])));
+    await organisedEvent.client.updateCalendarEvent('e1', { participants: [{ email: 'bob@example.com' }] });
+    assert.equal(organisedEvent.dav.fetchCalendarUserAddresses.mock.callCount(), 1);
+  });
+
+  it('writes the organizer\'s accepted line for first guests when only an alias\'s line is kept', async () => {
+    const alias = 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:alias@example.com';
+    const { lines, params } = await update(ical('e1', organised([alias])), { participants: [{ email: 'carol@example.com' }] });
+    assert.deepEqual(lines, [alias, `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:${ME}`, 'ATTENDEE:mailto:carol@example.com']);
+    assertWellFormed(params.calendarObject.data!);
+  });
+
+  it('copies only the organizer\'s name onto its accepted line, and none when it has none', async () => {
+    const accepted = async (organizer: string) => (await update(
+      ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END, organizer]), { participants: [{ email: 'carol@example.com' }] },
+    )).lines[0];
+    assert.equal(await accepted(`ORGANIZER;X-A=1;CN=Me:mailto:${ME}`), `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:${ME}`);
+    assert.equal(await accepted(`ORGANIZER;X-A=1:mailto:${ME}`), `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${ME}`);
+  });
+
+  it('writes no blank or stray line when a replacement keeps nothing, adds nothing, or only replaces guests', async () => {
+    assertWellFormed((await update(ical('e1', organised([MAILED_ALICE])), { participants: [] })).params.calendarObject.data!);
+    assertWellFormed((await update(ical('e1', organised([MAILED_ALICE])), { participants: [{ email: 'bob@example.com' }] })).params.calendarObject.data!);
+    assertWellFormed((await update(ical('e1', organised([`ATTENDEE;PARTSTAT=ACCEPTED:mailto:${ME}`, MAILED_ALICE])), { participants: [] })).params.calendarObject.data!);
+  });
+
+  const createPreview = (input: Record<string, unknown>) =>
+    previewOf('', 'create_calendar_event', { title: 'T', start: '2027-01-10T09:00:00Z', end: '2027-01-10T10:00:00Z', ...input });
+
+  it('previews a create with no guests, or in a calendar that is not found, without planning guests', async () => {
+    const noGuests = await createPreview({ calendarId: 'Personal' });
+    assert.deepEqual(Object.keys(noGuests.fields).filter(k => /^\d_/.test(k)), ['1_calendar']);
+    assert.equal(noGuests.made.dav.fetchCalendarUserAddresses.mock.callCount(), 0);
+    const missing = (await createPreview({ calendarId: 'Nope', participants: ['carol@example.com'] })).fields;
+    assert.deepEqual(Object.keys(missing).filter(k => /^\d_/.test(k)), ['1_calendar']);
+    assert.equal(missing['1_calendar'], 'not found');
+  });
+});
