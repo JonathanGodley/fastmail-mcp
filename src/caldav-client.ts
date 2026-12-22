@@ -259,7 +259,7 @@ export interface DeleteCalendarEventResult {
     previousICalendar: string;
     /**
      * Set when the write landed but the occurrence was not shown gone: the sentence that leads
-     * the result, starting `NOT REMOVED:` or `NOT CONFIRMED:`.
+     * the result, starting `Not removed:` or `Not confirmed:`.
      */
     failure?: string;
   };
