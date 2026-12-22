@@ -112,6 +112,7 @@ function sources(stub: Stub = {}): PreviewSources {
       }),
       planCalendarUpdate: async () => planned(stub, 'kept'),
       planCalendarDelete: async () => planned(stub, 'removed'),
+      planCalendarCreate: async <T>(_id: string, participants: T[]) => participants,
     }),
   };
 }
@@ -374,12 +375,14 @@ describe('bulk and event details', () => {
     assert.equal(shown['2_when'], '2026-02-05T12:00');
   });
 
-  it('says a new event\'s guests will not be emailed unless notify is true', async () => {
+  it('says a new event\'s guests will be emailed unless notify is false (#282)', async () => {
     const input = { calendarId: 'Work', title: 'x', participants: [{ email: 'sam@example.com' }] };
-    const quiet = (await preview('create_calendar_event', input)).updatedInput;
+    const invited = (await preview('create_calendar_event', input)).updatedInput;
+    assert.equal(invited['2_will_email'], 'sam@example.com');
+    assert.ok(!('2_will_not_email' in invited));
+    const quiet = (await preview('create_calendar_event', { ...input, notify: 'false' })).updatedInput;
     assert.equal(quiet['2_will_not_email'], 'sam@example.com');
     assert.ok(!('2_will_email' in quiet));
-    assert.equal((await preview('create_calendar_event', { ...input, notify: 'false' })).updatedInput['2_will_not_email'], 'sam@example.com');
   });
 
   it('leaves the answer out of the prompt when the call carries none', async () => {

@@ -704,6 +704,19 @@ reading the stored iCalendar after each save:
 a pop-up was saved. An invitation delivered by email rather than written by `PUT` may show a different
 panel, and may start out following its calendar's default reminders, which the hand-made copy did not.
 
+## Authoring: adding a guest to an event that has ended
+
+Whether the web client invites a guest added to an event that is already over decides
+`create_calendar_event`'s and `update_calendar_event`'s default for such an event (#282): both invite
+by default whether or not the event has ended.
+
+**Measured on 22 December 2026** in the web client, one account, on a throwaway event in the
+account's own calendar. The event had ended the previous day and was saved with no guests. It was
+then edited, one guest at a `.invalid` address was added, and it was saved again. The client showed
+no prompt, and within a minute a bounce for that guest arrived whose attached original was an
+invitation: sent as `method=REQUEST`, carrying `METHOD:REQUEST`, with a subject beginning
+"Invitation:".
+
 ## Authoring: what the client writes for a memo
 
 A Fastmail memo is a message of its own in the `memos` mailbox, linked to the message it annotates.

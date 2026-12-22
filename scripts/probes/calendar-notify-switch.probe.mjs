@@ -1,5 +1,5 @@
 // What does Fastmail mail for each request the calendar tools' `notify` switch sends (#114,
-// #271)? Every write goes through the BUILT server (dist/index.js, via scripts/mcp-harness.mjs);
+// #271, #282, #283)? Every write goes through the BUILT server (dist/index.js, via scripts/mcp-harness.mjs);
 // a bounce from an address at .invalid is the evidence that a message went. Results are in
 // scripts/probes/README.md.
 //
@@ -8,14 +8,15 @@
 // attendee), reads METHOD, SEQUENCE, PARTSTAT and the title's version tag from the attached
 // original, and moves only its own run's bounces to Trash.
 //
-// Cases 1 and 2 share guest G, so case 2 (and case 7, on the same event) runs in a second phase
-// after the first phase's bounces have arrived. Writes go to one temporary MKCALENDAR collection,
+// A case whose bounce the create before it on the same event could be mistaken for (2, and 7 and
+// 7q, which follow a create) runs in a second phase, after the first phase's bounces have
+// arrived. Writes go to one temporary MKCALENDAR collection,
 // made before the server's first CalDAV call (it caches its calendar list). A received invitation
 // is a raw PUT with a foreign ORGANIZER. Cleanup deletes use the single headers already measured
 // to send nothing (calendar-schedule-agent cases O5 and A2), and the collection is deleted only
 // once it is empty.
 //
-// --cases 1,7,... runs a subset with the controls each needs; 7t is opt-in. --timeout S and
+// --cases 1,7,... runs a subset with the controls each needs. --timeout S and
 // --grace S (default 360 and 90) apply to each phase. --repo PATH names another checkout whose
 // dist/ and scripts/ to use; the default is the one this file is in. Output masks every address.
 //
@@ -45,10 +46,18 @@ const GROUPS = [
   { id: 'EH', kind: 'org', when: 'future', guests: ['h'], steps: [
     { phase: 1, case: '1c', op: 'create', notify: true, guests: ['h'] },
     { phase: 1, case: '9', op: 'delete' }] },
-  { id: 'E1', kind: 'org', when: 'future', guests: ['g'], needs: ['EH'], steps: [
+  { id: 'E1', kind: 'org', when: 'future', guests: ['g'], steps: [
     { phase: 1, case: '1', op: 'create', guests: ['g'] },
-    { phase: 2, case: '2', op: 'update', args: { notify: true } },
     { phase: 2, case: '7', op: 'update', args: { participants: [] } }] },
+  { id: 'E1Q', kind: 'org', when: 'future', guests: ['gq'], needs: ['E1'], steps: [
+    { phase: 1, case: '1q', op: 'create', notify: false, guests: ['gq'] },
+    { phase: 2, case: '7q', op: 'update', args: { participants: [], notify: false } }] },
+  { id: 'E13', kind: 'org', when: 'future', guests: ['u'], steps: [
+    { phase: 1, case: 'u0', op: 'create', guests: [] },
+    { phase: 1, case: '13', op: 'update', args: { participants: ['u'] } }] },
+  { id: 'E2', kind: 'org', when: 'future', guests: ['s'], steps: [
+    { phase: 1, case: 's0', op: 'create', notify: false, guests: ['s'] },
+    { phase: 2, case: '2', op: 'update', args: { notify: true } }] },
   { id: 'E3', kind: 'org', when: 'future', guests: ['k'], needs: ['EH'], steps: [
     { phase: 1, case: 'k0', op: 'create', notify: true, guests: ['k'] },
     { phase: 1, case: '3', op: 'update', args: { title: 2 } },
@@ -60,9 +69,6 @@ const GROUPS = [
   { id: 'E6', kind: 'org', when: 'future', guests: ['a6', 'b6', 'c6'], needs: ['E5'], steps: [
     { phase: 1, case: 'ac60', op: 'create', notify: true, guests: ['a6', 'c6'] },
     { phase: 1, case: '6', op: 'update', args: { participants: ['a6', 'b6'], notify: false } }] },
-  { id: 'E7T', kind: 'org', when: 'future', guests: ['t'], optional: true, steps: [
-    { phase: 1, case: 't0', op: 'create', notify: true, guests: ['t'] },
-    { phase: 1, case: '7t', op: 'update', args: { participants: [], notify: true } }] },
   { id: 'R10', kind: 'recv', when: 'future', organiser: 'o10', needs: ['R11'], steps: [
     { phase: 1, case: 'r10', op: 'rawRecv' },
     { phase: 1, case: '10', op: 'delete', notify: false }] },
@@ -85,12 +91,22 @@ const isCancel = b => b.method === 'CANCEL';
 const CASES = [
   { label: '1c', group: 'EH', control: true, call: 'create_calendar_event notify: true, guest H',
     parts: [{ who: 'h', what: 'REQUEST', f: b => b.method === 'REQUEST', want: 1, firm: 1 }] },
-  { label: '1', group: 'E1', call: 'create_calendar_event, notify omitted, guest G',
-    parts: [{ who: 'g', what: 'any, first seen in phase 1', f: b => b.phase === 1, want: 0 }], controls: ['1c'] },
-  { label: '2', group: 'E1', call: 'update_calendar_event { notify: true } only, on case 1\'s event (phase 2)',
-    parts: [{ who: 'g', what: 'REQUEST, phase 2', f: b => b.phase === 2 && b.method === 'REQUEST', want: 1, firm: 2 }] },
-  { label: '7', group: 'E1', call: 'update_calendar_event { participants: [] }, default notify (the tool sends Scheduling-Enabled: F here)',
-    parts: [{ who: 'g', what: 'CANCEL', f: isCancel, want: 0 }], controls: ['2'] },
+  { label: '1', group: 'E1', call: 'create_calendar_event, notify omitted, guest G (the tool invites by default)',
+    parts: [{ who: 'g', what: 'REQUEST, phase 1', f: b => b.phase === 1 && b.method === 'REQUEST', want: 1, firm: 1 }] },
+  { label: '7', group: 'E1', call: 'update_calendar_event { participants: [] } on case 1\'s event, default notify (ORGANIZER kept; phase 2)',
+    parts: [{ who: 'g', what: 'CANCEL, phase 2', f: b => b.phase === 2 && isCancel(b), want: 1, firm: 2 }] },
+  { label: '1q', group: 'E1Q', call: 'create_calendar_event { notify: false }, guest GQ',
+    parts: [{ who: 'gq', what: 'any, first seen in phase 1', f: b => b.phase === 1, want: 0 }], controls: ['1'] },
+  { label: '7q', group: 'E1Q', call: 'update_calendar_event { participants: [], notify: false } on case 1q\'s event (phase 2)',
+    parts: [{ who: 'gq', what: 'any, phase 2', f: b => b.phase === 2, want: 0 }], controls: ['7'] },
+  { label: 'u0', group: 'E13', setup: true, call: 'create_calendar_event with no participants',
+    parts: [] },
+  { label: '13', group: 'E13', call: 'update_calendar_event { participants: [U] } on an event with none, default notify (gives it its first ORGANIZER)',
+    parts: [{ who: 'u', what: 'REQUEST', f: b => b.method === 'REQUEST', want: 1, firm: 1 }] },
+  { label: 's0', group: 'E2', setup: true, call: 'create_calendar_event { notify: false }, guest S',
+    parts: [{ who: 's', what: 'any, first seen in phase 1', f: b => b.phase === 1, want: 0 }] },
+  { label: '2', group: 'E2', call: 'update_calendar_event { notify: true } only, on the silent event s0 made (phase 2)',
+    parts: [{ who: 's', what: 'REQUEST, phase 2', f: b => b.phase === 2 && b.method === 'REQUEST', want: 1, firm: 2 }] },
   { label: 'k0', group: 'E3', setup: true, call: 'create_calendar_event notify: true, guest K (title v1)',
     parts: [{ who: 'k', what: 'REQUEST v1', f: b => b.method === 'REQUEST' && b.ver === 1, want: 1, firm: 1 }] },
   { label: '3', group: 'E3', call: 'update_calendar_event { title } (v2), default notify; the tool bumps no SEQUENCE',
@@ -117,10 +133,6 @@ const CASES = [
     parts: [{ who: 'a6', what: 'CANCEL or SEQUENCE >= 1', f: b => isCancel(b) || b.seq >= 1, want: 0 },
       { who: 'b6', what: 'any', f: () => true, want: 0 },
       { who: 'c6', what: 'CANCEL or SEQUENCE >= 1', f: b => isCancel(b) || b.seq >= 1, want: 0 }], controls: ['ac60', '5'] },
-  { label: 't0', group: 'E7T', setup: true, call: 'create_calendar_event notify: true, guest T',
-    parts: [{ who: 't', what: 'REQUEST seq 0', f: b => b.method === 'REQUEST' && b.seq === 0, want: 1, firm: 1 }] },
-  { label: '7t', group: 'E7T', call: 'update_calendar_event { participants: [], notify: true } (no header; ORGANIZER dropped)',
-    parts: [{ who: 't', what: 'CANCEL', f: isCancel, want: 0, maybe: 1 }], controls: ['t0'] },
   { label: '10', group: 'R10', call: 'delete_calendar_event { notify: false } on a received copy (both headers)',
     parts: [{ who: 'o10', what: 'any', f: () => true, want: 0 }], controls: ['11'] },
   { label: '11', group: 'R11', call: 'delete_calendar_event, default notify, on a received copy',
@@ -226,7 +238,13 @@ async function readBack(ev, when) {
   const seq = lines.find(l => isProp(l, 'SEQUENCE'))?.split(':').pop() ?? 'none';
   const org = lines.find(l => isProp(l, 'ORGANIZER'));
   const orgStatus = org?.match(/;SCHEDULE-STATUS="?([\d.,]+)/i)?.[1];
-  const people = ev.g.kind === 'org' ? ev.g.guests.map(l => guestFacts(g.text, l)).join(', ') : `ORGANIZER status ${orgStatus ?? 'none'}`;
+  // An org event's attendee lines that are no run guest's: the organiser's own line (#282, #283).
+  const guestAddrs = ev.g.kind === 'org' ? ev.g.guests.map(l => `mailto:${addr(l).toLowerCase()}`) : [];
+  const own = lines.filter(l => isProp(l, 'ATTENDEE') && !guestAddrs.some(a => l.toLowerCase().includes(a)))
+    .map(l => l.match(/;PARTSTAT=([^;:]+)/i)?.[1] ?? 'no PARTSTAT');
+  const people = ev.g.kind === 'org'
+    ? [...ev.g.guests.map(l => guestFacts(g.text, l)), `other attendee lines ${own.length ? own.join('/') : 'none'}`].join(', ')
+    : `ORGANIZER status ${orgStatus ?? 'none'}`;
   console.log(`    read ${when}: HTTP 200, ORGANIZER ${org ? 'present' : 'absent'}, SEQUENCE ${seq}, ${people}`);
   return 200;
 }
@@ -235,7 +253,7 @@ async function readBack(ev, when) {
 const REASONS = [
   [/as you asked/, 'caller'], [/has a guest the server mails/, 'mailed-guests'], [/no guest on the event is one/, 'no-mailed-guests'],
   [/the event has ended/, 'ended'], [/invitation you received/, 'received'], [/organizer line tells/, 'organizer-silent'],
-  [/leaves the event with no organizer, so the server mails no one/, 'no-organizer'], [/, by default \(/, 'create-default'],
+  [/^, by default(?: \(|$)/, 'create-default'],
 ];
 const ERRORS = [[/^Calendar not found/i, 'calendar-not-found'], [/notify on its own/i, 'notify-alone-refused'],
   [/Calendar event not found/i, 'event-not-found'], [/CalDAV not configured/i, 'caldav-not-configured']];
@@ -244,8 +262,7 @@ function tokens(t) {
   if (!m) return 'no scheduling sentence';
   const out = [m[1] === 'left on' ? 'left on' : 'suppressed', `reason ${REASONS.find(([re]) => re.test(m[2]))?.[1] ?? 'unrecognised'}`];
   const silent = t.match(/(\d+) guests? (?:was|were) written silent/); if (silent) out.push(`silentGuests ${silent[1]}`);
-  const un = t.match(/(\d+) silent guests? had SCHEDULE-AGENT removed/); if (un) out.push(`unsilenced ${un[1]}`);
-  if (/leaves the event with no organizer, so the server has none/.test(t)) out.push('no-organizer note');
+  const un = t.match(/(\d+) silent guests? had the silent mark removed/); if (un) out.push(`unsilenced ${un[1]}`);
   return out.join(', ');
 }
 let client;

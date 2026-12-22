@@ -102,22 +102,43 @@ async function remove(stored: string, notify?: unknown) {
   return { result, params: callArguments(dav.deleteCalendarObject)[0] };
 }
 
+// The organizer's own attendee line create writes beside invited guests, as the Fastmail web app does.
+const ORGANIZER_ACCEPTED = `ATTENDEE;CN=${ME};PARTSTAT=ACCEPTED:mailto:${ME}`;
+
 describe('create_calendar_event notify', () => {
-  it('by default writes each guest silent and suppresses scheduling on the request', async () => {
+  it('by default invites each guest and lists the organizer as an accepted attendee (#282)', async () => {
     const { result, params, lines } = await create([{ email: 'alice@example.com', name: 'Alice' }, { email: 'bob@example.com' }]);
+    assert.deepEqual(lines, [
+      ORGANIZER_ACCEPTED,
+      'ATTENDEE;CN=Alice:mailto:alice@example.com',
+      'ATTENDEE:mailto:bob@example.com',
+    ]);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'create', role: 'organised' });
+  });
+
+  it('with notify: true writes the same as the default', async () => {
+    const { result, params, lines } = await create([{ email: 'alice@example.com', name: 'Alice' }], true);
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE;CN=Alice:mailto:alice@example.com']);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, { notify: true, source: 'caller', role: 'organised' });
+  });
+
+  it('writes one accepted line for a participant at the organizer\'s own address', async () => {
+    const { lines } = await create([{ email: 'ME@example.com', name: 'Me' }, { email: 'alice@example.com' }]);
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE:mailto:alice@example.com']);
+    const quiet = await create([{ email: 'ME@example.com' }, { email: 'alice@example.com' }], false);
+    assert.deepEqual(quiet.lines, ['ATTENDEE;SCHEDULE-AGENT=NONE:mailto:alice@example.com']);
+  });
+
+  it('with notify: false writes each guest silent, no organizer attendee line, and suppresses the request', async () => {
+    const { result, params, lines } = await create([{ email: 'alice@example.com', name: 'Alice' }, { email: 'bob@example.com' }], false);
     assert.deepEqual(lines, [
       'ATTENDEE;CN=Alice;SCHEDULE-AGENT=NONE:mailto:alice@example.com',
       'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:bob@example.com',
     ]);
     assert.deepEqual(params.headers, SUPPRESS);
-    assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'create', role: 'organised', silentGuests: 2 });
-  });
-
-  it('with notify: true writes plain guest lines and no header', async () => {
-    const { result, params, lines } = await create([{ email: 'alice@example.com', name: 'Alice' }], true);
-    assert.deepEqual(lines, ['ATTENDEE;CN=Alice:mailto:alice@example.com']);
-    assert.equal(params.headers, undefined);
-    assert.deepEqual(result.scheduling, { notify: true, source: 'caller', role: 'organised' });
+    assert.deepEqual(result.scheduling, { notify: false, source: 'caller', role: 'organised', silentGuests: 2 });
   });
 
   it('with no participants accepts notify and does nothing with it', async () => {
@@ -137,7 +158,7 @@ describe('create_calendar_event notify', () => {
     await client.createCalendarEvent({ ...base, notify: 'TRUE' });
     assert.equal(callArguments(dav.createCalendarObject, 1)[0].headers, undefined);
     await client.createCalendarEvent({ ...base, notify: null });
-    assert.deepEqual(callArguments(dav.createCalendarObject, 2)[0].headers, SUPPRESS);
+    assert.equal(callArguments(dav.createCalendarObject, 2)[0].headers, undefined);
     await assert.rejects(client.createCalendarEvent({ ...base, notify: 'yes' }), /notify must be true or false/);
     assert.equal(dav.createCalendarObject.mock.callCount(), 3);
   });
@@ -339,13 +360,38 @@ describe('update_calendar_event participants under notify', () => {
     assert.deepEqual(lines, ['ATTENDEE:mailto:bob@example.com', 'ATTENDEE:mailto:carol@example.com']);
   });
 
-  it('adding guests to an event with none defaults to silent, as create does', async () => {
+  it('adding guests to an event with none invites them by default, as create does', async () => {
+    const stored = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]);
+    const { fields } = await previewOf(stored, 'update_calendar_event', { participants: ['carol@example.com'] });
+    assert.equal(fields['3_email'], 'yes by default: guests added to an event with none are invited');
+    assert.equal(fields['4_added'], 'carol@example.com (invited)');
+    const { lines, params, result } = await update(stored, {
+      participants: [{ email: ME }, { email: 'carol@example.com' }],
+    });
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE:mailto:carol@example.com']);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'create', role: 'organised' });
+  });
+
+  it('replacing the guests keeps the organizer\'s own line, once, even when the list names it', async () => {
+    const self = `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:${ME}`;
+    const stored = ical('e1', organised([self, MAILED_ALICE]));
+    const replaced = await update(stored, { participants: [{ email: 'bob@example.com' }] });
+    assert.deepEqual(replaced.lines, [self, 'ATTENDEE:mailto:bob@example.com']);
+    const named = await update(stored, { participants: [{ email: ME.toUpperCase(), name: 'X' }, { email: 'bob@example.com' }] });
+    assert.deepEqual(named.lines, [self, 'ATTENDEE:mailto:bob@example.com']);
+    // With no line of its own stored, the organizer the list names is still not written as a guest.
+    const bare = await update(ical('e1', organised([MAILED_ALICE])), { participants: [{ email: ME }, { email: 'bob@example.com' }] });
+    assert.deepEqual(bare.lines, ['ATTENDEE:mailto:bob@example.com']);
+  });
+
+  it('adding guests to an event with none with notify: false keeps them silent and writes no accepted line', async () => {
     const { lines, params, result } = await update(ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]), {
-      participants: [{ email: 'carol@example.com' }],
+      participants: [{ email: 'carol@example.com' }], notify: false,
     });
     assert.deepEqual(lines, ['ATTENDEE;SCHEDULE-AGENT=NONE:mailto:carol@example.com']);
     assert.deepEqual(params.headers, SUPPRESS);
-    assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised', silentGuests: 1 });
+    assert.deepEqual(result.scheduling, { notify: false, source: 'caller', role: 'organised', silentGuests: 1 });
   });
 });
 
@@ -468,7 +514,7 @@ describe('scheduling facts and the default rule', () => {
 describe('describeScheduling', () => {
   it('never says mail was sent, and names the choice and its reason', () => {
     const texts = [
-      describeScheduling({ notify: false, source: 'default', reason: 'create', role: 'organised', silentGuests: 2 }),
+      describeScheduling({ notify: false, source: 'caller', role: 'organised', silentGuests: 2 }),
       describeScheduling({ notify: true, source: 'caller', role: 'organised' }),
       describeScheduling({ notify: true, source: 'default', reason: 'mailed-guests', role: 'organised' }),
       describeScheduling({ notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' }),
@@ -482,7 +528,8 @@ describe('describeScheduling', () => {
       assert.match(t, /scheduling/i);
     }
     assert.match(texts[0], /2 guests were written silent/);
-    assert.match(texts[0], /by default/);
+    assert.equal(describeScheduling({ notify: true, source: 'default', reason: 'create', role: 'organised' }),
+      'Scheduling was left on, by default: the calendar server decides what to mail.');
     assert.match(texts[1], /as you asked/);
     assert.match(texts[3], /no guest/);
     assert.match(texts[4], /ended/);
@@ -526,7 +573,7 @@ describe('notify: how agents, organizers and the address set are read', () => {
     const { lines, params } = await update(created.params.iCalString.replace(/UID:[^\r\n]+/, 'UID:e1'), {
       participants: [{ email: 'ann@example.com', name }, { email: 'carol@example.com' }],
     });
-    assert.deepEqual(lines, ['ATTENDEE;CN="Ann;SCHEDULE-AGENT=NONE;y":mailto:ann@example.com', 'ATTENDEE:mailto:carol@example.com']);
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE;CN="Ann;SCHEDULE-AGENT=NONE;y":mailto:ann@example.com', 'ATTENDEE:mailto:carol@example.com']);
     assert.equal(params.headers, undefined);
   });
 
@@ -683,20 +730,54 @@ describe('notify: the preview reads the write\'s own plan', () => {
     assert.match((await previewOf(future, 'update_calendar_event', { title: 'New' })).fields['2_when'], /, has not ended$/);
   }));
 
-  it('says participants: [] mails no one, since the write drops the ORGANIZER', async () => {
-    const stored = ical('e1', organised([MAILED_ALICE]));
+  it('participants: [] keeps the organizer and its own line, and cancels a mailed guest by default (#283)', async () => {
+    // An alias's own line is kept too.
+    const self = `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:MAILTO:${ME.toUpperCase()}`;
+    const stored = ical('e1', organised([self, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:alias@example.com', MAILED_ALICE]));
     const { fields } = await previewOf(stored, 'update_calendar_event', { participants: [] });
-    assert.equal(fields['3_email'], 'no by default: this call leaves the event with no organizer, so the server mails no one');
+    assert.equal(fields['3_email'], 'yes by default: a guest is one the server mails and the event has not ended');
+    assert.equal(fields['4_removed'], 'Alice <alice@example.com> (cancelled)');
+    const { params, result, lines } = await update(stored, { participants: [] });
+    assert.match(params.calendarObject.data!, new RegExp(`\\r\\nORGANIZER;CN=Me:mailto:${ME}\\r\\n`));
+    assert.deepEqual(lines, [self, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:alias@example.com']);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'mailed-guests', role: 'organised' });
+    assert.match(describeUpdateCalendarEventResult(result), /Scheduling was left on, by default, because the event has a guest the server mails and has not ended/);
+  });
+
+  it('participants: [] leaves an email reminder to the organizer inside its alarm, once', async () => {
+    const reminder = `ATTENDEE:mailto:${ME}`;
+    const stored = ical('e1', organised([MAILED_ALICE,
+      'BEGIN:VALARM', 'ACTION:EMAIL', 'TRIGGER:-PT15M', 'SUMMARY:R', 'DESCRIPTION:R', reminder, 'END:VALARM']));
+    const { params, lines } = await update(stored, { participants: [] });
+    assert.deepEqual(lines, [reminder]);
+    assert.match(params.calendarObject.data!, new RegExp(`BEGIN:VALARM(?:\\r\\n[^\\r\\n]*)*\\r\\n${reminder}\\r\\nEND:VALARM`));
+  });
+
+  it('participants: [] with no organizer line among the attendees keeps the organizer alone', async () => {
+    const stored = ical('e1', organised([MAILED_ALICE]));
+    const { params, lines } = await update(stored, { participants: [] });
+    assert.match(params.calendarObject.data!, new RegExp(`\\r\\nORGANIZER;CN=Me:mailto:${ME}\\r\\n`));
+    assert.deepEqual(lines, []);
+    assert.equal(params.headers, undefined);
+  });
+
+  it('participants: [] with notify: false keeps the organizer and suppresses the request', async () => {
+    const stored = ical('e1', organised([MAILED_ALICE]));
+    const { fields } = await previewOf(stored, 'update_calendar_event', { participants: [], notify: false });
+    assert.equal(fields['3_email'], 'no: notify is false');
     assert.equal(fields['4_removed'], 'Alice <alice@example.com> (not mailed by this write)');
-    const { params, result } = await update(stored, { participants: [] });
-    assert.doesNotMatch(params.calendarObject.data!, /\r\nORGANIZER/);
+    const { params, result, lines } = await update(stored, { participants: [], notify: false });
+    assert.match(params.calendarObject.data!, new RegExp(`\\r\\nORGANIZER;CN=Me:mailto:${ME}\\r\\n`));
+    assert.deepEqual(lines, []);
     assert.deepEqual(params.headers, SUPPRESS);
-    assert.match(describeUpdateCalendarEventResult(result), /Scheduling was suppressed, by default, because this write leaves the event with no organizer, so the server mails no one/);
-    const asked = await update(stored, { participants: [], notify: true });
-    assert.equal(asked.params.headers, undefined);
-    assert.match(describeUpdateCalendarEventResult(asked.result), /left on, as you asked: .* no organizer, so the server has none to schedule from and mails no one\./);
-    assert.equal((await previewOf(stored, 'update_calendar_event', { participants: [], notify: true })).fields['3_email'],
-      'notify is true, but this call leaves the event with no organizer, so the server mails no one');
+    assert.deepEqual(result.scheduling, { notify: false, source: 'caller', role: 'organised' });
+  });
+
+  it('participants: [] defaults off when every removed guest is silent', async () => {
+    const { params, result } = await update(ical('e1', organised([SILENT_BOB])), { participants: [] });
+    assert.deepEqual(params.headers, SUPPRESS);
+    assert.deepEqual(result.scheduling, { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' });
   });
 });
 
@@ -929,7 +1010,6 @@ describe('notify: what a write decides and says', () => {
       'Scheduling was left on, by default, because the event has a guest the server mails and has not ended: the calendar server decides what to mail.');
     assert.match(describeScheduling({ ...base, notify: false, silentGuests: 1 }), / 1 guest was written silent, /);
     assert.match(describeScheduling({ ...base, unsilenced: 2 }), / 2 silent guests had the silent mark removed/);
-    assert.doesNotMatch(describeScheduling({ ...base, noOrganizer: true, notify: false }), /no organizer/);
   });
 
   it('joins the written times and the scheduling sentence with a space', async () => {
@@ -977,9 +1057,9 @@ describe('notify: what a write decides and says', () => {
     assert.equal(result.scheduling?.unsilenced, 2);
   });
 
-  it('plans participants: [] as leaving the event with no role', async () => {
+  it('plans participants: [] as leaving the event organised', async () => {
     const { client } = makeClient(ical('e1', organised([MAILED_ALICE])));
-    assert.equal((await client.planCalendarUpdate('e1', { participants: [] })).role, 'none');
+    assert.equal((await client.planCalendarUpdate('e1', { participants: [] })).role, 'organised');
   });
 
   it('names what it could not tell when the address set cannot be read or holds no mail address', async () => {
@@ -1158,7 +1238,7 @@ describe('update_calendar_event on an event this account does not organise (#278
     const stored = ical('e1', [...NO_GUESTS,
       'BEGIN:VALARM', 'ACTION:EMAIL', 'TRIGGER:-PT15M', 'SUMMARY:R', 'DESCRIPTION:R', 'ATTENDEE:mailto:alarm@example.com', 'END:VALARM']);
     const { params, lines } = await update(stored, { participants: [{ email: 'bob@example.com' }] });
-    assert.deepEqual(lines.filter(l => !l.includes('alarm@')), ['ATTENDEE;SCHEDULE-AGENT=NONE:mailto:bob@example.com']);
+    assert.deepEqual(lines.filter(l => !l.includes('alarm@')), [ORGANIZER_ACCEPTED, 'ATTENDEE:mailto:bob@example.com']);
     assert.match(params.calendarObject.data!, /\r\nORGANIZER[^\r\n]*:mailto:me@example\.com\r\n/);
   });
 
@@ -1360,5 +1440,231 @@ describe('update refuses what it cannot read as an event this account may change
     assert.match(blank.params.calendarObject.data!, /\r\nSUMMARY:New\r\n/);
     const alarm = await update(ical('e1', [...NO_GUESTS, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT15M', 'DESCRIPTION:R', 'A.X:1', 'END:VALARM']), { title: 'New' });
     assert.match(alarm.params.calendarObject.data!, /\r\nSUMMARY:New\r\n/);
+  });
+});
+
+describe('guests added to an event with none of its own, your addresses and repeats (#282)', () => {
+  const ORGANIZER_ONLY_ACCEPTED = `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:${ME}`;
+  const DEFAULT_INVITE = { notify: true, source: 'default', reason: 'create', role: 'organised' };
+
+  it('invites guests re-added after participants: [] cleared a default create, keeping one accepted line', async () => {
+    const { params: created } = await create([{ email: 'alice@example.com' }]);
+    const emptied = await update(created.iCalString.replace(/UID:[^\r\n]+/, 'UID:e1'), { participants: [] });
+    const { lines, params, result } = await update(emptied.params.calendarObject.data!, { participants: [{ email: 'carol@example.com' }] });
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE:mailto:carol@example.com']);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, DEFAULT_INVITE);
+  });
+
+  it('invites guests added to an event holding only its organizer, and lists the organizer as accepted', async () => {
+    const stored = ical('e1', organised([]));
+    const { fields } = await previewOf(stored, 'update_calendar_event', { participants: ['carol@example.com'] });
+    assert.equal(fields['3_email'], 'yes by default: guests added to an event with none are invited');
+    assert.equal(fields['4_added'], 'carol@example.com (invited)');
+    const { lines, params, result } = await update(stored, { participants: [{ email: 'carol@example.com' }] });
+    assert.deepEqual(lines, [ORGANIZER_ONLY_ACCEPTED, 'ATTENDEE:mailto:carol@example.com']);
+    assert.equal(params.headers, undefined);
+    assert.deepEqual(result.scheduling, DEFAULT_INVITE);
+    const quiet = await update(stored, { participants: [{ email: 'carol@example.com' }], notify: false });
+    assert.deepEqual(quiet.lines, ['ATTENDEE;SCHEDULE-AGENT=NONE:mailto:carol@example.com']);
+  });
+
+  it('invites guests added to an event created with only your own address', async () => {
+    const { params: created } = await create([{ email: ME }]);
+    const { lines, result } = await update(created.iCalString.replace(/UID:[^\r\n]+/, 'UID:e1'), { participants: [{ email: 'carol@example.com' }] });
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE:mailto:carol@example.com']);
+    assert.deepEqual(result.scheduling, DEFAULT_INVITE);
+  });
+
+  it('writes none of your addresses as a guest on create, and counts only the guests', async () => {
+    const mine = [{ email: 'ALIAS@example.com' }, { email: ME }, { email: 'alice@example.com' }];
+    assert.deepEqual((await create(mine)).lines, [ORGANIZER_ACCEPTED, 'ATTENDEE:mailto:alice@example.com']);
+    const quiet = await create(mine, false);
+    assert.deepEqual(quiet.lines, ['ATTENDEE;SCHEDULE-AGENT=NONE:mailto:alice@example.com']);
+    assert.equal(quiet.result.scheduling?.silentGuests, 1);
+  });
+
+  it('writes none of your addresses as a guest on update, and plans and counts only the guests', async () => {
+    const stored = ical('e1', organised([MAILED_ALICE]));
+    const input = { participants: ['alias@example.com', 'alice@example.com', 'bob@example.com'], notify: false };
+    const { fields } = await previewOf(stored, 'update_calendar_event', input);
+    assert.equal(fields['4_added'], 'bob@example.com (silent)');
+    const { lines, result } = await update(stored, {
+      participants: [{ email: 'alias@example.com' }, { email: 'alice@example.com' }, { email: 'bob@example.com' }], notify: false,
+    });
+    assert.deepEqual(lines, ['ATTENDEE:mailto:alice@example.com', 'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:bob@example.com']);
+    assert.equal(result.scheduling?.silentGuests, 1);
+    const fresh = await update(ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]), {
+      participants: [{ email: 'alias@example.com' }, { email: 'carol@example.com' }],
+    });
+    assert.deepEqual(fresh.lines, [ORGANIZER_ACCEPTED, 'ATTENDEE:mailto:carol@example.com']);
+  });
+
+  it('invites by default on an event that has ended, on create and on an update adding the first guests, as the web app does', async () => {
+    const { client, dav } = makeClient();
+    const created = await client.createCalendarEvent({
+      calendarId: 'Personal', title: 'T', start: '2026-12-17T09:00:00Z', end: '2026-12-17T10:00:00Z',
+      participants: [{ email: 'alice@example.com' }],
+    });
+    assert.equal(callArguments(dav.createCalendarObject)[0].headers, undefined);
+    assert.deepEqual(created.scheduling, DEFAULT_INVITE);
+    for (const stored of [ical('e1', [startFor(PAST_END), PAST_END]), ical('e1', organised([], PAST_END))]) {
+      const { params, result } = await update(stored, { participants: [{ email: 'carol@example.com' }] });
+      assert.equal(params.headers, undefined);
+      assert.deepEqual(result.scheduling, DEFAULT_INVITE);
+    }
+  });
+
+  it('writes one line per address, keeping the first entry', async () => {
+    const twice = [{ email: 'dan@example.com', name: 'Dan' }, { email: 'DAN@example.com' }, { email: 'dan@example.com' }];
+    assert.deepEqual((await create(twice)).lines, [ORGANIZER_ACCEPTED, 'ATTENDEE;CN=Dan:mailto:dan@example.com']);
+    const { lines } = await update(ical('e1', organised([MAILED_ALICE])), { participants: twice });
+    assert.deepEqual(lines, ['ATTENDEE;CN=Dan:mailto:dan@example.com']);
+  });
+});
+
+describe('a list of only your own addresses, an unreadable guest line, and the create preview (#282, #283)', () => {
+  const NO_ORGANIZER = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]);
+  const hasOrganizer = (data: string) => /\r\nORGANIZER/.test(data);
+
+  it('treats a create whose participants are all your own addresses as one with none', async () => {
+    for (const notify of [undefined, false]) {
+      const { params, result, lines } = await create([{ email: 'alias@example.com' }, { email: ME }], notify);
+      assert.equal(hasOrganizer(params.iCalString), false, String(notify));
+      assert.deepEqual(lines, []);
+      assert.equal('headers' in params, false);
+      assert.equal(result.scheduling, undefined);
+    }
+  });
+
+  it('treats an update whose participants are all your own addresses as participants: []', async () => {
+    for (const notify of [undefined, false]) {
+      const { params, result, lines } = await update(NO_ORGANIZER, { participants: [{ email: 'alias@example.com' }], notify });
+      assert.equal(hasOrganizer(params.calendarObject.data!), false, String(notify));
+      assert.deepEqual(lines, []);
+      assert.equal(result.scheduling, undefined);
+    }
+    const mine = await update(ical('e1', organised([])), { participants: [{ email: ME }] });
+    assert.deepEqual(mine.lines, []);
+    assert.deepEqual(mine.result.scheduling, { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' });
+  });
+
+  it('refuses a participants change on an event holding a guest line it cannot read, and writes other fields', async () => {
+    const stored = ical('e1', organised(['ATTENDEE;CN="x:mailto:y@example.com']));
+    const malformed = /^"Planning" is stored in a malformed form, so this server will not change it\.$/;
+    for (const participants of [[{ email: 'carol@example.com' }], []]) {
+      const { client, dav } = makeClient(stored);
+      await assert.rejects(client.updateCalendarEvent('e1', { participants }), (e: Error) => malformed.test(e.message));
+      await assert.rejects(client.planCalendarUpdate('e1', { participants }), (e: Error) => malformed.test(e.message));
+      assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+    }
+    const { params } = await update(stored, { title: 'New' });
+    assert.match(params.calendarObject.data!, /\r\nATTENDEE;CN="x:mailto:y@example\.com\r\n/);
+  });
+
+  const createPreview = (participants: unknown[], setup?: Parameters<typeof previewOf>[3]) =>
+    previewOf('', 'create_calendar_event', {
+      calendarId: 'Personal', title: 'T', start: '2027-01-10T09:00:00Z', end: '2027-01-10T10:00:00Z', participants,
+    }, setup);
+
+  it('lists in the create preview only the guests the write invites', async () => {
+    assert.equal((await createPreview(['alias@example.com', 'carol@example.com'])).fields['2_will_email'], 'carol@example.com');
+    assert.equal((await createPreview(['carol@example.com', 'Carol@example.com'])).fields['2_will_email'], 'carol@example.com');
+    const onlyMe = (await createPreview([ME])).fields;
+    assert.ok(!('2_will_email' in onlyMe) && !('2_will_not_email' in onlyMe));
+  });
+
+  it('shows a create preview\'s planning refusal itself, not as an unreadable address set', async () => {
+    const client = new CalDAVCalendarClient({ username: ME, password: 'x', now: () => NOW });
+    (client as any).client = makeMockDAVClient(
+      [{ displayName: 'Personal', url: '/cal/personal/' }, { displayName: 'Personal', url: '/cal/shared/' }],
+      { ...scheduleAddressStubs(ADDRESSES) },
+    );
+    const offline = () => { throw new Error('not used'); };
+    const sources = { mail: offline, contacts: offline, calendar: () => client } as unknown as PreviewSources;
+    const [item] = await approvalPreview({ tool: 'mcp__fastmail__create_calendar_event', input: JSON.stringify({
+      calendarId: 'Personal', title: 'T', start: '2027-01-10T09:00:00Z', end: '2027-01-10T10:00:00Z', participants: ['carol@example.com'],
+    }) }, sources);
+    const fields = JSON.parse(item.text).hookSpecificOutput.updatedInput as Record<string, string>;
+    assert.match(fields['2_refused'], /names 2 calendars/);
+    assert.ok(!('2_email' in fields));
+  });
+
+  it('says the create preview cannot tell who is emailed when the address set cannot be read', async () => {
+    const { fields } = await createPreview(['carol@example.com'], made => {
+      made.dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });
+    });
+    assert.equal(fields['2_email'], 'cannot tell: this account\'s calendar addresses could not be read');
+    assert.ok(!('2_will_email' in fields));
+  });
+});
+
+describe('a replacement keeps every line of yours (#283)', () => {
+  it('keeps an alias\'s own line, byte for byte, when the guests are replaced, and does not plan it as a guest', async () => {
+    const alias = 'ATTENDEE;CN="Me, alias";PARTSTAT=ACCEPTED;X-KEEP=1:mailto:alias@example.com';
+    const stored = ical('e1', organised([alias, MAILED_ALICE]));
+    const { fields } = await previewOf(stored, 'update_calendar_event', { participants: ['bob@example.com'] });
+    assert.equal(fields['4_added'], 'bob@example.com (invited)');
+    assert.equal(fields['4_removed'], 'Alice <alice@example.com> (cancelled)');
+    assert.ok(!('4_kept' in fields));
+    const { lines } = await update(stored, { participants: [{ email: 'bob@example.com' }] });
+    assert.deepEqual(lines, [alias, 'ATTENDEE:mailto:bob@example.com']);
+  });
+});
+
+describe('guest writes: validation, address reads, kept lines and the shape written (#282, #283)', () => {
+  // Every physical line of a written resource is a property or a fold: no blank and no stray line.
+  const assertWellFormed = (data: string) => {
+    for (const line of data.split('\r\n')) assert.match(line, /^(?:[A-Za-z0-9-]+[;:]|[ \t])/, JSON.stringify(line));
+  };
+
+  it('refuses an invalid participant address on an update before writing', async () => {
+    const { client, dav } = makeClient(ical('e1', organised([MAILED_ALICE])));
+    await assert.rejects(client.updateCalendarEvent('e1', { participants: [{ email: 'not-an-address' }] }),
+      /^InvalidInputError: Invalid participant email: "not-an-address"$/);
+    assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+  });
+
+  it('reads the address set only to give an event with no organizer its first guests', async () => {
+    const none = makeClient(ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]));
+    none.dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });
+    await none.client.updateCalendarEvent('e1', { participants: [] });
+    assert.equal(none.dav.updateCalendarObject.mock.callCount(), 1);
+    const organisedEvent = makeClient(ical('e1', organised([MAILED_ALICE])));
+    await organisedEvent.client.updateCalendarEvent('e1', { participants: [{ email: 'bob@example.com' }] });
+    assert.equal(organisedEvent.dav.fetchCalendarUserAddresses.mock.callCount(), 1);
+  });
+
+  it('writes the organizer\'s accepted line for first guests when only an alias\'s line is kept', async () => {
+    const alias = 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:alias@example.com';
+    const { lines, params } = await update(ical('e1', organised([alias])), { participants: [{ email: 'carol@example.com' }] });
+    assert.deepEqual(lines, [alias, `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:${ME}`, 'ATTENDEE:mailto:carol@example.com']);
+    assertWellFormed(params.calendarObject.data!);
+  });
+
+  it('copies only the organizer\'s name onto its accepted line, and none when it has none', async () => {
+    const accepted = async (organizer: string) => (await update(
+      ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END, organizer]), { participants: [{ email: 'carol@example.com' }] },
+    )).lines[0];
+    assert.equal(await accepted(`ORGANIZER;X-A=1;CN=Me:mailto:${ME}`), `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:mailto:${ME}`);
+    assert.equal(await accepted(`ORGANIZER;X-A=1:mailto:${ME}`), `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${ME}`);
+  });
+
+  it('writes no blank or stray line when a replacement keeps nothing, adds nothing, or only replaces guests', async () => {
+    assertWellFormed((await update(ical('e1', organised([MAILED_ALICE])), { participants: [] })).params.calendarObject.data!);
+    assertWellFormed((await update(ical('e1', organised([MAILED_ALICE])), { participants: [{ email: 'bob@example.com' }] })).params.calendarObject.data!);
+    assertWellFormed((await update(ical('e1', organised([`ATTENDEE;PARTSTAT=ACCEPTED:mailto:${ME}`, MAILED_ALICE])), { participants: [] })).params.calendarObject.data!);
+  });
+
+  const createPreview = (input: Record<string, unknown>) =>
+    previewOf('', 'create_calendar_event', { title: 'T', start: '2027-01-10T09:00:00Z', end: '2027-01-10T10:00:00Z', ...input });
+
+  it('previews a create with no guests, or in a calendar that is not found, without planning guests', async () => {
+    const noGuests = await createPreview({ calendarId: 'Personal' });
+    assert.deepEqual(Object.keys(noGuests.fields).filter(k => /^\d_/.test(k)), ['1_calendar']);
+    assert.equal(noGuests.made.dav.fetchCalendarUserAddresses.mock.callCount(), 0);
+    const missing = (await createPreview({ calendarId: 'Nope', participants: ['carol@example.com'] })).fields;
+    assert.deepEqual(Object.keys(missing).filter(k => /^\d_/.test(k)), ['1_calendar']);
+    assert.equal(missing['1_calendar'], 'not found');
   });
 });

@@ -4384,7 +4384,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
     assert.ok(updatedData.includes('DURATION:PT2H'));
   });
 
-  it('participants: [] removes all ATTENDEEs and the now-orphaned ORGANIZER', async () => {
+  it('participants: [] removes every guest and keeps the ORGANIZER (#283)', async () => {
     const ical = makeRichIcal('evt5@fm');
     const objects = [{ data: ical, url: '/cal/evt5.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
@@ -4393,8 +4393,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
     const updatedData = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data;
     assert.ok(!updatedData.includes('ATTENDEE'));
-    // An ORGANIZER with no ATTENDEEs is a malformed scheduling VEVENT, so it is stripped too.
-    assert.ok(!updatedData.includes('ORGANIZER'));
+    assert.ok(updatedData.includes(`\r\nORGANIZER;CN=Boss:mailto:${FIXTURE_OWNER_ADDRESS}\r\n`));
   });
 
   it('rejects empty/whitespace/null title, description, location without writing', async () => {

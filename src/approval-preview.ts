@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { UpdateNotOrganisedError } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { memoCallState } from './memo.js';
 import type { MemoAccess } from './memo.js';
@@ -29,6 +29,7 @@ export interface PreviewSources {
     getCalendarEventById(id: string): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
     planCalendarUpdate(id: string, fields: UpdateEventFields): Promise<WritePlan>;
     planCalendarDelete(id: string, notify: unknown): Promise<WritePlan>;
+    planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
 }
@@ -127,13 +128,12 @@ async function emailFields(
 }
 
 const REASON_TEXT: Record<SchedulingReason, string> = {
-  'create': '',
+  'create': 'guests added to an event with none are invited',
   'mailed-guests': 'a guest is one the server mails and the event has not ended',
   'no-mailed-guests': 'no guest is one the server mails',
   'ended': 'the event has ended',
   'received': 'a received invitation that has not ended',
   'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
-  'no-organizer': 'this call leaves the event with no organizer, so the server mails no one',
   'own-copy': 'this changes only your copy of an invitation you received',
 };
 
@@ -155,9 +155,7 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
   const { outcome } = plan;
   const email = outcome === undefined ? undefined
     : outcome.source === 'caller'
-      ? (!outcome.notify ? 'no: notify is false'
-        : outcome.noOrganizer ? 'notify is true, but this call leaves the event with no organizer, so the server mails no one'
-          : 'yes: notify is true')
+      ? (outcome.notify ? 'yes: notify is true' : 'no: notify is false')
       : `${outcome.notify ? 'yes' : 'no'} by default: ${REASON_TEXT[outcome.reason!]}`;
   if (plan.role === 'received') {
     const list = guestList(plan.guests, () => '');
@@ -276,12 +274,17 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Recor
   const { calendars } = await sources.calendar().getCalendars();
   const wanted = String(args.calendarId).trim();
   const calendar = calendars.find(c => c.id === wanted) ?? calendars.find(c => c.displayName === wanted);
-  const guests = people(coerceParticipants(args.participants));
-  const notify = coerceBool(args.notify, 'notify') ?? false;
-  return {
-    '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found',
-    [notify ? '2_will_email' : '2_will_not_email']: guests,
-  };
+  const listed = coerceParticipants(args.participants) ?? [];
+  const notify = coerceBool(args.notify, 'notify') ?? true;
+  const fields: Record<string, string | undefined> = { '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found' };
+  if (!calendar || listed.length === 0) return fields;
+  try {
+    fields[notify ? '2_will_email' : '2_will_not_email'] = people(await sources.calendar().planCalendarCreate(wanted, listed));
+  } catch (err) {
+    if (err instanceof AddressSetUnreadableError) fields['2_email'] = 'cannot tell: this account\'s calendar addresses could not be read';
+    else fields['2_refused'] = shown(err instanceof Error ? err.message : String(err), REFUSAL_MAX);
+  }
+  return fields;
 }
 
 async function contactFields(
