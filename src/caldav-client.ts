@@ -14,6 +14,9 @@ import { generateVTimezone } from './vtimezone.js';
 import { randomUUID } from 'node:crypto';
 import { classifyAlarm, coerceReminders, planReminders, reminderLines } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder } from './calendar-reminders.js';
+import { findValueBoundary, splitPropertyLine } from './ical-line.js';
+
+export { findValueBoundary };
 
 export interface CalDAVConfig {
   username: string;
@@ -850,23 +853,6 @@ function occurrenceWindow(target: OccurrenceKey): { start: string; end: string }
 }
 
 /**
- * The first colon outside quotes: the parameter/value boundary. A quoted parameter value can
- * hold colons (DELEGATED-FROM="mailto:boss@example.com").
- */
-export function findValueBoundary(line: string): number {
-  let inQuote = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      inQuote = !inQuote;
-    } else if (ch === ':' && !inQuote) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/**
  * The TZID parameter's value AS STORED (quotes included), searched quote-aware and only
  * before the value boundary, so a `;TZID=` inside another parameter's quoted value or inside
  * the value itself never matches.
@@ -1170,32 +1156,53 @@ export function detectLineEnding(data: string): string {
   return data.includes('\r\n') ? '\r\n' : '\n';
 }
 
+/** A component directly inside the first VEVENT, by the physical lines of its markers. */
+interface VEventChild {
+  name: string;
+  start: number;
+  end: number;
+  /** It holds a component of its own. */
+  nested: boolean;
+}
+
 /**
- * The first VEVENT's marker lines in a payload's physical lines, and its first nested component
- * (where a new property goes, since RFC 5545 puts event properties before alarms). Refuses a
- * marker hidden behind a fold, which a physical-line scan cannot place.
+ * The first VEVENT's marker lines in a payload's physical lines, and the components directly
+ * inside it, in order. The first of them is where a new property goes, since RFC 5545 puts
+ * event properties before alarms.
  */
-function firstVEventBounds(lines: string[], caller: string): { start: number; end: number; firstNested: number } {
-  refuseFoldedComponentMarkers(lines);
+function firstVEventSpan(lines: string[], caller: string): { start: number; end: number; children: VEventChild[] } {
   // structuralLine, not `.trim()`: a trimmed compare reads a FOLDED continuation
   // (` BEGIN:VEVENT`) as a component marker.
   const start = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
   if (start === -1) throw new Error(`${caller}: the stored record holds no event`);
-  let firstNested = -1;
+  const children: VEventChild[] = [];
+  let open: VEventChild | undefined;
   let depth = 0;
   for (let i = start; i < lines.length; i++) {
     const marker = markerLine(lines[i]);
     if (marker === null) continue;
     if (marker.startsWith('BEGIN:')) {
       depth++;
-      if (depth === 2 && firstNested === -1) firstNested = i;
-    }
-    if (marker.startsWith('END:')) {
+      if (depth === 2) open = { name: marker.slice('BEGIN:'.length), start: i, end: i, nested: false };
+      else if (open) open.nested = true;
+    } else if (marker.startsWith('END:')) {
       depth--;
-      if (depth === 0) return { start, end: i, firstNested };
+      if (depth === 1 && open) {
+        open.end = i;
+        children.push(open);
+        open = undefined;
+      }
+      if (depth === 0) return { start, end: i, children };
     }
   }
   throw new Error(`${caller}: the stored event is never closed`);
+}
+
+/** `firstVEventSpan` for a write, which first refuses a marker hidden behind a fold: a physical-line splice cannot place it. */
+function firstVEventBounds(lines: string[], caller: string): { start: number; end: number; firstNested: number } {
+  refuseFoldedComponentMarkers(lines);
+  const { start, end, children } = firstVEventSpan(lines, caller);
+  return { start, end, firstNested: children[0]?.start ?? -1 };
 }
 
 /** The first VEVENT's own properties named `key`, with physical line indices into `lines`. */
@@ -1265,26 +1272,6 @@ function veventProperties(data: string, name: string): StoredProperty[] {
         ending: data[after] === '\n' ? '\n' : detectLineEnding(data),
       };
     });
-}
-
-/** A property line split at its unquoted semicolons up to the value: `head` is [name, ...params]. */
-function splitPropertyLine(text: string): { head: string[]; value: string } | undefined {
-  const boundary = findValueBoundary(text);
-  if (boundary === -1) return undefined;
-  const head: string[] = [];
-  let current = '';
-  let inQuote = false;
-  for (const ch of text.slice(0, boundary)) {
-    if (ch === '"') inQuote = !inQuote;
-    if (ch === ';' && !inQuote) {
-      head.push(current);
-      current = '';
-    } else {
-      current += ch;
-    }
-  }
-  head.push(current);
-  return { head, value: text.slice(boundary + 1) };
 }
 
 const paramName = (param: string) => param.split('=', 1)[0].trim().toUpperCase();
@@ -1425,35 +1412,14 @@ interface AlarmBlock {
  * of that VEVENT's END line. Callers that splice run `refuseFoldedComponentMarkers` first.
  */
 function scanAlarmBlocks(lines: string[]): { blocks: AlarmBlock[]; veventEnd: number } {
-  const veventStart = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
-  if (veventStart === -1) throw new Error('scanAlarmBlocks: the stored record holds no event');
-  const blocks: AlarmBlock[] = [];
-  let open: AlarmBlock | undefined;
-  let depth = 0;
-  for (let i = veventStart; i < lines.length; i++) {
-    const marker = markerLine(lines[i]);
-    if (marker === null) {
-      // A continuation of the alarm's own property above it.
-      if (open && depth === 2 && open.lines.length > 0) open.lines[open.lines.length - 1] += lines[i].slice(1);
-      continue;
-    }
-    if (marker.startsWith('BEGIN:')) {
-      depth++;
-      if (depth === 2 && marker === 'BEGIN:VALARM') open = { start: i, end: i, lines: [], nested: false };
-      else if (open) open.nested = true;
-    } else if (marker.startsWith('END:')) {
-      depth--;
-      if (depth === 1 && open) {
-        open.end = i;
-        blocks.push(open);
-        open = undefined;
-      }
-      if (depth === 0) return { blocks, veventEnd: i };
-    } else if (open && depth === 2) {
-      open.lines.push(lines[i]);
-    }
-  }
-  throw new Error('scanAlarmBlocks: the stored event is never closed');
+  const { end, children } = firstVEventSpan(lines, 'scanAlarmBlocks');
+  const blocks = children.filter(c => c.name === 'VALARM').map(c => ({
+    start: c.start,
+    end: c.end,
+    lines: icalProperties(lines.slice(c.start, c.end + 1)).filter(p => p.own).map(p => p.text),
+    nested: c.nested,
+  }));
+  return { blocks, veventEnd: end };
 }
 
 // TRUE on `X-JMAP-USEDEFAULTALERTS`: the server supplies the calendar's default reminders on
