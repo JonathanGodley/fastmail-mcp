@@ -1336,6 +1336,17 @@ describe('update refuses what it cannot read as an event this account may change
     });
   }
 
+  for (const [label, name] of [['an empty name', ''], ['a name holding U+2028', `X${String.fromCharCode(0x2028)}Y`]]) {
+    it(`refuses an event whose guest sits between closed marker lines with ${label}`, async () => {
+      const { client, dav } = makeClient(ical('e1', [...NO_GUESTS, `BEGIN:${name}`, MAILED_ALICE, `END:${name}`]));
+      await assert.rejects(client.updateCalendarEvent('e1', { title: 'New' }), (e: Error) => {
+        assert.equal(e.message, MALFORMED);
+        return true;
+      });
+      assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+    });
+  }
+
   it('names update when it cannot read the addresses it needs to add guests', async () => {
     const { client, dav } = makeClient(ical('e1', NO_GUESTS));
     dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });

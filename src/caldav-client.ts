@@ -633,13 +633,15 @@ interface OccurrenceSeries {
  * anywhere but directly inside the VCALENDAR: the layouts that hide lines from
  * `extractVEventBlocks`, which closes a block at the first END:VEVENT (#146, #237). Also when a
  * BEGIN or END line carries parameters: this server reads it as a property, and a parser that
- * reads it as a marker would see another structure.
+ * reads it as a marker would see another structure. And when a marker's component name is empty
+ * or not letters, digits and hyphens.
  */
 function walkICalComponents(icalData: string, onProperty: (line: string, stack: string[]) => void = () => {}): boolean {
   const stack: string[] = [];
   for (const line of unfoldedICalLines(icalData)) {
     if (/^(BEGIN|END);/.test(markerLine(line) ?? '')) return false;
     const marker = componentMarker(line);
+    if (marker && !/^[A-Za-z0-9-]+$/.test(marker.name)) return false;
     if (marker?.begin) {
       if (marker.name === 'VEVENT' && (stack.length !== 1 || stack[0] !== 'VCALENDAR')) return false;
       stack.push(marker.name);
