@@ -545,10 +545,10 @@ describe('assertUnambiguousEntryEdit — what the refusal tells the caller', () 
           /Dropped: \{"address":"a@b\.example"\}, \{"address":"b@b\.example"\}\. Added: "x@b\.example", "y@b\.example"\./,
         );
         assert.match(err.message, /resend it under its existing value/);
-        assert.match(err.message, /REPLACE the emails outright/);
+        assert.match(err.message, /replace the emails outright/);
         assert.match(err.message, /allowEntryReplace:true/);
         assert.match(err.message, /contexts, pref/);
-        assert.match(err.message, /NOT carry over/);
+        assert.match(err.message, /not carry over/);
         assert.match(err.message, /applies to emails alone/);
         assert.match(err.message, /still merges/);
         return true;

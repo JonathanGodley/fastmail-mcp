@@ -1065,7 +1065,7 @@ describe('updateContact merge', () => {
       () => client.updateContact('G1', { name: { full: 'Renamed' } }),
       (err: Error) => {
         assert.equal(err.name, 'InvalidInputError');
-        assert.match(err.message, /GROUP/);
+        assert.match(err.message, /a contact group/);
         return true;
       },
     );
@@ -1313,7 +1313,7 @@ describe('deleteContact', () => {
       () => client.deleteContact('G1'),
       (err: Error) => {
         assert.equal(err.name, 'InvalidInputError');
-        assert.match(err.message, /GROUP/);
+        assert.match(err.message, /a contact group/);
         assert.match(err.message, /cannot create a group/);
         assert.doesNotMatch(err.message, /web interface|Fastmail client/i);
         return true;

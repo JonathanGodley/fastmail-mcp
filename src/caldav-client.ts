@@ -514,7 +514,7 @@ export function recurringSeriesRefusal(
       + 'get_calendar_event still works on this id and is read-only.',
     );
   }
-  const cannotCreate = 'this server cannot CREATE a repeating event (create_calendar_event writes single events only), '
+  const cannotCreate = 'this server cannot create a repeating event (create_calendar_event writes single events only), '
     + 'so it will not destroy or rewrite one it has no way to put back. ';
   const readOnly = 'get_calendar_event still works on this id and is read-only.';
   if (action === 'update') {
@@ -528,7 +528,7 @@ export function recurringSeriesRefusal(
     );
   }
   const oneOccurrence = occurrenceRefusal === undefined
-    ? 'To delete ONE occurrence other than the first, pass occurrence: the recurrenceId of that occurrence\'s list_calendar_events row. '
+    ? 'To delete one occurrence other than the first, pass occurrence: the recurrenceId of that occurrence\'s list_calendar_events row. '
     : `One occurrence of it cannot be deleted here either: ${occurrenceRefusal}. `;
   return new InvalidInputError(
     `${name} is a repeating event, and this server will not delete the whole series. `
@@ -4463,7 +4463,7 @@ function calendarNotFoundError(
   // often a mistyped URL, which 60 characters would not distinguish.
   return new InvalidInputError(
     `Calendar not found: "${echoCallerText(calendarId, CALENDAR_URL_ECHO_LIMIT)}". calendarId takes either a calendar's URL ` +
-    '(its `id` from list_calendars) or its display name, and the name is matched CASE-SENSITIVELY; ' +
+    '(its `id` from list_calendars) or its display name, and the name is matched case-sensitively; ' +
     'surrounding whitespace is ignored on both sides, and list_calendars reports the trimmed name.' +
     `${listing}${describeBrokenCollections(broken)}`,
   );
@@ -4504,7 +4504,7 @@ function ambiguousCalendarNameError(
     'in this account, and this server will not guess which one you mean. ' +
     `The calendars are: ${shown}${more}. ` +
     "Pass that calendar's URL (its `id` from list_calendars) as calendarId instead — a calendar URL " +
-    'ADDRESSES exactly one collection, whatever else carries that display name, and this parameter ' +
+    'addresses exactly one collection, whatever else carries that display name, and this parameter ' +
     `accepts a URL wherever it accepts a name.${describeBrokenCollections(broken)}`,
   );
 }
@@ -4623,7 +4623,7 @@ export function ambiguousEventIdError(
     `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}" names ${copies.length} records `
     + `in this account, and this server will not ${actionVerb(action)} one of them without being told which. `
     + `The copies are: ${describeEventCopies(copies)}. `
-    + 'Pass the `url` of the copy you mean as eventId instead — a resource url ADDRESSES exactly '
+    + 'Pass the `url` of the copy you mean as eventId instead — a resource url addresses exactly '
     + 'one record, and this tool accepts it wherever it accepts an id. '
     + 'get_calendar_event still works on this id: it returns the first copy and lists the others.'
     // The count is account-wide; an unsearched collection may hold another copy (#136).
@@ -5623,7 +5623,7 @@ export class CalDAVCalendarClient {
             'you did give sits at the edge of the range this server can express, so the invented one had nowhere ' +
             'to go. Pass both startDate and endDate.'
           : `Dates are read as whole days in ${describeTimezone(zone)}, and a date-only endDate covers the whole of ` +
-            'that day — so a single-day window is startDate and endDate on the SAME date, written as dates rather ' +
+            'that day — so a single-day window is startDate and endDate on the same date, written as dates rather ' +
             'than as the same instant twice.';
         throw new InvalidInputError(
           `startDate must be before endDate (got startDate ${quote(startDate)}, endDate ${quote(endDate)}, ` +
@@ -6921,7 +6921,7 @@ export class CalDAVCalendarClient {
         unconfirmedWhy = after.unusable;
       } else if ('blocks' in after) {
         if (expandedHoldsOccurrence(after.blocks, resolved.target)) {
-          failure = `NOT REMOVED: the calendar server still lists ${quotedOccurrence} of "${echoCallerText(title)}" after the write. `
+          failure = `Not removed: the calendar server still lists ${quotedOccurrence} of "${echoCallerText(title)}" after the write. `
             + `The series now carries ${exclusion}, which may have removed a different occurrence; check the series with list_calendar_events.`;
         }
       } else {
@@ -6934,7 +6934,7 @@ export class CalDAVCalendarClient {
       unconfirmedWhy = 'the read that would confirm it failed';
     }
     if (unconfirmedWhy !== undefined) {
-      failure = `NOT CONFIRMED: the series "${echoCallerText(title)}" now carries ${exclusion}, but ${unconfirmedWhy}, `
+      failure = `Not confirmed: the series "${echoCallerText(title)}" now carries ${exclusion}, but ${unconfirmedWhy}, `
         + `so whether ${quotedOccurrence} is gone is unknown; check the series with list_calendar_events.`;
     }
 

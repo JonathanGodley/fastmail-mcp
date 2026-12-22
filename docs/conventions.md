@@ -832,7 +832,7 @@ prescription.
 **Accepted residual: a role-less mailbox NAMED like a role.** On an account with no
 `trash`-role mailbox but a folder literally named "Trash", a caller passing
 `excludeMailboxes: ["Trash"]` gets the fail-loud "the Trash folder couldn't be found, so it
-was NOT excluded" note even though that folder *was* excluded — by the caller's own request.
+was not excluded" note even though that folder *was* excluded — by the caller's own request.
 The note is about the **role**-resolved default exclusion, which genuinely excluded nothing.
 Left as-is deliberately: the only way to suppress it is to match the caller's excluded ids
 against the role's *name*, which is exactly the substring/name inference the exact-role rule
@@ -955,8 +955,8 @@ caller-side changes. `InternalError` would say a bare retry might work, and it n
 event repeats, and it will still repeat next time. The delete-occurrence refusals that come before
 the write are `InvalidInputError` for the same reason. After it nothing is thrown except a refused
 PUT, which is a plain `Error`: once the write has landed, an occurrence still listed or one the
-read could not show gone is returned as a result that leads with `NOT REMOVED:` or
-`NOT CONFIRMED:` and still carries `previousICalendar`, because an error would drop the recovery
+read could not show gone is returned as a result that leads with `Not removed:` or
+`Not confirmed:` and still carries `previousICalendar`, because an error would drop the recovery
 copy of a write that happened.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
@@ -2649,7 +2649,7 @@ require a multistatus. So every such read passes `checkedReadFetch`, which throw
 (RFC 4918 §13). A non-2xx answer passes untouched, so tsdav's own throw and the url fetch's
 not-found classification see it as before. The check lives in the fetch, not in what tsdav
 returns, because the stand-in never reaches the caller of a query. The only read after a write,
-the occurrence delete's confirmation, already catches every throw as NOT CONFIRMED, so the
+the occurrence delete's confirmation, already catches every throw as not confirmed, so the
 error's "Nothing was changed" holds.
 
 One row that carries no recurrence claim in either direction is the placeholder a resource

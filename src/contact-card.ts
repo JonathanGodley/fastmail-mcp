@@ -252,7 +252,7 @@ export function refusedContactKind(card: any): string | undefined {
 
 /** The shared refusal both write tools raise, so they read as one rule. */
 export function contactKindRefusal(opts: { id: string; kind: string; tool: string; because: string }): string {
-  const group = opts.kind === 'group' ? ' (a contact GROUP)' : '';
+  const group = opts.kind === 'group' ? ' (a contact group)' : '';
   return `Contact "${describeUntrusted(opts.id)}" is a card of kind "${describeUntrusted(opts.kind)}"${group}, not a person card, ` +
     `so ${opts.tool} refuses it: ${opts.because}`;
 }
@@ -295,11 +295,11 @@ export function assertUnambiguousEntryEdit(field: string, outcome: EntryMergeOut
       `${outcome.added.length} the card does not have, which is ambiguous: it reads either as a ` +
       `correction to the existing entry or as its removal plus an unrelated addition. ` +
       `Dropped: ${droppedText}. Added: ${outcome.added.map(echoEntry).join(', ')}. ` +
-      `To EDIT an entry losslessly, resend it under its existing value (shown above) so it matches, ` +
-      `changing only what you meant to change. To REPLACE the ${field} outright, pass ` +
+      `To edit an entry losslessly, resend it under its existing value (shown above) so it matches, ` +
+      `changing only what you meant to change. To replace the ${field} outright, pass ` +
       `allowEntryReplace:true — every ${field} entry is then written fresh from what you ` +
       `supplied, so contexts, pref and any other field the simplified output does not show will ` +
-      `NOT carry over. The override applies to ${field} alone; any other array in the same call ` +
+      `not carry over. The override applies to ${field} alone; any other array in the same call ` +
       `still merges.`,
   );
 }

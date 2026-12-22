@@ -57,10 +57,10 @@ export async function runBulkReadTest(
   if (dryRun) {
     results.operations = operations.map((op) => ({
       ...op,
-      status: 'DRY RUN - Would execute but not actually performed',
+      status: 'Dry run - would execute but not actually performed',
       executed: false,
     }));
-    return `BULK OPERATIONS TEST (DRY RUN)\n\n${toolJson(results)}\n\nTo actually execute the test, set dryRun: false`;
+    return `Bulk operations test (dry run)\n\n${toolJson(results)}\n\nTo actually execute the test, set dryRun: false`;
   }
 
   for (const [i, operation] of operations.entries()) {
@@ -81,5 +81,5 @@ export async function runBulkReadTest(
     if (i < operations.length - 1) await pause(STEP_PAUSE_MS);
   }
 
-  return `BULK OPERATIONS TEST (EXECUTED)\n\n${toolJson(results)}`;
+  return `Bulk operations test (executed)\n\n${toolJson(results)}`;
 }

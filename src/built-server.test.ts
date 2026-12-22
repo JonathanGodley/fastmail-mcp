@@ -331,7 +331,7 @@ describe('FASTMAIL_ALLOW_BLOB_ATTACH is parsed strictly', () => {
   it('enables it on "true" and on "1"', async () => {
     for (const value of ['true', '1']) {
       const clause = await attachmentsClause(value);
-      assert.match(clause, /blobId and emailId\+attachmentId are ENABLED/, `value ${value} did not enable it`);
+      assert.match(clause, /blobId and emailId\+attachmentId are enabled/, `value ${value} did not enable it`);
     }
   });
 
@@ -456,7 +456,7 @@ describe('edit_draft advertises the clearFields enum on its array elements', () 
 // exported seam for them, and copying pins the exact prose a widening must not drop.
 const ARRAY_STRING_FORM_SENTENCES = [
   'Accepts an array, or a single value, comma-separated string or JSON-encoded array as one string.',
-  'Accepts an array, or a JSON-encoded array as one string; a comma-joined string is NOT accepted.',
+  'Accepts an array, or a JSON-encoded array as one string; a comma-joined string is not accepted.',
   'The whole array may also be sent as a JSON string',
 ];
 
@@ -784,21 +784,21 @@ describe('the calendar write tools advertise reminders with their silent-failure
 
     it(`${name} says which sign of trigger is before the start, and that email is server-sent`, () => {
       const { description } = property(name, 'reminders');
-      assert.match(description, /NEGATIVE FOR BEFORE IT/);
-      assert.match(description, /"PT30M" with no minus sign is 30 minutes AFTER the start/);
+      assert.match(description, /negative for before it/);
+      assert.match(description, /"PT30M" with no minus sign is 30 minutes after the start/);
       assert.match(description, /the server emails this account at that time, with no send_draft call/);
     });
   }
 
   it('create says that leaving reminders out takes the calendar\'s defaults, on the parameter and the tool', () => {
-    assert.match(property('create_calendar_event', 'reminders').description, /OMITTED, THE EVENT FOLLOWS ITS CALENDAR'S DEFAULT REMINDERS, if the calendar has any/);
-    assert.match(tools.find((t: any) => t.name === 'create_calendar_event').description, /WITH NO `reminders`, THE EVENT FOLLOWS ITS CALENDAR'S DEFAULT REMINDERS/);
+    assert.match(property('create_calendar_event', 'reminders').description, /Omitted, the event follows its calendar's default reminders, if the calendar has any/);
+    assert.match(tools.find((t: any) => t.name === 'create_calendar_event').description, /With no `reminders`, the event follows its calendar's default reminders/);
   });
 
   it('update says the list is whole, what a removal needs, and that a change ends the defaults', () => {
     const { description } = property('update_calendar_event', 'reminders');
-    assert.match(description, /THE WHOLE LIST: a stored reminder left out is removed, which is refused unless replaceReminders is true/);
-    assert.match(description, /ANY CHANGE TO AN EVENT THAT FOLLOWS ITS CALENDAR'S DEFAULTS ENDS THAT/);
+    assert.match(description, /The whole list: a stored reminder left out is removed, which is refused unless replaceReminders is true/);
+    assert.match(description, /Any change to an event that follows its calendar's defaults ends that/);
     assert.match(description, /no tool here puts it back/);
     assert.deepEqual(property('update_calendar_event', 'replaceReminders').type, ['boolean', 'string']);
   });

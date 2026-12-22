@@ -2095,7 +2095,7 @@ describe('CalDAVCalendarClient event lookup', () => {
           // hunting for an override flag, the same failure the repeating refusal met.
           assert.match(
             err.message,
-            /Pass the `url` of the copy you mean as eventId instead — a resource url ADDRESSES exactly one record, and this tool accepts it wherever it accepts an id\./,
+            /Pass the `url` of the copy you mean as eventId instead — a resource url addresses exactly one record, and this tool accepts it wherever it accepts an id\./,
             tool,
           );
           assert.match(err.message, /get_calendar_event still works on this id/, tool);
@@ -6039,7 +6039,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     }
     const unconfirmed = (result: DeleteCalendarEventResult, why: RegExp) => {
       const failure = result.occurrence?.failure ?? '';
-      assert.match(failure, new RegExp(`^NOT CONFIRMED: the series "Planning sync" ${WRITTEN}, but `));
+      assert.match(failure, new RegExp(`^Not confirmed: the series "Planning sync" ${WRITTEN}, but `));
       assert.match(failure, why);
       assert.match(failure, /so whether occurrence "2026-09-04T23:00:00Z" is gone is unknown; check the series with list_calendar_events\.$/);
     };
@@ -6048,7 +6048,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       const { result } = await afterWrite(() => [{ data: expandedBlob([GOLDEN_INSTANCES[2]]), url: EVENT_URL, etag: '"e"' }]);
       assert.equal(
         result.occurrence?.failure,
-        'NOT REMOVED: the calendar server still lists occurrence "2026-09-04T23:00:00Z" of "Planning sync" after the write. '
+        'Not removed: the calendar server still lists occurrence "2026-09-04T23:00:00Z" of "Planning sync" after the write. '
           + 'The series now carries an exclusion for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), which may have removed a different occurrence; '
           + 'check the series with list_calendar_events.',
       );
@@ -6162,7 +6162,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       await assert.rejects(() => client.deleteCalendarEvent(UID), (err: Error) => {
         assert.ok(isInvalidInput(err));
         assert.match(err.message, /will not delete the whole series/);
-        assert.match(err.message, /To delete ONE occurrence other than the first, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row\./);
+        assert.match(err.message, /To delete one occurrence other than the first, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row\./);
         return true;
       });
       assertNothingWritten(mockDAVClient);
@@ -6215,7 +6215,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     });
 
     it('a failure after the write leads with the failure, never a success, and still carries the recovery copy', () => {
-      const failure = 'NOT CONFIRMED: the series "Planning sync" now carries an exclusion for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), but the read that would confirm it failed, so whether occurrence "x" is gone is unknown; check the series with list_calendar_events.';
+      const failure = 'Not confirmed: the series "Planning sync" now carries an exclusion for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), but the read that would confirm it failed, so whether occurrence "x" is gone is unknown; check the series with list_calendar_events.';
       const content = deleteCalendarEventContent({
         ...base,
         occurrence: { excluded: '2026-09-05T09:00:00', written: { kind: 'zoned', zone: 'Australia/Sydney' }, previousICalendar: GOLDEN, failure },
@@ -13944,7 +13944,7 @@ describe('a calendarId that names more than one calendar (#173)', () => {
         // sends them back for a second list_calendars.
         assert.match(
           err.message,
-          /Pass that calendar's URL \(its `id` from list_calendars\) as calendarId instead — a calendar URL ADDRESSES exactly one collection, whatever else carries that display name, and this parameter accepts a URL wherever it accepts a name\./,
+          /Pass that calendar's URL \(its `id` from list_calendars\) as calendarId instead — a calendar URL addresses exactly one collection, whatever else carries that display name, and this parameter accepts a URL wherever it accepts a name\./,
         );
         return true;
       },

@@ -59,7 +59,7 @@ The same solely-in rule governs the default exclusion, since it uses the same JM
 **Two notes say something other than a count**, and both mean re-run rather than trust the page:
 
 - "…**the hidden count couldn't be confirmed**" - the exclusion ran, but the server did not return a number for what it withheld. Something was filed away; how much is unknown.
-- "the Trash/Spam folder **couldn't be found, so it was NOT excluded**" - the role didn't resolve to a mailbox, so the exclusion never ran at all and these results **may include** Trash/Spam mail. This is the one case where the default exclusion is not in force despite the tool description saying it is.
+- "the Trash/Spam folder **couldn't be found, so it was not excluded**" - the role didn't resolve to a mailbox, so the exclusion never ran at all and these results **may include** Trash/Spam mail. This is the one case where the default exclusion is not in force despite the tool description saying it is.
 
 Silence still means what it says: no note at all is the "nothing was withheld" signal.
 
