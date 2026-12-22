@@ -4805,7 +4805,7 @@ describe('label mailboxId resolution accepts a path, and reports failures in sep
         assert.match(err.message, /Mailbox\(es\) not found: "nope"\./);
         assert.match(
           err.message,
-          /name a folder AND describe a path to a different mailbox[^.]*"A\/B" matches folder named "A\/B" \(id: mb-literal\), nested folder A > B \(id: mb-b\)/,
+          /name a folder and describe a path to a different mailbox[^.]*"A\/B" matches folder named "A\/B" \(id: mb-literal\), nested folder A > B \(id: mb-b\)/,
         );
         assert.match(err.message, /retry with an id/);
         return true;
@@ -5865,7 +5865,7 @@ describe('deleteMailbox', () => {
       deleted: 'mb-old',
       deletedMailbox: echoed,
       warning:
-        'WARNING: the server destroyed mailbox "Projects/Old" (id "mb-old"), which at the moment of the destroy held 4 messages. ' +
+        'Warning: the server destroyed mailbox "Projects/Old" (id "mb-old"), which at the moment of the destroy held 4 messages. ' +
         'Its mail may have been removed with it; check Trash.',
     });
   });
@@ -5894,7 +5894,7 @@ describe('deleteMailbox', () => {
       stubDelete({ echo: [{ ...OLD_AS_DESTROYED, totalEmails }] });
       assert.equal(
         (await client.deleteMailbox('mb-old')).warning,
-        'WARNING: the server destroyed mailbox "Projects/Old" (id "mb-old"). The server did not report a valid message ' +
+        'Warning: the server destroyed mailbox "Projects/Old" (id "mb-old"). The server did not report a valid message ' +
           'count for it at the moment of the destroy, so it cannot be shown to have been empty. ' +
           'Check Trash.',
         JSON.stringify(totalEmails),
@@ -5908,7 +5908,7 @@ describe('deleteMailbox', () => {
       stubDelete({ echo: [{ ...OLD_AS_DESTROYED, role }] });
       assert.equal(
         (await client.deleteMailbox('mb-old')).warning,
-        'WARNING: the server destroyed mailbox "Projects/Old" (id "mb-old"). The server reported its role in a form ' +
+        'Warning: the server destroyed mailbox "Projects/Old" (id "mb-old"). The server reported its role in a form ' +
           'that is not a role name, so it cannot be shown to have been an ordinary folder. ' +
           'Check Trash.',
         JSON.stringify(role),
@@ -5955,7 +5955,7 @@ describe('buildExclusionNote', () => {
   it('an unresolved role produces a front-loaded fail-loud note', () => {
     const note = buildExclusionNote({ hidden: 0, excludedRoles: [], unresolvedRoles: ['Spam'] });
     assert.match(note, /Re-run to be sure/);
-    assert.match(note, /NOT excluded/);
+    assert.match(note, /not excluded/);
   });
 
   // The note's lines, after the blank-line separator every note starts with.

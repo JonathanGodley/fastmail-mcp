@@ -19,6 +19,25 @@ const CITATION = /RFC[\s-]*(\d|$)/;
 const ICAL_NAME = /\b(UID|DTSTART|DTEND|DTSTAMP|DURATION|VEVENT|VALARM|VCALENDAR|VTIMEZONE|VTODO|VJOURNAL|VFREEBUSY|ORGANIZER|ATTENDEE|SCHEDULE-AGENT|SCHEDULE-STATUS|RRULE|RDATE|EXDATE|EXRULE|TZID|TZOFFSETFROM|TZOFFSETTO|TZNAME|PARTSTAT|RECURRENCE-ID|TRANSP|OPAQUE|TRANSPARENT|SEQUENCE|LAST-MODIFIED|SUMMARY|LOCATION|DESCRIPTION|RSVP|CUTYPE|PRODID|CALSCALE|TRIGGER)\b|\b(BEGIN|END):/;
 const isProse = (text: string) => /\s/.test(text);
 
+// Capitals are not used for emphasis. Three all-caps words in a row are emphasis unless each is
+// one of these acronyms; a quoted word ("PST") is a value, not emphasis.
+const ACRONYMS = new Set(['JMAP', 'HTML', 'URL', 'UTC', 'IANA', 'ISO', 'MIME', 'ID']);
+function shoutedRun(text: string): string | undefined {
+  let run: string[] = [];
+  for (const raw of text.split(/\s+/)) {
+    const word = raw.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
+    if (/^["'`]/.test(raw)) {
+      run = [];
+    } else if (/[A-Z]/.test(word) && !/[a-z]/.test(word) && !ACRONYMS.has(word)) {
+      run.push(word);
+      if (run.length >= 3) return run.join(' ');
+    } else {
+      run = [];
+    }
+  }
+  return undefined;
+}
+
 interface Scanned {
   file: string;
   line: number;
@@ -183,6 +202,14 @@ describe('no caller-visible text cites an RFC or names an iCalendar property', (
 
   it('finds no iCalendar name in any prose literal', () => {
     const offenders = literals.filter(l => isProse(l.text) && ICAL_NAME.test(l.text)).map(l => `src/${l.file}:${l.line}: ${l.text.slice(0, 120)}`);
+    assert.deepEqual(offenders, []);
+  });
+
+  it('finds no run of three all-caps words in any prose literal', () => {
+    assert.equal(shoutedRun('a rule WRITTEN IN CAPITALS here'), 'WRITTEN IN CAPITALS');
+    assert.equal(shoutedRun('the JMAP HTML URL, in UTC IANA ISO form'), undefined);
+    assert.equal(shoutedRun('abbreviations ("NZ", "PST", "GMT") are ambiguous'), undefined);
+    const offenders = literals.filter(l => isProse(l.text) && shoutedRun(l.text) !== undefined).map(l => `src/${l.file}:${l.line}: ${shoutedRun(l.text)}`);
     assert.deepEqual(offenders, []);
   });
 });

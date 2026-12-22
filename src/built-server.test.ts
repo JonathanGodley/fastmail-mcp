@@ -331,7 +331,7 @@ describe('FASTMAIL_ALLOW_BLOB_ATTACH is parsed strictly', () => {
   it('enables it on "true" and on "1"', async () => {
     for (const value of ['true', '1']) {
       const clause = await attachmentsClause(value);
-      assert.match(clause, /blobId and emailId\+attachmentId are ENABLED/, `value ${value} did not enable it`);
+      assert.match(clause, /blobId and emailId\+attachmentId are enabled/, `value ${value} did not enable it`);
     }
   });
 
@@ -456,7 +456,7 @@ describe('edit_draft advertises the clearFields enum on its array elements', () 
 // exported seam for them, and copying pins the exact prose a widening must not drop.
 const ARRAY_STRING_FORM_SENTENCES = [
   'Accepts an array, or a single value, comma-separated string or JSON-encoded array as one string.',
-  'Accepts an array, or a JSON-encoded array as one string; a comma-joined string is NOT accepted.',
+  'Accepts an array, or a JSON-encoded array as one string; a comma-joined string is not accepted.',
   'The whole array may also be sent as a JSON string',
 ];
 
@@ -493,6 +493,8 @@ const ARRAY_PARAM_COERCERS: Record<string, string> = {
   'update_contact.clearFields': 'contacts-handler.ts coerceStringArrayStrict',
   'create_calendar_event.participants': 'index.ts coerceParticipants',
   'update_calendar_event.participants': 'index.ts coerceParticipants',
+  'create_calendar_event.reminders': 'caldav-client.ts createCalendarEvent() -> coerceReminders',
+  'update_calendar_event.reminders': 'caldav-client.ts updateCalendarEvent() -> coerceReminders',
   'update_calendar_event.clearFields': 'index.ts coerceStringArrayStrict',
   'archive_email.emailIds': 'index.ts coerceStringArrayStrict',
   'add_labels.mailboxes': 'index.ts coerceStringArrayStrict',
@@ -586,8 +588,8 @@ describe('array-side schema drift guard (#98)', () => {
     // exact count, like the tool floor above.
     const arrayAdmitting = params.filter((p) => admittedTypes(p.declared).includes('array'));
     assert.ok(
-      arrayAdmitting.length >= 42,
-      `found only ${arrayAdmitting.length} array-admitting top-level parameters (expected 42); ` +
+      arrayAdmitting.length >= 44,
+      `found only ${arrayAdmitting.length} array-admitting top-level parameters (expected 44); ` +
         'either admittedTypes() has stopped matching the live schema, or an array-admitting ' +
         'parameter was removed or narrowed with this floor not yet lowered to match',
     );
@@ -741,6 +743,70 @@ describe('the calendar write tools advertise transparency with its closed value 
     assert.deepEqual(arrayItems(update.inputSchema.properties.clearFields).enum, [
       'description', 'location', 'transparency',
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 1b-ter. The calendar tools advertise `reminders` and say what breaks silently (#200)
+// ---------------------------------------------------------------------------
+//
+// Each pinned sentence is a rule whose breach succeeds: a positive trigger fires after the
+// start, a create with no list takes the calendar's defaults, and a change to a
+// default-following event fixes its reminders for good.
+
+describe('the calendar write tools advertise reminders with their silent-failure rules', () => {
+  before(() => assertDistIsCurrent());
+
+  let tools: any[];
+  before(async () => {
+    const env = testEnv();
+    env.FASTMAIL_API_TOKEN = FAKE_API_VALUE;
+    const client = createClient({ env });
+    try {
+      await client.init();
+      tools = ((await client.list()) as any).tools;
+    } finally {
+      client.close();
+    }
+  });
+
+  const property = (tool: string, name: string) => tools.find((t: any) => t.name === tool)?.inputSchema.properties[name];
+
+  for (const name of ['create_calendar_event', 'update_calendar_event']) {
+    it(`${name} declares reminders as a lenient list of { trigger, action?, relativeTo? }`, () => {
+      const declared = property(name, 'reminders');
+      assert.ok(declared, `${name} does not advertise reminders, so a validating client cannot send it`);
+      assert.deepEqual(declared.type, ['array', 'string']);
+      assert.deepEqual(Object.keys(declared.items.properties), ['trigger', 'action', 'relativeTo']);
+      assert.deepEqual(declared.items.properties.action.enum, ['display', 'email']);
+      assert.deepEqual(declared.items.required, ['trigger']);
+    });
+
+    it(`${name} says which sign of trigger is before the start, and that email is server-sent`, () => {
+      const { description } = property(name, 'reminders');
+      assert.match(description, /negative for before it/);
+      assert.match(description, /"PT30M" with no minus sign is 30 minutes after the start/);
+      assert.match(description, /the server emails this account at that time, with no send_draft call/);
+    });
+  }
+
+  it('create says that leaving reminders out takes the calendar\'s defaults, on the parameter and the tool', () => {
+    assert.match(property('create_calendar_event', 'reminders').description, /Omitted, the event follows its calendar's default reminders, if the calendar has any/);
+    assert.match(tools.find((t: any) => t.name === 'create_calendar_event').description, /With no `reminders`, the event follows its calendar's default reminders/);
+  });
+
+  it('update says the list is whole, what a removal needs, and that a change ends the defaults', () => {
+    const { description } = property('update_calendar_event', 'reminders');
+    assert.match(description, /The whole list: a stored reminder left out is removed, which is refused unless replaceReminders is true/);
+    assert.match(description, /Any change to an event that follows its calendar's defaults ends that/);
+    assert.match(description, /no tool here puts it back/);
+    assert.deepEqual(property('update_calendar_event', 'replaceReminders').type, ['boolean', 'string']);
+  });
+
+  it('get_calendar_event says what the two marks on a reminder mean', () => {
+    const { description } = tools.find((t: any) => t.name === 'get_calendar_event');
+    assert.match(description, /`default: true` marks one the calendar's default reminders supply/);
+    assert.match(description, /`unsupported: true` one this server cannot write/);
   });
 });
 

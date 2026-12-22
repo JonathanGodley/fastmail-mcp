@@ -249,7 +249,7 @@ describe('delete_mailbox handler', () => {
     const content = await deleteMailbox({ mailbox: 'mb-old' }, stubClient({ deleteMailbox: async () => ({ deleted: 'mb-old' }) }));
     assert.deepEqual(content.map(c => c.type), ['text', 'text']);
     assert.deepEqual(parseFirst(content), { deleted: 'mb-old' });
-    assert.match(content[1].text, /^WARNING: mailbox "mb-old" was deleted.*`deletedMailbox` is absent/);
+    assert.match(content[1].text, /^Warning: mailbox "mb-old" was deleted.*`deletedMailbox` is absent/);
   });
 
   it('renders a client warning as its own item after the JSON', async () => {

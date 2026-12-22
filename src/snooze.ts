@@ -237,7 +237,7 @@ export async function unsnoozeEmail(args: any, t: SnoozeTransport): Promise<Tool
 }
 
 const EXPERIMENTAL_NOTE =
-  ' EXPERIMENTAL: runs on the Fastmail web login\'s session cookie (FASTMAIL_WEB_COOKIE), since Fastmail refuses snooze to API tokens, and stops working when that login ends.';
+  ' Experimental: runs on the Fastmail web login\'s session cookie (FASTMAIL_WEB_COOKIE), since Fastmail refuses snooze to API tokens, and stops working when that login ends.';
 
 export const SNOOZE_TOOLS = [
   {

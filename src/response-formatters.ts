@@ -177,8 +177,8 @@ export function formatEditDraftResult(result: UpdateDraftResult): string {
   const disposal = result.destroyedOldDraftId
     ? ''
     : result.vanishedOldDraftId
-      ? ` WARNING: the previous draft (id ${result.vanishedOldDraftId}) was already gone when this edit went to delete it, so something else replaced or deleted it during the edit. If another client saved this draft, Drafts now holds a second copy without this edit; check with search_emails before editing further.`
-      : ` WARNING: the previous draft (id ${result.orphanedOldDraftId}) could NOT be deleted (${describeUntrusted(result.orphanedOldDraftReason ?? 'reason unknown')}), so it remains in place as a duplicate holding the pre-edit content; delete it if you don't want it.`;
+      ? ` Warning: the previous draft (id ${result.vanishedOldDraftId}) was already gone when this edit went to delete it, so something else replaced or deleted it during the edit. If another client saved this draft, Drafts now holds a second copy without this edit; check with search_emails before editing further.`
+      : ` Warning: the previous draft (id ${result.orphanedOldDraftId}) could not be deleted (${describeUntrusted(result.orphanedOldDraftReason ?? 'reason unknown')}), so it remains in place as a duplicate holding the pre-edit content; delete it if you don't want it.`;
   return `Draft updated successfully. New Email ID: ${result.id}.${disposal}${formatSavedBodies(result.savedBodies)}${formatBodyHash(result)}` +
     `${formatBodyEditsReceipt(result.bodyEdits)}${formatInlineNotes(result.notes)}${formatJoins(result.joins)}`;
 }
@@ -216,7 +216,7 @@ export function formatSendDraftResult(result: SendDraftResult): string {
 // reads to a model as "no note", which the fail-closed contract must never produce.
 export const excludedCountPhrase = (roles: string) => `message(s) in ${roles} were excluded`;
 export const UNCONFIRMED_COUNT_PHRASE = "the hidden count couldn't be confirmed";
-export const NOT_EXCLUDED_PHRASE = "couldn't be found, so it was NOT excluded";
+export const NOT_EXCLUDED_PHRASE = "couldn't be found, so it was not excluded";
 
 /**
  * The disclosure for a calendar window that was NOT the window the caller described.
@@ -233,7 +233,7 @@ export function buildCalendarWindowNote(clamp?: CalendarWindowClamp): string {
   if (clamp.invented === 'both') {
     notes.push(
       `Note: no startDate or endDate was given, so the window was bounded to ${CALENDAR_OPEN_WINDOW_DAYS} days ` +
-      `from today and ran ${clamp.start} .. ${clamp.end} (end exclusive). Events outside that range were NOT ` +
+      `from today and ran ${clamp.start} .. ${clamp.end} (end exclusive). Events outside that range were not ` +
       'searched. Pass startDate and/or endDate to query a different span — an open-ended window is not queried, ' +
       'because recurrence expansion would materialise every occurrence of every repeating event across it.',
     );
@@ -241,7 +241,7 @@ export function buildCalendarWindowNote(clamp?: CalendarWindowClamp): string {
     const given = clamp.invented === 'startDate' ? 'endDate' : 'startDate';
     notes.push(
       `Note: only ${given} was given, so the window was bounded to ${CALENDAR_OPEN_WINDOW_DAYS} days and ran ` +
-      `${clamp.start} .. ${clamp.end} (end exclusive). Events outside that range were NOT searched. ` +
+      `${clamp.start} .. ${clamp.end} (end exclusive). Events outside that range were not searched. ` +
       `Pass ${clamp.invented} explicitly to query a different span — an open-ended window is not queried, ` +
       'because recurrence expansion would materialise every occurrence of every repeating event across it.',
     );
@@ -325,10 +325,10 @@ export function buildAmbiguousEventNote(
     return (
       `\n\nNote: this event id is a resource url, and ${others} in this account ${othersCarry} `
       + `that same text as an id — ${total} records answer to it in all: `
-      + `${describeEventCopies(otherCopies)}. The event above is the record AT that url, not one `
+      + `${describeEventCopies(otherCopies)}. The event above is the record at that url, not one `
       + (addressCollision
         ? 'picked from the set. Because the listing shows another record under this same id, '
-          + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE this id. '
+          + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id. '
           + (addressCollision.addressedUid
             ? 'Pass the event\'s own `id` to act on the event above, or'
             : 'No event id reaches the event above alone through this server;')
@@ -338,12 +338,12 @@ export function buildAmbiguousEventNote(
     );
   }
   return (
-    `\n\nNote: this event id names ${total} records in this account. The event above is the FIRST `
+    `\n\nNote: this event id names ${total} records in this account. The event above is the first `
     + 'copy this server finds, not a chosen one, and its `url` field names that copy alone. The id '
     + `also names ${others}: ${describeEventCopies(otherCopies)}. `
-    + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE an id that names more than one '
+    + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse an id that names more than one '
     + 'record — pass the `url` of the copy you mean in place of the id, which they accept '
-    + 'wherever they accept an id and which ADDRESSES exactly one record.'
+    + 'wherever they accept an id and which addresses exactly one record.'
   );
 }
 
@@ -603,7 +603,7 @@ export function formatArchiveResult(result: ArchiveResult): string {
     }
     if (elsewhere.length > 0) {
       lines.push(
-        `${elsewhere.length} removed from the Inbox; still filed elsewhere, so Archive was NOT added. Now filed across these messages in: ${locationPhrase(elsewhere)}.`,
+        `${elsewhere.length} removed from the Inbox; still filed elsewhere, so Archive was not added. Now filed across these messages in: ${locationPhrase(elsewhere)}.`,
       );
     }
     // Cyrus clears a snooze only when the update nulls the mailbox holding the snoozed record,

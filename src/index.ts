@@ -11,7 +11,7 @@ import {
 import { FastmailAuth, FastmailConfig } from './auth.js';
 import { EMAIL_SORT_VALUES, JmapClient, QueryResult } from './jmap-client.js';
 import { ContactsCalendarClient } from './contacts-calendar.js';
-import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, TRANSPARENCY_VALUES, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
+import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, TRANSPARENCY_VALUES, updateCalendarEventContent, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
 import { setDefaultTimezone } from './email-formatter.js';
 import { buildBrokenCollectionNote, buildAmbiguousEventNote, buildUnusableCopiesNote, calendarEventBody, excludedCountPhrase, UNCONFIRMED_COUNT_PHRASE, NOT_EXCLUDED_PHRASE, buildAttachmentListContent, simplifyIdentity, formatDraftEmailResult, formatEditDraftResult, formatSendDraftResult, formatArchiveResult, formatLabelRemoval, formatBulkEmailResult, formatSavedAttachment } from './response-formatters.js';
 import { coerceStringArrayStrict, coerceBool, LENIENT_BOOL_DESC, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, clampLimit, redactSecrets, redactedJson, toolJson, registerSecret, assertKnownParams, coerceParticipants, PathAccessError, InvalidInputError, resolveUsableTimezone, resolveConfiguredTimezone } from './coerce.js';
@@ -19,6 +19,7 @@ import { composeDraftEmail } from './draft-email-handler.js';
 import { sendDraftAndMaintainKeywords } from './send-draft-handler.js';
 import { editDraft } from './edit-draft-handler.js';
 import { assertICalTextLimits, MAX_ICAL_FIELD_BYTES, MAX_ICAL_PARTICIPANTS, MAX_ICAL_TOTAL_BYTES } from './ical-limits.js';
+import { MAX_REMINDERS } from './calendar-reminders.js';
 import { readThread } from './thread-handler.js';
 import { runBulkReadTest } from './bulk-test-handler.js';
 import { listMailboxes, createMailbox, deleteMailbox } from './mailbox-handler.js';
@@ -262,7 +263,7 @@ function attachmentsDescription(forEdit: boolean): string {
     ? `path: files must resolve within ${dir} (FASTMAIL_ATTACH_DIR); a relative path resolves against it.`
     : `path is disabled until FASTMAIL_ATTACH_DIR is set (restart to enable).`;
   const blobGate = getAllowBlobAttach()
-    ? `blobId and emailId+attachmentId are ENABLED (FASTMAIL_ALLOW_BLOB_ATTACH=true): they read nothing off disk, and no size cap applies.`
+    ? `blobId and emailId+attachmentId are enabled (FASTMAIL_ALLOW_BLOB_ATTACH=true): they read nothing off disk, and no size cap applies.`
     : `blobId and emailId+attachmentId are disabled until FASTMAIL_ALLOW_BLOB_ATTACH=true is set (restart to enable).`;
   const base =
     `Items { path | blobId | emailId+attachmentId, name?, contentType?, cid? }, each naming exactly one source: path (a local file, read and uploaded), blobId (content already in the account; name required), or emailId with attachmentId (a part of an existing message). ` +
@@ -272,7 +273,7 @@ function attachmentsDescription(forEdit: boolean): string {
     `Local files are capped at ~25 MB each, ~45 MB in all; Fastmail's own limit governs the rest.`;
   if (!forEdit) return base;
   return base +
-    ` These are ADDED to the draft's attachments; remove some with removeAttachments, or all with clearFields:['attachments'] (not in the same call as attachments).`;
+    ` These are added to the draft's attachments; remove some with removeAttachments, or all with clearFields:['attachments'] (not in the same call as attachments).`;
 }
 
 // How an `attachmentId` names a part, shared by download_attachment and an attachments
@@ -292,7 +293,7 @@ function attachmentsSchemaProperty(forEdit: boolean, leadIn = '') {
     items: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'SOURCE file to read off this machine and upload: within FASTMAIL_ATTACH_DIR, absolute or relative to it. (download_attachment\'s `path` is the opposite: a destination.) One of the three sources.' },
+        path: { type: 'string', description: 'Source file to read off this machine and upload: within FASTMAIL_ATTACH_DIR, absolute or relative to it. (download_attachment\'s `path` is the opposite: a destination.) One of the three sources.' },
         blobId: { type: 'string', description: 'A blob already in this account, referenced rather than uploaded (needs FASTMAIL_ALLOW_BLOB_ATTACH). It has no filename, so `name` is required; contentType is inferred from it. One of the three sources.' },
         emailId: { type: 'string', description: 'Message whose part to attach, together with attachmentId (needs FASTMAIL_ALLOW_BLOB_ATTACH): the way to forward some of another message\'s attachments. Name and type default to the part\'s own. One of the three sources.' },
         attachmentId: { type: 'string', description: 'The part of emailId to attach. ' + ATTACHMENT_REF_DESC },
@@ -326,9 +327,30 @@ function participantsSchemaProperty(leadIn: string, omitted: string) {
     },
     description:
       leadIn +
-      ` CAN SEND MAIL: the server can email attendees from this account (an invitation, an update, a cancellation), with no send_draft call, as \`notify\` decides.${omitted ? ` ${omitted}` : ''}` +
+      ` Can send mail: the server can email attendees from this account (an invitation, an update, a cancellation), with no send_draft call, as \`notify\` decides.${omitted ? ` ${omitted}` : ''}` +
       ` Each entry is { email, name? } or a bare email-address string; any other shape is refused naming its position (participants[2]).` +
       ` The whole array may also be sent as a JSON string ('[{"email":"a@example.com"}]'); a comma-joined list is refused.`,
+  };
+}
+
+/** The `reminders` parameter of the two calendar write tools (#200); `rules` is each tool's own. */
+function remindersSchemaProperty(rules: string) {
+  return {
+    type: ['array', 'string'],
+    items: {
+      type: 'object',
+      properties: {
+        trigger: { type: 'string', description: 'Signed iCalendar duration from the start: "-PT30M", "-P1D", "PT0S".' },
+        action: { type: 'string', enum: ['display', 'email'], description: '"display" (default) or "email".' },
+        relativeTo: { type: 'string', enum: ['start', 'end'], description: '"end" counts the trigger from the end.' },
+      },
+      required: ['trigger'],
+    },
+    description:
+      `Reminders (at most ${MAX_REMINDERS}), each { trigger, action?, relativeTo? }. \`trigger\` is a signed iCalendar duration from the start, negative for before it: ` +
+      '"-PT30M" is 30 minutes before, "-P1D" a day before, "PT0S" at the start, and "PT30M" with no minus sign is 30 minutes after the start. ' +
+      '`action` is "display" (a notification, the default) or "email": the server emails this account at that time, with no send_draft call. ' +
+      `\`relativeTo: "end"\` counts from the end instead. ${rules} The whole array may also be sent as a JSON string.`,
   };
 }
 
@@ -385,7 +407,7 @@ const CONFIGURED_TIMEZONE = (() => {
 // search_emails' after/before (#269); list_calendar_events and snooze_email word their own.
 const RELATIVE_DATE_PARAM_DESC =
   'A relative date is the local date it names, read like a date: today, yesterday, tomorrow, or a whole number ' +
-  'up to 9999 then d, w, m or y (7d, 2w, 3m, 1y) counted BACK from today in that zone; + counts ahead (+7d) and - ' +
+  'up to 9999 then d, w, m or y (7d, 2w, 3m, 1y) counted back from today in that zone; + counts ahead (+7d) and - ' +
   'is the same as none. Months and years step the calendar, clamped to the month\'s last day. A trailing "Note:" ' +
   'line gives the instant each relative bound resolved to.';
 
@@ -421,7 +443,7 @@ const EXCLUDE_DRAFTS_DESC =
 // which a caller would conclude a cross-filed message must be missing and re-run. Stated
 // once in each tool description, not on the flags.
 const SOLELY_IN_CAVEAT =
-  'Exclusion is "solely in": a message is withheld only when EVERY mailbox it is filed in is excluded, so one in both Trash and a folder that is not excluded is returned and is not in the withheld count.';
+  'Exclusion is "solely in": a message is withheld only when every mailbox it is filed in is excluded, so one in both Trash and a folder that is not excluded is returned and is not in the withheld count.';
 const INCLUDE_TRASH_DESC =
   lenientBool('Trash is excluded by default; true includes it.');
 const INCLUDE_SPAM_DESC =
@@ -458,16 +480,16 @@ const SCOPE_NOTE_ACTIONS =
   'With mailbox set, only that folder is searched and no note appears.';
 
 const SCOPE_RELIABILITY_CONTRACT =
-  'With no mailbox set, NO note means nothing was withheld: no message filed ONLY in Trash/Spam matched, so do not re-run with includeTrash/includeSpam to check. ' +
+  'With no mailbox set, no note means nothing was withheld: no message filed only in Trash/Spam matched, so do not re-run with includeTrash/includeSpam to check. ' +
   SCOPE_NOTE_ACTIONS;
 
 // search_emails' scope arrays land on opposite sides of the disable rule, which a caller
 // would guess wrong from symmetry. The lead sentence is qualified because excluding
 // Trash/Spam through excludeMailboxes makes the unqualified promise literally false.
 const SEARCH_SCOPE_RELIABILITY_CONTRACT =
-  'With no mailbox or requiredMailboxes set, NO note means nothing was withheld beyond what you excluded yourself: no message filed ONLY in Trash/Spam matched, apart from any Trash/Spam you named in excludeMailboxes, so do not re-run with includeTrash/includeSpam to check. ' +
+  'With no mailbox or requiredMailboxes set, no note means nothing was withheld beyond what you excluded yourself: no message filed only in Trash/Spam matched, apart from any Trash/Spam you named in excludeMailboxes, so do not re-run with includeTrash/includeSpam to check. ' +
   SCOPE_NOTE_ACTIONS +
-  ' requiredMailboxes, like mailbox, turns the default exclusion and its note off; excludeMailboxes does NOT, though any Trash/Spam role you name there leaves the default set.';
+  ' requiredMailboxes, like mailbox, turns the default exclusion and its note off; excludeMailboxes does not, though any Trash/Spam role you name there leaves the default set.';
 
 // The forms every mailbox-taking parameter accepts, scalar and array alike. They resolve
 // through a single matcher, so they are written once. The role sentence is the one silent
@@ -492,12 +514,12 @@ const SCOPE_ARRAY_REJECT_DESC =
   ' An entry that fails to resolve refuses the whole call, naming every failing entry; a non-string entry is refused by index.';
 
 const REQUIRED_MAILBOXES_PARAM_DESC =
-  'Mailboxes the message must be filed in, ALL of them (e.g. mail carrying several labels at once). ' +
+  'Mailboxes the message must be filed in, all of them (e.g. mail carrying several labels at once). ' +
   'Each entry is a mailbox reference, in the forms `mailbox` takes.' + SCOPE_ARRAY_REJECT_DESC +
   ' Like mailbox, this is an explicit scope: the default Trash/Spam exclusion and its note are off.';
 
 const EXCLUDE_MAILBOXES_PARAM_DESC =
-  'Mailboxes to exclude, SOLELY-IN (JMAP inMailboxOtherThan): a message is hidden only when EVERY mailbox it is filed in is excluded, so one in the Inbox plus an excluded label is still returned. ' +
+  'Mailboxes to exclude, solely in (JMAP inMailboxOtherThan): a message is hidden only when every mailbox it is filed in is excluded, so one in the Inbox plus an excluded label is still returned. ' +
   'Nothing offers strict exclusion; for that, filter the results yourself. ' +
   'Each entry is a mailbox reference, in the forms `mailbox` takes.' + SCOPE_ARRAY_REJECT_DESC +
   ' The entries join the default Trash/Spam exclusion as one set, so a message in Trash and an excluded label is hidden though neither exclusion alone would hide it. ' +
@@ -508,7 +530,7 @@ const EXCLUDE_MAILBOXES_PARAM_DESC =
 // the only place that picks a save destination without moving anything.
 const DRAFT_MAILBOX_PARAM_DESC =
   'Mailbox to save the draft into; defaults to the mailbox with the drafts role. It sets no From ' +
-  'or recipients. A DRAFT SAVED ANYWHERE BUT DRAFTS CANNOT BE SENT until it is moved back there ' +
+  'or recipients. A draft saved anywhere but Drafts cannot be sent until it is moved back there ' +
   'with move_email, so use this to park a draft, not for one you are about to send. ' + MAILBOX_REF_FORMS;
 
 const STATS_MAILBOX_PARAM_DESC =
@@ -559,7 +581,7 @@ const RECIPIENT_LIST_STRICT_DESC =
 // The denial is spelled out: a caller who has just read the comma-separated form on a sibling
 // parameter is exactly the one who will try it here.
 const LENIENT_OBJECT_LIST_DESC =
-  ' Accepts an array, or a JSON-encoded array as one string; a comma-joined string is NOT accepted.';
+  ' Accepts an array, or a JSON-encoded array as one string; a comma-joined string is not accepted.';
 
 const labelMailboxesDesc = (verb: 'add' | 'remove') =>
   `Mailboxes to ${verb} as labels. Each entry: ` + MAILBOX_REF_FORMS + ' One failing entry refuses the whole call.' +
@@ -587,25 +609,25 @@ const LABEL_REMOVAL_RESCUE_DESC =
 // unresolvedMailboxIds field is intentionally NOT here (docs/reference/responses.md only, not this per-call
 // surface). (#49)
 const LOCATION_FIELDS_DESC =
-  '`roles` says where a message is filed, as JMAP roles: inbox, archive, sent, drafts, trash, junk (the folder shown as "Spam"; there is no "spam" role). `mailboxes` holds folder names, which the user can rename, so never identify a folder by one. The two are the same set (a message can be in several) but NOT aligned by position, since a custom folder has no role: test membership, e.g. roles.includes("trash"). The is* flags are status, not location: a draft in Trash reads isDraft:true with roles:["trash"]. isAnswered/isForwarded appear only when true.';
+  '`roles` says where a message is filed, as JMAP roles: inbox, archive, sent, drafts, trash, junk (the folder shown as "Spam"; there is no "spam" role). `mailboxes` holds folder names, which the user can rename, so never identify a folder by one. The two are the same set (a message can be in several) but not aligned by position, since a custom folder has no role: test membership, e.g. roles.includes("trash"). The is* flags are status, not location: a draft in Trash reads isDraft:true with roles:["trash"]. isAnswered/isForwarded appear only when true.';
 
 // Shared by the compact-listing read tools. Names the trap behind #59: concluding from a
 // `preview` and a large `size` that the body's content was absent, without get_email.
 const PREVIEW_SIZE_DESC =
-  '`preview` is a snippet of about 256 characters, NOT the body. `bodyTextSize` is the whole text body in bytes, quoted history included; a message with no plain-text part carries `bodyHtmlSize` instead. When either is much larger than the preview, read get_email before concluding something is absent. `size` is the whole message with attachments and images, NOT a body length.';
+  '`preview` is a snippet of about 256 characters, not the body. `bodyTextSize` is the whole text body in bytes, quoted history included; a message with no plain-text part carries `bodyHtmlSize` instead. When either is much larger than the preview, read get_email before concluding something is absent. `size` is the whole message with attachments and images, not a body length.';
 
 // The hand-rolled threading hazard, stated on draft_email's inReplyTo; references points to
 // it. The splinter behaviour was observed (#68).
 const THREAD_SPLINTER_DESC =
-  'THREADING HAZARD: Fastmail also threads by subject. A draft carrying these headers under a subject that does not match the thread\'s gets a new thread, later drafts replying to the same message join that one even with the right subject, and deleting the drafts does not undo it. It shows only in the Fastmail UI (recipients thread normally, and sending resolves it). To reply on a thread, prefer mode:\'reply\'.';
+  'Threading hazard: Fastmail also threads by subject. A draft carrying these headers under a subject that does not match the thread\'s gets a new thread, later drafts replying to the same message join that one even with the right subject, and deleting the drafts does not undo it. It shows only in the Fastmail UI (recipients thread normally, and sending resolves it). To reply on a thread, prefer mode:\'reply\'.';
 
 // The `fields` projection: one sentence in the tool description (why you would reach for
 // it), the full contract in the parameter description. (#69, #79)
 const FIELDS_TOOL_DESC =
-  '`fields` returns ONLY the fields you name, for when the default shape is too large for one response.';
+  '`fields` returns only the fields you name, for when the default shape is too large for one response.';
 
 const SENT_AT_DESC =
-  'sentAt is the send time the SENDER claims (its Date header), rendered like date and unverified, so it can be wrong or forged; date is when Fastmail received the message.';
+  'sentAt is the send time the sender claims (its Date header), rendered like date and unverified, so it can be wrong or forged; date is when Fastmail received the message.';
 
 const LIST_SENT_AT_DESC =
   SENT_AT_DESC + ' Here sentAt appears only when named in fields, e.g. fields:["id","date","sentAt"].';
@@ -613,7 +635,7 @@ const LIST_SENT_AT_DESC =
 // The part of the `fields` contract every read tool shares; what a tool fills, or keeps
 // alongside a projected body, is said by the tool's own suffix.
 const FIELDS_PARAM_DESC =
-  'Return ONLY these simplified fields, e.g. ["id","subject","from","date","threadId"], to keep a many-message read inside one response. Names must match the simplified field names exactly (camelCase); an unknown name is refused with the valid list. An empty array is refused; omit it for the default shape. Not with raw:true. A field a message lacks is absent, so a projection can come back as {}. Naming mailboxes or roles also brings unresolvedMailboxIds when an id could not be resolved.';
+  'Return only these simplified fields, e.g. ["id","subject","from","date","threadId"], to keep a many-message read inside one response. Names must match the simplified field names exactly (camelCase); an unknown name is refused with the valid list. An empty array is refused; omit it for the default shape. Not with raw:true. A field a message lacks is absent, so a projection can come back as {}. Naming mailboxes or roles also brings unresolvedMailboxIds when an id could not be resolved.';
 
 // Shared by get_email and get_thread: without these a stripped body would read as verbatim.
 const FIELDS_BODY_SIGNALS_DESC =
@@ -636,7 +658,7 @@ const POSITION_TOOL_DESC =
   'Results are one page: the summary line gives the total number of matches and, while more remain, a `nextPosition` to pass back as `position`. No `nextPosition` means you have seen every match.';
 
 const POSITION_PARAM_DESC =
-  'Results to skip: a 0-based offset into the full match set, and the way past `limit` (limit:50, then position:50, position:100). Pass the previous response\'s `nextPosition` rather than computing it, and keep the same filters, sortBy and ascending on every page. The Trash/Spam withheld-count note covers the WHOLE match set and repeats on every page, so never add notes up across pages. A position past the end returns an empty page with the real total. A whole number, 0 or more.';
+  'Results to skip: a 0-based offset into the full match set, and the way past `limit` (limit:50, then position:50, position:100). Pass the previous response\'s `nextPosition` rather than computing it, and keep the same filters, sortBy and ascending on every page. The Trash/Spam withheld-count note covers the whole match set and repeats on every page, so never add notes up across pages. A position past the end returns an empty page with the real total. A whole number, 0 or more.';
 
 // The contacts version of POSITION_PARAM_DESC, with the order a page follows (measured: #94).
 const CONTACT_POSITION_PARAM_DESC =
@@ -656,7 +678,7 @@ const UNION_SCOPE_DESC =
 // The two keys a simplified attachment entry gains for embedded images. Deliberately NOT
 // on get_email_attachments: it returns raw JMAP parts, which have no derived flag. (#13)
 const INLINE_PAIR_DESC =
-  'Entries for embedded images carry two more keys. isInline:true means the server routed the part into the body OR the sender marked it inline, so it also covers an ordinary file labelled inline. `cid` is its Content-ID, what a cid: reference in the HTML points at and what download_attachment takes as cid:<value>. Both are omitted when they do not apply (isInline is never false), and both are SENDER-DECLARED like `name` and `contentType`: never a reason to treat a part as harmless.';
+  'Entries for embedded images carry two more keys. isInline:true means the server routed the part into the body or the sender marked it inline, so it also covers an ordinary file labelled inline. `cid` is its Content-ID, what a cid: reference in the HTML points at and what download_attachment takes as cid:<value>. Both are omitted when they do not apply (isInline is never false), and both are sender-declared like `name` and `contentType`: never a reason to treat a part as harmless.';
 
 // Shared by every tool that shows a caller a Content-ID this server manages (get_email,
 // get_email_attachments). The value looks stable within one response, which is why it
@@ -671,10 +693,10 @@ const CARRIED_IMAGE_BOUND_DESC =
   'A part is carried when the original\'s body references it and its sender declared it an image (image/*); that type is not verified, and there is no size or count limit.';
 
 const SIGNATURE_IS_SIGN_OFF_DESC =
-  '{{signature}} IS the sign-off: it expands to the identity\'s signature, closing line included ("Kind regards," and the name), so write no closing line of your own above it unless list_identities shows a signature without one.';
+  '{{signature}} is the sign-off: it expands to the identity\'s signature, closing line included ("Kind regards," and the name), so write no closing line of your own above it unless list_identities shows a signature without one.';
 
 const JOIN_RESULT_DESC =
-  'THE RESULT SHOWS EACH JOIN: the lines around every inserted block, and the spacing there (blank lines in text, the markup either side in html). Check it for a closing line of yours above the signature, spacing unlike the canonical shape, the signature below the history, and prose below {{forward}}. Join lines are display text, never input for bodyEdits.find; to repair a join, pass the result\'s bodyHash to edit_draft with bodyEdits.';
+  'The result shows each join: the lines around every inserted block, and the spacing there (blank lines in text, the markup either side in html). Check it for a closing line of yours above the signature, spacing unlike the canonical shape, the signature below the history, and prose below {{forward}}. Join lines are display text, never input for bodyEdits.find; to repair a join, pass the result\'s bodyHash to edit_draft with bodyEdits.';
 
 // The five bulk tools whose ids go straight to one Email/set. bulk_remove_labels also writes one,
 // but reads each message's filing first and can refuse the batch before writing; its own sentence says so.
@@ -688,9 +710,9 @@ const COMPACT_ATTACHMENT_DESC =
 
 // Shared by get_email and get_thread (#73).
 const STRIP_QUOTED_DESC =
-  'It catches the usual markers only: leading ">" runs (">>" too), an "On <date>, <someone> wrote:" line above one, an Outlook From:/Sent:/To:/Subject: block, and "-----Original Message-----"; anything else is left UNCHANGED. ' +
-  '`quotedBytesStripped` is how many bytes went, and 0 means the body is whole; `quotedStripSkipped` means there was no text body (bodyTextUnavailable says why). A bodyHtml returned beside it is NOT stripped. Not with raw. ' +
-  'It can over-reach: a ">" may be a markdown quote or a shell prompt, a pasted header block cuts to the end of the message, and a FORWARDED message below "-----Original Message-----" is cut, leaving only the covering note. If quotedBytesStripped looks too large for the message, re-read without the flag.';
+  'It catches the usual markers only: leading ">" runs (">>" too), an "On <date>, <someone> wrote:" line above one, an Outlook From:/Sent:/To:/Subject: block, and "-----Original Message-----"; anything else is left unchanged. ' +
+  '`quotedBytesStripped` is how many bytes went, and 0 means the body is whole; `quotedStripSkipped` means there was no text body (bodyTextUnavailable says why). A bodyHtml returned beside it is not stripped. Not with raw. ' +
+  'It can over-reach: a ">" may be a markdown quote or a shell prompt, a pasted header block cuts to the end of the message, and a forwarded message below "-----Original Message-----" is cut, leaving only the covering note. If quotedBytesStripped looks too large for the message, re-read without the flag.';
 
 const TARGET_MAILBOX_PARAM_DESC = 'Destination mailbox. ' + MAILBOX_REF_FORMS;
 
@@ -703,7 +725,7 @@ const TARGET_MAILBOX_PARAM_DESC = 'Destination mailbox. ' + MAILBOX_REF_FORMS;
 // is a parameter because a bulk caller sent to the single-email tool would find it rejects
 // their `emailIds`.
 const membershipReplaceDesc = (additiveTool: 'add_labels' | 'bulk_add_labels') =>
-  'This REPLACES the whole mailbox membership, removing every other label and folder. ' +
+  'This replaces the whole mailbox membership, removing every other label and folder. ' +
   `To keep them, use ${additiveTool} (it takes the Inbox and your own labels only), or archive_email to archive, which drops only the Inbox.`;
 
 // Shared by delete_email and bulk_delete (#123).
@@ -801,7 +823,7 @@ const TOOLS = [
           'Delete one empty mailbox (a folder or label) with no children and no role; mail is never deleted. Returns {deleted, deletedMailbox}: the id and the JMAP mailbox as it was. ' +
           'Refused, saying why: a role mailbox, one the account may not delete, one holding mail or with children, and a reference that is one mailbox\'s id and another\'s name, role or path. ' +
           'create_mailbox with the echo\'s name and its parentId as parent rebuilds the name and place only: a new id, and no sortOrder, isSubscribed, per-folder settings or references by id. ' +
-          'If the mailboxes changed since the tool read them (new mail arriving counts), nothing is deleted; retry. A WARNING says so if the server destroyed the mailbox while it held mail or had a role.',
+          'If the mailboxes changed since the tool read them (new mail arriving counts), nothing is deleted; retry. A warning says so if the server destroyed the mailbox while it held mail or had a role.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -877,8 +899,8 @@ const TOOLS = [
       {
         name: 'get_email',
         description: 'Get one email by ID, with its plain-text body; the HTML is left out and bodyHtmlSize gives its size in bytes. A message with no non-empty plain-text body is read as its HTML converted to text, links kept as "text [address]", and flagged bodyTextFromHtml:true; fields:["bodyHtml"] returns the original. When no bodyText can be returned, bodyTextUnavailable says why. A draft is never converted: an HTML-only draft returns its HTML as bodyHtml. verbose=true adds the HTML body, which can be very large; raw=true returns the JMAP object. ' + MEMO_FIELD_DESC + ' stripQuoted drops quoted reply history from bodyText. date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + MINTED_CID_NONDURABILITY +
-          ' READING A DRAFT ALSO RETURNS bodyHash, which edit_draft needs to write or clear its body. This is the only read that issues one (draft_email\'s result and a body edit\'s result carry one too); get_thread never does, and raw:true returns neither field. When it cannot be issued, bodyHashWithheld says why, never silence. Two reasons name the read to make, because this one did not show the whole body: a read that left out a body part the draft carries (a DEFAULT read of a draft with text and HTML parts among them: read fields:["bodyText","bodyHtml","bodyHash"] or verbose:true), and stripQuoted:true. The others say to recreate the draft, since no hash could be spent on it: a part returned truncated or with an encoding problem, a body part no read returns, or two parts of one text type in a list. ' +
-          FIELDS_TOOL_DESC + ' Here fields:["bodyHtml"] returns the HTML body ALONE, the way to read a large HTML draft within the output limit. A projection naming a body field or bodyHash brings bodyHash or bodyHashWithheld along; on a draft this server wrote, which stores a text part beside its HTML, fields:["bodyHtml"] withholds the hash and names the read to make.',
+          ' Reading a draft also returns bodyHash, which edit_draft needs to write or clear its body. This is the only read that issues one (draft_email\'s result and a body edit\'s result carry one too); get_thread never does, and raw:true returns neither field. When it cannot be issued, bodyHashWithheld says why, never silence. Two reasons name the read to make, because this one did not show the whole body: a read that left out a body part the draft carries (a default read of a draft with text and HTML parts among them: read fields:["bodyText","bodyHtml","bodyHash"] or verbose:true), and stripQuoted:true. The others say to recreate the draft, since no hash could be spent on it: a part returned truncated or with an encoding problem, a body part no read returns, or two parts of one text type in a list. ' +
+          FIELDS_TOOL_DESC + ' Here fields:["bodyHtml"] returns the HTML body alone, the way to read a large HTML draft within the output limit. A projection naming a body field or bodyHash brings bodyHash or bodyHashWithheld along; on a draft this server wrote, which stores a text part beside its HTML, fields:["bodyHtml"] withholds the hash and names the read to make.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -905,14 +927,14 @@ const TOOLS = [
       },
       {
         name: 'draft_email',
-        description: 'Compose a draft: a new message, a reply or a forward (see mode); the only tool that composes one. IT ALWAYS SAVES A DRAFT AND NEVER SENDS: review it, then send it with send_draft. (A calendar write can also make the server email an event\'s attendees from this account; see `notify` on the calendar write tools.) ' +
-          'NOTHING IS PLACED WITHOUT ITS TOKEN: {{signature}} places the sign-off, {{quote}} a reply\'s history and {{forward}} a forward\'s, so a reply without {{quote}} is stored without the conversation (the result says so). Each mode takes only its own history token. ' + SIGNATURE_IS_SIGN_OFF_DESC +
+        description: 'Compose a draft: a new message, a reply or a forward (see mode); the only tool that composes one. It always saves a draft and never sends: review it, then send it with send_draft. (A calendar write can also make the server email an event\'s attendees from this account; see `notify` on the calendar write tools.) ' +
+          'Nothing is placed without its token: {{signature}} places the sign-off, {{quote}} a reply\'s history and {{forward}} a forward\'s, so a reply without {{quote}} is stored without the conversation (the result says so). Each mode takes only its own history token. ' + SIGNATURE_IS_SIGN_OFF_DESC +
           ' Tokens expand once, at write: the stored draft is the finished message and holds no token. A block goes at the token\'s exact position with nothing added around it, so the spacing is yours. The canonical shape puts the sign-off above the history with one blank line (text) or one empty block (HTML) between, e.g. a reply htmlBody "<p>Agreed, Friday works.</p><div>{{signature}}</div><div><br></div>{{quote}}"; a forward is the same with {{forward}}, and a new message ends at the signature. ' + JOIN_RESULT_DESC +
           ' The result carries bodyHash for edit_draft, or bodyHashWithheld saying why not. ' +
-          'Put tokens between elements: the scan is raw text, so a token inside an attribute, comment or non-text element expands THERE. Put each token in both parts, or supply one part: an htmlBody alone gets a text alternative derived from it, a textBody alone ships no HTML. {{ quote }} with inner spaces is the token, and {quote} with single braces is plain text; a near-miss spelling or a repeated token is refused. To write the braces as text, escape them ("\\\\{{" in JSON); the backslash is consumed only before signature, quote or forward. A stripQuoted read of a forward hides any prose placed below {{forward}}; below {{quote}} it survives. ' +
-          'A REPLY IS REPLY-ALL BY DEFAULT and also carries the original\'s Bcc; naming to or cc turns both carries off (see to, cc and bcc). The result reports the to, cc and bcc stored. ' +
+          'Put tokens between elements: the scan is raw text, so a token inside an attribute, comment or non-text element expands there. Put each token in both parts, or supply one part: an htmlBody alone gets a text alternative derived from it, a textBody alone ships no HTML. {{ quote }} with inner spaces is the token, and {quote} with single braces is plain text; a near-miss spelling or a repeated token is refused. To write the braces as text, escape them ("\\\\{{" in JSON); the backslash is consumed only before signature, quote or forward. A stripQuoted read of a forward hides any prose placed below {{forward}}; below {{quote}} it survives. ' +
+          'A reply is reply-all by default and also carries the original\'s Bcc; naming to or cc turns both carries off (see to, cc and bcc). The result reports the to, cc and bcc stored. ' +
           'On send, send_draft marks exactly the copy given as originalEmailId answered or forwarded; a forward of an original with no usable Message-ID cannot be marked, and the result says so. ' +
-          'Quoted and forwarded HTML is sanitised (scripts, styles and event handlers removed; remote images kept) and re-sent under your From. IMAGES THE ORIGINAL DISPLAYED ARE RE-SENT to this draft\'s recipients, so a reply or forward can send image data you never attached. ' + CARRIED_IMAGE_BOUND_DESC +
+          'Quoted and forwarded HTML is sanitised (scripts, styles and event handlers removed; remote images kept) and re-sent under your From. Images the original displayed are re-sent to this draft\'s recipients, so a reply or forward can send image data you never attached. ' + CARRIED_IMAGE_BOUND_DESC +
           ' They ride in the block only when htmlBody is non-blank and holds the history token; otherwise a reply drops them and a forward attaches them (not with includeOriginalAttachments:false), and the result says how many. Omit {{quote}} and nothing of the original is re-sent. To embed an image of your own, give an attachments item a cid. An identity signature showing an embedded (cid:) image is refused in an html body unless an attachments item supplies that cid.',
         inputSchema: {
           type: 'object',
@@ -924,17 +946,17 @@ const TOOLS = [
             },
             originalEmailId: {
               type: 'string',
-              description: 'mode:\'reply\' and mode:\'forward\' only, and REQUIRED on both: the ID of the message being replied to or forwarded. Refused on mode:\'new\'.',
+              description: 'mode:\'reply\' and mode:\'forward\' only, and required on both: the ID of the message being replied to or forwarded. Refused on mode:\'new\'.',
             },
             to: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'Recipients. Required on a forward. On a reply it defaults to the original\'s Reply-To, else its From, and NAMING to TURNS REPLY-ALL OFF: no cc or Bcc is carried, so pass it to answer one person and omit it to answer everyone. On every recipient field here an empty value ([] or "") counts as omitted. Each entry is "Name <email>" or a bare address; in a comma-separated string, quote a display name that holds a comma ("Smith, John" <john@example.com>).' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'Recipients. Required on a forward. On a reply it defaults to the original\'s Reply-To, else its From, and naming to turns reply-all off: no cc or Bcc is carried, so pass it to answer one person and omit it to answer everyone. On every recipient field here an empty value ([] or "") counts as omitted. Each entry is "Name <email>" or a bare address; in a comma-separated string, quote a display name that holds a comma ("Smith, John" <john@example.com>).' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
             },
             cc: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'CC. On a reply it defaults to REPLY-ALL: the original\'s To and CC, minus your own identities and anyone already in to, deduplicated, and left out when nobody remains. That default runs only when you name neither to nor cc; naming cc turns off the cc and Bcc carry, while an absent to still defaults. Entries, accepted forms and an empty value as `to`.' + LENIENT_LIST_DESC,
+              description: 'CC. On a reply it defaults to reply-all: the original\'s To and CC, minus your own identities and anyone already in to, deduplicated, and left out when nobody remains. That default runs only when you name neither to nor cc; naming cc turns off the cc and Bcc carry, while an absent to still defaults. Entries, accepted forms and an empty value as `to`.' + LENIENT_LIST_DESC,
             },
             bcc: {
               type: ['array', 'string'],
@@ -943,7 +965,7 @@ const TOOLS = [
             },
             from: {
               type: 'string',
-              description: 'Sender; defaults to the account\'s primary address. A bare address or "Name <email>": the address must match one of your verified identities, and it picks whose signature {{signature}} expands to. The name is not checked and is written as given; without one, the identity\'s configured name is used. A WILDCARD identity ("*@example.com") cannot send as its pattern: passing the pattern is refused, and so is omitting from when the default identity is a wildcard. Name a concrete address in its domain, which the wildcard still verifies and signs; give your own display name too, or every address in the domain carries its one configured name.',
+              description: 'Sender; defaults to the account\'s primary address. A bare address or "Name <email>": the address must match one of your verified identities, and it picks whose signature {{signature}} expands to. The name is not checked and is written as given; without one, the identity\'s configured name is used. A wildcard identity ("*@example.com") cannot send as its pattern: passing the pattern is refused, and so is omitting from when the default identity is a wildcard. Name a concrete address in its domain, which the wildcard still verifies and signs; give your own display name too, or every address in the domain carries its one configured name.',
             },
             replyTo: {
               type: ['array', 'string'],
@@ -956,7 +978,7 @@ const TOOLS = [
             },
             subject: {
               type: 'string',
-              description: 'Optional. A reply inherits "Re: <original subject>" and a forward "Fwd: <original subject>", never doubled ("Re[2]:" and "RE :" count as prefixed); a blank one counts as omitted. A changed subject detaches the draft from its conversation in the Fastmail UI until it is sent; recipients still thread. A mode:\'new\' subject starting "Re:", "Fwd:" or "Fw:" is stored as written with a NOTE, since mode:\'new\' writes no threading headers: use reply or forward with originalEmailId, or pass inReplyTo/references (which silences the note).',
+              description: 'Optional. A reply inherits "Re: <original subject>" and a forward "Fwd: <original subject>", never doubled ("Re[2]:" and "RE :" count as prefixed); a blank one counts as omitted. A changed subject detaches the draft from its conversation in the Fastmail UI until it is sent; recipients still thread. A mode:\'new\' subject starting "Re:", "Fwd:" or "Fw:" is stored as written with a note, since mode:\'new\' writes no threading headers: use reply or forward with originalEmailId, or pass inReplyTo/references (which silences the note).',
             },
             textBody: {
               type: 'string',
@@ -978,13 +1000,13 @@ const TOOLS = [
             },
             asAttachment: {
               type: ['boolean', 'string'],
-              description: lenientBool('mode:\'forward\' only: attach the original whole, byte for byte, as a .eml instead of inline (default false). IT EXPOSES THE FULL HEADERS: the Received chain, authentication results and, for a message from Sent, any Bcc recipients, which an inline forward would not. Use it instead of {{forward}}, not with it. With no body of yours, "Forwarded message attached." is written.'),
+              description: lenientBool('mode:\'forward\' only: attach the original whole, byte for byte, as a .eml instead of inline (default false). It exposes the full headers: the Received chain, authentication results and, for a message from Sent, any Bcc recipients, which an inline forward would not. Use it instead of {{forward}}, not with it. With no body of yours, "Forwarded message attached." is written.'),
             },
             includeOriginalAttachments: {
               type: ['boolean', 'string'],
               description: lenientBool('mode:\'forward\' only: carry the original\'s regular attachments (default true; with asAttachment they ride inside the .eml). Images the forwarded block displays are carried regardless.'),
             },
-            attachments: attachmentsSchemaProperty(false, "NEW attachments to add (a forward carries the original's own; see includeOriginalAttachments). "),
+            attachments: attachmentsSchemaProperty(false, "New attachments to add (a forward carries the original's own; see includeOriginalAttachments). "),
           },
           required: ['mode'],
         },
@@ -992,12 +1014,12 @@ const TOOLS = [
       {
         name: 'edit_draft',
         description: 'Edit a draft. Only the fields you pass change; an empty value is refused, so name a field in clearFields to clear it (a cleared draft may not be sendable). ' +
-          'THE BODY YOU SUPPLY IS STORED EXACTLY AS WRITTEN: nothing is appended, removed or recognised in it. To keep a reply\'s quote or a forward\'s block, hand the whole body back with your edits made in it; A BODY SENT WITHOUT THE QUOTE DROPS IT, with no warning. bodyEdits changes part of the body without handing the rest back. The one exception is expandSignature:true. A mistyped {{...}} token is stored as written, braces showing, and noted, not refused (see expandSignature). ' +
+          'The body you supply is stored exactly as written: nothing is appended, removed or recognised in it. To keep a reply\'s quote or a forward\'s block, hand the whole body back with your edits made in it; a body sent without the quote drops it, with no warning. bodyEdits changes part of the body without handing the rest back. The one exception is expandSignature:true. A mistyped {{...}} token is stored as written, braces showing, and noted, not refused (see expandSignature). ' +
           'An edit that writes or clears a body needs bodyHash, which proves your copy is current; a wrong or missing one is refused. Metadata-only edits (subject, recipients, attachments) need none and leave the bodies alone, though an attachment edit can make a hash you hold stale: the next body edit is then refused, and you re-read. ' +
           'The text body is a fallback of the HTML: an htmlBody-only edit regenerates it, discarding a custom textBody (the result says so); a textBody-only edit, or clearing textBody, while htmlBody exists is refused; clearing htmlBody makes the draft plain text, and htmlBody on a text-only draft makes it HTML. A forward draft stays one through every edit (see clearFields). ' +
-          'EACH EDIT CREATES A REPLACEMENT DRAFT WITH A NEW ID and destroys the old one, as the Fastmail web app does. THE REPLACED DRAFT IS NOT RECOVERABLE: nothing goes to Trash, so a body you replace is gone. Threading headers, attachments and keywords carry over. A draft filed outside Drafts is edited in place there; one in Trash is refused. ' +
+          'Each edit creates a replacement draft with a new id and destroys the old one, as the Fastmail web app does. The replaced draft is not recoverable: nothing goes to Trash, so a body you replace is gone. Threading headers, attachments and keywords carry over. A draft filed outside Drafts is edited in place there; one in Trash is refused. ' +
           'A body edit\'s result gives the saved body sizes, noting a text part derived from the html, and the bodyHash for your next edit. When it withholds the hash it says why: re-read after an edit whose body is text derived from html or whose read-back failed; recreate the draft when its body is one no hash can be spent on (a part flagged truncated or with an encoding problem, a body part no read returns, or two parts of one text type in a list). ' +
-          'Embedded (cid:) images: one the edited body still displays keeps its identifier; one it no longer displays is removed if this server put it there, and otherwise BECOMES A REGULAR ATTACHMENT; the result says what stays embedded. A body part that is neither text nor a carriable image, audio, video or message, or two interleaved parts of one text type, cannot be rebuilt and is refused: recreate the draft.',
+          'Embedded (cid:) images: one the edited body still displays keeps its identifier; one it no longer displays is removed if this server put it there, and otherwise becomes a regular attachment; the result says what stays embedded. A body part that is neither text nor a carriable image, audio, video or message, or two interleaved parts of one text type, cannot be rebuilt and is refused: recreate the draft.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1026,7 +1048,7 @@ const TOOLS = [
             },
             subject: {
               type: 'string',
-              description: 'Replacement subject. A "Re:", "Fwd:" or "Fw:" subject on a draft with no threading headers draws a NOTE: an edit cannot add them, so to thread, compose a new draft with draft_email in reply or forward mode and delete this one.',
+              description: 'Replacement subject. A "Re:", "Fwd:" or "Fw:" subject on a draft with no threading headers draws a note: an edit cannot add them, so to thread, compose a new draft with draft_email in reply or forward mode and delete this one.',
             },
             textBody: {
               type: 'string',
@@ -1041,8 +1063,8 @@ const TOOLS = [
               items: {
                 type: 'object',
                 properties: {
-                  find: { type: 'string', description: 'REQUIRED. The exact text to replace, as the stored body holds it; must occur exactly once. Never trimmed.' },
-                  replace: { type: 'string', description: 'REQUIRED. What to put in its place, stored as written; an empty string deletes the match.' },
+                  find: { type: 'string', description: 'Required. The exact text to replace, as the stored body holds it; must occur exactly once. Never trimmed.' },
+                  replace: { type: 'string', description: 'Required. What to put in its place, stored as written; an empty string deletes the match.' },
                 },
                 required: ['find', 'replace'],
               },
@@ -1059,7 +1081,7 @@ const TOOLS = [
             },
             expandSignature: {
               type: ['boolean', 'string'],
-              description: lenientBool("Expand a {{signature}} in the body this edit writes, or in a bodyEdits replace, into the identity's sign-off. OFF BY DEFAULT: without it the body is stored character for character, {{signature}} included, so a placeholder planted in quoted text never triggers a rewrite. " + SIGNATURE_IS_SIGN_OFF_DESC + " Put it where your message ends: canonically above the history you hand back, with one blank line (text) or one empty block (HTML) between, e.g. htmlBody \"<p>Agreed, Friday works.</p><div>{{signature}}</div><div><br></div>\" then the quoted original. The block goes at the token with nothing added around it, so the spacing is yours. " + JOIN_RESULT_DESC + " With true, no {{signature}}, or the same token twice in a part, is refused; put it in both parts, or supply one (an htmlBody alone gets a derived text part, a textBody alone ships no HTML). A signature showing an embedded (cid:) image is refused in an html body unless an attachments item supplies that cid. {{quote}} and {{forward}} never expand here: they are stored as typed. A NEAR-MISS ({{Signature}}, {{{signature}}}) OR A {{...}} NAMING NO TOKEN ({{sig}}) IS STORED AS WRITTEN, braces showing, and noted rather than refused, flagged or not. Notes name only what THIS edit added: anything the stored body already held passes in silence, and each spelling is named once per edit. To store the braces as text under this flag, escape them (\"\\\\{{\" in JSON): the backslash is consumed and a bare {{signature}} stored, which expands again only on a later flagged edit; an escaped {{quote}} or {{forward}} keeps its backslash. Unflagged, an escape is stored as written, backslash included."),
+              description: lenientBool("Expand a {{signature}} in the body this edit writes, or in a bodyEdits replace, into the identity's sign-off. Off by default: without it the body is stored character for character, {{signature}} included, so a placeholder planted in quoted text never triggers a rewrite. " + SIGNATURE_IS_SIGN_OFF_DESC + " Put it where your message ends: canonically above the history you hand back, with one blank line (text) or one empty block (HTML) between, e.g. htmlBody \"<p>Agreed, Friday works.</p><div>{{signature}}</div><div><br></div>\" then the quoted original. The block goes at the token with nothing added around it, so the spacing is yours. " + JOIN_RESULT_DESC + " With true, no {{signature}}, or the same token twice in a part, is refused; put it in both parts, or supply one (an htmlBody alone gets a derived text part, a textBody alone ships no HTML). A signature showing an embedded (cid:) image is refused in an html body unless an attachments item supplies that cid. {{quote}} and {{forward}} never expand here: they are stored as typed. A near-miss ({{Signature}}, {{{signature}}}) or a {{...}} naming no token ({{sig}}) is stored as written, braces showing, and noted rather than refused, flagged or not. Notes name only what this edit added: anything the stored body already held passes in silence, and each spelling is named once per edit. To store the braces as text under this flag, escape them (\"\\\\{{\" in JSON): the backslash is consumed and a bare {{signature}} stored, which expands again only on a later flagged edit; an escaped {{quote}} or {{forward}} keeps its backslash. Unflagged, an escape is stored as written, backslash included."),
             },
             attachments: attachmentsSchemaProperty(true),
             removeAttachments: {
@@ -1075,7 +1097,7 @@ const TOOLS = [
               // which raises the same named rejection over the coerced array.
               type: ['array', 'string'],
               items: { type: 'string', enum: ['to', 'cc', 'bcc', 'replyTo', 'subject', 'textBody', 'htmlBody', 'attachments', 'forwardedMessageId'] },
-              description: LENIENT_LIST_DESC.trimStart() + " Fields to clear: to, cc, bcc, replyTo, subject, textBody, htmlBody, attachments, forwardedMessageId (not from), none also passed as a value. Clearing a body needs bodyHash. attachments takes off every part, embedded images included, and is refused while the surviving body still shows one. forwardedMessageId DE-FORWARDS the draft, so send_draft will not mark the original forwarded (on a forward draft its recorded sourceEmailId goes too); it leaves the forwarded block in the body, and deleting that block alone does not de-forward.",
+              description: LENIENT_LIST_DESC.trimStart() + " Fields to clear: to, cc, bcc, replyTo, subject, textBody, htmlBody, attachments, forwardedMessageId (not from), none also passed as a value. Clearing a body needs bodyHash. attachments takes off every part, embedded images included, and is refused while the surviving body still shows one. forwardedMessageId de-forwards the draft, so send_draft will not mark the original forwarded (on a forward draft its recorded sourceEmailId goes too); it leaves the forwarded block in the body, and deleting that block alone does not de-forward.",
             },
           },
           required: ['emailId'],
@@ -1083,8 +1105,8 @@ const TOOLS = [
       },
       {
         name: 'send_draft',
-        description: 'Send an existing draft. This is the ONLY tool that sends a composed message; a calendar write can also make the server email an event\'s attendees or organizer (an invitation, an update, a cancellation or a reply), see `notify` on create_calendar_event, update_calendar_event and delete_calendar_event. The draft needs recipients and a From that is a real address, not a wildcard pattern ("*@example.com"); edit it with an explicit from first. ' +
-          'IT MUST BE IN THE DRAFTS FOLDER: a draft moved anywhere else is refused, saying where it is; move it back with move_email. A draft in Drafts that also carries a label sends and KEEPS the label: the send swaps Drafts for Sent and leaves every other label and any Inbox membership. Drafts and Sent are found by role, not name; with either missing it refuses before sending, as it does for a draft whose filing cannot be read. ' +
+        description: 'Send an existing draft. This is the only tool that sends a composed message; a calendar write can also make the server email an event\'s attendees or organizer (an invitation, an update, a cancellation or a reply), see `notify` on create_calendar_event, update_calendar_event and delete_calendar_event. The draft needs recipients and a From that is a real address, not a wildcard pattern ("*@example.com"); edit it with an explicit from first. ' +
+          'It must be in the Drafts folder: a draft moved anywhere else is refused, saying where it is; move it back with move_email. A draft in Drafts that also carries a label sends and keeps the label: the send swaps Drafts for Sent and leaves every other label and any Inbox membership. Drafts and Sent are found by role, not name; with either missing it refuses before sending, as it does for a draft whose filing cannot be read. ' +
           'The draft keyword is removed after sending. An HTML-only draft sends as-is; a blank body part anywhere in the draft is refused. ' +
           'Sending a reply (In-Reply-To) marks its original answered and read, and sending a forward (X-Forwarded-Message-Id) marks it forwarded and read. A draft from draft_email\'s reply or forward mode marks exactly the copy it was composed from; otherwise the original is found by Message-ID, best-effort, and the result says whether it was marked and, if not, why. A draft with neither header marks nothing. The result also counts the embedded (cid:) images sent; it never refuses a draft over them.',
         inputSchema: {
@@ -1131,7 +1153,7 @@ const TOOLS = [
             },
             hasAttachment: {
               type: ['boolean', 'string'],
-              description: lenientBool('Filter on the server\'s hasAttachment property, the same heuristic the results show, not a count of parts: a message whose only image is a small embedded one (a signature logo) is filtered OUT by true. No filter finds embedded images; read candidates with get_email and check their attachment entries.'),
+              description: lenientBool('Filter on the server\'s hasAttachment property, the same heuristic the results show, not a count of parts: a message whose only image is a small embedded one (a signature logo) is filtered out by true. No filter finds embedded images; read candidates with get_email and check their attachment entries.'),
             },
             isUnread: {
               type: ['boolean', 'string'],
@@ -1408,7 +1430,7 @@ const TOOLS = [
                   label: { type: 'string', description: 'What this address is for, e.g. "home".' },
                 },
               },
-              description: 'Postal addresses, as {full, label?} objects only. They REPLACE the stored set: nothing merges, and any field the stored entries carried is lost.' + LENIENT_OBJECT_LIST_DESC,
+              description: 'Postal addresses, as {full, label?} objects only. They replace the stored set: nothing merges, and any field the stored entries carried is lost.' + LENIENT_OBJECT_LIST_DESC,
             },
             notes: {
               type: 'string',
@@ -1438,7 +1460,7 @@ const TOOLS = [
       {
         name: 'delete_contact',
         description:
-          'Delete a contact. IRREVERSIBLE: a contact does not go to Trash. Returns {deleted, deletedCard}: the id, and the card as it stood just before, which is the only copy left. ' +
+          'Delete a contact. Irreversible: a contact does not go to Trash. Returns {deleted, deletedCard}: the id, and the card as it stood just before, which is the only copy left. ' +
           CONTACT_ECHO_DESC +
           CONTACT_STATE_GUARD_DESC +
           ' A card whose kind is not individual (a group, an org, a location, a device, an application) is refused, since this server cannot create one.',
@@ -1468,12 +1490,12 @@ const TOOLS = [
         name: 'list_calendar_events',
         description:
           'List events, one row per occurrence in the window (default: from the start of today in the configured zone for 31 days; one bound alone gets the other 31 days away; a trailing "Note:" line names the range searched). ' +
-          'A REPEATING EVENT IS EXPANDED: each occurrence is a row at its own dates, and every row of a series carries the series\' `id` and `url`. `recurrenceId` means start/end are that occurrence; `recurrenceRule`, `unparsedRecurrenceRule` or `recurrenceDates` means a series master at its ORIGINAL start, maybe years before the window, which the window filter never drops: check each `start`. `isRecurring` marks a series, and its absence means no repeat, except on an `unreadable` or `malformedStructure` row. ' + CALENDAR_RECURRENCE_RULE + ' ' +
+          'A repeating event is expanded: each occurrence is a row at its own dates, and every row of a series carries the series\' `id` and `url`. `recurrenceId` means start/end are that occurrence; `recurrenceRule`, `unparsedRecurrenceRule` or `recurrenceDates` means a series master at its original start, maybe years before the window, which the window filter never drops: check each `start`. `isRecurring` marks a series, and its absence means no repeat, except on an `unreadable` or `malformedStructure` row. ' + CALENDAR_RECURRENCE_RULE + ' ' +
           '`unreadable: true` marks an "Untitled" row with no dates, from a record with no readable event: its times, busy state and repeat are unknown. `malformedStructure: true` marks data that is not well formed, so a missing field may be unread; an all-day series the listing does not re-read can go unmarked (get_calendar_event marks it). Each adds a "Note:" line. ' +
           'Rows never carry `participants` or `organizer`, so a missing attendee list does not mean none: call get_calendar_event before any write to see who it can mail. ' +
           `${CALENDAR_READ_TIMES} On a listed row, a floating end beside a zoned start is on the start's zone, and an unresolvable stored zone is named as \`native: { timeZone }\` with no clock, the times being the calendar server's conversion. ` +
           '`transparency` appears only on an event that does not block time ("free", or a nonstandard stored token, verbatim); a row without it is busy, unless `unreadable` or `malformedStructure`. ' +
-          'Rows are filtered exactly against the window: an event overlapping it is returned, an all-day event judged by its local days and a floating event by its own clock in the configured zone. AN EMPTY RESULT IS NOT PROOF OF A FREE DAY: see the dates-only series above and the broken collection below. ' +
+          'Rows are filtered exactly against the window: an event overlapping it is returned, an all-day event judged by its local days and a floating event by its own clock in the configured zone. An empty result is not proof of a free day: see the dates-only series above and the broken collection below. ' +
           `A series with more than ${CALENDAR_MAX_OCCURRENCES_PER_SERIES} occurrences in the range fails the whole call, naming it; narrow the window. ` +
           'A discovery failure, or a calendar that fails when its events are read, fails the call. A collection broken in the calendar-home listing is left out and named in a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" with its path; if it was a calendar, its events are missing from the rows and the total. A list built while one was broken is never cached. A collection this account cannot see leaves no trace.',
         inputSchema: {
@@ -1486,12 +1508,12 @@ const TOOLS = [
             startDate: {
               type: 'string',
               description:
-                'Start of the window, inclusive. A date (2027-03-01) is LOCAL midnight in the configured zone (FASTMAIL_TIMEZONE, else this server\'s own), not UTC; a datetime with Z or an offset is that instant, and one with neither is local time. A relative date is the local date it names: today, yesterday, tomorrow, or a whole number then d, w, m or y (7d, 2w, 3m, 1y) counted BACK from today in the configured zone, + counting ahead (+7d); a month or year step clamps to the month\'s last day. A trailing "Note:" line gives what each relative bound resolved to. Other spellings and days a month does not have are refused, listing the accepted forms, and so is a startDate that does not resolve before endDate.',
+                'Start of the window, inclusive. A date (2027-03-01) is local midnight in the configured zone (FASTMAIL_TIMEZONE, else this server\'s own), not UTC; a datetime with Z or an offset is that instant, and one with neither is local time. A relative date is the local date it names: today, yesterday, tomorrow, or a whole number then d, w, m or y (7d, 2w, 3m, 1y) counted back from today in the configured zone, + counting ahead (+7d); a month or year step clamps to the month\'s last day. A trailing "Note:" line gives what each relative bound resolved to. Other spellings and days a month does not have are refused, listing the accepted forms, and so is a startDate that does not resolve before endDate.',
             },
             endDate: {
               type: 'string',
               description:
-                'End of the window, exclusive; the same forms as startDate. A date (or relative date) covers that WHOLE local day (2027-03-10 runs to midnight starting the 11th), so one day is startDate and endDate on the same date; a datetime is taken literally as the exclusive end.',
+                'End of the window, exclusive; the same forms as startDate. A date (or relative date) covers that whole local day (2027-03-10 runs to midnight starting the 11th), so one day is startDate and endDate on the same date; a datetime is taken literally as the exclusive end.',
             },
             limit: {
               type: ['number', 'string'],
@@ -1509,10 +1531,11 @@ const TOOLS = [
         name: 'get_calendar_event',
         description:
           'Get one calendar event by id, with its `organizer` and `participants`, which list_calendar_events does not return: call it before changing or deleting an event to see who the server can mail. A participant shown `silent: true` is not mailed; the write tools\' `notify` decides when the rest are. `malformedStructure: true` means the event\'s data is not well formed and the details shown may be incomplete; a trailing "Note:" line says so. ' +
-          'A repeating event comes back as the SERIES MASTER, unexpanded: `isRecurring` is set and start/end are the series\' original dates, not the next occurrence; list_calendar_events with a window gives the occurrences. A record holding only edited occurrences returns one of them with a `recurrenceId`, so a `recurrenceId` here means this is not the master. ' + CALENDAR_RECURRENCE_RULE + ' The id is the series id: update_calendar_event and respond_to_calendar_event refuse it, and delete_calendar_event deletes one occurrence of it given `occurrence`. ' +
+          'A repeating event comes back as the series master, unexpanded: `isRecurring` is set and start/end are the series\' original dates, not the next occurrence; list_calendar_events with a window gives the occurrences. A record holding only edited occurrences returns one of them with a `recurrenceId`, so a `recurrenceId` here means this is not the master. ' + CALENDAR_RECURRENCE_RULE + ' The id is the series id: update_calendar_event and respond_to_calendar_event refuse it, and delete_calendar_event deletes one occurrence of it given `occurrence`. ' +
           `${CALENDAR_READ_TIMES} \`unresolvedTimeZone\` names a zone this server cannot resolve that \`start\` is in: \`start\`, and \`end\` unless stored otherwise, are on that zone's clock, unconverted (\`unresolvedEndTimeZone\` for an \`end\` in another zone). ` +
           '`transparency` is always present: "busy" or "free", or a nonstandard stored token verbatim; a record that says nothing is reported "busy" by default. ' +
-          'An id two calendars share returns the FIRST copy (the one at the url, when a url is passed) and adds `otherCopies`, naming each other copy\'s calendar and `url`, with a trailing "Note:" line; the write tools refuse that id, so pass a copy\'s `url` to act on it alone. A record holding this id that this server could not use as the event is named in `unreadableCopies` beside the event it could use, with a "Note:" line, and the write tools refuse the id while one is there; with no usable event the call fails naming them. ' +
+          '`reminders` lists each reminder as { trigger, action, relativeTo? }, the shape update_calendar_event takes: `default: true` marks one the calendar\'s default reminders supply, `unsupported: true` one this server cannot write, shown as stored. `usesDefaultReminders` says the event follows its calendar\'s defaults, which may be none. ' +
+          'An id two calendars share returns the first copy (the one at the url, when a url is passed) and adds `otherCopies`, naming each other copy\'s calendar and `url`, with a trailing "Note:" line; the write tools refuse that id, so pass a copy\'s `url` to act on it alone. A record holding this id that this server could not use as the event is named in `unreadableCopies` beside the event it could use, with a "Note:" line, and the write tools refuse the id while one is there; with no usable event the call fails naming them. ' +
           'A collection broken in the calendar listing was not searched: a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" gives its path, and a "Calendar event not found" error carries it too, since the event may be there. An answer that cannot be parsed fails the call, never reads as not found.',
         inputSchema: {
           type: 'object',
@@ -1527,8 +1550,8 @@ const TOOLS = [
       },
       {
         name: 'create_calendar_event',
-        description: `Create a single (non-repeating) event. A date-only start and end make an all-day event, and end is exclusive: a one-day event on 2026-04-01 has end 2026-04-02. AN ALL-DAY EVENT IS CREATED FREE AND A TIMED ONE BUSY, unless \`transparency\` says otherwise. start and end are both dates or both times, end later than start. A time with no Z or offset is a wall clock in \`timeZone\`, or else the configured zone; one with Z or an offset names its own instant. Both are written in that one zone, so an event whose ends sit in different zones cannot be made here. A wall clock the zone skips when daylight saving starts is moved forward by the gap (02:30 is written as 03:30); one it repeats is read as its first pass. A Z/offset value in the second pass of a repeated hour has no clock there: with both values Z/offset, both are written in UTC; beside a wall clock it is refused. Spellings are as \`start\` gives them. The response gives the stored start and end on the configured clock, each with where it was written: a zone (and its clock there, where not the configured one), UTC, or all-day. ` +
-          `PARTICIPANTS ARE EMAILED AN INVITATION UNLESS notify: false (see \`notify\`). Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
+        description: `Create a single (non-repeating) event. A date-only start and end make an all-day event, and end is exclusive: a one-day event on 2026-04-01 has end 2026-04-02. An all-day event is created free and a timed one busy, unless \`transparency\` says otherwise. start and end are both dates or both times, end later than start. A time with no Z or offset is a wall clock in \`timeZone\`, or else the configured zone; one with Z or an offset names its own instant. Both are written in that one zone, so an event whose ends sit in different zones cannot be made here. A wall clock the zone skips when daylight saving starts is moved forward by the gap (02:30 is written as 03:30); one it repeats is read as its first pass. A Z/offset value in the second pass of a repeated hour has no clock there: with both values Z/offset, both are written in UTC; beside a wall clock it is refused. Spellings are as \`start\` gives them. The response gives the stored start and end on the configured clock, each with where it was written: a zone (and its clock there, where not the configured one), UTC, or all-day. ` +
+          `Participants are emailed an invitation unless notify: false (see \`notify\`). With no \`reminders\`, the event follows its calendar's default reminders (see \`reminders\`). Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
           'A collection broken in the calendar listing cannot be the target: naming it is refused as "Calendar not found", listing the calendars that answered and its path. A write elsewhere succeeds with a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" naming it.',
         inputSchema: {
           type: 'object',
@@ -1577,16 +1600,17 @@ const TOOLS = [
               type: ['boolean', 'string'],
               description: lenientBool('Whether the participants are emailed an invitation. Default true: the server invites them as soon as the event is written. false writes each attendee silent (get_calendar_event shows `silent: true`), so the server mails them nothing now and nothing on any later update or delete, until update_calendar_event with notify: true invites them. Ignored without participants. The response says which was asked of the server; it cannot say whether mail went'),
             },
+            reminders: remindersSchemaProperty('Omitted, the event follows its calendar\'s default reminders, if the calendar has any, as an event made in Fastmail does; [] makes an event with none.'),
           },
           required: ['calendarId', 'title', 'start', 'end'],
         },
       },
       {
         name: 'update_calendar_event',
-        description: `Update a single (non-repeating) event. A field left out is unchanged, and everything else stored (attendees, alarms, other properties) is kept. A repeating event is refused whatever is passed (change it in the Fastmail web interface), and so is one someone else organises (answer it with respond_to_calendar_event). Adding guests to an event that has none besides you invites them and lists you as an accepted participant unless notify is false, as on create; on an event with no organizer it also makes you its organizer. A blank title, description or location is refused; clearFields deletes description, location or transparency. ` +
-          `A NEW TIME IS WRITTEN IN THE EVENT'S OWN ZONE: a wall clock (no Z or offset) is read in \`timeZone\`, or else the configured zone, a Z/offset value names its own instant, and either is written as that instant on the clock of the zone that side is stored in, so an event stored at 09:00 Pacific/Auckland moved to "06:00" on an Australia/Sydney account is written as 08:00 Pacific/Auckland. On a floating event a wall clock stays floating and a Z/offset value is written in the configured zone. A value for a side stored in UTC is written in the configured zone, or in the named zone the other side keeps, and a UTC side left alone is rewritten to the same instant on that clock (both stay in UTC where that instant is a second pass through a repeated hour). A wall clock the zone skips when daylight saving starts is moved forward by the gap; one it repeats is read as its first pass; a Z/offset value in the second pass is written in UTC only when both values end up in UTC, and is refused otherwise. Spellings are as \`start\` gives them. ` +
-          `A new value must end up in the same form as the start or end it sits beside, passed or stored, with end later than start, so moving an event to another day takes both start and end; ends in two different named zones are ordered by instant (Rome 10:00 to New York 08:00 the same day is written), and not ordered at all where either zone cannot be resolved. An event stored with a length instead of an end keeps that length when only start changes, so its end moves with the start; passing end replaces the length. A stored start or end that is malformed, or in a zone this server cannot resolve, refuses a write into it, the error saying what to pass. FREE/BUSY CHANGES ONLY THROUGH \`transparency\` OR clearFields, never as a side effect, even when the event switches between all-day and timed. The response gives each side written on the configured clock and where it was written: a zone (and its clock there, where not the configured one), UTC, floating or all-day. ` +
-          `MAIL FOLLOWS \`notify\` (see it). WARNING: \`participants\` replaces the guest list and each guest's data (status, role), except that a guest who stays keeps whether they are silent; your own line as organizer is kept, and participants: [] removes every guest. Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
+        description: `Update a single (non-repeating) event. A field left out is unchanged, and everything else stored (attendees, other properties) is kept; reminders change only through \`reminders\`. A repeating event is refused whatever is passed (change it in the Fastmail web interface), and so is one someone else organises (answer it with respond_to_calendar_event), except that its \`transparency\` and \`reminders\` can be changed in a call that passes nothing else; that write mails no one. Adding guests to an event that has none besides you invites them and lists you as an accepted participant unless notify is false, as on create; on an event with no organizer it also makes you its organizer. A blank title, description or location is refused; clearFields deletes description, location or transparency. ` +
+          `A new time is written in the event's own zone: a wall clock (no Z or offset) is read in \`timeZone\`, or else the configured zone, a Z/offset value names its own instant, and either is written as that instant on the clock of the zone that side is stored in, so an event stored at 09:00 Pacific/Auckland moved to "06:00" on an Australia/Sydney account is written as 08:00 Pacific/Auckland. On a floating event a wall clock stays floating and a Z/offset value is written in the configured zone. A value for a side stored in UTC is written in the configured zone, or in the named zone the other side keeps, and a UTC side left alone is rewritten to the same instant on that clock (both stay in UTC where that instant is a second pass through a repeated hour). A wall clock the zone skips when daylight saving starts is moved forward by the gap; one it repeats is read as its first pass; a Z/offset value in the second pass is written in UTC only when both values end up in UTC, and is refused otherwise. Spellings are as \`start\` gives them. ` +
+          `A new value must end up in the same form as the start or end it sits beside, passed or stored, with end later than start, so moving an event to another day takes both start and end; ends in two different named zones are ordered by instant (Rome 10:00 to New York 08:00 the same day is written), and not ordered at all where either zone cannot be resolved. An event stored with a length instead of an end keeps that length when only start changes, so its end moves with the start; passing end replaces the length. A stored start or end that is malformed, or in a zone this server cannot resolve, refuses a write into it, the error saying what to pass. Free/busy changes only through \`transparency\` or clearFields, never as a side effect, even when the event switches between all-day and timed. The response gives each side written on the configured clock and where it was written: a zone (and its clock there, where not the configured one), UTC, floating or all-day. ` +
+          `Mail follows \`notify\` (see it). Warning: \`participants\` replaces the guest list and each guest's data (status, role), except that a guest who stays keeps whether they are silent; your own line as organizer is kept, and participants: [] removes every guest. Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
           'A collection broken in the calendar listing was not searched: the copy found elsewhere is patched, a copy with the same id in that collection is not, and a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" names its path; a "Calendar event not found" error carries it too.',
         inputSchema: {
           type: 'object',
@@ -1633,6 +1657,16 @@ const TOOLS = [
               type: ['boolean', 'string'],
               description: lenientBool('Whether the server\'s scheduling mail runs for this change: invitations, updates and cancellations to the attendees of an event you organise. Omitted, it is on when this change adds guests to an event that has none besides you, and otherwise only when the event has not ended (judged on the end this change leaves) and at least one attendee is mailed, that is, not shown `silent: true` by get_calendar_event. When this change adds no guests, it is off for an event with no organizer. Even on, the server may send nothing for an event that ended long ago. false suppresses this one write\'s mail and marks nothing on the event. true on an event you organise also clears the silent mark from every attendee, which invites them; passed alone, that is an update in itself, and notify alone is otherwise refused as changing nothing. The response says what was asked of the server and why; it cannot say whether mail went'),
             },
+            reminders: remindersSchemaProperty(
+              'The whole list: a stored reminder left out is removed, which is refused unless replaceReminders is true, the refusal listing what would go. ' +
+              'Pass get_calendar_event\'s `reminders` back with your change (`default` is ignored; keep `unsupported` on an entry shown with it, since without it the entry is added as a new reminder): a reminder that stays keeps everything stored on it, and a call that only adds needs no flag. ' +
+              'One shown `unsupported` is never removed here and need not be passed. Omitted, the reminders are untouched; [] removes them all. ' +
+              'Any change to an event that follows its calendar\'s defaults ends that: its reminders become the ones stored on it, the response says so, and no tool here puts it back.',
+            ),
+            replaceReminders: {
+              type: ['boolean', 'string'],
+              description: lenientBool('Lets `reminders` remove stored reminders; the response then returns each removed one as it was stored. Refused without `reminders`'),
+            },
             clearFields: {
               type: ['array', 'string'],
               items: { type: 'string', enum: ['description', 'location', 'transparency'] },
@@ -1647,9 +1681,9 @@ const TOOLS = [
         description:
           'Delete a calendar event by id, or with `occurrence` one occurrence of a repeating event.' +
           ' Deleting a whole event is irreversible: it does not go to Trash, and only its id and url are echoed back. A wrong id that names a real single event still deletes it, so call get_calendar_event first if the id might be wrong; that response is the only copy you will have, and it shows who will be mailed.' +
-          ' CAN SEND MAIL, as `notify` says: deleting an event you organise asks the server to email its attendees a cancellation from this account, and deleting an invitation you received asks it to email the organizer a DECLINE, with no send_draft call; pass notify: false to drop one quietly.' +
+          ' Can send mail, as `notify` says: deleting an event you organise asks the server to email its attendees a cancellation from this account, and deleting an invitation you received asks it to email the organizer a decline, with no send_draft call; pass notify: false to drop one quietly.' +
           ' A whole repeating event is refused whatever is passed.' +
-          ' With `occurrence`, the series gains one exclusion and every other occurrence survives; it sends no mail. If the write lands but the occurrence is not shown gone, the call still returns, its first line saying NOT REMOVED (the server still lists it, and the exclusion may have removed a different one) or NOT CONFIRMED (the check after the write could not show it gone); either way the exclusion is written. The response echoes the stored record before the write, raw, as `previousICalendar`: create_calendar_event can remake the occurrence from it as a single event outside the series, without alarms or anything else it has no parameter for, but no tool removes an exclusion, so the occurrence cannot be put back into the series.' +
+          ' With `occurrence`, the series gains one exclusion and every other occurrence survives; it sends no mail. If the write lands but the occurrence is not shown gone, the call still returns, its first line saying "Not removed" (the server still lists it, and the exclusion may have removed a different one) or "Not confirmed" (the check after the write could not show it gone); either way the exclusion is written. The response echoes the stored record before the write, raw, as `previousICalendar`: create_calendar_event can remake the occurrence from it as a single event outside the series, without anything it has no parameter for, but no tool removes an exclusion, so the occurrence cannot be put back into the series.' +
           ' A collection broken in the calendar listing was not searched: a copy with the same id there survives, and a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" names its path; a "Calendar event not found" error carries it too.',
         inputSchema: {
           type: 'object',
@@ -1665,7 +1699,7 @@ const TOOLS = [
             occurrence: {
               // 'null' is admitted because it reads as omitted; a validating client would refuse it first.
               type: ['string', 'null'],
-              description: 'Delete ONE occurrence of the repeating event eventId names: pass that occurrence\'s `recurrenceId` from list_calendar_events. Spellings: a date (YYYY-MM-DD) for an all-day series and only for one, a Z or offset instant, or a time with no Z/offset read on the ' + CONFIGURED_TIMEZONE + ' clock, as list_calendar_events shows `recurrenceId`. It never falls back to deleting the whole event. Refused, with nothing deleted, where this server cannot remove that occurrence safely (the first occurrence, an edited one, one the server does not list for the series, a series with attendees, an organizer or RDATEs, among others); the error says why. null reads as omitted.',
+              description: 'Delete one occurrence of the repeating event eventId names: pass that occurrence\'s `recurrenceId` from list_calendar_events. Spellings: a date (YYYY-MM-DD) for an all-day series and only for one, a Z or offset instant, or a time with no Z/offset read on the ' + CONFIGURED_TIMEZONE + ' clock, as list_calendar_events shows `recurrenceId`. It never falls back to deleting the whole event. Refused, with nothing deleted, where this server cannot remove that occurrence safely (the first occurrence, an edited one, one the server does not list for the series, a series with attendees, an organizer or RDATEs, among others); the error says why. null reads as omitted.',
             },
           },
           required: ['eventId'],
@@ -1675,7 +1709,7 @@ const TOOLS = [
         name: 'respond_to_calendar_event',
         description:
           'Answer an invitation in this account\'s calendar: accepted, declined or tentative.' +
-          ' SENDS MAIL: Fastmail\'s calendar server emails the organizer your reply as soon as it is written, one email for each of your addresses it answers, with no send_draft call.' +
+          ' Sends mail: Fastmail\'s calendar server emails the organizer your reply as soon as it is written, one email for each of your addresses it answers, with no send_draft call.' +
           ' Only your own attendee status changes; every other line of the event stays as stored. Each of this account\'s calendar addresses the invitation lists is answered. Answering with the status you already have writes and sends nothing and returns `unchanged: true`; otherwise `answered` lists the addresses answered.' +
           ' Refused, with nothing written: a repeating event (answer it in the Fastmail web interface), one that has ended or cannot be placed in time, your own event, one with no organizer, one not listing you, a cancelled one, and one whose organizer or your line leaves scheduling to another client.' +
           ' Nothing else about an invitation can be changed, here or by update_calendar_event.' +
@@ -1698,7 +1732,7 @@ const TOOLS = [
       },
       {
         name: 'list_identities',
-        description: "List the sending identities: name, email, replyTo, and the configured signature as textSignature/htmlSignature when it has one (a blank one is omitted). replyTo, and verbose's bcc, are arrays of {name, email}. AN IDENTITY'S email MAY BE A WILDCARD PATTERN (\"*@example.com\"): it verifies and signs any address in that domain, but the pattern itself is refused as a from value; pass a concrete address in its domain. The signature is never added for you: put {{signature}} where the message ends in a draft_email body (or an edit_draft body with expandSignature:true), or write it in yourself. " + SIGNATURE_IS_SIGN_OFF_DESC + " raw=true returns the JMAP identities.",
+        description: "List the sending identities: name, email, replyTo, and the configured signature as textSignature/htmlSignature when it has one (a blank one is omitted). replyTo, and verbose's bcc, are arrays of {name, email}. An identity's email may be a wildcard pattern (\"*@example.com\"): it verifies and signs any address in that domain, but the pattern itself is refused as a from value; pass a concrete address in its domain. The signature is never added for you: put {{signature}} where the message ends in a draft_email body (or an edit_draft body with expandSignature:true), or write it in yourself. " + SIGNATURE_IS_SIGN_OFF_DESC + " raw=true returns the JMAP identities.",
         inputSchema: {
           type: 'object',
           properties: {
@@ -1756,7 +1790,7 @@ const TOOLS = [
         description:
           'Set, replace or clear the Fastmail memo on one message, the private note Fastmail\'s apps show on it: non-blank text sets it, replacing any memo, and blank text clears it.' +
           ' It is written as Fastmail\'s web client writes one: a message in the Memos mailbox linked to this exact copy, with $hasmemo set on the message. A replace writes the new memo before removing the old, and only memos linked to this copy are removed; another copy keeps its own.' +
-          ' REFUSED, with nothing written: a draft (an edit gives it a new Message-ID, cutting the memo loose), a message with no Message-ID, a memo itself, a set with no Memos mailbox, text with no visible characters, any write when the current memo cannot be looked up, and any write whose current memo cannot be echoed exactly (filed in another mailbox too, not one text/plain part, truncated, badly encoded, or its text left out).' +
+          ' Refused, with nothing written: a draft (an edit gives it a new Message-ID, cutting the memo loose), a message with no Message-ID, a memo itself, a set with no Memos mailbox, text with no visible characters, any write when the current memo cannot be looked up, and any write whose current memo cannot be echoed exactly (filed in another mailbox too, not one text/plain part, truncated, badly encoded, or its text left out).' +
           ' Returns { memoId } for a set, plus previousMemos, the text of every memo removed, when it replaced one. A clear returns { previousMemos }, { noMemoFound: true } when the message was marked but no memo was found (the mark is removed), or { unchanged: true }. failed says which part of a write did not go through and what was left; possiblyRemovedMemos holds the text of memos whose removal got no usable answer. Nothing is retried.' +
           ' Memo messages still appear in list, search and thread results. A memo the server filed in another thread is not found: a set then leaves two memos, and a clear leaves that one.',
         inputSchema: {
@@ -1880,7 +1914,7 @@ const TOOLS = [
             },
             raw: {
               type: ['boolean', 'string'],
-              description: lenientBool('Return the JMAP attachments array alone. The entries are raw either way, so raw changes only WHICH parts are listed: it drops the body-embedded ones. How many were withheld comes as a separate second message. download_attachment entry numbers always count from the full listing, never from this one.'),
+              description: lenientBool('Return the JMAP attachments array alone. The entries are raw either way, so raw changes only which parts are listed: it drops the body-embedded ones. How many were withheld comes as a separate second message. download_attachment entry numbers always count from the full listing, never from this one.'),
             },
           },
           required: ['emailId'],
@@ -1888,7 +1922,7 @@ const TOOLS = [
       },
       {
         name: 'download_attachment',
-        description: 'Download an email attachment. With path, saves it to disk and returns the path and size; a file already there is OVERWRITTEN without asking, and the result says it replaced an existing file. Without path, returns a download URL.',
+        description: 'Download an email attachment. With path, saves it to disk and returns the path and size; a file already there is overwritten without asking, and the result says it replaced an existing file. Without path, returns a download URL.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1902,7 +1936,7 @@ const TOOLS = [
             },
             path: {
               type: 'string',
-              description: `DESTINATION file path to WRITE the attachment to, never a file to read. Absolute or relative; a relative path resolves against ${getDownloadDir() || '~/Downloads/fastmail-mcp/'} (FASTMAIL_DOWNLOAD_DIR), so a bare filename lands there. A path outside that directory, by traversal or symlink, is refused; to save elsewhere, set FASTMAIL_DOWNLOAD_DIR to that root. Parent directories are created.`,
+              description: `Destination file path to write the attachment to, never a file to read. Absolute or relative; a relative path resolves against ${getDownloadDir() || '~/Downloads/fastmail-mcp/'} (FASTMAIL_DOWNLOAD_DIR), so a bare filename lands there. A path outside that directory, by traversal or symlink, is refused; to save elsewhere, set FASTMAIL_DOWNLOAD_DIR to that root. Parent directories are created.`,
             },
           },
           required: ['emailId', 'attachmentId'],
@@ -1910,7 +1944,7 @@ const TOOLS = [
       },
       {
         name: 'get_thread',
-        description: 'Get every email in a conversation thread: metadata and preview, no bodies, unless includeBodies=true, which returns each message\'s text body in the SAME call. Use that (ideally with stripQuoted) to read a whole conversation rather than one get_email per message. raw=true returns the JMAP objects. ' + MEMO_FIELD_DESC + ' date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' Drafts are excluded by default; a note says how many are hidden, so you can tell a draft reply exists, except under raw=true, where they are hidden silently. A draft only in Trash is neither shown nor counted. includeDrafts=true includes them. ' + COMPACT_ATTACHMENT_DESC + ' Under includeBodies each message also carries its attachment entries. ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + FIELDS_TOOL_DESC,
+        description: 'Get every email in a conversation thread: metadata and preview, no bodies, unless includeBodies=true, which returns each message\'s text body in the same call. Use that (ideally with stripQuoted) to read a whole conversation rather than one get_email per message. raw=true returns the JMAP objects. ' + MEMO_FIELD_DESC + ' date is local time with a UTC offset (e.g. 2026-03-02T08:00:00+10:00); raw=true gives JMAP\'s UTC. ' + SENT_AT_DESC + ' ' + LOCATION_FIELDS_DESC + ' ' + PREVIEW_SIZE_DESC + ' Drafts are excluded by default; a note says how many are hidden, so you can tell a draft reply exists, except under raw=true, where they are hidden silently. A draft only in Trash is neither shown nor counted. includeDrafts=true includes them. ' + COMPACT_ATTACHMENT_DESC + ' Under includeBodies each message also carries its attachment entries. ' + UNION_SCOPE_DESC + ' ' + INLINE_PAIR_DESC + ' ' + FIELDS_TOOL_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -1924,7 +1958,7 @@ const TOOLS = [
             },
             includeBodies: {
               type: ['boolean', 'string'],
-              description: lenientBool('Return each message\'s bodyText with its metadata, in one call. HTML is not returned (raw=true carries an HTML-only message\'s HTML). A message with no non-empty plain-text part comes back as its HTML converted to text, flagged bodyTextFromHtml:true with bodyHtmlSize; when there is no bodyText, bodyTextUnavailable says why and what to read instead. Drafts are never converted, and hidden drafts are dropped before bodies are read. The bodies together are capped at 100000 bytes: over that the call fails, naming the largest messages, rather than truncating one. Each message\'s attachment entries come too and are NOT counted in the cap; their sender-supplied names and Content-IDs can be long, so on an attachment-heavy thread project them away with fields (e.g. fields:["id","from","date","bodyText"]).'),
+              description: lenientBool('Return each message\'s bodyText with its metadata, in one call. HTML is not returned (raw=true carries an HTML-only message\'s HTML). A message with no non-empty plain-text part comes back as its HTML converted to text, flagged bodyTextFromHtml:true with bodyHtmlSize; when there is no bodyText, bodyTextUnavailable says why and what to read instead. Drafts are never converted, and hidden drafts are dropped before bodies are read. The bodies together are capped at 100000 bytes: over that the call fails, naming the largest messages, rather than truncating one. Each message\'s attachment entries come too and are not counted in the cap; their sender-supplied names and Content-IDs can be long, so on an attachment-heavy thread project them away with fields (e.g. fields:["id","from","date","bodyText"]).'),
             },
             stripQuoted: {
               type: ['boolean', 'string'],
@@ -2084,7 +2118,7 @@ const TOOLS = [
       },
       {
         name: 'test_bulk_operations',
-        description: 'Test bulk_mark_read on up to 10 recent Inbox messages. The default dry run writes nothing and lists them with their read state. dryRun:false WRITES to those real messages: it marks them all read, then marks unread again the ones that were unread, so each ends as it was; one whose read state was not reported is left out and listed as excluded. If the second step fails, some can be left read; the result reports each step. receivedAt and each step\'s timestamp are in the configured zone with their offset.',
+        description: 'Test bulk_mark_read on up to 10 recent Inbox messages. The default dry run writes nothing and lists them with their read state. dryRun:false writes to those real messages: it marks them all read, then marks unread again the ones that were unread, so each ends as it was; one whose read state was not reported is left out and listed as excluded. If the second step fails, some can be left read; the result reports each step. receivedAt and each step\'s timestamp are in the configured zone with their offset.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -2281,7 +2315,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'create_calendar_event': {
-        const { calendarId, title, description, start, end, location, timeZone, transparency, notify } = args as any;
+        const { calendarId, title, description, start, end, location, timeZone, transparency, notify, reminders } = args as any;
         // Coerce BEFORE the size guard below, so it measures the real array rather than a
         // lenient client's JSON string, which would slip through unmeasured.
         const participants = coerceParticipants((args as any).participants);
@@ -2295,13 +2329,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD in the environment or in ~/.fastmail-mcp/.env.');
         }
         const result = await davClient.createCalendarEvent({
-          calendarId, title, description, start, end, location, participants, timeZone, transparency, notify,
+          calendarId, title, description, start, end, location, participants, timeZone, transparency, notify, reminders,
         });
         return { content: [{ type: 'text', text: `Calendar event created. Event ID: ${result.eventId}.${describeCreateCalendarEventResult(result)}${buildBrokenCollectionNote(result.brokenCollections, 'create')}` }] };
       }
 
       case 'update_calendar_event': {
-        const { eventId, title, description, start, end, location, timeZone, transparency, notify } = args as any;
+        const { eventId, title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders } = args as any;
         // Same coercion, ordering and bound as create_calendar_event. An omitted
         // participants stays undefined ("leave the attendees alone").
         const participants = coerceParticipants((args as any).participants);
@@ -2314,16 +2348,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         // timeZone and notify count as fields here so a call with only one reaches
         // updateCalendarEvent's own rejection, or for notify: true its one valid use,
         // instead of this generic message masking it.
-        if (title === undefined && description === undefined && start === undefined && end === undefined && location === undefined && participants === undefined && timeZone === undefined && transparency === undefined && notify === undefined && !hasClearFields) {
-          throw new McpError(ErrorCode.InvalidParams, 'At least one field to update must be provided (title, description, start, end, location, participants, timeZone, transparency, clearFields, or notify)');
+        if (title === undefined && description === undefined && start === undefined && end === undefined && location === undefined && participants === undefined && timeZone === undefined && transparency === undefined && notify === undefined && reminders === undefined && replaceReminders === undefined && !hasClearFields) {
+          throw new McpError(ErrorCode.InvalidParams, 'At least one field to update must be provided (title, description, start, end, location, participants, timeZone, transparency, reminders, clearFields, or notify)');
         }
         const davClient = initializeCalDAVClient();
         if (!davClient) {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD in the environment or in ~/.fastmail-mcp/.env.');
         }
-        const fields = { title, description, start, end, location, participants, clearFields, timeZone, transparency, notify };
+        const fields = { title, description, start, end, location, participants, clearFields, timeZone, transparency, notify, reminders, replaceReminders };
         const result = await davClient.updateCalendarEvent(eventId, fields);
-        return { content: [{ type: 'text', text: `Calendar event updated. Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${buildBrokenCollectionNote(result.brokenCollections, 'write')}` }] };
+        return { content: updateCalendarEventContent(result, buildBrokenCollectionNote(result.brokenCollections, 'write')) };
       }
 
       case 'delete_calendar_event': {

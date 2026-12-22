@@ -314,7 +314,7 @@ describe('deleteContactTool', () => {
     const content = await deleteContactTool({ contactId: 'C1' }, client);
     assert.deepEqual(payload(content), { deleted: 'C1' });
     assert.equal(content.length, 2);
-    assert.match(content[1].text, /WARNING/);
+    assert.match(content[1].text, /Warning: contact/);
     assert.match(content[1].text, /irreversible/);
   });
 

@@ -11,6 +11,12 @@ import { foldICalLine } from './ical-fold.js';
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
 import { generateVTimezone } from './vtimezone.js';
+import { randomUUID } from 'node:crypto';
+import { classifyAlarm, coerceReminders, planReminders, reminderLines } from './calendar-reminders.js';
+import type { CalendarReminder, StoredReminder } from './calendar-reminders.js';
+import { findValueBoundary, splitPropertyLine } from './ical-line.js';
+
+export { findValueBoundary };
 
 export interface CalDAVConfig {
   username: string;
@@ -98,6 +104,10 @@ export interface CalendarEvent {
   // `Transparency` union, because the account can hold tokens this server never writes.
   // Always present from `get_calendar_event`; listed rows carry it only when not busy.
   transparency?: string;
+  // ---- reminders (#200), from `get_calendar_event` only ----
+  reminders?: CalendarReminder[];
+  // The event follows its calendar's default reminders, which may be none.
+  usesDefaultReminders?: true;
   // Set when the payload this row was read from fails `walkICalComponents`, the structure the
   // writes refuse (#237): fields read block by block may be missing. `buildMalformedStructureNote`
   // owns the wording. Never on an `unreadable` row, which already reads nothing.
@@ -249,7 +259,7 @@ export interface DeleteCalendarEventResult {
     previousICalendar: string;
     /**
      * Set when the write landed but the occurrence was not shown gone: the sentence that leads
-     * the result, starting `NOT REMOVED:` or `NOT CONFIRMED:`.
+     * the result, starting `Not removed:` or `Not confirmed:`.
      */
     failure?: string;
   };
@@ -364,13 +374,37 @@ export function hasICalProperty(block: string, key: string): boolean {
  * edits the payload uses `icalContentLines` + `structuralLine` instead.
  */
 function unfoldedICalLines(block: string): string[] {
+  return unfoldLines(icalContentLines(block).map(l => l.text));
+}
+
+/** Physical lines joined into logical ones: each continuation's text, less its lead space or tab, goes onto the line above. */
+function unfoldLines(lines: string[]): string[] {
   const out: string[] = [];
-  for (const { text } of icalContentLines(block)) {
+  for (const text of lines) {
     if (isFoldedContinuation(text) && out.length > 0) out[out.length - 1] += text.slice(1);
     else out.push(text);
   }
   return out;
 }
+
+/** One property line, written folded or not, as a single logical line. */
+function unfoldedLine(text: string): string {
+  return unfoldedICalLines(text).join('\n');
+}
+
+/** A BEGIN: or END: line's kind and component name, upper-cased ('' for a bare marker); null for any other line. */
+function componentMarker(text: string): { begin: boolean; name: string } | null {
+  const marker = markerLine(text);
+  if (marker === null) return null;
+  if (marker.startsWith('BEGIN:')) return { begin: true, name: marker.slice('BEGIN:'.length) };
+  if (marker.startsWith('END:')) return { begin: false, name: marker.slice('END:'.length) };
+  return null;
+}
+
+const isVEventBegin = (line: string) => {
+  const marker = componentMarker(line);
+  return marker !== null && marker.begin && marker.name === 'VEVENT';
+};
 
 /**
  * A line's text for STRUCTURAL comparison, or null if the line is a folded continuation.
@@ -413,22 +447,31 @@ function refuseFoldedComponentMarkers(lines: string[]): void {
   }
 }
 
-/** Every VEVENT block in a payload, as verbatim substrings of it. */
-function extractVEventBlocks(data: string): string[] {
-  const lines = icalContentLines(data);
-  const blocks: string[] = [];
+/**
+ * Every VEVENT's BEGIN and END line indices in physical `lines`: a block opens at a BEGIN:VEVENT
+ * and closes at the next END:VEVENT, whatever lies between (`walkICalComponents` refuses the
+ * layouts where that misreads).
+ */
+function veventSpans(lines: string[]): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
   let openIdx = -1;
   for (let i = 0; i < lines.length; i++) {
-    const text = markerLine(lines[i].text);
-    if (text === null) continue;
-    if (text === 'BEGIN:VEVENT') {
+    const marker = componentMarker(lines[i]);
+    if (marker?.name !== 'VEVENT') continue;
+    if (marker.begin) {
       if (openIdx === -1) openIdx = i;
-    } else if (text === 'END:VEVENT' && openIdx !== -1) {
-      blocks.push(data.slice(lines[openIdx].start, lines[i].end));
+    } else if (openIdx !== -1) {
+      spans.push({ start: openIdx, end: i });
       openIdx = -1;
     }
   }
-  return blocks;
+  return spans;
+}
+
+/** Every VEVENT block in a payload, as verbatim substrings of it. */
+function extractVEventBlocks(data: string): string[] {
+  const lines = icalContentLines(data);
+  return veventSpans(lines.map(l => l.text)).map(s => data.slice(lines[s.start].start, lines[s.end].end));
 }
 
 export function extractVEvent(data: string): string | null {
@@ -507,7 +550,7 @@ export function recurringSeriesRefusal(
       + 'get_calendar_event still works on this id and is read-only.',
     );
   }
-  const cannotCreate = 'this server cannot CREATE a repeating event (create_calendar_event writes single events only), '
+  const cannotCreate = 'this server cannot create a repeating event (create_calendar_event writes single events only), '
     + 'so it will not destroy or rewrite one it has no way to put back. ';
   const readOnly = 'get_calendar_event still works on this id and is read-only.';
   if (action === 'update') {
@@ -521,7 +564,7 @@ export function recurringSeriesRefusal(
     );
   }
   const oneOccurrence = occurrenceRefusal === undefined
-    ? 'To delete ONE occurrence other than the first, pass occurrence: the recurrenceId of that occurrence\'s list_calendar_events row. '
+    ? 'To delete one occurrence other than the first, pass occurrence: the recurrenceId of that occurrence\'s list_calendar_events row. '
     : `One occurrence of it cannot be deleted here either: ${occurrenceRefusal}. `;
   return new InvalidInputError(
     `${name} is a repeating event, and this server will not delete the whole series. `
@@ -590,20 +633,20 @@ interface OccurrenceSeries {
  * anywhere but directly inside the VCALENDAR: the layouts that hide lines from
  * `extractVEventBlocks`, which closes a block at the first END:VEVENT (#146, #237). Also when a
  * BEGIN or END line carries parameters: this server reads it as a property, and a parser that
- * reads it as a marker would see another structure.
+ * reads it as a marker would see another structure. And when a marker's component name is empty
+ * or not letters, digits and hyphens.
  */
 function walkICalComponents(icalData: string, onProperty: (line: string, stack: string[]) => void = () => {}): boolean {
   const stack: string[] = [];
   for (const line of unfoldedICalLines(icalData)) {
-    const marker = markerLine(line);
-    if (marker && /^(BEGIN|END);/.test(marker)) return false;
-    const begin = marker && /^BEGIN:(.+)$/.exec(marker);
-    const end = marker && /^END:(.+)$/.exec(marker);
-    if (begin) {
-      if (begin[1] === 'VEVENT' && (stack.length !== 1 || stack[0] !== 'VCALENDAR')) return false;
-      stack.push(begin[1]);
-    } else if (end) {
-      if (stack.pop() !== end[1]) return false;
+    if (/^(BEGIN|END);/.test(markerLine(line) ?? '')) return false;
+    const marker = componentMarker(line);
+    if (marker && !/^[A-Za-z0-9-]+$/.test(marker.name)) return false;
+    if (marker?.begin) {
+      if (marker.name === 'VEVENT' && (stack.length !== 1 || stack[0] !== 'VCALENDAR')) return false;
+      stack.push(marker.name);
+    } else if (marker) {
+      if (stack.pop() !== marker.name) return false;
     } else {
       onProperty(line, stack);
     }
@@ -843,23 +886,6 @@ function occurrenceWindow(target: OccurrenceKey): { start: string; end: string }
 }
 
 /**
- * The first colon outside quotes: the parameter/value boundary. A quoted parameter value can
- * hold colons (DELEGATED-FROM="mailto:boss@example.com").
- */
-export function findValueBoundary(line: string): number {
-  let inQuote = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      inQuote = !inQuote;
-    } else if (ch === ':' && !inQuote) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/**
  * The TZID parameter's value AS STORED (quotes included), searched quote-aware and only
  * before the value boundary, so a `;TZID=` inside another parameter's quoted value or inside
  * the value itself never matches.
@@ -1008,11 +1034,13 @@ function icalProperties(lines: string[]): ICalProperty[] {
   for (let i = 0; i < lines.length; i++) {
     const marker = markerLine(lines[i]);
     if (marker === null) continue;
-    if (base === undefined && marker !== '') base = marker.startsWith('BEGIN:') ? 1 : 0;
-    if (marker.startsWith('BEGIN:')) { components.push(marker.slice('BEGIN:'.length)); continue; }
-    if (marker.startsWith('END:')) { components.pop(); continue; }
+    const component = componentMarker(lines[i]);
+    if (base === undefined && marker !== '') base = component?.begin ? 1 : 0;
+    if (component?.begin) { components.push(component.name); continue; }
+    if (component) { components.pop(); continue; }
     let last = i;
-    let text = lines[i].replace(/\r$/, '');
+    // A lone CR before a fold is part of the value: only a line break and a space or tab fold.
+    let text = lines[i];
     while (last + 1 < lines.length && isFoldedContinuation(lines[last + 1])) text += lines[++last].substring(1);
     text = text.replace(/\r$/, '');
     const name = propertyName(text) ?? '';
@@ -1163,32 +1191,51 @@ export function detectLineEnding(data: string): string {
   return data.includes('\r\n') ? '\r\n' : '\n';
 }
 
+/** A component directly inside the first VEVENT, by the physical lines of its markers. */
+interface VEventChild {
+  name: string;
+  start: number;
+  end: number;
+  /** It holds a component of its own. */
+  nested: boolean;
+}
+
 /**
- * The first VEVENT's marker lines in a payload's physical lines, and its first nested component
- * (where a new property goes, since RFC 5545 puts event properties before alarms). Refuses a
- * marker hidden behind a fold, which a physical-line scan cannot place.
+ * The first VEVENT's marker lines in a payload's physical lines, and the components directly
+ * inside it, in order. The first of them is where a new property goes, since RFC 5545 puts
+ * event properties before alarms.
  */
-function firstVEventBounds(lines: string[], caller: string): { start: number; end: number; firstNested: number } {
-  refuseFoldedComponentMarkers(lines);
-  // structuralLine, not `.trim()`: a trimmed compare reads a FOLDED continuation
-  // (` BEGIN:VEVENT`) as a component marker.
-  const start = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
+function firstVEventSpan(lines: string[], caller: string): { start: number; end: number; children: VEventChild[] } {
+  const start = lines.findIndex(isVEventBegin);
   if (start === -1) throw new Error(`${caller}: the stored record holds no event`);
-  let firstNested = -1;
+  const children: VEventChild[] = [];
+  let open: VEventChild | undefined;
   let depth = 0;
   for (let i = start; i < lines.length; i++) {
-    const marker = markerLine(lines[i]);
+    const marker = componentMarker(lines[i]);
     if (marker === null) continue;
-    if (marker.startsWith('BEGIN:')) {
+    if (marker.begin) {
       depth++;
-      if (depth === 2 && firstNested === -1) firstNested = i;
-    }
-    if (marker.startsWith('END:')) {
+      if (depth === 2) open = { name: marker.name, start: i, end: i, nested: false };
+      else if (open) open.nested = true;
+    } else {
       depth--;
-      if (depth === 0) return { start, end: i, firstNested };
+      if (depth === 1 && open) {
+        open.end = i;
+        children.push(open);
+        open = undefined;
+      }
+      if (depth === 0) return { start, end: i, children };
     }
   }
   throw new Error(`${caller}: the stored event is never closed`);
+}
+
+/** `firstVEventSpan` for a write, which first refuses a marker hidden behind a fold: a physical-line splice cannot place it. */
+function firstVEventBounds(lines: string[], caller: string): { start: number; end: number; firstNested: number } {
+  refuseFoldedComponentMarkers(lines);
+  const { start, end, children } = firstVEventSpan(lines, caller);
+  return { start, end, firstNested: children[0]?.start ?? -1 };
 }
 
 /** The first VEVENT's own properties named `key`, with physical line indices into `lines`. */
@@ -1258,26 +1305,6 @@ function veventProperties(data: string, name: string): StoredProperty[] {
         ending: data[after] === '\n' ? '\n' : detectLineEnding(data),
       };
     });
-}
-
-/** A property line split at its unquoted semicolons up to the value: `head` is [name, ...params]. */
-function splitPropertyLine(text: string): { head: string[]; value: string } | undefined {
-  const boundary = findValueBoundary(text);
-  if (boundary === -1) return undefined;
-  const head: string[] = [];
-  let current = '';
-  let inQuote = false;
-  for (const ch of text.slice(0, boundary)) {
-    if (ch === '"') inQuote = !inQuote;
-    if (ch === ';' && !inQuote) {
-      head.push(current);
-      current = '';
-    } else {
-      current += ch;
-    }
-  }
-  head.push(current);
-  return { head, value: text.slice(boundary + 1) };
 }
 
 const paramName = (param: string) => param.split('=', 1)[0].trim().toUpperCase();
@@ -1403,6 +1430,91 @@ export function insertBeforeEndVEvent(icalData: string, newLine: string): string
   return lines.join(lineEnding);
 }
 
+interface AlarmBlock {
+  /** Physical line indexes of BEGIN:VALARM and END:VALARM. */
+  start: number;
+  end: number;
+  /** The alarm's own properties, unfolded. */
+  lines: string[];
+  /** The alarm holds a component of its own. */
+  nested: boolean;
+}
+
+/**
+ * The VALARM blocks directly inside the first VEVENT of `lines` (physical lines), and the index
+ * of that VEVENT's END line. Callers that splice run `refuseFoldedComponentMarkers` first.
+ */
+function scanAlarmBlocks(lines: string[]): { blocks: AlarmBlock[]; veventEnd: number } {
+  const { end, children } = firstVEventSpan(lines, 'scanAlarmBlocks');
+  const blocks = children.filter(c => c.name === 'VALARM').map(c => ({
+    start: c.start,
+    end: c.end,
+    lines: icalProperties(lines.slice(c.start, c.end + 1)).filter(p => p.own).map(p => p.text),
+    nested: c.nested,
+  }));
+  return { blocks, veventEnd: end };
+}
+
+// TRUE on `X-JMAP-USEDEFAULTALERTS`: the server supplies the calendar's default reminders on
+// every read (docs/fastmail-action-availability.md).
+const DEFAULT_REMINDERS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
+
+function followsDefaultReminders(vevent: string): boolean {
+  return parseICalValue(vevent, 'X-JMAP-USEDEFAULTALERTS')?.trim().toUpperCase() === 'TRUE';
+}
+
+function storedReminders(text: string, login: string): { stored: StoredReminder[]; followsDefaults: boolean } {
+  const vevent = extractVEvent(text) ?? '';
+  const followsDefaults = followsDefaultReminders(vevent);
+  const { blocks } = scanAlarmBlocks(text.split(/\r?\n/));
+  return { stored: blocks.map(b => classifyAlarm(b.lines, login, followsDefaults, b.nested)), followsDefaults };
+}
+
+/** What a `reminders` write did, for the response (#200). */
+export interface ReminderOutcome {
+  /** The removed alarms, raw as stored: the only copy of what the write took away. */
+  removed: string[];
+  /** The event followed its calendar's defaults until this write changed its reminders. */
+  leftDefaults: boolean;
+  /** Stored reminders this server cannot write, kept beside a removal. */
+  unsupportedKept: number;
+}
+
+/**
+ * Make the first VEVENT's reminders the `wanted` list (#200): stored alarms that stay keep
+ * their bytes, the rest are removed (`planReminders` refuses that without `replace`), and new
+ * ones go last in the VEVENT. A list equal to what is stored returns `data` untouched. The
+ * `X-JMAP-USEDEFAULTALERTS` line is never edited: the server turns it off itself when an
+ * update changes the alarms (measured, docs/fastmail-action-availability.md).
+ */
+export function applyReminders(
+  data: string, wanted: ReturnType<typeof coerceReminders> & object, replace: boolean, login: string,
+  lineEnding: string, newUid: () => string = randomUUID,
+): { data: string; outcome?: ReminderOutcome } {
+  const lines = data.split(/\r?\n/);
+  refuseFoldedComponentMarkers(lines);
+  const { blocks, veventEnd } = scanAlarmBlocks(lines);
+  const { stored, followsDefaults } = storedReminders(data, login);
+  const plan = planReminders(stored, wanted, replace);
+  if (plan.add.length === 0 && plan.remove.length === 0) return { data };
+  if (plan.add.some(spec => spec.action === 'email')) validateOrganizerUsername(login);
+
+  const removed = plan.remove.map(at => lines.slice(blocks[at].start, blocks[at].end + 1).join(lineEnding));
+  let insertAt = veventEnd;
+  for (const at of [...plan.remove].reverse()) {
+    const count = blocks[at].end - blocks[at].start + 1;
+    lines.splice(blocks[at].start, count);
+    insertAt -= count;
+  }
+  const added = plan.add.flatMap(spec => reminderLines(spec, login, newUid()))
+    .flatMap(line => foldICalLine(line, lineEnding).split(/\r?\n/));
+  lines.splice(insertAt, 0, ...added);
+  return {
+    data: lines.join(lineEnding),
+    outcome: { removed, leftDefaults: followsDefaults, unsupportedKept: removed.length > 0 ? plan.unsupportedKept : 0 },
+  };
+}
+
 /**
  * Remove orphaned VTIMEZONE blocks whose TZID has no remaining references
  * in the file (outside VTIMEZONE blocks themselves).
@@ -1419,9 +1531,8 @@ export function removeOrphanedVTimezones(icalData: string): string {
     for (let i = block.start; i <= block.end; i++) excludedLines.add(i);
   }
   const nonTzLines = lines.filter((_, i) => !excludedLines.has(i));
-  // Unfold before scanning so a reference split across a folded line isn't missed, but stay in
-  // LINES: a TZID parameter is a property of one line, and the parser below reads one at a time.
-  const unfoldedNonTzLines = nonTzLines.join('\n').replace(/\n[ \t]/g, '').split('\n');
+  // Unfolded, so a reference split across a folded line isn't missed.
+  const unfoldedNonTzLines = unfoldLines(nonTzLines);
 
   // A reference is decided by the same parser that reads a TZID everywhere else (#187). A
   // substring search would count a `;TZID=` inside a quoted parameter or a DESCRIPTION, and
@@ -1454,22 +1565,12 @@ export function removeExceptionVEvents(icalData: string, orphanedRecurrenceIds: 
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
 
-  const veventBlocks: Array<{ start: number; end: number; recurrenceId?: string }> = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (markerLine(lines[i]) === 'BEGIN:VEVENT') {
-      const blockStart = i;
-      for (let j = i + 1; j < lines.length; j++) {
-        if (markerLine(lines[j]) === 'END:VEVENT') {
-          const veventText = lines.slice(blockStart, j + 1).join('\n');
-          // Trimmed here because this feeds formatICalDate, which anchors its pattern.
-          const recId = parseICalValue(veventText, 'RECURRENCE-ID')?.trim();
-          veventBlocks.push({ start: blockStart, end: j, recurrenceId: recId });
-          i = j;
-          break;
-        }
-      }
-    }
-  }
+  const veventBlocks = veventSpans(lines).map(({ start, end }) => ({
+    start,
+    end,
+    // Trimmed here because this feeds formatICalDate, which anchors its pattern.
+    recurrenceId: parseICalValue(lines.slice(start, end + 1).join('\n'), 'RECURRENCE-ID')?.trim(),
+  }));
 
   // Compared as ISO strings in a fixed UTC frame, so floating and UTC values are not
   // reinterpreted in the process's local zone.
@@ -1796,7 +1897,7 @@ function extractAllVEvents(data: string): string[] {
  */
 export function parseCalendarObjects(
   obj: DAVCalendarObject,
-  options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; blocks?: string[]; includeDefaultTransparency?: boolean },
+  options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; blocks?: string[]; includeDefaultTransparency?: boolean; reminderLogin?: string },
 ): ParsedCalendarEvent[] {
   // `blocks` lets the listing path, which counts blocks first (CALENDAR_MAX_OCCURRENCES_PER_SERIES),
   // pass its extraction through: one walk of a large payload, one definition of a block.
@@ -1820,7 +1921,7 @@ export function parseCalendarObjects(
 function parseVEventBlocks(
   obj: DAVCalendarObject,
   blocks: string[],
-  options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean },
+  options?: { includeParticipants?: boolean; expanded?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean; reminderLogin?: string },
 ): ParsedCalendarEvent[] {
   if (options?.expanded) {
     const events = blocks.map(b => parseVEvent(obj, b, options));
@@ -1874,14 +1975,14 @@ function readsAsRecurringSeries(icalData: string): boolean {
 /**
  * Parse ONE event out of a resource: for an unexpanded resource, the series master.
  */
-export function parseCalendarObject(obj: DAVCalendarObject, options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean }): ParsedCalendarEvent {
+export function parseCalendarObject(obj: DAVCalendarObject, options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean; reminderLogin?: string }): ParsedCalendarEvent {
   return parseCalendarObjects(obj, options)[0];
 }
 
 function parseVEvent(
   obj: DAVCalendarObject,
   vevent: string,
-  options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean },
+  options?: { includeParticipants?: boolean; configuredZone?: string; includeDefaultTransparency?: boolean; reminderLogin?: string },
 ): ParsedCalendarEvent {
   const title = parseICalValue(vevent, 'SUMMARY') || 'Untitled';
   const description = parseICalValue(vevent, 'DESCRIPTION');
@@ -1922,6 +2023,7 @@ function parseVEvent(
           if (options?.includeParticipants) {
             addParticipantsToEvent(event, vevent);
           }
+          attachReminders(event, vevent, options?.reminderLogin);
           return event;
         }
       }
@@ -1944,8 +2046,28 @@ function parseVEvent(
   if (options?.includeParticipants) {
     addParticipantsToEvent(event, vevent);
   }
+  attachReminders(event, vevent, options?.reminderLogin);
 
   return event;
+}
+
+/**
+ * Put `reminders` and `usesDefaultReminders` on an event (#200), when the read asked for them
+ * by naming the login an email reminder is judged against. BOTH return paths of `parseVEvent`
+ * call this, as for `attachTransparency`.
+ */
+function attachReminders(event: ParsedCalendarEvent, vevent: string, login: string | undefined): void {
+  if (login === undefined) return;
+  let read: ReturnType<typeof storedReminders>;
+  try {
+    read = storedReminders(vevent, login);
+  } catch {
+    // A block whose components do not close: `malformedStructure` already says the read may be incomplete.
+    return;
+  }
+  const { stored, followsDefaults } = read;
+  if (stored.length > 0) event.reminders = stored.map(s => s.reminder);
+  if (followsDefaults) event.usesDefaultReminders = true;
 }
 
 /**
@@ -2814,7 +2936,7 @@ function describeSideValue(label: 'start' | 'end', d: DatePropertyFrame): string
  */
 function describeDateProperty(rawLine: string, displayOverride?: string, tzidSourceOverride?: TzidSource): DatePropertyFrame {
   // Unfold first: a long TZID can push the line past the 75-octet fold width.
-  const line = rawLine.replace(/\r?\n[ \t]/g, '');
+  const line = unfoldedLine(rawLine);
   const colonIdx = findValueBoundary(line);
   const params = colonIdx === -1 ? line : line.slice(0, colonIdx);
   const value = (colonIdx === -1 ? '' : line.slice(colonIdx + 1)).trim();
@@ -2952,7 +3074,7 @@ function collectZoneInstants(labeled: Array<{ label: string; frame: DateProperty
  * one other than STANDARD/DAYLIGHT as direct children (RFC 5545 §3.6.5 allows no deeper
  * component); a BEGIN:/END: hidden behind a fold; and an unterminated block, which takes
  * precedence over "malformed". Component names compare case-insensitively
- * (#57, #111). A bare `BEGIN:`/`END:` is ignored.
+ * (#57, #111). Markers are read as `icalProperties` reads them, a bare `BEGIN:` included.
  */
 function extractVTimezoneBlocks(lines: string[]): Array<{ tzid: string; start: number; end: number }> {
   refuseFoldedComponentMarkers(lines);
@@ -2966,13 +3088,11 @@ function extractVTimezoneBlocks(lines: string[]): Array<{ tzid: string; start: n
   let malformed = false;
 
   for (let i = 0; i < lines.length; i++) {
-    const structural = structuralLine(lines[i]);
-    if (structural === null) continue;
-    const match = /^(BEGIN|END):(.+)$/i.exec(structural);
-    if (!match) continue;
-    const name = match[2].toUpperCase();
+    const marker = componentMarker(lines[i]);
+    if (marker === null) continue;
+    const name = marker.name;
 
-    if (match[1].toUpperCase() === 'BEGIN') {
+    if (marker.begin) {
       const openDepth = stack.length;
       if (candidateStart === -1 && name === 'VTIMEZONE') {
         candidateStart = i;
@@ -3026,7 +3146,7 @@ function stripVTimezoneBlockFor(icalData: string, tzid: string): string {
  */
 function insertVTimezoneBlock(icalData: string, block: string, lineEnding: string): string {
   const lines = icalData.split(/\r?\n/);
-  const veventIdx = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
+  const veventIdx = lines.findIndex(isVEventBegin);
   lines.splice(veventIdx === -1 ? lines.length : veventIdx, 0, ...block.split(/\r?\n/));
   return lines.join(lineEnding);
 }
@@ -3910,12 +4030,12 @@ function occurrenceKey(frame: DatePropertyFrame): string | undefined {
 /** The frame each RDATE value of a master is written in, by occurrence key. */
 function rdateFrames(master: string): Map<string, DatePropertyFrame> {
   const frames = new Map<string, DatePropertyFrame>();
+  // Each line is already unfolded.
   for (const line of parseAllICalProperties(master, 'RDATE')) {
-    const unfolded = line.replace(/\r?\n[ \t]/g, '');
-    const boundary = findValueBoundary(unfolded);
+    const boundary = findValueBoundary(line);
     if (boundary === -1) continue;
-    const params = unfolded.slice(0, boundary);
-    for (const value of unfolded.slice(boundary + 1).split(',')) {
+    const params = line.slice(0, boundary);
+    for (const value of line.slice(boundary + 1).split(',')) {
       // A PERIOD's occurrence starts at its first half.
       const frame = describeDateProperty(`${params}:${value.split('/')[0].trim()}`);
       const key = occurrenceKey(frame);
@@ -4329,7 +4449,7 @@ function calendarNotFoundError(
   // often a mistyped URL, which 60 characters would not distinguish.
   return new InvalidInputError(
     `Calendar not found: "${echoCallerText(calendarId, CALENDAR_URL_ECHO_LIMIT)}". calendarId takes either a calendar's URL ` +
-    '(its `id` from list_calendars) or its display name, and the name is matched CASE-SENSITIVELY; ' +
+    '(its `id` from list_calendars) or its display name, and the name is matched case-sensitively; ' +
     'surrounding whitespace is ignored on both sides, and list_calendars reports the trimmed name.' +
     `${listing}${describeBrokenCollections(broken)}`,
   );
@@ -4370,7 +4490,7 @@ function ambiguousCalendarNameError(
     'in this account, and this server will not guess which one you mean. ' +
     `The calendars are: ${shown}${more}. ` +
     "Pass that calendar's URL (its `id` from list_calendars) as calendarId instead — a calendar URL " +
-    'ADDRESSES exactly one collection, whatever else carries that display name, and this parameter ' +
+    'addresses exactly one collection, whatever else carries that display name, and this parameter ' +
     `accepts a URL wherever it accepts a name.${describeBrokenCollections(broken)}`,
   );
 }
@@ -4489,7 +4609,7 @@ export function ambiguousEventIdError(
     `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}" names ${copies.length} records `
     + `in this account, and this server will not ${actionVerb(action)} one of them without being told which. `
     + `The copies are: ${describeEventCopies(copies)}. `
-    + 'Pass the `url` of the copy you mean as eventId instead — a resource url ADDRESSES exactly '
+    + 'Pass the `url` of the copy you mean as eventId instead — a resource url addresses exactly '
     + 'one record, and this tool accepts it wherever it accepts an id. '
     + 'get_calendar_event still works on this id: it returns the first copy and lists the others.'
     // The count is account-wide; an unsearched collection may hold another copy (#136).
@@ -4676,6 +4796,8 @@ export interface UpdateCalendarEventResult {
   end?: CalendarZoneWriteInfo;
   /** Absent when the event has neither an organizer nor guests. */
   scheduling?: SchedulingOutcome;
+  /** Set when this call changed the event's reminders (#200). */
+  reminders?: ReminderOutcome;
   /** Set, and nothing written, on a dry run. */
   plan?: WritePlan;
   /** Collections that failed to list, so were not searched for another copy (#136). */
@@ -4702,7 +4824,7 @@ export interface SchedulingFacts {
   ended: boolean;
 }
 
-export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'organizer-silent';
+export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'organizer-silent' | 'own-copy';
 
 /** What a write asked of the server's scheduling, as its result reports it. Never that mail went. */
 export interface SchedulingOutcome {
@@ -4828,6 +4950,9 @@ function attendeesByAddress(vevent: string): Map<string, { line: string; guest: 
   return byAddress;
 }
 
+/** The update parameters that change only this account's copy of an invitation someone else organised (#287). */
+const OWN_COPY_FIELDS = new Set(['transparency', 'reminders', 'replaceReminders', 'clearFields']);
+
 /**
  * A calendar write refused because this account cannot be shown to organise the event (#278);
  * the approval preview shows `why`.
@@ -4843,12 +4968,13 @@ export class UpdateNotOrganisedError extends InvalidInputError {
 
 /**
  * An update writes an event this account organises, or one with neither an ORGANIZER nor an
- * ATTENDEE line, and refuses every field of any other (#278).
+ * ATTENDEE line, and refuses every field of any other (#278), except that on one whose readable
+ * organizer is someone else `ownCopyOnly` is accepted, and true is returned (#287).
  */
-function refuseUpdateNotOrganised(data: string, eventId: string, role: SchedulingRole): void {
+function refuseUpdateNotOrganised(data: string, eventId: string, role: SchedulingRole, ownCopyOnly: boolean): boolean {
   const vevent = extractVEvent(normalizeMasterVEventFirst(data)) ?? '';
   const hasOrganizer = parseAllICalProperties(vevent, 'ORGANIZER').length > 0;
-  if (role === 'organised' || (!hasOrganizer && parseAllICalProperties(vevent, 'ATTENDEE').length === 0)) return;
+  if (role === 'organised' || (!hasOrganizer && parseAllICalProperties(vevent, 'ATTENDEE').length === 0)) return false;
   const name = `"${echoCallerText(calendarObjectTitle(data, eventId))}"`;
   if (!hasOrganizer) {
     const why = 'has guests but no organizer, so it cannot be edited. Remove it with delete_calendar_event.';
@@ -4858,7 +4984,9 @@ function refuseUpdateNotOrganised(data: string, eventId: string, role: Schedulin
     const why = 'its organizer cannot be read, so it cannot be edited. Remove it with delete_calendar_event.';
     throw new UpdateNotOrganisedError(`${name}: ${why}`, why);
   }
-  const why = 'is organised by someone else, so it cannot be edited. Answer it with respond_to_calendar_event or remove it with delete_calendar_event.';
+  if (ownCopyOnly) return true;
+  const why = 'is organised by someone else, so only its transparency and reminders can be changed, in a call that passes nothing else. '
+    + 'Answer it with respond_to_calendar_event or remove it with delete_calendar_event.';
   throw new UpdateNotOrganisedError(`${name} ${why}`, why);
 }
 
@@ -4988,6 +5116,7 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'ended': ', by default, because the event has ended',
   'received': ', by default, because this is an invitation you received and it has not ended, so the organizer can be sent your reply (on a delete, a decline)',
   'organizer-silent': ', by default, because the organizer line tells the server to leave this event\'s mail to another client',
+  'own-copy': ', as always for a change to your own copy of an invitation you received',
 };
 
 /** The sentence a calendar write's result carries about scheduling; '' when it has nothing to say. */
@@ -5196,9 +5325,35 @@ export function describeCreateCalendarEventResult(result: CreateCalendarEventRes
 
 // As above, for the sides the update wrote.
 export function describeUpdateCalendarEventResult(result: UpdateCalendarEventResult): string {
-  const text = [describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling)]
+  const text = [describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
     .filter(Boolean).join(' ');
   return text === '' ? '' : `. ${text}`;
+}
+
+// Only what the caller could not work out: that the calendar's defaults stopped applying, and
+// what a removal left behind.
+function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
+  if (!outcome) return '';
+  return [
+    outcome.leftDefaults ? 'The event no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.' : '',
+    outcome.unsupportedKept > 0
+      ? `${outcome.unsupportedKept === 1 ? 'One reminder' : `${outcome.unsupportedKept} reminders`} this server cannot write ${outcome.unsupportedKept === 1 ? 'was' : 'were'} kept; remove ${outcome.unsupportedKept === 1 ? 'it' : 'them'} in Fastmail.`
+      : '',
+  ].filter(Boolean).join(' ');
+}
+
+/**
+ * update_calendar_event's result content: the confirmation sentence with `brokenNote` appended,
+ * and for a reminders removal a second item carrying the removed alarms raw, as data
+ * (docs/conventions.md, "Writing a record the tool can only partly see").
+ */
+export function updateCalendarEventContent(
+  result: UpdateCalendarEventResult,
+  brokenNote: string,
+): Array<{ type: 'text'; text: string }> {
+  const text = `Calendar event updated. Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${brokenNote}`;
+  const removed = result.reminders?.removed ?? [];
+  return removed.length === 0 ? [{ type: 'text', text }] : [{ type: 'text', text }, { type: 'text', text: toolJson({ removedReminders: removed }) }];
 }
 
 /**
@@ -5469,7 +5624,7 @@ export class CalDAVCalendarClient {
             'you did give sits at the edge of the range this server can express, so the invented one had nowhere ' +
             'to go. Pass both startDate and endDate.'
           : `Dates are read as whole days in ${describeTimezone(zone)}, and a date-only endDate covers the whole of ` +
-            'that day — so a single-day window is startDate and endDate on the SAME date, written as dates rather ' +
+            'that day — so a single-day window is startDate and endDate on the same date, written as dates rather ' +
             'than as the same instant twice.';
         throw new InvalidInputError(
           `startDate must be before endDate (got startDate ${quote(startDate)}, endDate ${quote(endDate)}, ` +
@@ -5770,7 +5925,7 @@ export class CalDAVCalendarClient {
     }
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     // Always states free/busy (#194): on a single event, absence cannot mean "busy".
-    const parsed = parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone });
+    const parsed = parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone, reminderLogin: this.config.username });
     const event = presentCalendarEvent(parsed, configuredZone);
     const isOwn = await this.ownAddressTest(await this.getClient(), matches[0].calendar.url, obj.data ?? '');
     const { isSelf: _isSelf, ...scheduling } = eventSchedulingFacts(obj.data ?? '', isOwn, configuredZone, (this.config.now ?? Date.now)());
@@ -5805,9 +5960,17 @@ export class CalDAVCalendarClient {
     transparency?: string;
     /** Whether the guests are invited (#114, #282); coerced leniently, default true. */
     notify?: unknown;
+    /** The event's reminders (#200); omitted, it follows its calendar's defaults. */
+    reminders?: unknown;
   }): Promise<CreateCalendarEventResult> {
     const notifyArg = coerceBool(event.notify, 'notify');
     const notify = notifyArg ?? true;
+    const reminders = coerceReminders(event.reminders);
+    const unwritable = reminders?.findIndex(spec => spec.unsupported) ?? -1;
+    if (unwritable !== -1) {
+      throw new InvalidInputError(`reminders[${unwritable}] is marked unsupported; a new event takes only reminders this server can write.`);
+    }
+    if (reminders?.some(spec => spec.action === 'email')) validateOrganizerUsername(this.config.username);
     // Before discovery, and by update's rules.
     assertTextType('title', event.title);
     const title = requireNonEmptyText(event.title, 'title', 'pass the event title');
@@ -5938,6 +6101,17 @@ export class CalDAVCalendarClient {
     }
     const hasGuests = guests.length > 0;
 
+    // NO LIST FOLLOWS THE CALENDAR'S DEFAULTS, as an event made in the Fastmail client does
+    // (#200). The flag and an explicit alarm never go together: on a new event the server keeps
+    // the flag and drops the alarm (docs/fastmail-action-availability.md).
+    if (reminders === undefined) {
+      icalLines.push(DEFAULT_REMINDERS_FLAG);
+    } else {
+      for (const spec of reminders) {
+        icalLines.push(...reminderLines(spec, this.config.username, randomUUID()).map(line => foldICalLine(line)));
+      }
+    }
+
     icalLines.push('END:VEVENT');
     icalLines.push('END:VCALENDAR');
 
@@ -5986,8 +6160,17 @@ export class CalDAVCalendarClient {
     transparency?: string;
     /** Whether the server's scheduling runs for this write (#271); coerced leniently. */
     notify?: unknown;
+    /** The whole reminder list (#200); omitted leaves the stored reminders alone. */
+    reminders?: unknown;
+    /** Allows `reminders` to remove a stored reminder; coerced leniently. */
+    replaceReminders?: unknown;
   }, options: { dryRun?: boolean } = {}): Promise<UpdateCalendarEventResult> {
     const notifyArg = coerceBool(fields.notify, 'notify');
+    const reminders = coerceReminders(fields.reminders);
+    const replaceReminders = coerceBool(fields.replaceReminders, 'replaceReminders');
+    if (replaceReminders !== undefined && reminders === undefined) {
+      throw new InvalidInputError('replaceReminders changes nothing by itself: it says the reminders list passed beside it may remove a stored reminder. Pass reminders too.');
+    }
     const client = await this.getClient();
     // PROCEEDS ON THE COPY IT FOUND, naming the collection it could not check (#136). Refusing
     // every write while one collection is unhealthy is NOT the safe default here: it guards only
@@ -6034,11 +6217,19 @@ export class CalDAVCalendarClient {
     const configuredZoneForFacts = resolveUsableTimezone(getDefaultTimezone());
     const isOwn = await this.ownAddressTest(client, matches[0].calendar.url, obj.data, 'update');
     const storedFacts = eventSchedulingFacts(obj.data, isOwn, configuredZoneForFacts, nowMs);
-    refuseUpdateNotOrganised(obj.data, eventId, storedFacts.role);
+    // Reminders and free/busy are this account's own on an invitation someone else organised:
+    // the Fastmail web app edits those there and nothing else this tool can set (#287).
+    // `notify` is not among them, since such a write is sent with scheduling off. Judged on the
+    // keys passed, so a field added to this tool later is refused there until it is allowed here.
+    const passed = Object.entries(fields).filter(([, value]) => value !== undefined).map(([key]) => key);
+    const ownCopyOnly = passed.every(key => OWN_COPY_FIELDS.has(key))
+      && (fields.clearFields ?? []).every(field => field === 'transparency')
+      && (fields.transparency !== undefined || reminders !== undefined || (fields.clearFields?.length ?? 0) > 0);
+    const ownCopyEdit = refuseUpdateNotOrganised(obj.data, eventId, storedFacts.role, ownCopyOnly);
     const onlyNotify = fields.title === undefined && fields.description === undefined && fields.start === undefined
       && fields.end === undefined && fields.location === undefined && fields.participants === undefined
       && !(fields.clearFields && fields.clearFields.length > 0) && fields.timeZone === undefined
-      && fields.transparency === undefined;
+      && fields.transparency === undefined && reminders === undefined;
     // Explicit notify: true is itself a change on an organised event with a silent guest: it invites them.
     if (fields.notify !== undefined && onlyNotify
       && !(notifyArg && storedFacts.role === 'organised' && storedFacts.silent.length > 0)) {
@@ -6208,7 +6399,9 @@ export class CalDAVCalendarClient {
       role: gainsOrganizer ? 'organised' : storedFacts.role,
       ended: endAfter.ended,
     };
-    const { notify, outcome } = firstGuests
+    // An edit to this account's copy of someone else's event always goes with scheduling off.
+    const ownCopyOutcome: SchedulingOutcome = { notify: false, source: 'default', reason: 'own-copy', role: 'received' };
+    const { notify, outcome } = ownCopyEdit ? { notify: false, outcome: ownCopyOutcome } : firstGuests
       ? {
         notify: notifyArg ?? true,
         outcome: notifyArg === undefined
@@ -6280,7 +6473,13 @@ export class CalDAVCalendarClient {
       data = insertBeforeEndVEvent(data, lines.join(lineEnding));
     }
 
-    const hasAttendees = hasICalProperty(originalVevent, 'ATTENDEE');
+    let reminderOutcome: ReminderOutcome | undefined;
+    if (reminders !== undefined) {
+      ({ data, outcome: reminderOutcome } = applyReminders(data, reminders, replaceReminders ?? false, this.config.username, lineEnding));
+    }
+
+    // The event's own attendees: an email reminder's ATTENDEE is its recipient, not a guest (#284).
+    const hasAttendees = parseAllICalProperties(originalVevent, 'ATTENDEE').length > 0;
     const schedulingSignificant = fields.start !== undefined || fields.end !== undefined ||
       fields.participants !== undefined || fields.location !== undefined;
 
@@ -6289,9 +6488,17 @@ export class CalDAVCalendarClient {
       data = replaceICalProperty(data, 'SEQUENCE', `SEQUENCE:${existingSeq + 1}`);
     }
 
-    const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-    data = replaceICalProperty(data, 'DTSTAMP', `DTSTAMP:${now}`);
-    data = replaceICalProperty(data, 'LAST-MODIFIED', `LAST-MODIFIED:${now}`);
+    // The web app's save of an own-copy edit leaves DTSTAMP alone, and LAST-MODIFIED too once the
+    // copy has one; a copy without one comes back carrying DTSTAMP's value (measured, #287).
+    if (ownCopyEdit) {
+      const vevent = extractVEvent(data) ?? '';
+      const stamp = parseICalValue(vevent, 'DTSTAMP');
+      if (stamp && !parseICalValue(vevent, 'LAST-MODIFIED')) data = replaceICalProperty(data, 'LAST-MODIFIED', `LAST-MODIFIED:${stamp}`);
+    } else {
+      const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+      data = replaceICalProperty(data, 'DTSTAMP', `DTSTAMP:${now}`);
+      data = replaceICalProperty(data, 'LAST-MODIFIED', `LAST-MODIFIED:${now}`);
+    }
 
     // LAST, after every patch; regeneration before the orphan sweep.
     if (timeChanged) {
@@ -6329,6 +6536,7 @@ export class CalDAVCalendarClient {
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
       end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
       ...(outcome ? { scheduling: { ...outcome, ...(silentGuests ? { silentGuests } : {}), ...(unsilenced ? { unsilenced } : {}) } } : {}),
+      ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -6753,7 +6961,7 @@ export class CalDAVCalendarClient {
         unconfirmedWhy = after.unusable;
       } else if ('blocks' in after) {
         if (expandedHoldsOccurrence(after.blocks, resolved.target)) {
-          failure = `NOT REMOVED: the calendar server still lists ${quotedOccurrence} of "${echoCallerText(title)}" after the write. `
+          failure = `Not removed: the calendar server still lists ${quotedOccurrence} of "${echoCallerText(title)}" after the write. `
             + `The series now carries ${exclusion}, which may have removed a different occurrence; check the series with list_calendar_events.`;
         }
       } else {
@@ -6766,7 +6974,7 @@ export class CalDAVCalendarClient {
       unconfirmedWhy = 'the read that would confirm it failed';
     }
     if (unconfirmedWhy !== undefined) {
-      failure = `NOT CONFIRMED: the series "${echoCallerText(title)}" now carries ${exclusion}, but ${unconfirmedWhy}, `
+      failure = `Not confirmed: the series "${echoCallerText(title)}" now carries ${exclusion}, but ${unconfirmedWhy}, `
         + `so whether ${quotedOccurrence} is gone is unknown; check the series with list_calendar_events.`;
     }
 

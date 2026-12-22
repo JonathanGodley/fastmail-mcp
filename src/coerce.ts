@@ -730,7 +730,7 @@ export function validateCallerTimezone(value: unknown): string {
   const rejection = zoneRejectionReason(zoneCandidate);
   if (rejection === 'offset-shaped') {
     throw new InvalidInputError(
-      `timeZone must be an IANA zone NAME such as "Australia/Sydney" or "America/New_York", not a ` +
+      `timeZone must be an IANA zone name such as "Australia/Sydney" or "America/New_York", not a ` +
       `fixed UTC offset ("${echoCallerText(trimmed, ZONE_ECHO_LIMIT)}"). A calendar time is never ` +
       'written with an offset — pass the zone the wall clock is actually in and this server works ' +
       'out the offset itself.'
@@ -1196,7 +1196,7 @@ export function coercePosition(value: unknown, options?: { ascendingHint?: boole
   }
   if (n < 0) {
     throw new InvalidInputError(
-      `${paramName} cannot be negative: "${echoPosition(value)}". It is an offset from the START of the results${options?.ascendingHint ? '; to read from the other end pass ascending:true' : ''}. ${POSITION_HINT}`,
+      `${paramName} cannot be negative: "${echoPosition(value)}". It is an offset from the start of the results${options?.ascendingHint ? '; to read from the other end pass ascending:true' : ''}. ${POSITION_HINT}`,
     );
   }
   return n;
@@ -1380,8 +1380,8 @@ export function coerceAttachments(value: unknown): AttachmentSpec[] | undefined 
 
     const spec: AttachmentSpec = {};
     if (namesMessagePart) {
-      spec.emailId = requireAttachmentString(obj, 'emailId', i, "a message part is named by 'emailId' AND 'attachmentId' together.");
-      spec.attachmentId = requireAttachmentString(obj, 'attachmentId', i, "a message part is named by 'emailId' AND 'attachmentId' together.");
+      spec.emailId = requireAttachmentString(obj, 'emailId', i, "a message part is named by 'emailId' and 'attachmentId' together.");
+      spec.attachmentId = requireAttachmentString(obj, 'attachmentId', i, "a message part is named by 'emailId' and 'attachmentId' together.");
     } else if (named[0] === 'blobId') {
       spec.blobId = requireAttachmentString(obj, 'blobId', i, 'give the blobId of content already in the account.');
       // A blob carries no filename to default to, and inventing one would put it on

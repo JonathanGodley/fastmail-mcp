@@ -462,9 +462,10 @@ input. `src/approval-preview.ts` puts them there
   them, and where no hook ran the second lookup refuses anything untrue.
 - **A failed lookup still asks.** The prompt then carries one fixed sentence saying so, and the
   tool accepts that sentence only word for word, because it is the one field it cannot check.
-- **This is not the confirmation handshake ruled out for flags**
-  ([below](#writing-a-record-the-tool-can-only-partly-see)). It does not try to stop a model
-  from acting; it keeps what a person reads true.
+- **This is not a confirmation step for the model.** A flag such as `allowEntryReplace` records
+  that a lossy write was meant ([below](#writing-a-record-the-tool-can-only-partly-see)); this
+  preview does neither that nor try to stop a model from acting. It keeps what a person reads
+  true.
 - **Text a recipient may not see is still shown.** The opening is read from the html, hidden text
   included, so a long hidden preheader can fill it. An address the clean-up changed is marked,
   since the mail goes to the stored one.
@@ -477,7 +478,9 @@ input. `src/approval-preview.ts` puts them there
   itself run up to its request, so the prompt and the wire cannot disagree. Beside them are the
   rule's inputs: whether the event has ended (in `2_when`) and whether the organizer is this
   account. An update the write refuses because this account cannot be shown to organise the
-  event (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell.
+  event (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. A
+  change to this account's own free/busy or reminders on an invitation it received (#287)
+  shows `3_email` as no, by default, since that write always goes with scheduling off.
   Since the inputs are fields, an event that ends between the prompt and the call no longer
   matches, and the call is refused.
 
@@ -564,8 +567,12 @@ and this server and the Fastmail apps can end up disagreeing on one entry. Writi
 have are the same lesson from both sides: a model retries a rejected call with a flag as
 readily as it retries with corrected arguments, so a flag records that a lossy write was
 meant — it cannot prevent one. What makes a wrong write survivable is having the previous
-state in the response. Do not "strengthen" such a flag into a confirmation handshake, and
-do not drop an echo as redundant.
+state in the response. Such a flag is the right tool when a write would drop stored data:
+refuse without it, echo what would be dropped, and echo it again on success. Do not treat the
+flag as the protection, and do not drop an echo as redundant. `update_calendar_event`'s
+`replaceReminders` (#200) is the second instance: without it a `reminders` list that leaves a
+stored reminder out is refused, listing what would go, and with it the response returns each
+removed reminder as it was stored.
 
 **Where an empty array means "clear", and where it does not.** These diverge across the
 server on purpose, and the difference is which mistake is cheaper:
@@ -575,6 +582,8 @@ server on purpose, and the difference is which mistake is cheaper:
 | `update_contact` | REJECTED, naming `clearFields` | `emails: []` is indistinguishable from a mapping bug that produced no entries, and the two outcomes differ by a whole field of the card. |
 | `create_contact` | REJECTED, naming the omission | Same read, minus the clear: a card being created has nothing to clear, so the only honest advice is to leave the field out. Accepting `[]` on create while rejecting it on update would make the pair inconsistent for no gain. |
 | `update_calendar_event` | `participants: []` REMOVES every guest, keeping the organizer | Long-standing published behaviour, stated in the tool description; changing it would break callers that rely on it. |
+| `update_calendar_event` | `reminders: []` removes every reminder the tool can write, and only with `replaceReminders: true` | The list is the whole set, so the empty list is the honest spelling of "none"; a mapping bug that produced no entries meets the same refusal as any other removal, which lists what would go. |
+| `create_calendar_event` | `reminders: []` makes an event with no reminders | Leaving the parameter out already means something else, the calendar's defaults, so "none" needs its own spelling and a new event has nothing to lose. |
 | `edit_draft` | no bare-array clear at all — `clearFields` only | Same reasoning as `update_contact`. |
 
 `clearFields` is the shape all three agree on: it can only be written deliberately. When
@@ -825,7 +834,7 @@ prescription.
 **Accepted residual: a role-less mailbox NAMED like a role.** On an account with no
 `trash`-role mailbox but a folder literally named "Trash", a caller passing
 `excludeMailboxes: ["Trash"]` gets the fail-loud "the Trash folder couldn't be found, so it
-was NOT excluded" note even though that folder *was* excluded — by the caller's own request.
+was not excluded" note even though that folder *was* excluded — by the caller's own request.
 The note is about the **role**-resolved default exclusion, which genuinely excluded nothing.
 Left as-is deliberately: the only way to suppress it is to match the caller's excluded ids
 against the role's *name*, which is exactly the substring/name inference the exact-role rule
@@ -948,8 +957,8 @@ caller-side changes. `InternalError` would say a bare retry might work, and it n
 event repeats, and it will still repeat next time. The delete-occurrence refusals that come before
 the write are `InvalidInputError` for the same reason. After it nothing is thrown except a refused
 PUT, which is a plain `Error`: once the write has landed, an occurrence still listed or one the
-read could not show gone is returned as a result that leads with `NOT REMOVED:` or
-`NOT CONFIRMED:` and still carries `previousICalendar`, because an error would drop the recovery
+read could not show gone is returned as a result that leads with `Not removed:` or
+`Not confirmed:` and still carries `previousICalendar`, because an error would drop the recovery
 copy of a write that happened.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
@@ -2642,7 +2651,7 @@ require a multistatus. So every such read passes `checkedReadFetch`, which throw
 (RFC 4918 §13). A non-2xx answer passes untouched, so tsdav's own throw and the url fetch's
 not-found classification see it as before. The check lives in the fetch, not in what tsdav
 returns, because the stand-in never reaches the caller of a query. The only read after a write,
-the occurrence delete's confirmation, already catches every throw as NOT CONFIRMED, so the
+the occurrence delete's confirmation, already catches every throw as not confirmed, so the
 error's "Nothing was changed" holds.
 
 One row that carries no recurrence claim in either direction is the placeholder a resource

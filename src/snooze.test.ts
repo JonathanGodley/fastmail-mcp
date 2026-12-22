@@ -328,7 +328,7 @@ describe('WebSessionTransport', () => {
 describe('snooze tool surface', () => {
   it('marks every snooze tool experimental and names the cookie it runs on', () => {
     assert.deepEqual(SNOOZE_TOOLS.map(t => t.name), ['list_snoozed_emails', 'snooze_email', 'unsnooze_email']);
-    for (const tool of SNOOZE_TOOLS) assert.match(tool.description, /EXPERIMENTAL: runs on the Fastmail web login's session cookie \(FASTMAIL_WEB_COOKIE\)/);
+    for (const tool of SNOOZE_TOOLS) assert.match(tool.description, /Experimental: runs on the Fastmail web login's session cookie \(FASTMAIL_WEB_COOKIE\)/);
   });
 
   it('documents exactly these tools in docs/reference/tools.md\'s experimental section', () => {

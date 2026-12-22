@@ -2095,7 +2095,7 @@ describe('CalDAVCalendarClient event lookup', () => {
           // hunting for an override flag, the same failure the repeating refusal met.
           assert.match(
             err.message,
-            /Pass the `url` of the copy you mean as eventId instead — a resource url ADDRESSES exactly one record, and this tool accepts it wherever it accepts an id\./,
+            /Pass the `url` of the copy you mean as eventId instead — a resource url addresses exactly one record, and this tool accepts it wherever it accepts an id\./,
             tool,
           );
           assert.match(err.message, /get_calendar_event still works on this id/, tool);
@@ -3880,11 +3880,9 @@ describe('removeOrphanedVTimezones', () => {
   });
 
   it('leaves data unchanged when a bare BEGIN:VTIMEZONE line carries a trailing U+2028 line separator and never gets a closing END:VTIMEZONE', () => {
-    // `.` does not match a U+2028 line separator, and the marker regex requires a match all the
-    // way to end-of-line ($), so 'BEGIN:VTIMEZONE\u2028X' is never read as a marker at all: no
-    // VTIMEZONE is recognised anywhere in this resource, so there is nothing to sweep. Without
-    // that end anchor, the regex would still match up to the separator, open an unclosed
-    // VTIMEZONE candidate, and the resource would be refused instead of returned unchanged.
+    // A U+2028 is not a line break, so the marker names a component 'VTIMEZONE\u2028X', not a
+    // VTIMEZONE: none is recognised anywhere in this resource, so there is nothing to sweep. Read
+    // up to the separator instead, it would open an unclosed VTIMEZONE and be refused.
     const data = [
       'BEGIN:VCALENDAR', 'VERSION:2.0',
       'BEGIN:VTIMEZONE\u2028X',
@@ -3895,10 +3893,8 @@ describe('removeOrphanedVTimezones', () => {
   });
 
   it('leaves data unchanged when a bare BEGIN:VTIMEZONE line carries a lone CR and never gets a closing END:VTIMEZONE', () => {
-    // Same anchor gap as the U+2028 case above, forced instead by a bare CR (no following LF)
-    // that survives inside one physical line. The end anchor is what stops
-    // 'BEGIN:VTIMEZONE\rX' from being read as a marker; without it the resource would be
-    // refused as an unterminated VTIMEZONE block instead of returned unchanged.
+    // As the U+2028 case above, with a bare CR (no following LF) inside one physical line: the
+    // marker names 'VTIMEZONE\rX', not a VTIMEZONE.
     const data = [
       'BEGIN:VCALENDAR', 'VERSION:2.0',
       'BEGIN:VTIMEZONE\rX',
@@ -3937,6 +3933,18 @@ describe('removeExceptionVEvents', () => {
     assert.ok(result.includes('SUMMARY:Master'));
     assert.ok(!result.includes('Exception 1'));
     assert.ok(result.includes('Exception 2'));
+  });
+
+  it('reads a RECURRENCE-ID written last in its block, with trailing whitespace', () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT', 'UID:rec@fm', 'DTSTART:20260401T100000Z', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Master', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:rec@fm', 'SUMMARY:Exception 1', 'RECURRENCE-ID:20260408T100000Z ', 'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+    const result = removeExceptionVEvents(data, [new Date('2026-04-08T10:00:00Z')]);
+    assert.ok(result.includes('SUMMARY:Master'));
+    assert.ok(!result.includes('Exception 1'));
   });
 
   it('never touches master VEVENT', () => {
@@ -4305,6 +4313,34 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
     const updatedData = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data;
     assert.ok(updatedData.includes('SEQUENCE:0'));
+  });
+
+  it('does NOT increment SEQUENCE when the only ATTENDEE is an email reminder\'s recipient', async () => {
+    const emailReminderIcal = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:solo-reminder@fm',
+      'DTSTART:20260401T100000Z',
+      'DTEND:20260401T110000Z',
+      'SUMMARY:Solo Event',
+      'SEQUENCE:0',
+      'BEGIN:VALARM',
+      'TRIGGER:-PT30M',
+      'ACTION:EMAIL',
+      'ATTENDEE:mailto:owner@example.com',
+      'SUMMARY:Reminder',
+      'DESCRIPTION:Reminder',
+      'END:VALARM',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const { client, mockDAVClient } = createMockedPatchClient([{ data: emailReminderIcal, url: '/cal/solo-reminder.ics' }]);
+
+    await client.updateCalendarEvent('solo-reminder@fm', { start: '2026-04-01T10:30:00Z' });
+
+    const updatedData = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data;
+    assert.ok(updatedData.includes('SEQUENCE:0'));
+    assert.ok(!updatedData.includes('SEQUENCE:1'));
   });
 
   it('removes DURATION when setting end', async () => {
@@ -5776,6 +5812,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       // In the last block, so no later VEVENT opens outside the VCALENDAR: only the order check sees it.
       ['an ATTENDEE after a stray END:VEVENT in an X- component',
         mutate('SEQUENCE:1\r\nEND:VEVENT\r\nEND:VCALENDAR', 'SEQUENCE:1\r\nBEGIN:X-WRAP\r\nEND:VEVENT\r\nEND:X-WRAP\r\nATTENDEE:mailto:guest@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR'), NESTED],
+      ['an event whose outermost component is not a VCALENDAR',
+        GOLDEN.replace('BEGIN:VCALENDAR', 'BEGIN:X-ROOT').replace('END:VCALENDAR', 'END:X-ROOT'), NESTED],
       ['an ATTENDEE in a top-level X- component',
         mutate('END:VTIMEZONE', 'END:VTIMEZONE\r\nBEGIN:X-WRAP\r\nATTENDEE:mailto:guest@example.com\r\nEND:X-WRAP'), /has attendees or an organizer/],
       ['an RRULE in a top-level X- component',
@@ -6010,7 +6048,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     }
     const unconfirmed = (result: DeleteCalendarEventResult, why: RegExp) => {
       const failure = result.occurrence?.failure ?? '';
-      assert.match(failure, new RegExp(`^NOT CONFIRMED: the series "Planning sync" ${WRITTEN}, but `));
+      assert.match(failure, new RegExp(`^Not confirmed: the series "Planning sync" ${WRITTEN}, but `));
       assert.match(failure, why);
       assert.match(failure, /so whether occurrence "2026-09-04T23:00:00Z" is gone is unknown; check the series with list_calendar_events\.$/);
     };
@@ -6019,7 +6057,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       const { result } = await afterWrite(() => [{ data: expandedBlob([GOLDEN_INSTANCES[2]]), url: EVENT_URL, etag: '"e"' }]);
       assert.equal(
         result.occurrence?.failure,
-        'NOT REMOVED: the calendar server still lists occurrence "2026-09-04T23:00:00Z" of "Planning sync" after the write. '
+        'Not removed: the calendar server still lists occurrence "2026-09-04T23:00:00Z" of "Planning sync" after the write. '
           + 'The series now carries an exclusion for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), which may have removed a different occurrence; '
           + 'check the series with list_calendar_events.',
       );
@@ -6133,7 +6171,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       await assert.rejects(() => client.deleteCalendarEvent(UID), (err: Error) => {
         assert.ok(isInvalidInput(err));
         assert.match(err.message, /will not delete the whole series/);
-        assert.match(err.message, /To delete ONE occurrence other than the first, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row\./);
+        assert.match(err.message, /To delete one occurrence other than the first, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row\./);
+        assert.match(err.message, /this server cannot create a repeating event \(create_calendar_event writes single events only\), so it will not destroy/);
         return true;
       });
       assertNothingWritten(mockDAVClient);
@@ -6186,7 +6225,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     });
 
     it('a failure after the write leads with the failure, never a success, and still carries the recovery copy', () => {
-      const failure = 'NOT CONFIRMED: the series "Planning sync" now carries an exclusion for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), but the read that would confirm it failed, so whether occurrence "x" is gone is unknown; check the series with list_calendar_events.';
+      const failure = 'Not confirmed: the series "Planning sync" now carries an exclusion for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), but the read that would confirm it failed, so whether occurrence "x" is gone is unknown; check the series with list_calendar_events.';
       const content = deleteCalendarEventContent({
         ...base,
         occurrence: { excluded: '2026-09-05T09:00:00', written: { kind: 'zoned', zone: 'Australia/Sydney' }, previousICalendar: GOLDEN, failure },
@@ -6444,6 +6483,7 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
       (err: Error) => {
         assert.equal(err.name, 'InvalidInputError');
         assert.match(err.message, /Calendar not found: "No Such Calendar"/);
+        assert.match(err.message, /\(its .id. from list_calendars\) or its display name, and the name is matched case-sensitively; surrounding/);
         return true;
       },
     );
@@ -11680,7 +11720,7 @@ describe('CalDAVCalendarClient.getCalendarEvents across several calendars', () =
     try {
       await assert.rejects(
         () => client.getCalendarEvents(undefined, 50, '2026-08-12', '2026-08-10'),
-        /Dates are read as whole days in Australia\/Sydney/,
+        /Dates are read as whole days in Australia\/Sydney, and a date-only endDate covers the whole of that day — so a single-day window is startDate and endDate on the same date, written as dates rather than as the same instant twice\./,
       );
     } finally {
       setDefaultTimezone('UTC');
@@ -13915,7 +13955,7 @@ describe('a calendarId that names more than one calendar (#173)', () => {
         // sends them back for a second list_calendars.
         assert.match(
           err.message,
-          /Pass that calendar's URL \(its `id` from list_calendars\) as calendarId instead — a calendar URL ADDRESSES exactly one collection, whatever else carries that display name, and this parameter accepts a URL wherever it accepts a name\./,
+          /Pass that calendar's URL \(its `id` from list_calendars\) as calendarId instead — a calendar URL addresses exactly one collection, whatever else carries that display name, and this parameter accepts a URL wherever it accepts a name\./,
         );
         return true;
       },

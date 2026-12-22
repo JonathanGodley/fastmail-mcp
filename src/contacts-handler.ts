@@ -175,7 +175,7 @@ export async function deleteContactTool(args: any, client: ContactsWriteClient):
     content.push({
       type: 'text',
       text:
-        `WARNING: contact ${contactId} was deleted, but the server did not return the card ` +
+        `Warning: contact ${contactId} was deleted, but the server did not return the card ` +
         `alongside the destroy, so \`deletedCard\` is absent. The delete is irreversible and ` +
         `no copy of the card came back, so nothing here can tell you what was on it.`,
     });
