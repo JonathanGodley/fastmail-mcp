@@ -184,7 +184,8 @@ export function coerceReminders(value: unknown): ReminderSpec[] | undefined {
     }
     const relativeTo = entry.relativeTo === 'end' ? { relativeTo: 'end' as const } : {};
     if (entry.unsupported === true) {
-      if (typeof entry.trigger !== 'string' || !entry.trigger.trim()) {
+      // An empty string is what a stored reminder with no TRIGGER line is shown with.
+      if (typeof entry.trigger !== 'string') {
         throw new InvalidInputError(`${at} is marked unsupported and has no 'trigger': pass the entry as get_calendar_event showed it.`);
       }
       return { form: 'unsupported' as const, trigger: entry.trigger.trim(), action: normalizedAction, ...relativeTo };

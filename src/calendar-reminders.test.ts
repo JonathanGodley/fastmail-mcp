@@ -249,9 +249,16 @@ describe('coerceReminders', () => {
   });
 
   it('refuses an unsupported entry with no trigger', () => {
-    for (const trigger of [undefined, ' ', 30]) {
+    for (const trigger of [undefined, 30]) {
       refused(() => coerceReminders([{ action: 'audio', unsupported: true, trigger }]), /reminders\[0\] is marked unsupported and has no 'trigger': pass the entry as get_calendar_event showed it\./);
     }
+  });
+
+  it('passes a stored reminder with no TRIGGER line back as it is shown', () => {
+    const noTrigger = classifyAlarm(['ACTION:DISPLAY', 'DESCRIPTION:Reminder'], LOGIN, false, false, false);
+    assert.deepEqual(noTrigger.reminder, { action: 'display', unsupported: true, trigger: '' });
+    const back = coerceReminders(JSON.parse(JSON.stringify([noTrigger.reminder])))!;
+    assert.deepEqual(planReminders([noTrigger], back, false), { remove: [], add: [], unsupportedKept: 1 });
   });
 
   it('refuses a trigger on an entry not marked unsupported, naming both forms', () => {

@@ -237,7 +237,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 
 **On create, leaving `reminders` out makes the event follow its calendar's default reminders**, if the calendar has any, as an event made in the Fastmail client does. `reminders: []` makes an event with none, and a list makes an event with exactly those.
 
-**On a read**, `reminders` lists each stored reminder in the form for the event's kind, in the largest unit that divides it (a stored 90 minutes reads as `{ amount: 90, unit: "minutes", when: "before" }`), with two marks:
+**On a read**, `reminders` lists each stored reminder in the form for the event's kind, as it is stored: days as weeks when 7 divides them, hours and minutes as hours when they are whole (a stored 90 minutes reads as `{ amount: 90, unit: "minutes", when: "before" }`, a stored 48 hours as 48 hours), with two marks:
 
 - `default: true`: the server supplies this reminder from the calendar's defaults. `usesDefaultReminders: true` on the event says it follows those defaults, which may be none, so the flag can appear with no `reminders` at all.
 - `unsupported: true`: a reminder this server cannot write, shown with its stored `action` and, as `trigger`, its stored offset. That is one neither form can say (a part of a minute; on a timed event, days and hours together, such as a day and two hours; on an all-day event, a time after the day or one counted from the end), one at a fixed time, one that repeats, one with a sound or another action, an email reminder to any address other than this account's login, or one carrying a property this server does not know.
