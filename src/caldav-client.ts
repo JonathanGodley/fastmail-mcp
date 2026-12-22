@@ -374,13 +374,40 @@ export function hasICalProperty(block: string, key: string): boolean {
  * edits the payload uses `icalContentLines` + `structuralLine` instead.
  */
 function unfoldedICalLines(block: string): string[] {
+  return unfoldLines(icalContentLines(block).map(l => l.text));
+}
+
+/** Physical lines joined into logical ones: each continuation's text, less its lead space or tab, goes onto the line above. */
+function unfoldLines(lines: string[]): string[] {
   const out: string[] = [];
-  for (const { text } of icalContentLines(block)) {
+  for (const text of lines) {
     if (isFoldedContinuation(text) && out.length > 0) out[out.length - 1] += text.slice(1);
     else out.push(text);
   }
   return out;
 }
+
+/** One property line, written folded or not, as a single logical line. */
+function unfoldedLine(text: string): string {
+  return unfoldedICalLines(text).join('\n');
+}
+
+/** A BEGIN: or END: line's kind and component name, upper-cased ('' for a bare marker); null for any other line. */
+function componentMarker(text: string): { begin: boolean; name: string } | null {
+  const marker = markerLine(text);
+  if (marker === null) return null;
+  if (marker.startsWith('BEGIN:')) return { begin: true, name: marker.slice('BEGIN:'.length) };
+  if (marker.startsWith('END:')) return { begin: false, name: marker.slice('END:'.length) };
+  return null;
+}
+
+const isVEventBegin = (line: string) => {
+  const marker = componentMarker(line);
+  return marker !== null && marker.begin && marker.name === 'VEVENT';
+};
+
+/** A marker name the strict walks accept: not empty, and holding no character a regex `.` refuses. */
+const isWholeMarkerName = (name: string) => /^.+$/.test(name);
 
 /**
  * A line's text for STRUCTURAL comparison, or null if the line is a folded continuation.
@@ -423,22 +450,31 @@ function refuseFoldedComponentMarkers(lines: string[]): void {
   }
 }
 
-/** Every VEVENT block in a payload, as verbatim substrings of it. */
-function extractVEventBlocks(data: string): string[] {
-  const lines = icalContentLines(data);
-  const blocks: string[] = [];
+/**
+ * Every VEVENT's BEGIN and END line indices in physical `lines`: a block opens at a BEGIN:VEVENT
+ * and closes at the next END:VEVENT, whatever lies between (`walkICalComponents` refuses the
+ * layouts where that misreads).
+ */
+function veventSpans(lines: string[]): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
   let openIdx = -1;
   for (let i = 0; i < lines.length; i++) {
-    const text = markerLine(lines[i].text);
-    if (text === null) continue;
-    if (text === 'BEGIN:VEVENT') {
+    const marker = componentMarker(lines[i]);
+    if (marker?.name !== 'VEVENT') continue;
+    if (marker.begin) {
       if (openIdx === -1) openIdx = i;
-    } else if (text === 'END:VEVENT' && openIdx !== -1) {
-      blocks.push(data.slice(lines[openIdx].start, lines[i].end));
+    } else if (openIdx !== -1) {
+      spans.push({ start: openIdx, end: i });
       openIdx = -1;
     }
   }
-  return blocks;
+  return spans;
+}
+
+/** Every VEVENT block in a payload, as verbatim substrings of it. */
+function extractVEventBlocks(data: string): string[] {
+  const lines = icalContentLines(data);
+  return veventSpans(lines.map(l => l.text)).map(s => data.slice(lines[s.start].start, lines[s.end].end));
 }
 
 export function extractVEvent(data: string): string | null {
@@ -605,15 +641,13 @@ interface OccurrenceSeries {
 function walkICalComponents(icalData: string, onProperty: (line: string, stack: string[]) => void = () => {}): boolean {
   const stack: string[] = [];
   for (const line of unfoldedICalLines(icalData)) {
-    const marker = markerLine(line);
-    if (marker && /^(BEGIN|END);/.test(marker)) return false;
-    const begin = marker && /^BEGIN:(.+)$/.exec(marker);
-    const end = marker && /^END:(.+)$/.exec(marker);
-    if (begin) {
-      if (begin[1] === 'VEVENT' && (stack.length !== 1 || stack[0] !== 'VCALENDAR')) return false;
-      stack.push(begin[1]);
-    } else if (end) {
-      if (stack.pop() !== end[1]) return false;
+    if (/^(BEGIN|END);/.test(markerLine(line) ?? '')) return false;
+    const marker = componentMarker(line);
+    if (marker && isWholeMarkerName(marker.name) && marker.begin) {
+      if (marker.name === 'VEVENT' && (stack.length !== 1 || stack[0] !== 'VCALENDAR')) return false;
+      stack.push(marker.name);
+    } else if (marker && isWholeMarkerName(marker.name)) {
+      if (stack.pop() !== marker.name) return false;
     } else {
       onProperty(line, stack);
     }
@@ -1001,9 +1035,10 @@ function icalProperties(lines: string[]): ICalProperty[] {
   for (let i = 0; i < lines.length; i++) {
     const marker = markerLine(lines[i]);
     if (marker === null) continue;
-    if (base === undefined && marker !== '') base = marker.startsWith('BEGIN:') ? 1 : 0;
-    if (marker.startsWith('BEGIN:')) { components.push(marker.slice('BEGIN:'.length)); continue; }
-    if (marker.startsWith('END:')) { components.pop(); continue; }
+    const component = componentMarker(lines[i]);
+    if (base === undefined && marker !== '') base = component?.begin ? 1 : 0;
+    if (component?.begin) { components.push(component.name); continue; }
+    if (component) { components.pop(); continue; }
     let last = i;
     let text = lines[i].replace(/\r$/, '');
     while (last + 1 < lines.length && isFoldedContinuation(lines[last + 1])) text += lines[++last].substring(1);
@@ -1171,21 +1206,19 @@ interface VEventChild {
  * event properties before alarms.
  */
 function firstVEventSpan(lines: string[], caller: string): { start: number; end: number; children: VEventChild[] } {
-  // structuralLine, not `.trim()`: a trimmed compare reads a FOLDED continuation
-  // (` BEGIN:VEVENT`) as a component marker.
-  const start = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
+  const start = lines.findIndex(isVEventBegin);
   if (start === -1) throw new Error(`${caller}: the stored record holds no event`);
   const children: VEventChild[] = [];
   let open: VEventChild | undefined;
   let depth = 0;
   for (let i = start; i < lines.length; i++) {
-    const marker = markerLine(lines[i]);
+    const marker = componentMarker(lines[i]);
     if (marker === null) continue;
-    if (marker.startsWith('BEGIN:')) {
+    if (marker.begin) {
       depth++;
-      if (depth === 2) open = { name: marker.slice('BEGIN:'.length), start: i, end: i, nested: false };
+      if (depth === 2) open = { name: marker.name, start: i, end: i, nested: false };
       else if (open) open.nested = true;
-    } else if (marker.startsWith('END:')) {
+    } else {
       depth--;
       if (depth === 1 && open) {
         open.end = i;
@@ -1498,9 +1531,8 @@ export function removeOrphanedVTimezones(icalData: string): string {
     for (let i = block.start; i <= block.end; i++) excludedLines.add(i);
   }
   const nonTzLines = lines.filter((_, i) => !excludedLines.has(i));
-  // Unfold before scanning so a reference split across a folded line isn't missed, but stay in
-  // LINES: a TZID parameter is a property of one line, and the parser below reads one at a time.
-  const unfoldedNonTzLines = nonTzLines.join('\n').replace(/\n[ \t]/g, '').split('\n');
+  // Unfolded, so a reference split across a folded line isn't missed.
+  const unfoldedNonTzLines = unfoldLines(nonTzLines);
 
   // A reference is decided by the same parser that reads a TZID everywhere else (#187). A
   // substring search would count a `;TZID=` inside a quoted parameter or a DESCRIPTION, and
@@ -1533,22 +1565,12 @@ export function removeExceptionVEvents(icalData: string, orphanedRecurrenceIds: 
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
 
-  const veventBlocks: Array<{ start: number; end: number; recurrenceId?: string }> = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (markerLine(lines[i]) === 'BEGIN:VEVENT') {
-      const blockStart = i;
-      for (let j = i + 1; j < lines.length; j++) {
-        if (markerLine(lines[j]) === 'END:VEVENT') {
-          const veventText = lines.slice(blockStart, j + 1).join('\n');
-          // Trimmed here because this feeds formatICalDate, which anchors its pattern.
-          const recId = parseICalValue(veventText, 'RECURRENCE-ID')?.trim();
-          veventBlocks.push({ start: blockStart, end: j, recurrenceId: recId });
-          i = j;
-          break;
-        }
-      }
-    }
-  }
+  const veventBlocks = veventSpans(lines).map(({ start, end }) => ({
+    start,
+    end,
+    // Trimmed here because this feeds formatICalDate, which anchors its pattern.
+    recurrenceId: parseICalValue(lines.slice(start, end + 1).join('\n'), 'RECURRENCE-ID')?.trim(),
+  }));
 
   // Compared as ISO strings in a fixed UTC frame, so floating and UTC values are not
   // reinterpreted in the process's local zone.
@@ -2914,7 +2936,7 @@ function describeSideValue(label: 'start' | 'end', d: DatePropertyFrame): string
  */
 function describeDateProperty(rawLine: string, displayOverride?: string, tzidSourceOverride?: TzidSource): DatePropertyFrame {
   // Unfold first: a long TZID can push the line past the 75-octet fold width.
-  const line = rawLine.replace(/\r?\n[ \t]/g, '');
+  const line = unfoldedLine(rawLine);
   const colonIdx = findValueBoundary(line);
   const params = colonIdx === -1 ? line : line.slice(0, colonIdx);
   const value = (colonIdx === -1 ? '' : line.slice(colonIdx + 1)).trim();
@@ -3066,13 +3088,11 @@ function extractVTimezoneBlocks(lines: string[]): Array<{ tzid: string; start: n
   let malformed = false;
 
   for (let i = 0; i < lines.length; i++) {
-    const structural = structuralLine(lines[i]);
-    if (structural === null) continue;
-    const match = /^(BEGIN|END):(.+)$/i.exec(structural);
-    if (!match) continue;
-    const name = match[2].toUpperCase();
+    const marker = componentMarker(lines[i]);
+    if (marker === null || !isWholeMarkerName(marker.name)) continue;
+    const name = marker.name;
 
-    if (match[1].toUpperCase() === 'BEGIN') {
+    if (marker.begin) {
       const openDepth = stack.length;
       if (candidateStart === -1 && name === 'VTIMEZONE') {
         candidateStart = i;
@@ -3126,7 +3146,7 @@ function stripVTimezoneBlockFor(icalData: string, tzid: string): string {
  */
 function insertVTimezoneBlock(icalData: string, block: string, lineEnding: string): string {
   const lines = icalData.split(/\r?\n/);
-  const veventIdx = lines.findIndex(l => markerLine(l) === 'BEGIN:VEVENT');
+  const veventIdx = lines.findIndex(isVEventBegin);
   lines.splice(veventIdx === -1 ? lines.length : veventIdx, 0, ...block.split(/\r?\n/));
   return lines.join(lineEnding);
 }
@@ -4010,12 +4030,12 @@ function occurrenceKey(frame: DatePropertyFrame): string | undefined {
 /** The frame each RDATE value of a master is written in, by occurrence key. */
 function rdateFrames(master: string): Map<string, DatePropertyFrame> {
   const frames = new Map<string, DatePropertyFrame>();
+  // Each line is already unfolded.
   for (const line of parseAllICalProperties(master, 'RDATE')) {
-    const unfolded = line.replace(/\r?\n[ \t]/g, '');
-    const boundary = findValueBoundary(unfolded);
+    const boundary = findValueBoundary(line);
     if (boundary === -1) continue;
-    const params = unfolded.slice(0, boundary);
-    for (const value of unfolded.slice(boundary + 1).split(',')) {
+    const params = line.slice(0, boundary);
+    for (const value of line.slice(boundary + 1).split(',')) {
       // A PERIOD's occurrence starts at its first half.
       const frame = describeDateProperty(`${params}:${value.split('/')[0].trim()}`);
       const key = occurrenceKey(frame);
