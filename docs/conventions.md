@@ -469,8 +469,9 @@ input. `src/approval-preview.ts` puts them there
   included, so a long hidden preheader can fill it. An address the clean-up changed is marked,
   since the mail goes to the stored one.
 - **A calendar write shows whether it will mail, and what that turned on** (#271). A create
-  lists its guests under `2_will_email` unless `notify` is false, and then under
-  `2_will_not_email`. An update or delete shows `3_email` and each guest's fate (invited, may be
+  lists the guests it will write (none of the account's own addresses, one per address) under
+  `2_will_email` unless `notify` is false, and then under `2_will_not_email`; when the account's
+  addresses cannot be read it says so as `2_email`. An update or delete shows `3_email` and each guest's fate (invited, may be
   told of the change, cancelled, silent, or not mailed by this write), both taken from the write
   itself run up to its request, so the prompt and the wire cannot disagree. Beside them are the
   rule's inputs: whether the event has ended (in `2_when`) and whether the organizer is this

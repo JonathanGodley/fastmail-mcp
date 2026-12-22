@@ -1423,3 +1423,63 @@ describe('guests added to an event with none of its own, your addresses and repe
     assert.deepEqual(lines, ['ATTENDEE;CN=Dan:mailto:dan@example.com']);
   });
 });
+
+describe('a list of only your own addresses, an unreadable guest line, and the create preview (#282, #283)', () => {
+  const NO_ORGANIZER = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]);
+  const hasOrganizer = (data: string) => /\r\nORGANIZER/.test(data);
+
+  it('treats a create whose participants are all your own addresses as one with none', async () => {
+    for (const notify of [undefined, false]) {
+      const { params, result, lines } = await create([{ email: 'alias@example.com' }, { email: ME }], notify);
+      assert.equal(hasOrganizer(params.iCalString), false, String(notify));
+      assert.deepEqual(lines, []);
+      assert.equal('headers' in params, false);
+      assert.equal(result.scheduling, undefined);
+    }
+  });
+
+  it('treats an update whose participants are all your own addresses as participants: []', async () => {
+    for (const notify of [undefined, false]) {
+      const { params, result, lines } = await update(NO_ORGANIZER, { participants: [{ email: 'alias@example.com' }], notify });
+      assert.equal(hasOrganizer(params.calendarObject.data!), false, String(notify));
+      assert.deepEqual(lines, []);
+      assert.equal(result.scheduling, undefined);
+    }
+    const mine = await update(ical('e1', organised([])), { participants: [{ email: ME }] });
+    assert.deepEqual(mine.lines, []);
+    assert.deepEqual(mine.result.scheduling, { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' });
+  });
+
+  it('refuses a participants change on an event holding a guest line it cannot read, and writes other fields', async () => {
+    const stored = ical('e1', organised(['ATTENDEE;CN="x:mailto:y@example.com']));
+    const malformed = /^"Planning" is stored in a malformed form, so this server will not change it\.$/;
+    for (const participants of [[{ email: 'carol@example.com' }], []]) {
+      const { client, dav } = makeClient(stored);
+      await assert.rejects(client.updateCalendarEvent('e1', { participants }), (e: Error) => malformed.test(e.message));
+      await assert.rejects(client.planCalendarUpdate('e1', { participants }), (e: Error) => malformed.test(e.message));
+      assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+    }
+    const { params } = await update(stored, { title: 'New' });
+    assert.match(params.calendarObject.data!, /\r\nATTENDEE;CN="x:mailto:y@example\.com\r\n/);
+  });
+
+  const createPreview = (participants: unknown[], setup?: Parameters<typeof previewOf>[3]) =>
+    previewOf('', 'create_calendar_event', {
+      calendarId: 'Personal', title: 'T', start: '2027-01-10T09:00:00Z', end: '2027-01-10T10:00:00Z', participants,
+    }, setup);
+
+  it('lists in the create preview only the guests the write invites', async () => {
+    assert.equal((await createPreview(['alias@example.com', 'carol@example.com'])).fields['2_will_email'], 'carol@example.com');
+    assert.equal((await createPreview(['carol@example.com', 'Carol@example.com'])).fields['2_will_email'], 'carol@example.com');
+    const onlyMe = (await createPreview([ME])).fields;
+    assert.ok(!('2_will_email' in onlyMe) && !('2_will_not_email' in onlyMe));
+  });
+
+  it('says the create preview cannot tell who is emailed when the address set cannot be read', async () => {
+    const { fields } = await createPreview(['carol@example.com'], made => {
+      made.dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });
+    });
+    assert.equal(fields['2_email'], 'cannot tell: this account\'s calendar addresses could not be read');
+    assert.ok(!('2_will_email' in fields));
+  });
+});

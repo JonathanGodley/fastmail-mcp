@@ -29,6 +29,7 @@ export interface PreviewSources {
     getCalendarEventById(id: string): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
     planCalendarUpdate(id: string, fields: UpdateEventFields): Promise<WritePlan>;
     planCalendarDelete(id: string, notify: unknown): Promise<WritePlan>;
+    planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
 }
@@ -272,12 +273,17 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Recor
   const { calendars } = await sources.calendar().getCalendars();
   const wanted = String(args.calendarId).trim();
   const calendar = calendars.find(c => c.id === wanted) ?? calendars.find(c => c.displayName === wanted);
-  const guests = people(coerceParticipants(args.participants));
+  const listed = coerceParticipants(args.participants) ?? [];
   const notify = coerceBool(args.notify, 'notify') ?? true;
-  return {
-    '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found',
-    [notify ? '2_will_email' : '2_will_not_email']: guests,
-  };
+  const fields: Record<string, string | undefined> = { '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found' };
+  if (!calendar || listed.length === 0) return fields;
+  // The guests the write invites: none of this account's addresses, one per address.
+  try {
+    fields[notify ? '2_will_email' : '2_will_not_email'] = people(await sources.calendar().planCalendarCreate(wanted, listed));
+  } catch {
+    fields['2_email'] = 'cannot tell: this account\'s calendar addresses could not be read';
+  }
+  return fields;
 }
 
 async function contactFields(

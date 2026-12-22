@@ -112,6 +112,7 @@ function sources(stub: Stub = {}): PreviewSources {
       }),
       planCalendarUpdate: async () => planned(stub, 'kept'),
       planCalendarDelete: async () => planned(stub, 'removed'),
+      planCalendarCreate: async <T>(_id: string, participants: T[]) => participants,
     }),
   };
 }
