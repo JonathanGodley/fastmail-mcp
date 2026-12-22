@@ -4879,6 +4879,9 @@ function invitedGuests<T extends { email: string }>(participants: T[], isOwn: (k
   });
 }
 
+/** `planCalendarCreate` could not read this account's calendar addresses, so cannot tell who is a guest. */
+export class AddressSetUnreadableError extends Error {}
+
 /** Refuses unless the CalDAV login, which a write with guests makes the organizer, is in `addresses` (#278). */
 function assertLoginIn(addresses: Map<string, string>, username: string | undefined): void {
   const login = organizerAddress(`mailto:${username}`);
@@ -6486,7 +6489,13 @@ export class CalDAVCalendarClient {
   async planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]> {
     const { calendars, brokenCollections } = await this.discoverCalendars();
     const target = resolveCalendarTarget(calendarId, selectableCalendars(calendars), brokenCollections);
-    const own = await this.schedulingAddresses(await this.getClient(), target.url, 'create');
+    const client = await this.getClient();
+    let own: Map<string, string>;
+    try {
+      own = await this.schedulingAddresses(client, target.url, 'create');
+    } catch (err) {
+      throw new AddressSetUnreadableError((err as Error).message);
+    }
     return invitedGuests(participants, key => own.has(key));
   }
 

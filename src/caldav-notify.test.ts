@@ -1475,6 +1475,22 @@ describe('a list of only your own addresses, an unreadable guest line, and the c
     assert.ok(!('2_will_email' in onlyMe) && !('2_will_not_email' in onlyMe));
   });
 
+  it('shows a create preview\'s planning refusal itself, not as an unreadable address set', async () => {
+    const client = new CalDAVCalendarClient({ username: ME, password: 'x', now: () => NOW });
+    (client as any).client = makeMockDAVClient(
+      [{ displayName: 'Personal', url: '/cal/personal/' }, { displayName: 'Personal', url: '/cal/shared/' }],
+      { ...scheduleAddressStubs(ADDRESSES) },
+    );
+    const offline = () => { throw new Error('not used'); };
+    const sources = { mail: offline, contacts: offline, calendar: () => client } as unknown as PreviewSources;
+    const [item] = await approvalPreview({ tool: 'mcp__fastmail__create_calendar_event', input: JSON.stringify({
+      calendarId: 'Personal', title: 'T', start: '2027-01-10T09:00:00Z', end: '2027-01-10T10:00:00Z', participants: ['carol@example.com'],
+    }) }, sources);
+    const fields = JSON.parse(item.text).hookSpecificOutput.updatedInput as Record<string, string>;
+    assert.match(fields['2_refused'], /names 2 calendars/);
+    assert.ok(!('2_email' in fields));
+  });
+
   it('says the create preview cannot tell who is emailed when the address set cannot be read', async () => {
     const { fields } = await createPreview(['carol@example.com'], made => {
       made.dav.fetchCalendarUserAddresses.mock.mockImplementation(async () => { throw new Error('offline'); });

@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { UpdateNotOrganisedError } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { memoCallState } from './memo.js';
 import type { MemoAccess } from './memo.js';
@@ -280,8 +280,9 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Recor
   // The guests the write invites: none of this account's addresses, one per address.
   try {
     fields[notify ? '2_will_email' : '2_will_not_email'] = people(await sources.calendar().planCalendarCreate(wanted, listed));
-  } catch {
-    fields['2_email'] = 'cannot tell: this account\'s calendar addresses could not be read';
+  } catch (err) {
+    if (err instanceof AddressSetUnreadableError) fields['2_email'] = 'cannot tell: this account\'s calendar addresses could not be read';
+    else fields['2_refused'] = shown(err instanceof Error ? err.message : String(err), REFUSAL_MAX);
   }
   return fields;
 }
