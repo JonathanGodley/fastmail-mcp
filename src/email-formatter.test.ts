@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { simplifyEmail, formatAddress, toLocalIso, setDefaultTimezone, formatReplyDate, KEYWORD_FLAGS, bodyTextUnavailableReason, htmlValueMissing, MISSING_FLAGS_DESC, MISSING_FLAGS_FIELDS_DESC, MISSING_FLAGS_NO_ATTACHMENT_DESC } from './email-formatter.js';
+import { simplifyEmail, formatAddress, toLocalIso, setDefaultTimezone, formatReplyDate, KEYWORD_FLAGS, bodyTextUnavailableReason, htmlValueMissing } from './email-formatter.js';
 
 describe('formatAddress', () => {
   it('formats name and email', () => {
@@ -1279,16 +1279,5 @@ describe('bodyTextUnavailableReason (#250)', () => {
 
   it('names a message with no text and no HTML body', () => {
     assert.equal(reason({ ...base, textBody: [], htmlBody: [], bodyValues: {} }), 'This message has no text or HTML body.');
-  });
-});
-
-// Here rather than beside the text guard in tool-schema.test.ts, which mutation testing skips.
-describe('the missing-flag sentences the read tools carry (#277)', () => {
-  it('states the rule, with its exceptions, in each constant', () => {
-    const flags = /hasAttachment, isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless raw=true/;
-    assert.match(MISSING_FLAGS_DESC, new RegExp(`^A missing ${flags.source}\\.$`));
-    assert.match(MISSING_FLAGS_FIELDS_DESC, new RegExp(`^A missing ${flags.source} or \`fields\` did not name it\\.$`));
-    assert.equal(MISSING_FLAGS_NO_ATTACHMENT_DESC,
-      'A missing isReply, isFlagged, isDraft, isAnswered or isForwarded means false, unless raw=true or `fields` did not name it.');
   });
 });

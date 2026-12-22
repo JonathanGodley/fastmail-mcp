@@ -88,7 +88,7 @@ export async function deleteMailbox(args: any, client: MailboxClient): Promise<T
     content.push({
       type: 'text',
       text:
-        `WARNING: mailbox "${describeUntrusted(deleted)}" was deleted, but the server did not return it alongside the ` +
+        `Warning: mailbox "${describeUntrusted(deleted)}" was deleted, but the server did not return it alongside the ` +
         'destroy, so `deletedMailbox` is absent and its name and parent cannot be read back here.',
     });
   }

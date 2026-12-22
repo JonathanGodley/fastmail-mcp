@@ -132,7 +132,6 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'no-mailed-guests': 'no guest is one the server mails',
   'ended': 'the event has ended',
   'received': 'a received invitation that has not ended',
-  'login-received': 'organised under your CalDAV login, which the server schedules as a received copy, and not ended',
   'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
   'no-organizer': 'this call leaves the event with no organizer, so the server mails no one',
   'own-copy': 'this changes only your copy of an invitation you received',
@@ -166,7 +165,6 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
       '3_email': email,
       // Cyrus runs only the reply for an attendee's copy: the list is the organizer's to send.
       '4_guests': list && `${list} (the organizer's list; not mailed by this write)`,
-      '5_your_line': plan.ownLineDropped ? 'removed by this call, which may send the organizer a reply' : undefined,
     };
   }
   const of = (change: GuestPlan['change']) => guestList(plan.guests.filter(g => g.change === change));
@@ -230,8 +228,7 @@ async function eventFields(
     : !plan.endKnown ? `${moved ? 'the new end is' : 'end'} unreadable, so counted as not ended`
       : `${moved ? 'the new end ' : ''}${plan.ended ? 'has ended' : 'has not ended'}`;
   const whose = scheduling.role === 'organised' ? ' (you)' : scheduling.role === 'unknown' ? ' (cannot tell whether this is you)'
-    : scheduling.organizerIsLogin ? ' (your CalDAV login, which the server schedules as a received copy)'
-      : ' (not you: an invitation you received)';
+    : ' (not you: an invitation you received)';
   const cannotTell = scheduling.role === 'unknown' ? 'cannot tell: this account\'s calendar addresses could not be read'
     : 'cannot tell: the server could not plan this write now';
   return {
@@ -239,7 +236,7 @@ async function eventFields(
     '2_when': one ? shown(args.occurrence) : [eventWhen(event), ends].filter(Boolean).join(', '),
     ...(plan ? planFields(plan, verb === 'change' && args.participants !== undefined)
       : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
-    // Removing yourself from someone else's event can send them a reply.
+    // Deleting someone else's event can send them a decline.
     '6_organizer': event.organizer && `${person(event.organizer)}${whose}`,
   };
 }

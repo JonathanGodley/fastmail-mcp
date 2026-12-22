@@ -139,6 +139,14 @@ describe('classifyAlarm', () => {
     assert.deepEqual(got.reminder, { trigger: '-PT1H', action: 'display' });
   });
 
+  it('reads property names and parameters in any case', () => {
+    assert.deepEqual(stored(['trigger;related=end:PT0S', 'action:DISPLAY']).reminder, { trigger: 'PT0S', action: 'display', relativeTo: 'end' });
+  });
+
+  it('reads a name or parameter with whitespace beside it as the bare one', () => {
+    assert.deepEqual(stored(['TRIGGER ; RELATED=END :PT0S', 'ACTION:DISPLAY']).reminder, { trigger: 'PT0S', action: 'display', relativeTo: 'end' });
+  });
+
   it('reports a trigger counted from the end', () => {
     assert.deepEqual(stored(['TRIGGER;RELATED=END:PT0S', 'ACTION:DISPLAY']).reminder, { trigger: 'PT0S', action: 'display', relativeTo: 'end' });
   });

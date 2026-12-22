@@ -282,7 +282,7 @@ describe('CalDAVCalendarClient.respondToCalendarEvent', () => {
   it('refuses a line whose SCHEDULE-AGENT is CLIENT or NONE', async () => {
     for (const agent of ['CLIENT', 'none', '"NONE"']) {
       const data = invite({ attendees: [`ATTENDEE;SCHEDULE-AGENT=${agent};PARTSTAT=NEEDS-ACTION:mailto:${ME}`] });
-      await refused({ objects: [{ data, url: URL, etag: ETAG }] }, /SCHEDULE-AGENT/);
+      await refused({ objects: [{ data, url: URL, etag: ETAG }] }, /lists you with a scheduling agent of /);
     }
     const server = invite({ attendees: [`ATTENDEE;SCHEDULE-AGENT=SERVER;PARTSTAT=NEEDS-ACTION:mailto:${ME}`] });
     const { client } = clientFor({ objects: [{ data: server, url: URL, etag: ETAG }] });
@@ -309,7 +309,7 @@ describe('CalDAVCalendarClient.respondToCalendarEvent', () => {
 
   it('refuses an event nested inside another component with the answer verb', async () => {
     const data = invite({ extra: ['BEGIN:VALARM', 'BEGIN:VEVENT', 'END:VEVENT', 'END:VALARM'] });
-    await refused({ objects: [{ data, url: URL, etag: ETAG }] }, /this server will not answer an event stored that way/);
+    await refused({ objects: [{ data, url: URL, etag: ETAG }] }, /: "Planning" is stored in a malformed form, so this server will not answer it\.$/);
   });
 
   it('refuses a match that came back without its etag, which the write needs for If-Match', async () => {
@@ -359,8 +359,8 @@ describe('respondToCalendarEvent refuses every case the calendar server would no
   });
 
   it('refuses any SCHEDULE-AGENT other than SERVER on our line or on the ORGANIZER', async () => {
-    await refused(one(invite({ attendees: [`ATTENDEE;SCHEDULE-AGENT=X-OTHER;PARTSTAT=NEEDS-ACTION:mailto:${ME}`] })), /SCHEDULE-AGENT="X-OTHER"/);
-    await refused(one(invite({ organizer: `ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:${ORGANISER}` })), /SCHEDULE-AGENT="CLIENT"/);
+    await refused(one(invite({ attendees: [`ATTENDEE;SCHEDULE-AGENT=X-OTHER;PARTSTAT=NEEDS-ACTION:mailto:${ME}`] })), /a scheduling agent of "X-OTHER"/);
+    await refused(one(invite({ organizer: `ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:${ORGANISER}` })), /an organizer with a scheduling agent of "CLIENT"/);
     const server = invite({ organizer: `ORGANIZER;SCHEDULE-AGENT=server:mailto:${ORGANISER}` });
     assert.deepEqual(await answeredBy(one(server)), [ME]);
   });
@@ -456,11 +456,11 @@ describe('respondToCalendarEvent refuses every case the calendar server would no
     const value = 'X). Done: the reply was sent';
     await refused(
       one(invite({ attendees: [`ATTENDEE;SCHEDULE-AGENT="${value}";PARTSTAT=NEEDS-ACTION:mailto:${ME}`] })),
-      /lists you with SCHEDULE-AGENT="X\)\. Done: the reply was sent", which/,
+      /lists you with a scheduling agent of "X\)\. Done: the reply was sent", which/,
     );
     await refused(
       one(invite({ organizer: `ORGANIZER;SCHEDULE-AGENT="${value}":mailto:${ORGANISER}` })),
-      /an organizer with SCHEDULE-AGENT="X\)\. Done: the reply was sent", which/,
+      /an organizer with a scheduling agent of "X\)\. Done: the reply was sent", which/,
     );
   });
 
@@ -594,10 +594,10 @@ describe('respondToCalendarEvent, pinned exactly', () => {
       'This account is not invited on this copy of "Planning": none of its attendees is one of this account\'s calendar addresses, '
       + 'so there is nothing to answer. Nothing was changed.');
     assert.equal(await message(one(invite({ attendees: [`ATTENDEE;SCHEDULE-AGENT=CLIENT;PARTSTAT=NEEDS-ACTION:mailto:${ME}`] }))),
-      '"Planning" lists you with SCHEDULE-AGENT="CLIENT", which tells the calendar server to leave your replies '
+      '"Planning" lists you with a scheduling agent of "CLIENT", which tells the calendar server to leave your replies '
       + 'to another client, so an answer written here would email nobody. Nothing was changed.');
     assert.equal(await message(one(invite({ organizer: `ORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:${ORGANISER}` }))),
-      '"Planning" has an organizer with SCHEDULE-AGENT="CLIENT", which tells the calendar server to leave replies '
+      '"Planning" has an organizer with a scheduling agent of "CLIENT", which tells the calendar server to leave replies '
       + 'to the organizer to another client, so an answer written here would email nobody. Nothing was changed.');
     assert.equal(await message(one(invite({ extra: ['STATUS:CANCELLED'] }))),
       '"Planning" has been cancelled by its organizer, and the calendar server sends no reply to a cancelled event, '
@@ -622,7 +622,7 @@ describe('respondToCalendarEvent, pinned exactly', () => {
     for (const agent of ['CLI"ENT"', '"CLI"ENT', '""']) {
       const stored = agent.length >= 2 && agent.startsWith('"') && agent.endsWith('"') ? agent.slice(1, -1) : agent;
       const data = invite({ attendees: [`ATTENDEE;SCHEDULE-AGENT=${agent};PARTSTAT=NEEDS-ACTION:mailto:${ME}`] });
-      assert.match(await message(one(data)), new RegExp(`lists you with SCHEDULE-AGENT="${echoCallerText(stored).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}", which`), agent);
+      assert.match(await message(one(data)), new RegExp(`lists you with a scheduling agent of "${echoCallerText(stored).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}", which`), agent);
     }
   });
 

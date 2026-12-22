@@ -8,7 +8,7 @@
 // snooze-list.smoke.mjs.
 
 import { coerceBool, coerceUtcDate, describeUntrusted, InvalidInputError, LENIENT_BOOL_DESC, registerSecret, toolJson } from './coerce.js';
-import { MISSING_FLAGS_DESC, getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
+import { getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
 import { EMAIL_PROPERTIES_COMPACT, attachMailboxInfo, buildMailboxInfoMap } from './jmap-client.js';
 import { projectListEmail } from './field-projection.js';
 import { MEMO_FIELD_DESC, attachMemos } from './memo.js';
@@ -237,12 +237,12 @@ export async function unsnoozeEmail(args: any, t: SnoozeTransport): Promise<Tool
 }
 
 const EXPERIMENTAL_NOTE =
-  ' EXPERIMENTAL: runs on the Fastmail web login\'s session cookie (FASTMAIL_WEB_COOKIE), since Fastmail refuses snooze to API tokens, and stops working when that login ends.';
+  ' Experimental: runs on the Fastmail web login\'s session cookie (FASTMAIL_WEB_COOKIE), since Fastmail refuses snooze to API tokens, and stops working when that login ends.';
 
 export const SNOOZE_TOOLS = [
   {
     name: 'list_snoozed_emails',
-    description: 'List the messages in the Snoozed mailbox, soonest wake time first. Returns { total, emails }; total is omitted when Fastmail does not return it, and then a full page may not be every snoozed message. Each email is a summary (metadata and preview, no body, no sentAt; date in local time with a UTC offset) plus wakeAt, in the same form: when Fastmail returns it, unread, to wakeInto, normally the Inbox. ' + MISSING_FLAGS_DESC + ' ' + MEMO_FIELD_DESC + ' raw=true returns the JMAP objects, sentAt included, with the wake time in UTC under `snoozed`.' + EXPERIMENTAL_NOTE,
+    description: 'List the messages in the Snoozed mailbox, soonest wake time first. Returns { total, emails }; total is omitted when Fastmail does not return it, and then a full page may not be every snoozed message. Each email is a summary (metadata and preview, no body, no sentAt; date in local time with a UTC offset) plus wakeAt, in the same form: when Fastmail returns it, unread, to wakeInto, normally the Inbox. ' + MEMO_FIELD_DESC + ' raw=true returns the JMAP objects, sentAt included, with the wake time in UTC under `snoozed`.' + EXPERIMENTAL_NOTE,
     inputSchema: {
       type: 'object',
       properties: {

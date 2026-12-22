@@ -475,14 +475,12 @@ input. `src/approval-preview.ts` puts them there
   told of the change, cancelled, silent, or not mailed by this write), both taken from the write
   itself run up to its request, so the prompt and the wire cannot disagree. Beside them are the
   rule's inputs: whether the event has ended (in `2_when`) and whether the organizer is this
-  account. An update the write refuses because this account does not organise the event
-  (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. A change
-  to this account's own free/busy or reminders on an invitation it received (#287) shows
-  `3_email` as no, by default, since that write always goes with scheduling off. On a
-  received copy an update still writes (one organised under the CalDAV login when the address
-  set lacks it), the guests are the organizer's list, which this write does not mail, and a
-  call that drops this account's own line says it may send the organizer a reply. Since the inputs are fields, an event that ends between the prompt and the call no
-  longer matches, and the call is refused.
+  account. An update the write refuses because this account cannot be shown to organise the
+  event (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. A
+  change to this account's own free/busy or reminders on an invitation it received (#287)
+  shows `3_email` as no, by default, since that write always goes with scheduling off.
+  Since the inputs are fields, an event that ends between the prompt and the call no longer
+  matches, and the call is refused.
 
 A new tool that sends, deletes or moves by id, or that mails anyone, gets an entry in `PREVIEWS`.
 Four existing tools have none on purpose. `edit_draft` sends nothing, its input carries the new
@@ -834,7 +832,7 @@ prescription.
 **Accepted residual: a role-less mailbox NAMED like a role.** On an account with no
 `trash`-role mailbox but a folder literally named "Trash", a caller passing
 `excludeMailboxes: ["Trash"]` gets the fail-loud "the Trash folder couldn't be found, so it
-was NOT excluded" note even though that folder *was* excluded — by the caller's own request.
+was not excluded" note even though that folder *was* excluded — by the caller's own request.
 The note is about the **role**-resolved default exclusion, which genuinely excluded nothing.
 Left as-is deliberately: the only way to suppress it is to match the caller's excluded ids
 against the role's *name*, which is exactly the substring/name inference the exact-role rule
@@ -957,8 +955,8 @@ caller-side changes. `InternalError` would say a bare retry might work, and it n
 event repeats, and it will still repeat next time. The delete-occurrence refusals that come before
 the write are `InvalidInputError` for the same reason. After it nothing is thrown except a refused
 PUT, which is a plain `Error`: once the write has landed, an occurrence still listed or one the
-read could not show gone is returned as a result that leads with `NOT REMOVED:` or
-`NOT CONFIRMED:` and still carries `previousICalendar`, because an error would drop the recovery
+read could not show gone is returned as a result that leads with `Not removed:` or
+`Not confirmed:` and still carries `previousICalendar`, because an error would drop the recovery
 copy of a write that happened.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
@@ -1885,7 +1883,7 @@ Three properties of the implementation are load-bearing and easy to undo by acci
   and landing New York is a legal VEVENT whose wall clocks read backwards, so the values'
   TEXT says nothing about their order in either direction. Both names are resolved and both values placed on the UTC scale instead, so Rome 10:00 to New
   York 08:00 the same day passes and New York 07:00 to Rome 08:00 is refused with the ordinary
-  "DTEND must be later than DTSTART" wording.
+  "end must be later than start" wording.
   **The one remaining stand-down is a name ICU cannot resolve**: real records carry vendor TZIDs (`AUS Eastern Standard Time`), which name no zone, so
   there is no instant to order on and refusing would reject a record the account already holds.
   The resolvability test is `isUsableTimezone`, run before anything is resolved:
@@ -2651,7 +2649,7 @@ require a multistatus. So every such read passes `checkedReadFetch`, which throw
 (RFC 4918 §13). A non-2xx answer passes untouched, so tsdav's own throw and the url fetch's
 not-found classification see it as before. The check lives in the fetch, not in what tsdav
 returns, because the stand-in never reaches the caller of a query. The only read after a write,
-the occurrence delete's confirmation, already catches every throw as NOT CONFIRMED, so the
+the occurrence delete's confirmation, already catches every throw as not confirmed, so the
 error's "Nothing was changed" holds.
 
 One row that carries no recurrence claim in either direction is the placeholder a resource

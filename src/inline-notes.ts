@@ -318,7 +318,7 @@ export function rejectReservedCidRef(value: string, surface: 'edit' | 'compose' 
     `htmlBody references cid "${describePart(value)}", a server-managed identifier for ` +
     `quoted images, ${diagnosis}. A minted identifier survives ` +
     'an edit for as long as your body keeps referencing it, and a reference you drop takes ' +
-    'the part with it — but never author a NEW one. To embed your own image, add an ' +
+    'the part with it — but never author a new one. To embed your own image, add an ' +
     'attachments item with a cid of your choosing.'
   );
 }

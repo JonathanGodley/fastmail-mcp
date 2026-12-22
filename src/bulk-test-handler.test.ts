@@ -91,7 +91,7 @@ describe('runBulkReadTest', () => {
     const { client } = makeClient();
     const text = await runBulkReadTest([email('e1', true), email('e2', false)], true, client, noPause);
     const report = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
-    const status = 'DRY RUN - Would execute but not actually performed';
+    const status = 'Dry run - would execute but not actually performed';
     assert.deepEqual(report.operations, [
       { name: 'bulk_mark_read', description: 'Mark 2 emails as read', parameters: { emailIds: ['e1', 'e2'], read: true }, status, executed: false },
       {

@@ -1161,7 +1161,7 @@ function formatMailboxesNotResolved(failures: MailboxResolutionFailures, mailbox
       '; ',
     );
     parts.push(
-      `Mailbox reference(s) that name a folder AND describe a path to a different mailbox — ` +
+      `Mailbox reference(s) that name a folder and describe a path to a different mailbox — ` +
       `retry with an id, which is the only form that tells them apart: ${listed}.`,
     );
   }
@@ -2091,7 +2091,7 @@ export class JmapClient {
     return {
       deleted: id,
       deletedMailbox,
-      warning: [`WARNING: the server destroyed ${label}${which}.`, ...doubts, advice].join(' '),
+      warning: [`Warning: the server destroyed ${label}${which}.`, ...doubts, advice].join(' '),
     };
   }
 
@@ -3796,7 +3796,7 @@ export class JmapClient {
     if ([...decisions.values()].some(d => d.branch === 'movedToArchive')) {
       if (!archiveMailbox) {
         throw new InvalidInputError(
-          'This account has no mailbox with the archive role, and at least one of these messages is filed ONLY in the Inbox, so removing it from the Inbox would leave it filed nowhere. Nothing was archived. ' +
+          'This account has no mailbox with the archive role, and at least one of these messages is filed only in the Inbox, so removing it from the Inbox would leave it filed nowhere. Nothing was archived. ' +
           'Use move_email with a destination of your choice instead.'
         );
       }
@@ -3886,7 +3886,7 @@ export class JmapClient {
             ...describeMailboxIds(decision.currentIds, infoMap),
             reason: {
               outcomeUnknown: true,
-              description: 'The server acknowledged this id in neither the updated nor the notUpdated map, so the outcome of the write is unknown. The filing shown is what was read BEFORE the write.',
+              description: 'The server acknowledged this id in neither the updated nor the notUpdated map, so the outcome of the write is unknown. The filing shown is what was read before the write.',
             },
           });
           continue;

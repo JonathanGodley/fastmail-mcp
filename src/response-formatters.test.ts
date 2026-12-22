@@ -221,14 +221,14 @@ describe('formatEditDraftResult', () => {
       orphanedOldDraftId: 'draft-1',
       orphanedOldDraftReason: 'serverFail: busy',
     });
-    assert.match(text, /^Draft updated successfully\. New Email ID: draft-2\. WARNING/);
-    assert.match(text, /could NOT be deleted \(serverFail: busy\)/);
+    assert.match(text, /^Draft updated successfully\. New Email ID: draft-2\. Warning/);
+    assert.match(text, /could not be deleted \(serverFail: busy\)/);
     assert.match(text, /remains in place as a duplicate/);
   });
 
   it('warns that the old draft was already gone, and does not call it a duplicate', () => {
     const text = formatEditDraftResult({ id: 'draft-2', vanishedOldDraftId: 'draft-1' });
-    assert.match(text, /^Draft updated successfully\. New Email ID: draft-2\. WARNING: the previous draft \(id draft-1\) was already gone/);
+    assert.match(text, /^Draft updated successfully\. New Email ID: draft-2\. Warning: the previous draft \(id draft-1\) was already gone/);
     assert.match(text, /second copy without this edit/);
     assert.doesNotMatch(text, /remains in place/);
   });
@@ -267,7 +267,7 @@ describe('formatEditDraftResult', () => {
 
   it('says the reason is unknown when the old draft could not be deleted for no stated reason', () => {
     const text = formatEditDraftResult({ id: 'draft-2', orphanedOldDraftId: 'draft-1' });
-    assert.match(text, /could NOT be deleted \(reason unknown\)/);
+    assert.match(text, /could not be deleted \(reason unknown\)/);
   });
 
   it('prints the body hash for the next edit', () => {
@@ -1943,7 +1943,7 @@ describe('formatArchiveResult', () => {
 
   it('names the surviving filing when Archive was deliberately NOT added', () => {
     const text = build([{ id: 'a', action: 'removedFromInbox', mailboxes: ['Gmail', 'Receipts'] }]);
-    assert.match(text, /Archive was NOT added/);
+    assert.match(text, /Archive was not added/);
     assert.match(text, /"Gmail", "Receipts"/);
   });
 
@@ -2718,20 +2718,20 @@ describe('buildAmbiguousEventNote', () => {
     // has to know they are holding an arbitrary copy, not the server's judgement of the right
     // one, or the disclosure reads as trivia.
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }]);
-    assert.match(note, /FIRST copy this server finds, not a chosen one/);
+    assert.match(note, /first copy this server finds, not a chosen one/);
   });
 
   it('names the refusal the caller is about to walk into, and the url that avoids it', () => {
     // Told only that there are two, a caller reads it as a curiosity and calls
     // delete_calendar_event next. The point of the note is that the next call will not work.
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }]);
-    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE/);
+    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse/);
     assert.match(note, /pass the `url` of the copy you mean/);
     // Where to put it, not just what to reach for: the url replaces the id in the same
     // parameter, which is the half a caller has to be told or they look for a new one.
     // ADDRESSES, not "names": this very note is printed because an id NAMED two records, so
     // promising that a url "names exactly one" would contradict the list beside it.
-    assert.match(note, /which they accept wherever they accept an id and which ADDRESSES exactly one record\.$/);
+    assert.match(note, /which they accept wherever they accept an id and which addresses exactly one record\.$/);
   });
 
   it('agrees in number when several other copies are named', () => {
@@ -2810,13 +2810,13 @@ describe('buildAmbiguousEventNote', () => {
     // a url instead, a caller who passed a url has nothing left to try.
     assert.doesNotMatch(note, /REFUSE/);
     assert.doesNotMatch(note, /pass the `url` of the copy you mean/);
-    assert.doesNotMatch(note, /FIRST copy this server finds/);
+    assert.doesNotMatch(note, /first copy this server finds/);
   });
 
   it('says which record the writes will act on, and that it is the addressed one', () => {
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true);
     assert.ok(note.startsWith('\n\n'), JSON.stringify(note.slice(0, 8)));
-    assert.match(note, /the record AT that url, not one picked from the set/);
+    assert.match(note, /the record at that url, not one picked from the set/);
     assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that same record/);
     // Still counted and still listed: the other copies exist, and the addressed reading
     // changes what the note SAYS about them rather than hiding them.
@@ -2831,14 +2831,14 @@ describe('buildAmbiguousEventNote', () => {
   // actually reads wrong ("one other record ... carry that same text") completely unpinned.
   it('agrees in number on the addressed branch too, verb included', () => {
     const one = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true);
-    assert.match(one, /one other record in this account carries that same text as a UID/);
+    assert.match(one, /one other record in this account carries that same text as an id/);
     assert.match(one, /2 records answer to it in all/);
     assert.doesNotMatch(one, /record in this account carry/);
     const two = buildAmbiguousEventNote(
       [{ calendar: 'Work', url: WORK }, { calendar: 'Shared', url: PERSONAL }],
       true,
     );
-    assert.match(two, /2 other records in this account carry that same text as a UID/);
+    assert.match(two, /2 other records in this account carry that same text as an id/);
     assert.doesNotMatch(two, /other record[^s]/);
     assert.doesNotMatch(two, /records in this account carries/);
   });
@@ -2848,19 +2848,19 @@ describe('buildAmbiguousEventNote', () => {
   it('says the writes refuse when the url is another record\'s UID, and names the handle for each', () => {
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true, { addressedUid: 'real@fm' });
     assert.ok(note.startsWith('\n\n'), JSON.stringify(note.slice(0, 8)));
-    assert.match(note, /the record AT that url, not one picked from the set/);
+    assert.match(note, /the record at that url, not one picked from the set/);
     assert.doesNotMatch(note, /act on that same record/);
-    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event REFUSE this id/);
-    assert.match(note, /Pass the event's own `id` \(its UID\) to act on the event above/);
-    assert.match(note, /Pass the event's own `id` \(its UID\) to act on the event above, or pass the `url` of one of the others to act on that one\.$/);
+    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id/);
+    assert.match(note, /Pass the event's own `id` to act on the event above/);
+    assert.match(note, /Pass the event's own `id` to act on the event above, or pass the `url` of one of the others to act on that one\.$/);
     assert.ok(note.includes(`"Work" ("${WORK}")`), note);
   });
 
   // No UID reaches it alone (none, the url itself, or shared): the note says what the refusal says.
   it('offers no UID when none reaches the addressed record alone', () => {
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true, { addressedUid: undefined });
-    assert.match(note, /REFUSE this id\. No event id reaches the event above alone through this server; pass the `url` of one of the others to act on that one\.$/);
-    assert.doesNotMatch(note, /its UID/);
+    assert.match(note, /refuse this id\. No event id reaches the event above alone through this server; pass the `url` of one of the others to act on that one\.$/);
+    assert.doesNotMatch(note, /own `id`/);
     assert.doesNotMatch(note, /web interface|Fastmail client/i);
   });
 

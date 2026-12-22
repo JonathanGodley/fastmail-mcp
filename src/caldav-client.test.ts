@@ -62,7 +62,7 @@ import { describeUntrustedAt, registerSecret } from './coerce.js';
 import { DAVClient, fetchCalendars as tsdavFetchCalendars, propfind as tsdavPropfind, calendarQuery as tsdavCalendarQuery, calendarMultiGet as tsdavCalendarMultiGet, fetchCalendarObjects as tsdavFetchCalendarObjects } from 'tsdav';
 import type { DAVAccount, DAVCalendarObject, DAVResponse } from 'tsdav';
 import { callArguments } from './testing/mock-calls.js';
-import { defaultCalendarMultiGet, FIXTURE_OWNER_ADDRESS, makeMockDAVClient } from './testing/caldav-mock.js';
+import { defaultCalendarMultiGet, FIXTURE_OWNER_ADDRESS, makeMockDAVClient, scheduleAddressStubs } from './testing/caldav-mock.js';
 // The calendar window's local-day resolution reads the deployment's configured zone from
 // the single place it is stored, so a test that asserts on a window has to pin that zone.
 import { setDefaultTimezone } from './email-formatter.js';
@@ -275,7 +275,7 @@ describe('extractVEvent', () => {
     assert.ok(!vevent.includes('TZID:Europe/Rome'));
   });
 
-  it('returns null when no VEVENT block found', () => {
+  it('returns null when the stored record holds no event', () => {
     const data = 'no vevent here';
     assert.equal(extractVEvent(data), null);
   });
@@ -1202,7 +1202,7 @@ describe('validateAndFormatICalDate', () => {
   });
 
   it('refuses year 0000, which RFC 5545 DATE and DATE-TIME cannot name', () => {
-    assert.throws(() => validateAndFormatICalDate('0000-01-01', 'start'), /start has year 0000/);
+    assert.throws(() => validateAndFormatICalDate('0000-01-01', 'start'), /: start has year 0000; the year must be 0001-9999 \(got: 0000-01-01\)$/);
     assert.throws(() => validateAndFormatICalDate('0000-01-01T10:00:00Z', 'start'), /start has year 0000/);
     assert.equal(validateAndFormatICalDate('0001-01-01', 'start'), '00010101');
   });
@@ -1218,7 +1218,7 @@ describe('validateAndFormatICalDate', () => {
   it('refuses an offset datetime that falls past year 9999 once converted to UTC', () => {
     assert.throws(
       () => validateAndFormatICalDate('9999-12-31T23:00:00-05:00', 'start'),
-      /start falls in year 10000 once converted to UTC; .*0001-9999/,
+      /: start falls in year 10000 once converted to UTC; the year must be 0001-9999 \(got: /,
     );
     assert.equal(validateAndFormatICalDate('9999-12-31T18:59:59-05:00', 'start'), '99991231T235959Z');
   });
@@ -1658,7 +1658,7 @@ describe('CalDAVCalendarClient event lookup', () => {
   // in full so each test pins the whole text.
   const unreadableLead = (id: string, action: string) =>
     `This server will not ${action} anything for the event id "${id}". Nothing was changed.`;
-  const MISSING = 'its event data, an event with a UID, or its entity tag';
+  const MISSING = 'its event data, an event with an id, or its entity tag';
   const matchedPart = (copies: string, count = 1) => count === 1
     ? ` It matched a record that came back missing its url, ${MISSING}: ${copies}.`
     : ` It matched ${count} records, each of which came back missing its url, ${MISSING}: ${copies}.`;
@@ -1674,7 +1674,7 @@ describe('CalDAVCalendarClient event lookup', () => {
   /** The addressed record was read whole and its own UID reaches it alone. */
   const unreadableUidText = (id: string, action: string, copies: string, addressed: string, uid: string) =>
     unreadableLead(id, action) + matchedPart(copies)
-    + ` To act on the record at that url, ${addressed}, pass its own UID "${uid}" as eventId; it reaches that record alone.`;
+    + ` To act on the record at that url, ${addressed}, pass its own id "${uid}" as eventId; it reaches that record alone.`;
   /** get_calendar_event where the id matched only records it could not use (#239). */
   const unusableMatchText = (id: string, copies: string) =>
     `The event id "${id}" matched a record this server could not use as this event: ${copies}. `
@@ -2095,7 +2095,7 @@ describe('CalDAVCalendarClient event lookup', () => {
           // hunting for an override flag, the same failure the repeating refusal met.
           assert.match(
             err.message,
-            /Pass the `url` of the copy you mean as eventId instead — a resource url ADDRESSES exactly one record, and this tool accepts it wherever it accepts an id\./,
+            /Pass the `url` of the copy you mean as eventId instead — a resource url addresses exactly one record, and this tool accepts it wherever it accepts an id\./,
             tool,
           );
           assert.match(err.message, /get_calendar_event still works on this id/, tool);
@@ -2326,9 +2326,9 @@ describe('CalDAVCalendarClient event lookup', () => {
   // No id reaches the addressed record alone: its UID is this url, or is shared.
   const assertUnreachableCollision = (tool: string) => (err: Error) => {
     assert.equal(err.name, 'InvalidInputError', tool);
-    assert.match(err.message, /is the url of one record and the UID of another/, tool);
+    assert.match(err.message, /is the url of one record and the id of another/, tool);
     assert.match(err.message, /no event id reaches that record alone through this server\. Other records it names: /, tool);
-    assert.doesNotMatch(err.message, /pass its own UID/, tool);
+    assert.doesNotMatch(err.message, /pass its own id/, tool);
     assert.doesNotMatch(err.message, /web interface|Fastmail client/i, tool);
     return true;
   };
@@ -2408,7 +2408,7 @@ describe('CalDAVCalendarClient event lookup', () => {
   // caller never saw under that id, so the writes refuse and name the handle that reaches each.
   const assertAddressCollision = (realUrl: string, tool: string) => (err: Error) => {
     assert.equal(err.name, 'InvalidInputError', tool);
-    assert.match(err.message, /is the url of one record and the UID of another/, tool);
+    assert.match(err.message, /is the url of one record and the id of another/, tool);
     assert.match(err.message, new RegExp(`will not ${tool} either`), tool);
     for (const span of [realUrl, WORK_URL + 'decoy.ics', '"real@fm"']) {
       assert.ok(err.message.includes(span), `${tool} refusal omitted ${span}`);
@@ -3249,6 +3249,43 @@ describe('a VALARM\'s properties are its own, not the event\'s', () => {
   });
 });
 
+describe('the write helpers find the first VEVENT and its properties on whole lines', () => {
+  const ev = (lines: string[]) => ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:w@fm', ...lines, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+  const ALARM = ['BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT1M', 'DESCRIPTION:R', 'END:VALARM'];
+  const HELPERS: Array<[string, (data: string) => string]> = [
+    ['replaceICalProperty', data => replaceICalProperty(data, 'SUMMARY', 'SUMMARY:s')],
+    ['removeAllICalProperties', data => removeAllICalProperties(data, 'SUMMARY')],
+    ['insertBeforeEndVEvent', data => insertBeforeEndVEvent(data, 'SUMMARY:s')],
+  ];
+
+  it('names the helper when there is no VEVENT, or it never ends', () => {
+    for (const [name, helper] of HELPERS) {
+      assert.throws(() => helper('BEGIN:VCALENDAR\r\nEND:VCALENDAR'), { message: `${name}: the stored record holds no event` });
+      assert.throws(() => helper('BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x'), { message: `${name}: the stored event is never closed` });
+    }
+  });
+
+  it('writes a new line folded with LF in the payload\'s own line ending', () => {
+    assert.ok(replaceICalProperty(ev([]), 'DESCRIPTION', 'DESCRIPTION:a\n b').includes('\r\nDESCRIPTION:a\r\n b\r\n'));
+    assert.ok(insertBeforeEndVEvent(ev([]), 'X-A:a\n b').includes('\r\nX-A:a\r\n b\r\n'));
+  });
+
+  it('puts a new property before the first of several alarms', () => {
+    const data = ev([...ALARM, ...ALARM]);
+    for (const written of [insertBeforeEndVEvent(data, 'X-A:a'), replaceICalProperty(data, 'X-A', 'X-A:a')]) {
+      assert.ok(written.indexOf('X-A:a') < written.indexOf('BEGIN:VALARM'), written);
+    }
+  });
+
+  it('replaces and removes an event property that follows an alarm', () => {
+    const data = ev([...ALARM, 'LOCATION:Room A']);
+    const replaced = replaceICalProperty(data, 'LOCATION', 'LOCATION:Room B');
+    assert.equal(replaced.split('LOCATION:').length - 1, 1, replaced);
+    assert.ok(replaced.includes('LOCATION:Room B'));
+    assert.ok(!removeAllICalProperties(data, 'LOCATION').includes('LOCATION'));
+  });
+});
+
 describe('parseAttendee', () => {
   it('parses simple ATTENDEE with CN', () => {
     const result = parseAttendee('ATTENDEE;CN=Alice:mailto:alice@example.com');
@@ -3651,7 +3688,7 @@ describe('replaceICalProperty', () => {
     assert.ok(result.includes('DTSTART:20260401T100000Z'));
   });
 
-  it('patches parameterized DTSTART (TZID form)', () => {
+  it('patches parameterized DTSTART (time zone form)', () => {
     const event = simpleEvent.replace('DTSTART:20260401T100000Z', 'DTSTART;TZID=Europe/Rome:20260401T100000');
     const result = replaceICalProperty(event, 'DTSTART', 'DTSTART;TZID=Europe/Rome:20260402T090000');
     assert.ok(result.includes('DTSTART;TZID=Europe/Rome:20260402T090000'));
@@ -3732,7 +3769,7 @@ describe('replaceICalProperty', () => {
   });
 
   it('throws on missing BEGIN:VEVENT', () => {
-    assert.throws(() => replaceICalProperty('no vevent', 'SUMMARY', 'SUMMARY:x'), /BEGIN:VEVENT not found/);
+    assert.throws(() => replaceICalProperty('no vevent', 'SUMMARY', 'SUMMARY:x'), /the stored record holds no event/);
   });
 
   it('throws on empty input', () => {
@@ -3843,11 +3880,9 @@ describe('removeOrphanedVTimezones', () => {
   });
 
   it('leaves data unchanged when a bare BEGIN:VTIMEZONE line carries a trailing U+2028 line separator and never gets a closing END:VTIMEZONE', () => {
-    // `.` does not match a U+2028 line separator, and the marker regex requires a match all the
-    // way to end-of-line ($), so 'BEGIN:VTIMEZONE\u2028X' is never read as a marker at all: no
-    // VTIMEZONE is recognised anywhere in this resource, so there is nothing to sweep. Without
-    // that end anchor, the regex would still match up to the separator, open an unclosed
-    // VTIMEZONE candidate, and the resource would be refused instead of returned unchanged.
+    // A U+2028 is not a line break, so the marker names a component 'VTIMEZONE\u2028X', not a
+    // VTIMEZONE: none is recognised anywhere in this resource, so there is nothing to sweep. Read
+    // up to the separator instead, it would open an unclosed VTIMEZONE and be refused.
     const data = [
       'BEGIN:VCALENDAR', 'VERSION:2.0',
       'BEGIN:VTIMEZONE\u2028X',
@@ -3858,10 +3893,8 @@ describe('removeOrphanedVTimezones', () => {
   });
 
   it('leaves data unchanged when a bare BEGIN:VTIMEZONE line carries a lone CR and never gets a closing END:VTIMEZONE', () => {
-    // Same anchor gap as the U+2028 case above, forced instead by a bare CR (no following LF)
-    // that survives inside one physical line. The end anchor is what stops
-    // 'BEGIN:VTIMEZONE\rX' from being read as a marker; without it the resource would be
-    // refused as an unterminated VTIMEZONE block instead of returned unchanged.
+    // As the U+2028 case above, with a bare CR (no following LF) inside one physical line: the
+    // marker names 'VTIMEZONE\rX', not a VTIMEZONE.
     const data = [
       'BEGIN:VCALENDAR', 'VERSION:2.0',
       'BEGIN:VTIMEZONE\rX',
@@ -3900,6 +3933,18 @@ describe('removeExceptionVEvents', () => {
     assert.ok(result.includes('SUMMARY:Master'));
     assert.ok(!result.includes('Exception 1'));
     assert.ok(result.includes('Exception 2'));
+  });
+
+  it('reads a RECURRENCE-ID written last in its block, with trailing whitespace', () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT', 'UID:rec@fm', 'DTSTART:20260401T100000Z', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Master', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:rec@fm', 'SUMMARY:Exception 1', 'RECURRENCE-ID:20260408T100000Z ', 'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+    const result = removeExceptionVEvents(data, [new Date('2026-04-08T10:00:00Z')]);
+    assert.ok(result.includes('SUMMARY:Master'));
+    assert.ok(!result.includes('Exception 1'));
   });
 
   it('never touches master VEVENT', () => {
@@ -4140,6 +4185,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
   function createMockedPatchClient(calendarObjects: Array<{ data: string; url: string; etag?: string }>) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs([`mailto:${FIXTURE_OWNER_ADDRESS}`, 'mailto:test@example.com']),
       fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => withEtags(calendarObjects)),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
@@ -5435,7 +5481,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     assert.equal(
       err.message,
       `This server will not delete anything for the event id "${UID}". Nothing was changed. It matched a record that came back `
-      + `missing its url, its event data, an event with a UID, or its entity tag: "Work" ("${OTHER_CAL_URL}weekly.ics"). `
+      + `missing its url, its event data, an event with an id, or its entity tag: "Work" ("${OTHER_CAL_URL}weekly.ics"). `
       + `To act on a copy this server could read, pass its url as eventId: "Personal" ("${EVENT_URL}").`,
     );
   });
@@ -5732,15 +5778,19 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       ['an ATTENDEE on the master', mutate('SUMMARY:Planning sync\r\nSEQUENCE:1\r\nBEGIN:VALARM', 'SUMMARY:Planning sync\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1\r\nBEGIN:VALARM'), /has attendees or an organizer/],
       ['an ORGANIZER on an override', mutate('DTSTART;TZID=Australia/Sydney:20260829T093000', 'DTSTART;TZID=Australia/Sydney:20260829T093000\r\nORGANIZER:mailto:host@example.com'), /has attendees or an organizer/],
       ['an ATTENDEE inside a VALARM', mutate('TRIGGER:-PT15M', 'TRIGGER:-PT15M\r\nATTENDEE:mailto:me@example.com'), /has attendees or an organizer/],
-      ['an RDATE', mutate('DURATION:PT1H\r\nRRULE', 'DURATION:PT1H\r\nRDATE;TZID=Australia/Sydney:20261003T090000\r\nRRULE'), /RDATE/],
-      ['an EXRULE', mutate('DURATION:PT1H\r\nRRULE', 'DURATION:PT1H\r\nEXRULE:FREQ=MONTHLY\r\nRRULE'), /EXRULE/],
+      ['an RDATE', mutate('DURATION:PT1H\r\nRRULE', 'DURATION:PT1H\r\nRDATE;TZID=Australia/Sydney:20261003T090000\r\nRRULE'), /: it lists extra occurrence dates, which this server cannot verify/],
+      ['an EXRULE', mutate('DURATION:PT1H\r\nRRULE', 'DURATION:PT1H\r\nEXRULE:FREQ=MONTHLY\r\nRRULE'), /: it excludes occurrences by a rule, which this server cannot verify/],
       ['a floating start', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART:20260822T090000'), /no time zone/],
       ['a start in a zone ICU cannot resolve', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART;TZID=Mars/Olympus_Mons:20260822T090000'), /time zone "Mars\/Olympus_Mons" is not one this server can resolve/],
       ['a start whose TZID parameter is malformed', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART;TZID=Austra"lia/Sydney:20260822T090000'), /time zone parameter on its start cannot be read/],
       // The parameter is not recognised at all, so the start would otherwise read as floating.
       ['a start whose TZID name has whitespace beside it', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART;TZID =Australia/Sydney:20260822T090000'), /time zone parameter on its start cannot be read/],
-      ['a RECURRENCE-ID with RANGE', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Australia/Sydney:20260829T090000'), /RANGE/],
-      ['an unreadable RECURRENCE-ID', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID:soon'), /RECURRENCE-ID of an edited occurrence "RECURRENCE-ID:soon" cannot be read/],
+      ['a RECURRENCE-ID with RANGE', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Australia/Sydney:20260829T090000'), /: an edited occurrence applies to a range of occurrences/],
+      ['an unreadable RECURRENCE-ID', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID:soon'), /: which occurrence an edited occurrence "soon" replaces cannot be read\. Nothing/],
+      ['an unreadable RECURRENCE-ID with a parameter', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;VALUE=DATE-TIME:garbage'), /: which occurrence an edited occurrence "garbage" replaces cannot be read\. Nothing/],
+      // Neither carries a value to echo, so the reason names none.
+      ['an edited occurrence whose RECURRENCE-ID sits only in its alarm', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000\r\nDTSTAMP:20260822T000000Z', 'DTSTAMP:20260822T000000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nRECURRENCE-ID:20260829T090000\r\nEND:VALARM'), /: which occurrence an edited occurrence replaces cannot be read\. Nothing/],
+      ['a RECURRENCE-ID with no value', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;TZID=Australia/Sydney'), /: which occurrence an edited occurrence replaces cannot be read\. Nothing/],
       ['a date RECURRENCE-ID on a timed series', mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;VALUE=DATE:20260829'), /cannot be read/],
     ] as Array<[string, string, RegExp]>) {
       it(`refuses ${label}, before reading the value`, async () => {
@@ -5751,7 +5801,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     }
 
     // A component the per-block scan cannot see past must not hide a line from the gates.
-    const NESTED = /its components are not nested the way iCalendar requires/;
+    const NESTED = /it is stored in a malformed form/;
     const afterMasterSequence = (lines: string[]) => mutate('SEQUENCE:1\r\nBEGIN:VALARM', ['SEQUENCE:1', ...lines, 'BEGIN:VALARM'].join('\r\n'));
     for (const [label, stored, reason] of [
       ['an ORGANIZER and ATTENDEE after a VEVENT nested in an X- component',
@@ -5763,6 +5813,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       // In the last block, so no later VEVENT opens outside the VCALENDAR: only the order check sees it.
       ['an ATTENDEE after a stray END:VEVENT in an X- component',
         mutate('SEQUENCE:1\r\nEND:VEVENT\r\nEND:VCALENDAR', 'SEQUENCE:1\r\nBEGIN:X-WRAP\r\nEND:VEVENT\r\nEND:X-WRAP\r\nATTENDEE:mailto:guest@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR'), NESTED],
+      ['an event whose outermost component is not a VCALENDAR',
+        GOLDEN.replace('BEGIN:VCALENDAR', 'BEGIN:X-ROOT').replace('END:VCALENDAR', 'END:X-ROOT'), NESTED],
       ['an ATTENDEE in a top-level X- component',
         mutate('END:VTIMEZONE', 'END:VTIMEZONE\r\nBEGIN:X-WRAP\r\nATTENDEE:mailto:guest@example.com\r\nEND:X-WRAP'), /has attendees or an organizer/],
       ['an RRULE in a top-level X- component',
@@ -5775,7 +5827,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       ['an ATTENDEE in the top-level VTIMEZONE',
         mutate('TZOFFSETTO:+1000', 'TZOFFSETTO:+1000\r\nATTENDEE:mailto:guest@example.com'), /has attendees or an organizer/],
       ['an RDATE in a VTIMEZONE nested in the master',
-        mutate('SEQUENCE:1\r\nBEGIN:VALARM', 'SEQUENCE:1\r\nBEGIN:VTIMEZONE\r\nRDATE;TZID=Australia/Sydney:20261003T090000\r\nEND:VTIMEZONE\r\nBEGIN:VALARM'), /RDATE/],
+        mutate('SEQUENCE:1\r\nBEGIN:VALARM', 'SEQUENCE:1\r\nBEGIN:VTIMEZONE\r\nRDATE;TZID=Australia/Sydney:20261003T090000\r\nEND:VTIMEZONE\r\nBEGIN:VALARM'), /extra occurrence dates/],
     ] as Array<[string, string, RegExp]>) {
       it(`refuses ${label}`, async () => {
         await refuses(stored, '2026-09-04T23:00:00Z', reason);
@@ -5911,9 +5963,9 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     it('refuses an occurrence the series already excludes, compared parsed', async () => {
       // The fake lists it anyway, as a server reading the zone differently could.
       const listed: Instance[] = [...GOLDEN_INSTANCES, { ms: at('2026-09-11T23:00:00Z'), lines: ['RECURRENCE-ID:20260911T230000Z', 'DTSTART:20260911T230000Z'] }];
-      await refuses(GOLDEN, '2026-09-11T23:00:00Z', /is already excluded by an EXDATE the series stores/, listed);
+      await refuses(GOLDEN, '2026-09-11T23:00:00Z', /is already excluded by the series/, listed);
       const inList = mutate('EXDATE;TZID=Australia/Sydney:20260912T090000', 'EXDATE;TZID=Australia/Sydney:20260801T090000,20260912T090000');
-      await refuses(inList, '2026-09-12T09:00:00', /is already excluded by an EXDATE the series stores/, listed);
+      await refuses(inList, '2026-09-12T09:00:00', /is already excluded by the series/, listed);
     });
 
     it('refuses before the write when any block in an answer has a date that cannot be read', async () => {
@@ -5974,7 +6026,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
     });
 
-    const WRITTEN = 'now carries an exclusion \\(EXDATE\\) for 2026-09-05T09:00:00 \\(written in zone "Australia/Sydney"\\)';
+    const WRITTEN = 'now carries an exclusion for 2026-09-05T09:00:00 \\(written in zone "Australia/Sydney"\\)';
 
     /** Run the golden delete with `after` answering every expand query made after the PUT. */
     async function afterWrite(after: (params: FetchObjectsParams) => DAVCalendarObjectLike[]) {
@@ -5997,7 +6049,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     }
     const unconfirmed = (result: DeleteCalendarEventResult, why: RegExp) => {
       const failure = result.occurrence?.failure ?? '';
-      assert.match(failure, new RegExp(`^NOT CONFIRMED: the series "Planning sync" ${WRITTEN}, but `));
+      assert.match(failure, new RegExp(`^Not confirmed: the series "Planning sync" ${WRITTEN}, but `));
       assert.match(failure, why);
       assert.match(failure, /so whether occurrence "2026-09-04T23:00:00Z" is gone is unknown; check the series with list_calendar_events\.$/);
     };
@@ -6006,8 +6058,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       const { result } = await afterWrite(() => [{ data: expandedBlob([GOLDEN_INSTANCES[2]]), url: EVENT_URL, etag: '"e"' }]);
       assert.equal(
         result.occurrence?.failure,
-        'NOT REMOVED: the calendar server still lists occurrence "2026-09-04T23:00:00Z" of "Planning sync" after the write. '
-          + 'The series now carries an exclusion (EXDATE) for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), which may have removed a different occurrence; '
+        'Not removed: the calendar server still lists occurrence "2026-09-04T23:00:00Z" of "Planning sync" after the write. '
+          + 'The series now carries an exclusion for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), which may have removed a different occurrence; '
           + 'check the series with list_calendar_events.',
       );
     });
@@ -6120,7 +6172,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       await assert.rejects(() => client.deleteCalendarEvent(UID), (err: Error) => {
         assert.ok(isInvalidInput(err));
         assert.match(err.message, /will not delete the whole series/);
-        assert.match(err.message, /To delete ONE occurrence other than the first, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row\./);
+        assert.match(err.message, /To delete one occurrence other than the first, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row\./);
+        assert.match(err.message, /this server cannot create a repeating event \(create_calendar_event writes single events only\), so it will not destroy/);
         return true;
       });
       assertNothingWritten(mockDAVClient);
@@ -6173,7 +6226,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     });
 
     it('a failure after the write leads with the failure, never a success, and still carries the recovery copy', () => {
-      const failure = 'NOT CONFIRMED: the series "Planning sync" now carries an exclusion (EXDATE) for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), but the read that would confirm it failed, so whether occurrence "x" is gone is unknown; check the series with list_calendar_events.';
+      const failure = 'Not confirmed: the series "Planning sync" now carries an exclusion for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), but the read that would confirm it failed, so whether occurrence "x" is gone is unknown; check the series with list_calendar_events.';
       const content = deleteCalendarEventContent({
         ...base,
         occurrence: { excluded: '2026-09-05T09:00:00', written: { kind: 'zoned', zone: 'Australia/Sydney' }, previousICalendar: GOLDEN, failure },
@@ -6226,9 +6279,7 @@ describe('update and whole-event delete refuse a VEVENT nested inside the stored
     assert.ok(err instanceof Error && err.name === 'InvalidInputError', `expected InvalidInputError, got ${err}`);
     assert.equal(
       (err as Error).message,
-      `"Hidden 'x Separately" is stored with an event nested inside another component, a component closed out of order, `
-        + 'or a BEGIN or END line carrying parameters, '
-        + `and this server will not ${action} an event stored that way. Nothing was changed.`,
+      `"Hidden 'x Separately" is stored in a malformed form, so this server will not ${action} it.`,
     );
     assert.doesNotMatch((err as Error).message, /web interface|Fastmail client/i);
     return true;
@@ -6252,7 +6303,7 @@ describe('update and whole-event delete refuse a VEVENT nested inside the stored
 
   it('an update of a meeting whose ATTENDEE follows a nested VEVENT is refused', async () => {
     const { c, m } = client(MEETING);
-    await assert.rejects(() => c.updateCalendarEvent(UID, { start: '2026-08-22T11:00:00Z', end: '2026-08-22T12:00:00Z' }), refusal('write to'));
+    await assert.rejects(() => c.updateCalendarEvent(UID, { start: '2026-08-22T11:00:00Z', end: '2026-08-22T12:00:00Z' }), refusal('change'));
     nothingWritten(m);
   });
 
@@ -6263,13 +6314,13 @@ describe('update and whole-event delete refuse a VEVENT nested inside the stored
     await assert.rejects(() => del.c.deleteCalendarEvent(UID), refusal('delete'));
     nothingWritten(del.m);
     const upd = client(stored(['BEGIN;X-P=1:VEVENT', 'END;X-P=1:VEVENT'], ['ATTENDEE:mailto:guest@example.com']));
-    await assert.rejects(() => upd.c.updateCalendarEvent(UID, { title: 'New' }), refusal('write to'));
+    await assert.rejects(() => upd.c.updateCalendarEvent(UID, { title: 'New' }), refusal('change'));
     nothingWritten(upd.m);
   });
 
   it('an update of a series whose RRULE follows a nested VEVENT is refused', async () => {
     const { c, m } = client(SERIES);
-    await assert.rejects(() => c.updateCalendarEvent(UID, { title: 'New' }), refusal('write to'));
+    await assert.rejects(() => c.updateCalendarEvent(UID, { title: 'New' }), refusal('change'));
     nothingWritten(m);
   });
 });
@@ -6391,6 +6442,7 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
   function createMockedCreateClient() {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       createCalendarObject: mock.fn(async (_params: CreateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -6432,6 +6484,7 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
       (err: Error) => {
         assert.equal(err.name, 'InvalidInputError');
         assert.match(err.message, /Calendar not found: "No Such Calendar"/);
+        assert.match(err.message, /\(its .id. from list_calendars\) or its display name, and the name is matched case-sensitively; surrounding/);
         return true;
       },
     );
@@ -6560,7 +6613,7 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
         start: '2026-04-07',
         end: '2026-04-07',
       }),
-      /DTEND is exclusive/
+      /end is the day after the last day/
     );
   });
 
@@ -6672,6 +6725,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
   function createMockedClient(calendarObjects: Array<{ data: string; url: string }>) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs([`mailto:${FIXTURE_OWNER_ADDRESS}`, 'mailto:test@example.com']),
       fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => withEtags(calendarObjects)),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
@@ -6755,7 +6809,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
 
     await assert.rejects(
       () => client.updateCalendarEvent('allday2@fm', { start: '2026-04-05', end: '2026-04-05' }),
-      /DTEND is exclusive/
+      /end is the day after the last day/
     );
   });
 });
@@ -7247,6 +7301,7 @@ describe('ORGANIZER display name comes from the client config', () => {
       displayName,
     });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       createCalendarObject: mock.fn(async (_params: CreateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -7281,6 +7336,7 @@ describe('ORGANIZER display name comes from the client config', () => {
       displayName,
     });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: NO_ORGANIZER_ICAL, url: '/cal/noorg-cn.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
@@ -7350,6 +7406,7 @@ describe('createCalendarEvent start/end frame and ordering agreement', () => {
   function createMockedCreateClient() {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       createCalendarObject: mock.fn(async (_params: CreateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -7364,7 +7421,7 @@ describe('createCalendarEvent start/end frame and ordering agreement', () => {
     const { client, mockDAVClient } = createMockedCreateClient();
     await assert.rejects(
       () => create(client, '2026-03-20T10:00:00Z', '2026-03-20T09:00:00Z'),
-      /DTEND must be later than DTSTART/
+      /end must be later than start/
     );
     assert.equal(mockDAVClient.createCalendarObject.mock.calls.length, 0);
   });
@@ -7373,7 +7430,7 @@ describe('createCalendarEvent start/end frame and ordering agreement', () => {
     const { client } = createMockedCreateClient();
     await assert.rejects(
       () => create(client, '2026-03-20T10:00:00Z', '2026-03-20T10:00:00Z'),
-      /DTEND must be later than DTSTART/
+      /end must be later than start/
     );
   });
 
@@ -7381,7 +7438,7 @@ describe('createCalendarEvent start/end frame and ordering agreement', () => {
     const { client } = createMockedCreateClient();
     await assert.rejects(
       () => create(client, '2026-03-20T20:00:00+10:00', '2026-03-20T09:00:00Z'),
-      /DTEND must be later than DTSTART/
+      /end must be later than start/
     );
   });
 
@@ -7484,6 +7541,7 @@ describe('createCalendarEvent rejects date spellings that would be resolved by g
   function createMockedCreateClient() {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
+      ...scheduleAddressStubs(['mailto:me@example.com']),
       createCalendarObject: mock.fn(async (_params: CreateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -7658,7 +7716,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
         start: '2026-03-20T10:00:00Z',
         end: '2026-03-20T09:00:00Z',
       }),
-      /DTEND must be later than DTSTART/
+      /end must be later than start/
     );
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
   });
@@ -7670,7 +7728,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
         start: '2026-03-20T10:00:00Z',
         end: '2026-03-20T10:00:00Z',
       }),
-      /DTEND must be later than DTSTART/
+      /end must be later than start/
     );
   });
 
@@ -7678,7 +7736,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     const { client, mockDAVClient } = mockClient(UTC_EVENT);
     await assert.rejects(
       () => client.updateCalendarEvent('utc@fm', { start: '2026-03-20T11:00:00Z' }),
-      /DTEND must be later than DTSTART/
+      /end must be later than start/
     );
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
   });
@@ -7687,7 +7745,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     const { client } = mockClient(UTC_EVENT);
     await assert.rejects(
       () => client.updateCalendarEvent('utc@fm', { end: '2026-03-20T07:00:00Z' }),
-      /DTEND must be later than DTSTART/
+      /end must be later than start/
     );
   });
 
@@ -7760,7 +7818,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     const { client } = mockClient(ALLDAY_EVENT);
     await assert.rejects(
       () => client.updateCalendarEvent('day@fm', { start: '2026-03-25' }),
-      /DTEND is exclusive/
+      /end is the day after the last day/
     );
   });
 
@@ -7822,7 +7880,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     const { client } = mockClient(ZONED_EVENT);
     await assert.rejects(
       () => inConfiguredZone('Europe/Rome', () => client.updateCalendarEvent('tz@fm', { start: '2026-03-20T10:00:00' })),
-      /DTEND must be later than DTSTART/
+      /end must be later than start/
     );
   });
 
@@ -7866,7 +7924,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     const { client, mockDAVClient } = mockClient(backwards);
     await assert.rejects(
       () => inConfiguredZone('America/New_York', () => client.updateCalendarEvent('back@fm', { start: '2026-03-20T07:00:00' })),
-      /DTEND must be later than DTSTART per RFC 5545 §3\.8\.2\.2/
+      /end must be later than start — /
     );
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
   });
@@ -7882,7 +7940,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     const { client, mockDAVClient } = mockClient(sameInstant);
     await assert.rejects(
       () => inConfiguredZone('America/New_York', () => client.updateCalendarEvent('same@fm', { start: '2026-03-20T08:00:00' })),
-      /DTEND must be later than DTSTART/
+      /end must be later than start/
     );
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
   });
@@ -7937,7 +7995,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     const { client, mockDAVClient } = mockClient(garbageEnd);
     await assert.rejects(
       () => client.updateCalendarEvent('garbage@fm', { start: '2026-03-20T07:00:00' }),
-      /Cannot resolve DTEND to an instant/,
+      /Cannot place end in time in its time zone\./,
     );
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
   });
@@ -8017,14 +8075,14 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     assert.ok(callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data.includes('DTSTART;TZID=UTC:20260411T090000'));
   });
 
-  it('refuses a date-only start beside a stored DURATION that has a time part', async () => {
+  it('refuses a date-only start beside a stored length that has a time part', async () => {
     const { client, mockDAVClient } = mockClient(stored('dur4@fm', 'DTSTART:20260410T090000Z', 'DURATION:PT1H'));
     await assert.rejects(
       () => client.updateCalendarEvent('dur4@fm', { start: '2026-04-10' }),
       (err: Error) => {
         assert.equal(err.name, 'InvalidInputError');
-        assert.match(err.message, /start "2026-04-10" is a date-only \(all-day\) value but the stored DURATION "PT1H" has a time part/);
-        assert.match(err.message, /Pass start with a time, or pass end as well, which replaces the DURATION\.$/);
+        assert.match(err.message, /start "2026-04-10" is a date-only \(all-day\) value but the stored length "PT1H" has a time part/);
+        assert.match(err.message, /Pass start with a time, or pass end as well, which replaces the length\.$/);
         return true;
       },
     );
@@ -8991,7 +9049,7 @@ describe('timeZone parameter (#157)', () => {
         // Stored start is 19:00; an end of 08:00 the same day, in the "same" zone under a
         // different spelling, is backwards and must be rejected as an ordinary bad pair.
         () => client.updateCalendarEvent('tz@fm', { end: '2026-03-20T08:00:00', timeZone: 'australia/sydney' }),
-        /DTEND must be later than DTSTART/
+        /end must be later than start/
       );
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
     });
@@ -9088,7 +9146,7 @@ describe('timeZone parameter (#157)', () => {
         // Stored end is 08:00 on the 21st; a new start of 09:00 the same day, in the "same"
         // zone under the alias spelling 'Pacific/Auckland', is backwards.
         () => client.updateCalendarEvent('nz-order@fm', { start: '2026-03-21T09:00:00', timeZone: 'Pacific/Auckland' }),
-        /DTEND must be later than DTSTART/
+        /end must be later than start/
       );
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
     });
@@ -9149,13 +9207,13 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
   it('refuses a start-only update that would inherit a TZID spilled into the stored value', async () => {
     const err = await refusalFor(SPILLED, { start: '2026-04-02T10:00:00' });
     assert.ok(err instanceof InvalidInputError, err.message);
-    assert.match(err.message, /^The stored DTSTART is malformed/);
+    assert.match(err.message, /^The stored start is malformed/);
   });
 
   it('refuses a start-only update that would inherit from a line whose TZID the quoting hides', async () => {
     const err = await refusalFor(HIDDEN, { start: '2026-04-01T10:30:00' });
     assert.ok(err instanceof InvalidInputError, err.message);
-    assert.match(err.message, /^The stored DTSTART is malformed/);
+    assert.match(err.message, /^The stored start is malformed/);
   });
 
   it('refuses an end-only update that would inherit from a malformed stored DTEND', async () => {
@@ -9164,13 +9222,13 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
       { end: '2026-04-01T11:30:00' },
     );
     assert.ok(err instanceof InvalidInputError, err.message);
-    assert.match(err.message, /^The stored DTEND is malformed/);
+    assert.match(err.message, /^The stored end is malformed/);
   });
 
   it('refuses an end-only update on a DURATION event that would inherit from a malformed DTSTART', async () => {
     const err = await refusalFor(HIDDEN, { end: '2026-04-01T11:30:00' });
     assert.ok(err instanceof InvalidInputError, err.message);
-    assert.match(err.message, /^The stored DTSTART is malformed/);
+    assert.match(err.message, /^The stored start is malformed/);
   });
 
   it('refuses to inherit a TZID carrying a lone CR', async () => {
@@ -9179,7 +9237,7 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
       { start: '2026-04-01T10:30:00' },
     );
     assert.ok(err instanceof InvalidInputError, err.message);
-    assert.match(err.message, /^The stored DTSTART is malformed/);
+    assert.match(err.message, /^The stored start is malformed/);
   });
 
   it('names the stored property it could not read, which on the DURATION fallback is DTSTART', async () => {
@@ -9187,9 +9245,9 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
       storedEvent('DTSTART;TZID=Europe/Paris:20260401T100000', 'DTEND;TZID=A"B:20260401T110000'),
       { end: '2026-04-01T11:30:00' },
     );
-    assert.match(fromDtend.message, /stored DTEND/);
+    assert.match(fromDtend.message, /stored end/);
     const fromDtstart = await refusalFor(HIDDEN, { end: '2026-04-01T11:30:00' });
-    assert.match(fromDtstart.message, /stored DTSTART/);
+    assert.match(fromDtstart.message, /stored start/);
     assert.doesNotMatch(fromDtstart.message, /DTEND/);
   });
 
@@ -9199,7 +9257,7 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
       'DTSTART;X-A=a"b;TZID=Europe/Paris;X-C=d"e:20260401T100000',
     ]) {
       const err = await refusalFor(storedEvent(line, 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
-      assert.match(err.message, /^The stored DTSTART is malformed: a quote in its parameters is misplaced/, line);
+      assert.match(err.message, /^The stored start is malformed: a quote in its parameters is misplaced/, line);
     }
   });
 
@@ -9229,7 +9287,7 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
   ]) {
     it(`refuses a parameter name with ${shape}`, async () => {
       const err = await refusalFor(storedEvent(line, 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
-      assert.match(err.message, /^The stored DTSTART is malformed: a parameter name has whitespace beside it/);
+      assert.match(err.message, /^The stored start is malformed: a parameter name has whitespace beside it/);
     });
   }
 
@@ -9251,10 +9309,37 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
       storedEvent('DTSTART;TZID=Europe/Paris', 'DTEND;TZID=Europe/Paris:20260401T110000'),
       { start: '2026-04-01T10:30:00' },
     );
-    assert.match(err.message, /^The stored DTSTART is malformed: it has no value/);
+    assert.match(err.message, /^The stored start is malformed: it has no value/);
   });
 
-  it('echoes the parameters of a line with a misplaced quote neutralised, quote-swapped and cut', async () => {
+  it('echoes the time zone, not the parameter, of a line with a misplaced quote', async () => {
+    const err = await refusalFor(storedEvent('DTSTART;TZID="Bad:20260401T100000', 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
+    assert.match(err.message, /^The stored start is malformed: a quote in its parameters is misplaced \(time zone "'Bad"\), so its time zone cannot be carried over/);
+    assert.doesNotMatch(err.message, /TZID/);
+  });
+
+  it('echoes the time zone, not the parameter, of a line with whitespace beside a parameter name', async () => {
+    const err = await refusalFor(storedEvent('DTSTART;TZID =Europe/Paris:20260401T100000', 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
+    assert.match(err.message, /^The stored start is malformed: a parameter name has whitespace beside it \(time zone "Europe\/Paris"\), so/);
+    assert.doesNotMatch(err.message, /TZID/);
+  });
+
+  it('echoes the time zone, not another parameter whose name ends in TZID', async () => {
+    for (const line of [
+      'DTSTART;TZID="Bad;X-TZID=Decoy:20260401T100000',
+      'DTSTART;X-TZID=Decoy;TZID="Bad:20260401T100000',
+    ]) {
+      const err = await refusalFor(storedEvent(line, 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
+      assert.match(err.message, /misplaced \(time zone "'Bad"\), so/, line);
+    }
+  });
+
+  it('echoes nothing for a line with a misplaced quote and no time zone', async () => {
+    const err = await refusalFor(storedEvent('DTSTART;X-A=a"b":20260401T100000', 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
+    assert.match(err.message, /^The stored start is malformed: a quote in its parameters is misplaced, so its time zone cannot be carried over/);
+  });
+
+  it('echoes the time zone of a line with a misplaced quote neutralised, quote-swapped and cut', async () => {
     const NEL = String.fromCharCode(0x85);
     const RLO = String.fromCharCode(0x202e);
     const LS = String.fromCharCode(0x2028);
@@ -9265,7 +9350,7 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
     );
     for (const ch of [NEL, '\r', RLO, LS]) assert.ok(!err.message.includes(ch), JSON.stringify(err.message));
     // ZONE_ECHO_LIMIT is 40 code points; the server's own sentence carries the only two quotes.
-    assert.ok(err.message.includes(`(parameters "TZID=Fake/ZoneABCD'E'F ${'x'.repeat(17)}…")`), err.message);
+    assert.ok(err.message.includes(`(time zone "Fake/ZoneABCD'E'F ${'x'.repeat(22)}…")`), err.message);
     assert.equal(err.message.split('"').length - 1, 2, err.message);
   });
 
@@ -9276,8 +9361,8 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
       storedEvent(`DTSTART;TZID=${tzid}:20260401T100000`, 'DTEND;TZID=Europe/Paris:20260401T110000'),
       { start: '2026-04-01T10:30:00' },
     );
-    assert.match(err.message, /^The stored DTSTART is malformed: its TZID contains a control character/);
-    assert.ok(err.message.includes(`(TZID "Fake/ZoneAB ${'x'.repeat(28)}…")`), err.message);
+    assert.match(err.message, /^The stored start is malformed: its time zone contains a control character/);
+    assert.ok(err.message.includes(`(time zone "Fake/ZoneAB ${'x'.repeat(28)}…")`), err.message);
   });
 
   it('still inherits around a quoted parameter value holding a colon and a semicolon', async () => {
@@ -9293,7 +9378,7 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
     await client.updateCalendarEvent(UID, { start: '2026-04-01T10:30:00' });
     assert.ok(writtenBy(mockDAVClient).includes('DTSTART:20260401T103000\r\n'));
     const err = await refusalFor(storedEvent('DTSTART;TZID="":20260401T100000', 'DURATION:PT1H'), { start: '2026-04-01T10:30:00' });
-    assert.match(err.message, /^The stored DTSTART is in time zone "", which this server cannot resolve/);
+    assert.match(err.message, /^The stored start is in time zone "", which this server cannot resolve/);
   });
 
   // Not malformed in #234's sense: the line reads, and its TZID names no zone this server can
@@ -9307,7 +9392,7 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
         storedEvent(`DTSTART;TZID=${zone}:20260401T100000`, `DTEND;TZID=${zone}:20260401T110000`),
         { start: '2026-04-01T10:30:00' },
       );
-      assert.match(err.message, /^The stored DTSTART is in time zone ".+", which this server cannot resolve/);
+      assert.match(err.message, /^The stored start is in time zone ".+", which this server cannot resolve/);
     });
   }
 
@@ -9334,7 +9419,7 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
   it('refuses a Z pair too, which is stored on the clock of the zone it cannot read (#257)', async () => {
     for (const stored of [SPILLED, HIDDEN]) {
       const err = await refusalFor(stored, { start: '2026-04-02T08:00:00Z', end: '2026-04-02T09:00:00Z' });
-      assert.match(err.message, /^The stored DTSTART is malformed/);
+      assert.match(err.message, /^The stored start is malformed/);
       assert.match(err.message, /Pass both start and end with no Z or offset and with timeZone, or both as date-only values\.$/);
     }
   });
@@ -9733,7 +9818,7 @@ describe('VTIMEZONE embedding (#166)', () => {
       ].join('\r\n');
       assert.throws(() => regenerateVTimezones(data, '\r\n'), (err: Error) => {
         assert.ok(err instanceof InvalidInputError);
-        assert.match(err.message, /unterminated/);
+        assert.match(err.message, /never closed/);
         return true;
       });
     });
@@ -9838,7 +9923,7 @@ describe('VTIMEZONE embedding (#166)', () => {
         'BEGIN:VTIMEZONE', 'TZID:Australia/Sydney',
         'END:VCALENDAR',
       ].join('\r\n');
-      assert.throws(() => removeOrphanedVTimezones(data), /unterminated/);
+      assert.throws(() => removeOrphanedVTimezones(data), /never closed/);
     });
 
     it('names the fault as unterminated, not malformed, when nothing ever closes the VTIMEZONE a VEVENT was smuggled into', () => {
@@ -9854,7 +9939,7 @@ describe('VTIMEZONE embedding (#166)', () => {
         'SUMMARY:Malformed',
         'END:VEVENT', 'END:VCALENDAR',
       ].join('\r\n');
-      assert.throws(() => regenerateVTimezones(data, '\r\n'), /unterminated/);
+      assert.throws(() => regenerateVTimezones(data, '\r\n'), /never closed/);
     });
 
     it('refuses a VEVENT nested inside a STANDARD (#166)', () => {
@@ -9897,7 +9982,7 @@ describe('VTIMEZONE embedding (#166)', () => {
         'BEGIN:VEVENT', 'UID:real@fm', 'DTSTART;TZID=Europe/Paris:20260101T090000', 'END:VEVENT',
         'END:VCALENDAR',
       ].join('\r\n');
-      assert.throws(() => removeOrphanedVTimezones(data), /malformed VTIMEZONE block/);
+      assert.throws(() => removeOrphanedVTimezones(data), /malformed time zone definition/);
     });
 
     it('refuses the same shape with the VEVENT nested inside a DAYLIGHT instead of a STANDARD (#166)', () => {
@@ -9972,7 +10057,7 @@ describe('VTIMEZONE embedding (#166)', () => {
       assert.ok(block.includes('TZUNTIL:20261006T220000Z'), block);
     });
 
-    it('tolerates a trailing space on a stored DURATION value', () => {
+    it('tolerates a trailing space on a stored length value', () => {
       // Same DTSTART/DURATION pair as the transition-crossing DURATION test above; only the
       // trailing space on the value itself is new.
       const data = [
@@ -10053,7 +10138,7 @@ describe('VTIMEZONE embedding (#166)', () => {
         'SUMMARY:Bad start',
         'END:VEVENT', 'END:VCALENDAR',
       ].join('\r\n');
-      assert.throws(() => regenerateVTimezones(data, '\r\n'), /Cannot resolve DTSTART to an instant/);
+      assert.throws(() => regenerateVTimezones(data, '\r\n'), /Cannot place start in time in its time zone\./);
     });
 
     it('does not remap a short-year zoned DTSTART into the wrong century when a DURATION day-shift is applied', () => {
@@ -10138,7 +10223,7 @@ describe('VTIMEZONE embedding (#166)', () => {
         'DTSTART;TZID=Australia/Sydney:99991231T090000', 'DURATION:P2D', 'SUMMARY:P2D',
         'END:VEVENT', 'END:VCALENDAR',
       ].join('\r\n');
-      assert.throws(() => regenerateVTimezones(data, '\r\n'), /Cannot resolve DURATION to an instant/);
+      assert.throws(() => regenerateVTimezones(data, '\r\n'), /Cannot place the end the event's stored length gives in time\./);
     });
 
     it('gives BOTH zones of a cross-zone event the SAME combined span, TZUNTIL at the real end (#166)', () => {
@@ -10274,7 +10359,7 @@ describe('VTIMEZONE embedding (#166)', () => {
 
     // The depth-tracked "malformed" path's own message — what the control below asserts, so the
     // fold is the only difference between it and its folded twin above.
-    const MALFORMED_VTIMEZONE_MESSAGE = /Stored calendar resource has a malformed VTIMEZONE block\./;
+    const MALFORMED_VTIMEZONE_MESSAGE = /The stored record has a malformed time zone definition\./;
 
     it('refuses a folded BEGIN:VEVENT inside a VTIMEZONE, rather than deleting the whole event with an "orphaned" block', () => {
       assert.throws(() => removeOrphanedVTimezones(foldedPayload), FOLD_GUARD_MESSAGE);
@@ -10390,7 +10475,7 @@ describe('VTIMEZONE embedding (#166)', () => {
         assert.notEqual(err.name, 'InvalidInputError');
         assert.equal(
           err.message,
-          "Cannot compute a VTIMEZONE span for a recurring VEVENT (RRULE/RDATE present) — a single occurrence's own DTSTART/DTEND is the wrong span for a series.",
+          "Cannot work out the time zone span of a repeating event: one occurrence's start and end are the wrong span for a series.",
         );
         return true;
       });
@@ -10404,7 +10489,7 @@ describe('VTIMEZONE embedding (#166)', () => {
       ].join('\r\n');
       assert.throws(() => regenerateVTimezones(withRdate, '\r\n'), (err: Error) => {
         assert.notEqual(err.name, 'InvalidInputError');
-        assert.match(err.message, /recurring VEVENT/);
+        assert.match(err.message, /span of a repeating event/);
         return true;
       });
     });
@@ -11636,7 +11721,7 @@ describe('CalDAVCalendarClient.getCalendarEvents across several calendars', () =
     try {
       await assert.rejects(
         () => client.getCalendarEvents(undefined, 50, '2026-08-12', '2026-08-10'),
-        /Dates are read as whole days in Australia\/Sydney/,
+        /Dates are read as whole days in Australia\/Sydney, and a date-only endDate covers the whole of that day — so a single-day window is startDate and endDate on the same date, written as dates rather than as the same instant twice\./,
       );
     } finally {
       setDefaultTimezone('UTC');
@@ -13871,7 +13956,7 @@ describe('a calendarId that names more than one calendar (#173)', () => {
         // sends them back for a second list_calendars.
         assert.match(
           err.message,
-          /Pass that calendar's URL \(its `id` from list_calendars\) as calendarId instead — a calendar URL ADDRESSES exactly one collection, whatever else carries that display name, and this parameter accepts a URL wherever it accepts a name\./,
+          /Pass that calendar's URL \(its `id` from list_calendars\) as calendarId instead — a calendar URL addresses exactly one collection, whatever else carries that display name, and this parameter accepts a URL wherever it accepts a name\./,
         );
         return true;
       },
@@ -14239,7 +14324,7 @@ describe('a stored date value rendered into a refusal (#190)', () => {
       storedEvent('DTSTART:20260320T090000Z', `DTEND:${forged}`),
       { start: '2026-03-20T09:30:00Z' },
     );
-    assert.match(message, /DTSTART and DTEND must use the same date\/time form/);
+    assert.match(message, /start and end must use the same date\/time form/);
     assert.doesNotMatch(message, /\bend '/, message);
     assert.doesNotMatch(message, /\bstart '/, message);
     assert.ok(message.includes(`end "${forged}"`), message);
@@ -14254,7 +14339,7 @@ describe('a stored date value rendered into a refusal (#190)', () => {
       storedEvent('DTSTART:20260320T080000', `DTEND:${forged}`),
       { start: '2026-03-21T09:00:00' },
     );
-    assert.match(message, /DTEND must be later than DTSTART/);
+    assert.match(message, /end must be later than start/);
     assert.doesNotMatch(message, /\bend '/, message);
     assert.doesNotMatch(message, /\bstart '/, message);
     assert.ok(message.includes(`end "${forged}"`), message);
@@ -14270,7 +14355,7 @@ describe('a stored date value rendered into a refusal (#190)', () => {
       storedEvent(`DTSTART;VALUE=DATE:${forged}`, 'DTEND;VALUE=DATE:20260318'),
       { end: '2026-03-18' },
     );
-    assert.match(message, /DTEND is exclusive per RFC 5545/);
+    assert.match(message, /end is the day after the last day — /);
     assert.doesNotMatch(message, /pass end: '/, message);
     assert.ok(message.includes(`on "${forged}"`), message);
     // The suggested day is asserted by SHAPE, not by value: it is computed from a value the
@@ -14287,7 +14372,7 @@ describe('a stored date value rendered into a refusal (#190)', () => {
       storedEvent('DTSTART;VALUE=DATE:9999-99-99', 'DTEND;VALUE=DATE:20260318'),
       { end: '2026-03-18' },
     );
-    assert.match(message, /DTEND is exclusive per RFC 5545/);
+    assert.match(message, /end is the day after the last day — /);
     assert.ok(message.includes('"9999-99-99"'), message);
     assert.doesNotMatch(message, /pass end:/, message);
     assert.match(message, /pass an end one day later/, message);
@@ -14312,7 +14397,7 @@ describe('a stored date value rendered into a refusal (#190)', () => {
         storedEvent(`DTSTART;VALUE=DATE:${stored}`, 'DTEND;VALUE=DATE:20260318'),
         { end: '2026-03-18' },
       );
-      assert.match(message, /DTEND is exclusive per RFC 5545/);
+      assert.match(message, /end is the day after the last day — /);
       assert.ok(message.includes(`on "${stored}"`), message);
       if (offered === null) {
         assert.doesNotMatch(message, /pass end:/, message);
@@ -14455,7 +14540,7 @@ describe('a stored TZID printed in a sentence (#182)', () => {
       storedEvent(`DTSTART;TZID=${readable}:20260320T090000`, `DTEND;TZID=${readable}:20260320T100000`),
       { end: '2026-03-21' },
     );
-    assert.match(message, /DTSTART and DTEND must use the same date\/time form/);
+    assert.match(message, /start and end must use the same date\/time form/);
     assertNoneOfTheValuesCharacters(message, 6);
     assert.ok(
       message.includes(`is a date-time in time zone "${CLEANED_HEAD}${'x'.repeat(40 - CLEANED_HEAD.length)}…" but end`),
@@ -14531,7 +14616,7 @@ describe('invitation-controlled values in calendar refusals carry no NEL or RLO 
       storedEvent(`DTSTART;VALUE=DATE:2026${NEL}x${RLO}y`, 'DTEND;VALUE=DATE:20260321', 'SUMMARY:S'),
       c => c.updateCalendarEvent(UID, { end: '2026-03-20' }),
     );
-    assert.match(message, /DTEND is exclusive/);
+    assert.match(message, /end is the day after the last day/);
     assertNeither(message);
     assert.ok(message.includes('one-day event on "2026 x y"'), message);
   });
@@ -14541,7 +14626,7 @@ describe('invitation-controlled values in calendar refusals carry no NEL or RLO 
       storedEvent(`DTSTART;TZID=UTC:2026${NEL}x${RLO}y`, 'DTEND;TZID=UTC:20260320T100000', 'SUMMARY:S'),
       c => inConfiguredZone('UTC', () => c.updateCalendarEvent(UID, { end: '2026-03-20T08:00:00' })),
     );
-    assert.match(message, /DTEND must be later than DTSTART/);
+    assert.match(message, /end must be later than start/);
     assertNeither(message);
     assert.ok(message.includes('start "2026 x y"'), message);
   });
@@ -14551,9 +14636,9 @@ describe('invitation-controlled values in calendar refusals carry no NEL or RLO 
       storedEvent('DTSTART:20260320T090000Z', `DURATION:PT1H${NEL}x${RLO}y`, 'SUMMARY:S'),
       c => c.updateCalendarEvent(UID, { start: '2026-03-21' }),
     );
-    assert.match(message, /whole-day DURATION/);
+    assert.match(message, /length in whole days/);
     assertNeither(message);
-    assert.ok(message.includes('stored DURATION "PT1H x y"'), message);
+    assert.ok(message.includes('stored length "PT1H x y"'), message);
   });
 
   it('the repeating-event refusal: a stored SUMMARY', async () => {
@@ -16361,7 +16446,7 @@ describe('a listed row takes its zone from the stored record the expansion strip
     });
 
     it('leaves an expanded end with no Z as the expansion wrote it', async () => {
-      // The stored DTEND names Auckland; the expansion's floating end wins.
+      // The stored end names Auckland; the expansion's floating end wins.
       const { client } = listing([{
         name: 'float-end.ics',
         expanded: vcal(['UID:fe2', 'DTSTART:20270309T220000Z', 'DTEND:20270310T130000']),
@@ -16477,7 +16562,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
     it('refuses a time whose year leaves 0001-9999 on the clock it is written in', async () => {
       await assert.rejects(
         create({ start: '9999-12-31T13:30:00Z', end: '9999-12-31T13:45:00Z' }),
-        /DTSTART falls outside years 0001-9999 on the clock of zone "Australia\/Sydney"/,
+        /start falls outside years 0001-9999 on the clock of zone "Australia\/Sydney" it is written in; the year must be 0001-9999 \(got: "9999-12-31T13:30:00Z"\)$/,
       );
     });
 
@@ -16553,7 +16638,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
       await assert.rejects(
         update(vendor, { start: '2027-03-17T08:00:00' }),
         (err: Error) => err instanceof InvalidInputError
-          && err.message.startsWith('The stored DTSTART is in time zone "AUS Eastern Standard Time", which this server cannot resolve')
+          && err.message.startsWith('The stored start is in time zone "AUS Eastern Standard Time", which this server cannot resolve')
           && err.message.includes('Pass both start and end with no Z or offset and with timeZone'),
       );
       const { ical } = await update(vendor, { start: '2027-03-17T08:00:00', end: '2027-03-17T09:00:00', timeZone: 'Australia/Sydney' });
@@ -16614,7 +16699,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
     it('refuses a passed UTC side beside a side left alone in a zone this server cannot resolve', async () => {
       await assert.rejects(
         () => update(stored('DTSTART:20270114T200000Z', 'DTEND;TZID=Custom/Nowhere:20270115T100000'), { start: '2027-01-15T06:00:00' }),
-        (err: Error) => /The stored DTEND is in time zone "Custom\/Nowhere", which this server cannot resolve.*Pass both start and end with no Z or offset and with timeZone/
+        (err: Error) => /The stored end is in time zone "Custom\/Nowhere", which this server cannot resolve.*Pass both start and end with no Z or offset and with timeZone/
           .test(err.message) || assert.fail(err.message),
       );
     });
@@ -16636,7 +16721,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
         await assert.rejects(
           () => update(stored(bad, 'DTEND;TZID=Pacific/Auckland:20270610T100000'), { end: '2027-06-10T05:00:00' }),
           (err: Error) => {
-            assert.match(err.message, /^The stored DTSTART is malformed: .*Pass both start and end with no Z or offset and with timeZone, or both as date-only values\.$/);
+            assert.match(err.message, /^The stored start is malformed: .*Pass both start and end with no Z or offset and with timeZone, or both as date-only values\.$/);
             assert.ok(!err.message.includes('no time zone'), err.message);
             return true;
           },
@@ -16762,7 +16847,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
       await assert.rejects(
         () => update(AUCKLAND, { end: '2027-03-17T06:00:00' }),
         (err: Error) => {
-          assert.equal(err.message, 'DTEND must be later than DTSTART per RFC 5545 §3.8.2.2 — the stored start "2027-03-17T07:00:00" '
+          assert.equal(err.message, 'end must be later than start — the stored start "2027-03-17T07:00:00" '
             + '(stored as 2027-03-17T09:00:00 in time zone "Pacific/Auckland") is not before end "2027-03-17T06:00:00" '
             + '(read as 2027-03-17T06:00:00 in time zone "Australia/Sydney"). Pass an end later than the start.');
           return true;
@@ -16803,7 +16888,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
       await assert.rejects(
         () => update(stored('DTSTART:20261004T023000', 'DTEND:20261004T040000'), { end: '2026-10-04T01:00:00' }),
         (err: Error) => {
-          assert.equal(err.message, 'DTEND must be later than DTSTART per RFC 5545 §3.8.2.2 — the stored start "2026-10-04T02:30:00" '
+          assert.equal(err.message, 'end must be later than start — the stored start "2026-10-04T02:30:00" '
             + 'is not before end "2026-10-04T01:00:00". Pass an end later than the start.');
           return true;
         },

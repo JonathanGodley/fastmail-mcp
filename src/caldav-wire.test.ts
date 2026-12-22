@@ -192,7 +192,7 @@ describe('a success answer that is not a complete multistatus is an error (#239)
     const { client, dav } = setup({ [PERSONAL]: [SERIES] }, breakExpansion(3));
     const result = await client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z');
     assert.equal(dav.updateCalendarObject.mock.callCount(), 1);
-    assert.match(result.occurrence?.failure ?? '', /^NOT CONFIRMED: .* but the read that would confirm it failed, /);
+    assert.match(result.occurrence?.failure ?? '', /^Not confirmed: .* but the read that would confirm it failed, /);
   });
 
   // Expansion n (1 the target before the write, 2 the first instance, 3 the target after it, 4
@@ -256,7 +256,7 @@ describe('a success answer that is not a complete multistatus is an error (#239)
     it(`reports NOT CONFIRMED when calendar data after the write is ${label}`, async () => {
       const { client } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(3, props, extra));
       const result = await client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z');
-      assert.match(result.occurrence?.failure ?? '', /^NOT CONFIRMED: .* but the answer holds the series without any event data, /);
+      assert.match(result.occurrence?.failure ?? '', /^Not confirmed: .* but the answer holds the series without any event data, /);
     });
   }
 

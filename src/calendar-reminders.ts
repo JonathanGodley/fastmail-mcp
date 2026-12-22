@@ -4,6 +4,7 @@
 // docs/fastmail-action-availability.md.
 
 import { InvalidInputError, describeUntrusted, joinCapped, toolJson } from './coerce.js';
+import { splitPropertyLine } from './ical-line.js';
 
 /** A reminder as `get_calendar_event` shows it. The first three keys are also the write shape. */
 export interface CalendarReminder {
@@ -126,22 +127,10 @@ const PLAIN_PROPERTIES = new Set(['ACTION', 'TRIGGER', 'UID', 'X-JMAP-ID', 'X-JM
 interface PropertyLine { name: string; params: string[]; value: string }
 
 function splitLine(line: string): PropertyLine | undefined {
-  let inQuote = false;
-  let boundary = -1;
-  for (let i = 0; i < line.length; i++) {
-    if (line[i] === '"') inQuote = !inQuote;
-    else if (line[i] === ':' && !inQuote) { boundary = i; break; }
-  }
-  if (boundary === -1) return undefined;
-  const head: string[] = [];
-  let current = '';
-  inQuote = false;
-  for (const ch of line.slice(0, boundary)) {
-    if (ch === '"') inQuote = !inQuote;
-    if (ch === ';' && !inQuote) { head.push(current); current = ''; } else current += ch;
-  }
-  head.push(current);
-  return { name: head[0].trim().toUpperCase(), params: head.slice(1).map(p => p.trim().toUpperCase()), value: line.slice(boundary + 1).trim() };
+  const split = splitPropertyLine(line);
+  if (split === undefined) return undefined;
+  const [name, ...params] = split.head;
+  return { name: name.trim().toUpperCase(), params: params.map(p => p.trim().toUpperCase()), value: split.value.trim() };
 }
 
 /**
