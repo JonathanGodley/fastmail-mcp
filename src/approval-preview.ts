@@ -278,7 +278,6 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Recor
   const notify = coerceBool(args.notify, 'notify') ?? true;
   const fields: Record<string, string | undefined> = { '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found' };
   if (!calendar || listed.length === 0) return fields;
-  // The guests the write invites: none of this account's addresses, one per address.
   try {
     fields[notify ? '2_will_email' : '2_will_not_email'] = people(await sources.calendar().planCalendarCreate(wanted, listed));
   } catch (err) {

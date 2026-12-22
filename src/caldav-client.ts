@@ -4995,7 +4995,7 @@ const LOGIN_NOT_ORGANIZER =
 
 /**
  * The guests a write puts on an event: one entry per address (`calendarAddressKey`), the first
- * kept, and none of this account's own addresses, which are never written as a guest.
+ * kept, and none of this account's own addresses.
  */
 function invitedGuests<T extends { email: string }>(participants: T[], isOwn: (key: string) => boolean): T[] {
   const seen = new Set<string>();
