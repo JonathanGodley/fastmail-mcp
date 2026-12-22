@@ -4865,6 +4865,17 @@ function refuseUpdateNotOrganised(data: string, eventId: string, role: Schedulin
 const LOGIN_NOT_ORGANIZER =
   'Guests cannot be added: the CalDAV login is not one of this account\'s calendar addresses, so it cannot be the organizer.';
 
+/** A participant list with one entry per address (`calendarAddressKey`), the first kept. */
+function uniqueByAddress<T extends { email: string }>(participants: T[]): T[] {
+  const seen = new Set<string>();
+  return participants.filter(p => {
+    const key = calendarAddressKey(p.email);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function writtenOrganizerKey(data: string): string | undefined {
   const line = parseAllICalProperties(extractVEvent(data) ?? '', 'ORGANIZER')[0];
   const split = line === undefined ? undefined : splitPropertyLine(line);
@@ -5881,6 +5892,7 @@ export class CalDAVCalendarClient {
       icalLines.push(foldICalLine(`LOCATION:${escapeICalText(location)}`));
     }
 
+    let guestCount = 0;
     if (event.participants && event.participants.length > 0) {
       for (const p of event.participants) {
         validateAttendeeEmail(p.email);
@@ -5889,21 +5901,21 @@ export class CalDAVCalendarClient {
       // ORGANIZER is required when ATTENDEEs are present.
       const caldavUsername = this.config.username;
       validateOrganizerUsername(caldavUsername);
-      await this.assertLoginIsCalendarAddress(client, targetCal.url, 'create');
+      const own = await this.assertLoginIsCalendarAddress(client, targetCal.url, 'create');
       const displayName = resolveDisplayName(this.config.displayName, caldavUsername);
       const cnPart = `;CN=${quoteParamValue(displayName)}`;
       icalLines.push(foldICalLine(`ORGANIZER${cnPart}:mailto:${caldavUsername}`));
 
       // The Fastmail web app lists the organizer as an accepted attendee beside the guests it
-      // invites (#282); a participant at the login's address is that line, not a second one.
-      const loginKey = calendarAddressKey(caldavUsername);
+      // invites (#282). None of this account's addresses is written as a guest.
       if (notify) icalLines.push(foldICalLine(`ATTENDEE${cnPart};PARTSTAT=ACCEPTED:mailto:${caldavUsername}`));
+      const guests = uniqueByAddress(event.participants).filter(p => !own.has(calendarAddressKey(p.email)));
+      guestCount = guests.length;
 
       // No RSVP=TRUE by default (RFC 5545 §3.2.17 defaults to FALSE). NONE keeps a guest silent
       // through every later write too, which the request header alone would not.
       const agentParam = notify ? '' : ';SCHEDULE-AGENT=NONE';
-      for (const p of event.participants) {
-        if (notify && calendarAddressKey(p.email) === loginKey) continue;
+      for (const p of guests) {
         const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
         icalLines.push(foldICalLine(`ATTENDEE${cnParam}${agentParam}:mailto:${p.email}`));
       }
@@ -5924,12 +5936,11 @@ export class CalDAVCalendarClient {
     }));
     assertDavOk(createResp, 'create calendar event');
 
-    const guestCount = event.participants?.length ?? 0;
     const scheduling: SchedulingOutcome | undefined = !hasGuests ? undefined : {
       notify,
       ...(notifyArg === undefined ? { source: 'default' as const, reason: 'create' as const } : { source: 'caller' as const }),
       role: 'organised',
-      ...(notify ? {} : { silentGuests: guestCount }),
+      ...(notify || guestCount === 0 ? {} : { silentGuests: guestCount }),
     };
     return {
       eventId: uid,
@@ -6153,16 +6164,20 @@ export class CalDAVCalendarClient {
       data = replaceICalProperty(data, 'LOCATION', fold(`LOCATION:${escapeICalText(location)}`));
     }
 
-    // "Ended" is judged on the end this write leaves. Guests added to an event with none make this
-    // account its organizer, and are invited by default, as on create (#282).
+    // "Ended" is judged on the end this write leaves. Guests added to an event with no guest of its
+    // own are invited by default, as on create (#282); on an event with no organizer they make this
+    // account its organizer.
     const endAfter = veventEnd(extractVEvent(data) ?? '', configuredZone, nowMs);
-    const gainsOrganizer = storedFacts.role === 'none' && (fields.participants?.length ?? 0) > 0;
+    const addsGuests = (fields.participants?.length ?? 0) > 0;
+    const gainsOrganizer = storedFacts.role === 'none' && addsGuests;
+    const firstGuests = gainsOrganizer
+      || (addsGuests && storedFacts.role === 'organised' && storedFacts.mailed.length === 0 && storedFacts.silent.length === 0);
     const facts: SchedulingFacts = {
       ...storedFacts,
       role: gainsOrganizer ? 'organised' : storedFacts.role,
       ended: endAfter.ended,
     };
-    const { notify, outcome } = gainsOrganizer
+    const { notify, outcome } = firstGuests
       ? {
         notify: notifyArg ?? true,
         outcome: notifyArg === undefined
@@ -6190,23 +6205,28 @@ export class CalDAVCalendarClient {
       });
       data = removeAllICalProperties(data, 'ATTENDEE');
       if (organizerLines.length > 0) data = insertBeforeEndVEvent(data, organizerLines.map(fold).join(lineEnding));
-      // The ORGANIZER this write gives an event with none, and its accepted line when the guests
-      // are invited, as create writes them.
+      // The ORGANIZER this write gives an event with none, and the organizer's accepted line when
+      // first guests are invited, as create writes them.
       let organizerLine: string | undefined;
       let acceptedLine: string | undefined;
+      let gainedOwn: Map<string, string> | undefined;
       if (gainsOrganizer) {
         const caldavUsername = this.config.username;
         validateOrganizerUsername(caldavUsername);
-        await this.assertLoginIsCalendarAddress(client, matches[0].calendar.url, 'update');
+        gainedOwn = await this.assertLoginIsCalendarAddress(client, matches[0].calendar.url, 'update');
         const cnPart = `;CN=${quoteParamValue(resolveDisplayName(this.config.displayName, caldavUsername))}`;
         organizerLine = fold(`ORGANIZER${cnPart}:mailto:${caldavUsername}`);
         if (notify) acceptedLine = fold(`ATTENDEE${cnPart};PARTSTAT=ACCEPTED:mailto:${caldavUsername}`);
+      } else if (firstGuests && notify && organizerLines.length === 0) {
+        const split = splitPropertyLine(parseAllICalProperties(extractVEvent(data) ?? '', 'ORGANIZER')[0] ?? '');
+        const cn = split?.head.slice(1).find(param => paramName(param) === 'CN');
+        if (split) acceptedLine = fold(`ATTENDEE${cn ? `;${cn}` : ''};PARTSTAT=ACCEPTED:${split.value}`);
       }
-      const loginKey = calendarAddressKey(this.config.username ?? '');
+      // None of this account's addresses is written as a guest: the organizer's is its own line.
+      const own = (key: string) => storedFacts.isSelf(key) || !!gainedOwn?.has(key);
       if (fields.participants.length > 0) {
-        const attendeeLines = [...(acceptedLine ? [acceptedLine] : []), ...fields.participants
-          .filter(p => !acceptedLine || calendarAddressKey(p.email) !== loginKey)
-          .filter(p => organizerLines.length === 0 || calendarAddressKey(p.email) !== organizerKey)
+        const attendeeLines = [...(acceptedLine ? [acceptedLine] : []), ...uniqueByAddress(fields.participants)
+          .filter(p => !own(calendarAddressKey(p.email)))
           .map(p => {
           const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
           const key = calendarAddressKey(p.email);
@@ -6443,12 +6463,13 @@ export class CalDAVCalendarClient {
    * Refuses unless the CalDAV login, which a write with guests puts in the ORGANIZER line, is one of
    * this account's calendar addresses, keyed as `writtenOrganizerKey` reads that line back (#278).
    */
-  private async assertLoginIsCalendarAddress(client: DAVClient, collectionUrl: string, action: string): Promise<void> {
+  private async assertLoginIsCalendarAddress(client: DAVClient, collectionUrl: string, action: string): Promise<Map<string, string>> {
     const login = organizerAddress(`mailto:${this.config.username}`);
     const addresses = await this.schedulingAddresses(client, collectionUrl, action);
     if (login === undefined || !addresses.has(asciiLower(login))) {
       throw new UpdateNotOrganisedError(LOGIN_NOT_ORGANIZER, LOGIN_NOT_ORGANIZER);
     }
+    return addresses;
   }
 
   /** What `updateCalendarEvent` would send, with nothing written: the approval preview's source. */
