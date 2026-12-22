@@ -25,6 +25,9 @@ one tool share is stated once in that tool, and no tool may need another tool's
 text to be used correctly; a rule several tools need is one shared constant.
 Keep each tool's `description` within 4,096 characters: Claude Code cuts it
 there when it loads tools upfront, and `built-server.test.ts` checks every tool.
+Text a caller sees (a description, an error, a result) never cites an RFC by
+number, names a stored iCalendar property, or uses capitals for emphasis;
+`no-rfc-citation.test.ts` enforces all three.
 
 ### Response format
 

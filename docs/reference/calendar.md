@@ -274,7 +274,7 @@ The ambiguity refusal is raised **before** the repeating-event refusal below.
 
 `update_calendar_event` **refuses** any `eventId` that resolves to a repeating event, `delete_calendar_event` refuses to delete the whole series, and `respond_to_calendar_event` refuses to answer one. There is no flag, parameter or confirmation that overrides any of them, and the error message says so. `get_calendar_event` is read-only and still works on the same id.
 
-**What counts as repeating** is read off the stored record, not off the row you passed, and any one of four markers is enough: an `RRULE`; an `RDATE`, which is how a series **lists** its occurrences instead of stating a rule ([#162](https://github.com/JonathanGodley/fastmail-mcp/issues/162)); more than one `VEVENT` in the record, since one CalDAV resource is one UID; or a `RECURRENCE-ID` on any block, which makes that block an edited occurrence. The test fails **closed**.
+**What counts as repeating** is read off the stored record, not off the row you passed, and any one of four markers is enough: an `RRULE`; an `RDATE`, which is how a series **lists** its occurrences instead of stating a rule ([#162](https://github.com/JonathanGodley/fastmail-mcp/issues/162)); more than one `VEVENT` in the record, since one CalDAV resource holds one id; or a `RECURRENCE-ID` on any block, which makes that block an edited occurrence. The test fails **closed**.
 
 **A record stored in a malformed form** is refused by `update_calendar_event`, `delete_calendar_event` and `respond_to_calendar_event` whether it repeats or not, before the repeating-event checks, because such a layout can hide a repeat rule or an attendee from those checks ([#237](https://github.com/JonathanGodley/fastmail-mcp/issues/237)).
 
