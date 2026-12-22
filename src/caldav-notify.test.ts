@@ -731,7 +731,7 @@ describe('notify: the preview reads the write\'s own plan', () => {
   }));
 
   it('participants: [] keeps the organizer and its own line, and cancels a mailed guest by default (#283)', async () => {
-    // An alias's line is not the organizer's, so it goes with the guests.
+    // An alias's own line is kept too.
     const self = `ATTENDEE;CN=Me;PARTSTAT=ACCEPTED:MAILTO:${ME.toUpperCase()}`;
     const stored = ical('e1', organised([self, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:alias@example.com', MAILED_ALICE]));
     const { fields } = await previewOf(stored, 'update_calendar_event', { participants: [] });
@@ -739,7 +739,7 @@ describe('notify: the preview reads the write\'s own plan', () => {
     assert.equal(fields['4_removed'], 'Alice <alice@example.com> (cancelled)');
     const { params, result, lines } = await update(stored, { participants: [] });
     assert.match(params.calendarObject.data!, new RegExp(`\\r\\nORGANIZER;CN=Me:mailto:${ME}\\r\\n`));
-    assert.deepEqual(lines, [self]);
+    assert.deepEqual(lines, [self, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:alias@example.com']);
     assert.equal(params.headers, undefined);
     assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'mailed-guests', role: 'organised' });
     assert.match(describeUpdateCalendarEventResult(result), /Scheduling was left on, by default, because the event has a guest the server mails and has not ended/);
@@ -1596,5 +1596,18 @@ describe('a list of only your own addresses, an unreadable guest line, and the c
     });
     assert.equal(fields['2_email'], 'cannot tell: this account\'s calendar addresses could not be read');
     assert.ok(!('2_will_email' in fields));
+  });
+});
+
+describe('a replacement keeps every line of yours (#283)', () => {
+  it('keeps an alias\'s own line, byte for byte, when the guests are replaced, and does not plan it as a guest', async () => {
+    const alias = 'ATTENDEE;CN="Me, alias";PARTSTAT=ACCEPTED;X-KEEP=1:mailto:alias@example.com';
+    const stored = ical('e1', organised([alias, MAILED_ALICE]));
+    const { fields } = await previewOf(stored, 'update_calendar_event', { participants: ['bob@example.com'] });
+    assert.equal(fields['4_added'], 'bob@example.com (invited)');
+    assert.equal(fields['4_removed'], 'Alice <alice@example.com> (cancelled)');
+    assert.ok(!('4_kept' in fields));
+    const { lines } = await update(stored, { participants: [{ email: 'bob@example.com' }] });
+    assert.deepEqual(lines, [alias, 'ATTENDEE:mailto:bob@example.com']);
   });
 });

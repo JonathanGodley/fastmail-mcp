@@ -6417,15 +6417,16 @@ export class CalDAVCalendarClient {
       // A guest who stays keeps their stored agent: marking an invited guest NONE sends them a
       // cancel, and dropping a NONE invites them.
       const storedGuests = attendeesByAddress(originalVevent);
-      // A replacement keeps the ORGANIZER's own attendee lines, as the Fastmail web app does (#283);
-      // the new list naming that address does not add a second line.
+      // A replacement keeps every attendee line at one of this account's addresses, the organizer's
+      // and an alias's, as the Fastmail web app keeps the organizer's (#283).
       const organizerKey = writtenOrganizerKey(data);
-      const organizerLines = parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').filter(line => {
+      const ownLines = parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').filter(line => {
         const split = splitPropertyLine(line);
-        return !!split && calendarAddressKey(split.value) === organizerKey;
+        return !!split && storedFacts.isSelf(calendarAddressKey(split.value));
       });
+      const organizerLines = ownLines.filter(line => calendarAddressKey(splitPropertyLine(line)!.value) === organizerKey);
       data = removeAllICalProperties(data, 'ATTENDEE');
-      if (organizerLines.length > 0) data = insertBeforeEndVEvent(data, organizerLines.map(fold).join(lineEnding));
+      if (ownLines.length > 0) data = insertBeforeEndVEvent(data, ownLines.map(fold).join(lineEnding));
       // The ORGANIZER this write gives an event with none, and the organizer's accepted line when
       // first guests are invited, as create writes them.
       let organizerLine: string | undefined;
