@@ -3935,6 +3935,18 @@ describe('removeExceptionVEvents', () => {
     assert.ok(result.includes('Exception 2'));
   });
 
+  it('reads a RECURRENCE-ID written last in its block, with trailing whitespace', () => {
+    const data = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT', 'UID:rec@fm', 'DTSTART:20260401T100000Z', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Master', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:rec@fm', 'SUMMARY:Exception 1', 'RECURRENCE-ID:20260408T100000Z ', 'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\n');
+    const result = removeExceptionVEvents(data, [new Date('2026-04-08T10:00:00Z')]);
+    assert.ok(result.includes('SUMMARY:Master'));
+    assert.ok(!result.includes('Exception 1'));
+  });
+
   it('never touches master VEVENT', () => {
     const data = [
       'BEGIN:VCALENDAR',
@@ -5801,6 +5813,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       // In the last block, so no later VEVENT opens outside the VCALENDAR: only the order check sees it.
       ['an ATTENDEE after a stray END:VEVENT in an X- component',
         mutate('SEQUENCE:1\r\nEND:VEVENT\r\nEND:VCALENDAR', 'SEQUENCE:1\r\nBEGIN:X-WRAP\r\nEND:VEVENT\r\nEND:X-WRAP\r\nATTENDEE:mailto:guest@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR'), NESTED],
+      ['an event whose outermost component is not a VCALENDAR',
+        GOLDEN.replace('BEGIN:VCALENDAR', 'BEGIN:X-ROOT').replace('END:VCALENDAR', 'END:X-ROOT'), NESTED],
       ['an ATTENDEE in a top-level X- component',
         mutate('END:VTIMEZONE', 'END:VTIMEZONE\r\nBEGIN:X-WRAP\r\nATTENDEE:mailto:guest@example.com\r\nEND:X-WRAP'), /has attendees or an organizer/],
       ['an RRULE in a top-level X- component',
@@ -6159,6 +6173,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
         assert.ok(isInvalidInput(err));
         assert.match(err.message, /will not delete the whole series/);
         assert.match(err.message, /To delete one occurrence other than the first, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row\./);
+        assert.match(err.message, /this server cannot create a repeating event \(create_calendar_event writes single events only\), so it will not destroy/);
         return true;
       });
       assertNothingWritten(mockDAVClient);
@@ -6469,6 +6484,7 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
       (err: Error) => {
         assert.equal(err.name, 'InvalidInputError');
         assert.match(err.message, /Calendar not found: "No Such Calendar"/);
+        assert.match(err.message, /\(its .id. from list_calendars\) or its display name, and the name is matched case-sensitively; surrounding/);
         return true;
       },
     );
@@ -11705,7 +11721,7 @@ describe('CalDAVCalendarClient.getCalendarEvents across several calendars', () =
     try {
       await assert.rejects(
         () => client.getCalendarEvents(undefined, 50, '2026-08-12', '2026-08-10'),
-        /Dates are read as whole days in Australia\/Sydney/,
+        /Dates are read as whole days in Australia\/Sydney, and a date-only endDate covers the whole of that day — so a single-day window is startDate and endDate on the same date, written as dates rather than as the same instant twice\./,
       );
     } finally {
       setDefaultTimezone('UTC');

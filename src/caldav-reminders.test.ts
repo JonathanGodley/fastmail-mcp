@@ -108,6 +108,18 @@ describe('get_calendar_event shows reminders (#200)', () => {
     assert.deepEqual(event.reminders, [{ trigger: '-PT1\r5M', action: 'display', unsupported: true }]);
   });
 
+  it('reads only an alarm\'s own lines, before and after a component inside it', async () => {
+    const holding = ['BEGIN:VALARM', 'BEGIN:X-INNER', 'TRIGGER:-PT5M', 'END:X-INNER', 'TRIGGER:-PT1H', 'ACTION:DISPLAY', 'END:VALARM'];
+    const { event } = await clientOver(eventWith(holding)).client.getCalendarEventById(UID);
+    assert.deepEqual(event.reminders, [{ trigger: '-PT1H', action: 'display', unsupported: true }]);
+  });
+
+  it('does not read a continuation of an alarm\'s BEGIN line as a line of the alarm', async () => {
+    const folded = ['BEGIN:VALARM', ' X', 'TRIGGER:-PT1H', 'ACTION:DISPLAY', 'END:VALARM'];
+    const { event } = await clientOver(eventWith(folded)).client.getCalendarEventById(UID);
+    assert.deepEqual(event.reminders, [{ trigger: '-PT1H', action: 'display' }]);
+  });
+
   it('does not count a VALARM nested inside another component', async () => {
     const { event } = await clientOver(eventWith(['BEGIN:X-WRAP', ...POPUP_1H, 'END:X-WRAP'])).client.getCalendarEventById(UID);
     assert.ok(!('reminders' in event));
