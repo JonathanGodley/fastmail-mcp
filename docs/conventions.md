@@ -481,6 +481,10 @@ input. `src/approval-preview.ts` puts them there
   event (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. A
   change to this account's own free/busy or reminders on an invitation it received (#287)
   shows `3_email` as no, by default, since that write always goes with scheduling off.
+  Reminders are said in words (#200): a create shows the ones it sets as `3_reminders`, and an
+  update shows `5_reminders_added` and `5_reminders_removed`, taken from the same run of the
+  write. An update that would be refused for removing a reminder without `replaceReminders`
+  shows what would go as `3_refused`.
   Since the inputs are fields, an event that ends between the prompt and the call no longer
   matches, and the call is refused.
 

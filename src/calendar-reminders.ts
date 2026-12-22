@@ -1,33 +1,50 @@
-// Reminders on a calendar event (#200): the `reminders` parameter, what a stored VALARM reads
-// as, and which stored alarms a write keeps, adds and removes. Pure: `caldav-client.ts` owns
-// the text surgery. What Fastmail does with each shape is measured in
+// Reminders on a calendar event (#200): the `reminders` parameter, what a stored VALARM
+// reads as, and which stored alarms a write keeps, adds and removes. Pure: `caldav-client.ts`
+// owns the text surgery. What Fastmail does with each shape is measured in
 // docs/fastmail-action-availability.md.
 
 import { InvalidInputError, describeUntrusted, joinCapped, toolJson } from './coerce.js';
 import { splitPropertyLine } from './ical-line.js';
 
-/** A reminder as `get_calendar_event` shows it. The first three keys are also the write shape. */
+export type ReminderUnit = 'minutes' | 'hours' | 'days' | 'weeks';
+
+/**
+ * A reminder as `get_calendar_event` shows it, in one of three forms: on a timed event
+ * `amount`, `unit` and `when`; on an all-day event `daysBefore` and `at`; and `trigger`, as
+ * stored, on one marked `unsupported`. The first two are also the write shape.
+ */
 export interface CalendarReminder {
-  /** The iCalendar duration, signed: `-PT30M` is 30 minutes before. As stored when unsupported. */
-  trigger: string;
+  amount?: number;
+  unit?: ReminderUnit;
+  /** Absent when `amount` is 0: the reminder is at the start (or the end) itself. */
+  when?: 'before' | 'after';
+  /** 0 is the day the event starts. */
+  daysBefore?: number;
+  /** 24-hour `HH:MM` on that day. */
+  at?: string;
   /** `display` or `email`; the stored action, lower-cased, when unsupported. */
   action: string;
-  /** Set when the trigger counts from the event's end. */
+  /** Set when a timed reminder counts from the event's end. */
   relativeTo?: 'end';
   /** The server supplies this one from the calendar's default reminders. */
   default?: true;
   /** This server cannot write this reminder, so it never removes it. */
   unsupported?: true;
+  /** The stored TRIGGER value of an unsupported reminder. */
+  trigger?: string;
 }
 
-/** One entry of the `reminders` parameter, validated. */
-export interface ReminderSpec {
-  trigger: string;
-  action: string;
-  relativeTo?: 'end';
+/**
+ * One entry of the `reminders` parameter, validated. `seconds` is the offset from the event's
+ * start (or end), negative for before it; `form` is the event frame the entry was written for,
+ * which `assertReminderForms` holds it to.
+ */
+export type ReminderSpec =
+  | { form: 'timed' | 'allDay'; seconds: number; action: string; relativeTo?: 'end' }
   /** Passed back from a read: matches a stored unsupported reminder and nothing else. */
-  unsupported?: true;
-}
+  | { form: 'unsupported'; trigger: string; action: string; relativeTo?: 'end' };
+
+export type WritableReminderSpec = Exclude<ReminderSpec, { form: 'unsupported' }>;
 
 /** A stored VALARM, classified. `key` is set exactly when this server could write it back. */
 export interface StoredReminder {
@@ -41,34 +58,78 @@ export interface StoredReminder {
  */
 export const MAX_REMINDERS = 20;
 
+const MINUTE = 60, HOUR = 3600, DAY = 86400, WEEK = 604800;
+const UNIT_SECONDS: Record<ReminderUnit, number> = { minutes: MINUTE, hours: HOUR, days: DAY, weeks: WEEK };
+const UNIT_NAMES: Record<string, ReminderUnit> = {
+  minute: 'minutes', minutes: 'minutes', hour: 'hours', hours: 'hours', day: 'days', days: 'days', week: 'weeks', weeks: 'weeks',
+};
 const WRITABLE_ACTIONS = new Set(['display', 'email']);
-const ENTRY_KEYS = new Set(['trigger', 'action', 'relativeTo', 'default', 'unsupported']);
-const ENTRY_SHAPE = '{ trigger, action?, relativeTo? }';
-const TRIGGER_HELP = 'a signed iCalendar duration such as "-PT30M" (30 minutes before), "-P1D" (a day before) or "PT0S" (at the start)';
+const ENTRY_KEYS = new Set(['amount', 'unit', 'when', 'daysBefore', 'at', 'action', 'relativeTo', 'default', 'unsupported', 'trigger']);
+const TIMED_SHAPE = '{ amount, unit, when? }';
+const ALL_DAY_SHAPE = '{ daysBefore, at }';
+const TIMED_HELP = `${TIMED_SHAPE}, such as { amount: 30, unit: "minutes" } for 30 minutes before the start`;
+const ALL_DAY_HELP = `${ALL_DAY_SHAPE}, such as { daysBefore: 1, at: "09:00" } for 9am the day before`;
 
 // RFC 5545 §3.3.6 dur-value: weeks alone, or days and/or a time part, which is never a bare T.
 const DURATION = /^([+-]?)P(?:(\d+)W|(?:(\d+)D)?(?:T(?=\d)(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/;
 
 /**
- * A duration as (sign, days, seconds), or undefined when it is not one. Days stay apart from
- * the time part because a day is nominal (§3.3.6): `-P1D` and `-PT24H` differ across a
- * daylight-saving change, while `-PT60M` and `-PT1H` never do.
+ * A stored duration as signed seconds, or undefined when it is not one. A day counts as 24
+ * hours and a week as 7 days, as the Fastmail client counts them when it writes one.
  */
-export function durationKey(value: string): string | undefined {
+export function durationSeconds(value: string): number | undefined {
   const m = DURATION.exec(value.trim().toUpperCase());
   if (!m) return undefined;
   const [, sign, weeks, days, hours, minutes, seconds] = m;
   if (weeks === undefined && days === undefined && hours === undefined && minutes === undefined && seconds === undefined) return undefined;
-  const totalDays = Number(weeks ?? 0) * 7 + Number(days ?? 0);
-  const totalSeconds = Number(hours ?? 0) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds ?? 0);
-  const negative = sign === '-' && (totalDays > 0 || totalSeconds > 0);
-  return `${negative ? '-' : '+'}${totalDays}d${totalSeconds}s`;
+  const total = Number(weeks ?? 0) * WEEK + Number(days ?? 0) * DAY + Number(hours ?? 0) * HOUR + Number(minutes ?? 0) * MINUTE + Number(seconds ?? 0);
+  return sign === '-' && total > 0 ? -total : total;
 }
 
-const reminderKey = (action: string, relativeTo: 'end' | undefined, trigger: string): string | undefined => {
-  const duration = durationKey(trigger);
-  return duration === undefined ? undefined : `${action}|${relativeTo ?? 'start'}|${duration}`;
-};
+/**
+ * Whole-minute signed seconds as the Fastmail client writes them: in weeks or days when they
+ * divide the offset, otherwise in hours and minutes, and `PT0S` for none.
+ */
+export function formatDuration(seconds: number): string {
+  const total = Math.abs(seconds);
+  if (total === 0) return 'PT0S';
+  const sign = seconds < 0 ? '-' : '';
+  if (total % WEEK === 0) return `${sign}P${total / WEEK}W`;
+  if (total % DAY === 0) return `${sign}P${total / DAY}D`;
+  const hours = Math.floor(total / HOUR), minutes = (total % HOUR) / MINUTE;
+  return `${sign}PT${hours ? `${hours}H` : ''}${minutes ? `${minutes}M` : ''}`;
+}
+
+const clock = (secondsIntoDay: number) =>
+  `${String(Math.floor(secondsIntoDay / HOUR)).padStart(2, '0')}:${String((secondsIntoDay % HOUR) / MINUTE).padStart(2, '0')}`;
+
+/**
+ * The plain fields an offset reads as on an event of that frame, or undefined when neither
+ * form can say it: a part of a minute, and on an all-day event a time after the day it starts
+ * or one counted from its end.
+ */
+export function plainFields(seconds: number, allDay: boolean, relativeTo?: 'end'): Pick<CalendarReminder, 'amount' | 'unit' | 'when' | 'daysBefore' | 'at'> | undefined {
+  if (seconds % MINUTE !== 0) return undefined;
+  if (allDay) {
+    if (relativeTo === 'end') return undefined;
+    const intoDay = ((seconds % DAY) + DAY) % DAY;
+    const daysBefore = (intoDay - seconds) / DAY;
+    return daysBefore < 0 ? undefined : { daysBefore, at: clock(intoDay) };
+  }
+  const total = Math.abs(seconds);
+  if (total === 0) return { amount: 0, unit: 'minutes' };
+  const unit = (['weeks', 'days', 'hours', 'minutes'] as const).find(u => total % UNIT_SECONDS[u] === 0)!;
+  return { amount: total / UNIT_SECONDS[unit], unit, when: seconds < 0 ? 'before' : 'after' };
+}
+
+const reminderKey = (action: string, relativeTo: 'end' | undefined, seconds: number): string =>
+  `${action}|${relativeTo ?? 'start'}|${seconds}`;
+
+/** A whole number of at least 0, from a number or a string of digits. */
+function wholeNumber(value: unknown): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : NaN;
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+}
 
 /**
  * The `reminders` parameter as a list, or undefined when it was not passed. A blank string is
@@ -77,7 +138,7 @@ const reminderKey = (action: string, relativeTo: 'end' | undefined, trigger: str
  */
 export function coerceReminders(value: unknown): ReminderSpec[] | undefined {
   if (value === undefined || value === null) return undefined;
-  const shapeError = () => new InvalidInputError(`reminders must be an array of ${ENTRY_SHAPE} objects.`);
+  const shapeError = () => new InvalidInputError(`reminders must be an array of ${TIMED_SHAPE} objects, or ${ALL_DAY_SHAPE} on an all-day event.`);
   let list: unknown = value;
   if (typeof value === 'string') {
     if (!value.trim()) return undefined;
@@ -88,36 +149,102 @@ export function coerceReminders(value: unknown): ReminderSpec[] | undefined {
     throw new InvalidInputError(`reminders has ${list.length} entries; at most ${MAX_REMINDERS} are accepted.`);
   }
   return list.map((item, i) => {
+    const at = `reminders[${i}]`;
     if (typeof item !== 'object' || item === null || Array.isArray(item)) {
-      throw new InvalidInputError(`reminders[${i}] must be an object ${ENTRY_SHAPE}.`);
+      throw new InvalidInputError(`${at} must be an object: ${TIMED_HELP}, or on an all-day event ${ALL_DAY_HELP}.`);
     }
     const entry = item as Record<string, unknown>;
     const unknown = Object.keys(entry).filter(k => !ENTRY_KEYS.has(k));
     if (unknown.length > 0) {
-      throw new InvalidInputError(`reminders[${i}] has unknown key(s): ${joinCapped(unknown.map(k => `"${describeUntrusted(k)}"`))}. Valid: trigger, action, relativeTo.`);
-    }
-    if (typeof entry.trigger !== 'string' || !entry.trigger.trim()) {
-      throw new InvalidInputError(`reminders[${i}] is missing 'trigger': ${TRIGGER_HELP}.`);
+      throw new InvalidInputError(`${at} has unknown key(s): ${joinCapped(unknown.map(k => `"${describeUntrusted(k)}"`))}. Valid: amount, unit, when, daysBefore, at, action, relativeTo.`);
     }
     const action = entry.action === undefined ? 'display' : entry.action;
-    if (typeof action !== 'string') throw new InvalidInputError(`reminders[${i}].action must be "display" or "email".`);
+    if (typeof action !== 'string') throw new InvalidInputError(`${at}.action must be "display" or "email".`);
+    const normalizedAction = action.trim().toLowerCase();
     if (entry.relativeTo !== undefined && entry.relativeTo !== 'start' && entry.relativeTo !== 'end') {
-      throw new InvalidInputError(`reminders[${i}].relativeTo must be "start" or "end".`);
+      throw new InvalidInputError(`${at}.relativeTo must be "start" or "end".`);
     }
     const relativeTo = entry.relativeTo === 'end' ? { relativeTo: 'end' as const } : {};
     if (entry.unsupported === true) {
-      return { trigger: entry.trigger.trim(), action: action.trim().toLowerCase(), ...relativeTo, unsupported: true as const };
+      if (typeof entry.trigger !== 'string' || !entry.trigger.trim()) {
+        throw new InvalidInputError(`${at} is marked unsupported and has no 'trigger': pass the entry as get_calendar_event showed it.`);
+      }
+      return { form: 'unsupported' as const, trigger: entry.trigger.trim(), action: normalizedAction, ...relativeTo };
     }
-    const normalizedAction = action.trim().toLowerCase();
-    if (!WRITABLE_ACTIONS.has(normalizedAction)) {
-      throw new InvalidInputError(`reminders[${i}].action must be "display" or "email".`);
+    if (entry.trigger !== undefined) {
+      throw new InvalidInputError(`${at}.trigger cannot set a reminder. Give ${TIMED_HELP}, or on an all-day event ${ALL_DAY_HELP}.`);
     }
-    const trigger = entry.trigger.trim().toUpperCase();
-    if (durationKey(trigger) === undefined) {
-      throw new InvalidInputError(`reminders[${i}].trigger must be ${TRIGGER_HELP}; a reminder at a fixed date and time cannot be set here.`);
+    if (!WRITABLE_ACTIONS.has(normalizedAction)) throw new InvalidInputError(`${at}.action must be "display" or "email".`);
+    const timed = entry.amount !== undefined || entry.unit !== undefined || entry.when !== undefined;
+    const allDay = entry.daysBefore !== undefined || entry.at !== undefined;
+    if (timed === allDay) {
+      throw new InvalidInputError(`${at} must be ${TIMED_HELP}, or on an all-day event ${ALL_DAY_HELP}${timed ? ', never both forms at once' : ''}.`);
     }
-    return { trigger, action: normalizedAction, ...relativeTo };
+    if (allDay) {
+      const daysBefore = wholeNumber(entry.daysBefore);
+      if (daysBefore === undefined) throw new InvalidInputError(`${at}.daysBefore must be a whole number of days, 0 for the day the event starts.`);
+      const time = typeof entry.at === 'string' ? /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(entry.at.trim()) : null;
+      if (!time) throw new InvalidInputError(`${at}.at must be a 24-hour clock time such as "09:00" or "17:30".`);
+      if (relativeTo.relativeTo) throw new InvalidInputError(`${at}.relativeTo cannot go with daysBefore: an all-day reminder is placed on a day, at a clock time.`);
+      return { form: 'allDay' as const, seconds: Number(time[1]) * HOUR + Number(time[2]) * MINUTE - daysBefore * DAY, action: normalizedAction };
+    }
+    const amount = wholeNumber(entry.amount);
+    if (amount === undefined) throw new InvalidInputError(`${at}.amount must be a whole number, 0 for a reminder at the start itself.`);
+    const unit = typeof entry.unit === 'string' ? UNIT_NAMES[entry.unit.trim().toLowerCase()] : undefined;
+    if (unit === undefined) throw new InvalidInputError(`${at}.unit must be "minutes", "hours", "days" or "weeks".`);
+    const when = entry.when === undefined ? 'before' : typeof entry.when === 'string' ? entry.when.trim().toLowerCase() : '';
+    if (when !== 'before' && when !== 'after') throw new InvalidInputError(`${at}.when must be "before" or "after".`);
+    const seconds = amount * UNIT_SECONDS[unit];
+    return { form: 'timed' as const, seconds: when === 'before' && seconds > 0 ? -seconds : seconds, action: normalizedAction, ...relativeTo };
   });
+}
+
+/**
+ * Refuse an entry written for the other frame: `{ amount, unit }` on an all-day event would
+ * count from midnight, and `{ daysBefore, at }` has no day to stand on in a timed one.
+ */
+export function assertReminderForms(specs: ReminderSpec[], allDay: boolean): void {
+  specs.forEach((spec, i) => {
+    if (spec.form === 'timed' && allDay) {
+      throw new InvalidInputError(`reminders[${i}] gives amount and unit, and this event is all-day: give ${ALL_DAY_HELP}.`);
+    }
+    if (spec.form === 'allDay' && !allDay) {
+      throw new InvalidInputError(`reminders[${i}] gives daysBefore and at, and this event is not all-day: give ${TIMED_HELP}.`);
+    }
+  });
+}
+
+/** The entries of a new event's list, each refused unless this server can write it in that frame. */
+export function newEventReminders(specs: ReminderSpec[], allDay: boolean): WritableReminderSpec[] {
+  const unwritable = specs.findIndex(spec => spec.form === 'unsupported');
+  if (unwritable !== -1) {
+    throw new InvalidInputError(`reminders[${unwritable}] is marked unsupported; a new event takes only reminders this server can write.`);
+  }
+  assertReminderForms(specs, allDay);
+  return specs as WritableReminderSpec[];
+}
+
+/** A validated entry in the shape a read shows it, for the approval preview. */
+export function specReminder(spec: ReminderSpec): CalendarReminder {
+  if (spec.form === 'unsupported') {
+    return { action: spec.action, ...(spec.relativeTo ? { relativeTo: spec.relativeTo } : {}), unsupported: true, trigger: spec.trigger };
+  }
+  return { ...plainFields(spec.seconds, spec.form === 'allDay', spec.relativeTo), action: spec.action, ...(spec.relativeTo ? { relativeTo: spec.relativeTo } : {}) };
+}
+
+/** A reminder in words, for a person approving the call. The stored text in it is untrusted. */
+export function describeReminder(reminder: CalendarReminder): string {
+  const how = reminder.action === 'display' ? 'pop-up' : reminder.action;
+  const mark = reminder.default ? ' (calendar default)' : '';
+  if (reminder.unsupported) return `${how || 'unknown'} reminder this server cannot write (${reminder.trigger})${mark}`;
+  if (reminder.daysBefore !== undefined) {
+    const day = reminder.daysBefore === 0 ? 'on the day' : `${reminder.daysBefore} ${reminder.daysBefore === 1 ? 'day' : 'days'} before`;
+    return `${how} ${day} at ${reminder.at}${mark}`;
+  }
+  const edge = reminder.relativeTo === 'end' ? 'end' : 'start';
+  if (reminder.amount === 0) return `${how} at the ${edge}${mark}`;
+  const unit = reminder.amount === 1 ? reminder.unit!.slice(0, -1) : reminder.unit;
+  return `${how} ${reminder.amount} ${unit} ${reminder.when}${edge === 'end' ? ' the end' : ''}${mark}`;
 }
 
 // Properties a reminder this server writes, or the Fastmail client writes, can carry without
@@ -134,11 +261,12 @@ function splitLine(line: string): PropertyLine | undefined {
 }
 
 /**
- * Classify one stored VALARM from its unfolded lines, BEGIN and END excluded. It is writable
- * (`key` set) only when every line is one this server could write back: see `PLAIN_PROPERTIES`,
- * and an email reminder must go to `login` alone. `nested` says the alarm holds a component.
+ * Classify one stored VALARM from its unfolded lines, BEGIN and END excluded, on an event of
+ * the frame `allDay` gives. It is writable (`key` set) only when every line is one this server
+ * could write back (see `PLAIN_PROPERTIES`; an email reminder must go to `login` alone) and
+ * its offset reads in plain fields. `nested` says the alarm holds a component.
  */
-export function classifyAlarm(lines: string[], login: string, followsDefaults: boolean, nested = false): StoredReminder {
+export function classifyAlarm(lines: string[], login: string, followsDefaults: boolean, nested = false, allDay = false): StoredReminder {
   const props = lines.filter(l => l.trim() !== '').map(splitLine);
   const all = (name: string) => props.filter((p): p is PropertyLine => p?.name === name);
   const [actionLine] = all('ACTION');
@@ -156,53 +284,61 @@ export function classifyAlarm(lines: string[], login: string, followsDefaults: b
     && (action === 'email'
       ? attendees.length === 1 && attendees[0].value.toLowerCase() === `mailto:${login.toLowerCase()}`
       : attendees.length === 0);
-  const key = plain ? reminderKey(action, relativeTo.relativeTo, trigger) : undefined;
-  return {
-    reminder: {
-      trigger: key === undefined ? trigger : trigger.toUpperCase(),
-      action,
-      ...relativeTo,
-      ...(isDefault ? { default: true as const } : {}),
-      ...(key === undefined ? { unsupported: true as const } : {}),
-    },
-    ...(key === undefined ? {} : { key }),
-  };
+  const seconds = plain ? durationSeconds(trigger) : undefined;
+  const fields = seconds === undefined ? undefined : plainFields(seconds, allDay, relativeTo.relativeTo);
+  const marks = isDefault ? { default: true as const } : {};
+  if (seconds === undefined || fields === undefined) {
+    return { reminder: { action, ...relativeTo, ...marks, unsupported: true, trigger } };
+  }
+  return { reminder: { ...fields, action, ...relativeTo, ...marks }, key: reminderKey(action, relativeTo.relativeTo, seconds) };
 }
 
 export interface ReminderPlan {
   /** Indexes into the stored list of the alarms the write removes. */
   remove: number[];
   /** Entries with no stored partner, in the order passed. */
-  add: ReminderSpec[];
+  add: WritableReminderSpec[];
   /** Stored reminders this server cannot write, all kept. */
   unsupportedKept: number;
 }
 
+/** A `reminders` list that would remove a stored reminder, passed without `replaceReminders`. */
+export class ReminderRemovalError extends InvalidInputError {
+  /** The reminders that would go, as a read shows them. */
+  readonly wouldRemove: CalendarReminder[];
+  constructor(message: string, wouldRemove: CalendarReminder[]) {
+    super(message);
+    this.wouldRemove = wouldRemove;
+  }
+}
+
 /**
  * Which stored alarms a `reminders` list keeps, adds and removes. Each passed entry takes one
- * stored partner, so stored duplicates are matched one for one. An unsupported stored reminder
- * is never removed and need not be passed. Removing a writable one is refused without `replace`,
- * naming what would go so the retry can keep it (docs/conventions.md, "Writing a record the
- * tool can only partly see").
+ * stored partner of the same action, edge and length of time, so stored duplicates are matched
+ * one for one. An unsupported stored reminder is never removed and need not be passed.
+ * Removing a writable one is refused without `replace`, naming what would go so the retry can
+ * keep it (docs/conventions.md, "Writing a record the tool can only partly see").
  */
 export function planReminders(stored: StoredReminder[], wanted: ReminderSpec[], replace: boolean): ReminderPlan {
   const taken = new Set<number>();
-  const add: ReminderSpec[] = [];
+  const add: WritableReminderSpec[] = [];
   wanted.forEach((spec, i) => {
-    const partner = stored.findIndex((s, at) => !taken.has(at) && (spec.unsupported
+    const partner = stored.findIndex((s, at) => !taken.has(at) && (spec.form === 'unsupported'
       ? s.key === undefined && s.reminder.trigger === spec.trigger && s.reminder.action === spec.action && s.reminder.relativeTo === spec.relativeTo
-      : s.key !== undefined && s.key === reminderKey(spec.action, spec.relativeTo, spec.trigger)));
+      : s.key === reminderKey(spec.action, spec.relativeTo, spec.seconds)));
     if (partner !== -1) taken.add(partner);
-    else if (spec.unsupported) {
+    else if (spec.form === 'unsupported') {
       throw new InvalidInputError(`reminders[${i}] is marked unsupported and matches no reminder stored on this event; an unsupported reminder can be kept, never added.`);
     } else add.push(spec);
   });
   const remove = stored.flatMap((s, at) => (s.key !== undefined && !taken.has(at) ? [at] : []));
   if (remove.length > 0 && !replace) {
-    throw new InvalidInputError(
+    const going = remove.map(at => stored[at].reminder);
+    throw new ReminderRemovalError(
       `This would remove ${remove.length === 1 ? 'a reminder' : `${remove.length} reminders`} stored on the event: `
-      + `${toolJson(remove.map(at => stored[at].reminder))}. Nothing was changed. `
+      + `${toolJson(going)}. Nothing was changed. `
       + 'Pass them in reminders as well to keep them, or pass replaceReminders: true to remove them.',
+      going,
     );
   }
   return { remove, add, unsupportedKept: stored.filter(s => s.key === undefined).length };
@@ -214,11 +350,11 @@ export function planReminders(stored: StoredReminder[], wanted: ReminderSpec[], 
  * client's does, carries no SUMMARY or DESCRIPTION though RFC 5545 §3.6.6 asks for both: the
  * server composes the mail, and text written here could only replace what it would say.
  */
-export function reminderLines(spec: ReminderSpec, login: string, uid: string): string[] {
+export function reminderLines(spec: WritableReminderSpec, login: string, uid: string): string[] {
   return [
     'BEGIN:VALARM',
     `UID:${uid}`,
-    `TRIGGER;RELATED=${spec.relativeTo === 'end' ? 'END' : 'START'}:${spec.trigger}`,
+    `TRIGGER;RELATED=${spec.relativeTo === 'end' ? 'END' : 'START'}:${formatDuration(spec.seconds)}`,
     `ACTION:${spec.action.toUpperCase()}`,
     spec.action === 'email' ? `ATTENDEE:mailto:${login}` : 'DESCRIPTION:Reminder',
     'END:VALARM',

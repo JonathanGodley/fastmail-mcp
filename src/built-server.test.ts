@@ -750,7 +750,7 @@ describe('the calendar write tools advertise transparency with its closed value 
 // 1b-ter. The calendar tools advertise `reminders` and say what breaks silently (#200)
 // ---------------------------------------------------------------------------
 //
-// Each pinned sentence is a rule whose breach succeeds: a positive trigger fires after the
+// Each pinned sentence is a rule whose breach succeeds: a reminder with no `when` is before the
 // start, a create with no list takes the calendar's defaults, and a change to a
 // default-following event fixes its reminders for good.
 
@@ -771,22 +771,31 @@ describe('the calendar write tools advertise reminders with their silent-failure
   });
 
   const property = (tool: string, name: string) => tools.find((t: any) => t.name === tool)?.inputSchema.properties[name];
+  const declaredTrigger = (tool: string): string => property(tool, 'reminders').items.properties.trigger.description;
 
   for (const name of ['create_calendar_event', 'update_calendar_event']) {
-    it(`${name} declares reminders as a lenient list of { trigger, action?, relativeTo? }`, () => {
+    it(`${name} declares reminders as a lenient list of the timed and all-day forms, none of whose keys is required`, () => {
       const declared = property(name, 'reminders');
       assert.ok(declared, `${name} does not advertise reminders, so a validating client cannot send it`);
       assert.deepEqual(declared.type, ['array', 'string']);
-      assert.deepEqual(Object.keys(declared.items.properties), ['trigger', 'action', 'relativeTo']);
+      assert.deepEqual(Object.keys(declared.items.properties), ['amount', 'unit', 'when', 'daysBefore', 'at', 'action', 'relativeTo', 'unsupported', 'trigger']);
+      assert.deepEqual(declared.items.properties.amount.type, ['integer', 'string']);
+      assert.deepEqual(declared.items.properties.daysBefore.type, ['integer', 'string']);
+      assert.deepEqual(declared.items.properties.unit.enum, ['minutes', 'hours', 'days', 'weeks']);
+      assert.deepEqual(declared.items.properties.when.enum, ['before', 'after']);
       assert.deepEqual(declared.items.properties.action.enum, ['display', 'email']);
-      assert.deepEqual(declared.items.required, ['trigger']);
+      assert.equal(declared.items.required, undefined);
     });
 
-    it(`${name} says which sign of trigger is before the start, and that email is server-sent`, () => {
+    it(`${name} says a reminder with no \`when\` is before the start, which form each event takes, and that email is server-sent`, () => {
       const { description } = property(name, 'reminders');
-      assert.match(description, /negative for before it/);
-      assert.match(description, /"PT30M" with no minus sign is 30 minutes after the start/);
+      assert.match(description, /On a timed event each is \{ amount, unit, when\? \}: \{ amount: 30, unit: "minutes" \} is 30 minutes before the start/i);
+      assert.match(description, /\{ amount: 10, unit: "minutes", when: "after" \} 10 minutes after it/);
+      assert.match(description, /adding `relativeTo: "end"` to that one makes it 10 minutes after the end/);
+      assert.match(description, /On an all-day event each is \{ daysBefore, at \}, both required: \{ daysBefore: 1, at: "09:00" \} is 9am the day before/i);
+      assert.match(description, /The form for the other kind of event is refused\./);
       assert.match(description, /the server emails this account at that time, with no send_draft call/);
+      assert.match(declaredTrigger(name), /It cannot set a reminder/);
     });
   }
 
@@ -806,7 +815,8 @@ describe('the calendar write tools advertise reminders with their silent-failure
   it('get_calendar_event says what the two marks on a reminder mean', () => {
     const { description } = tools.find((t: any) => t.name === 'get_calendar_event');
     assert.match(description, /`default: true` marks one the calendar's default reminders supply/);
-    assert.match(description, /`unsupported: true` one this server cannot write/);
+    assert.match(description, /`unsupported: true` one this server cannot write, shown with its stored `trigger`/);
+    assert.match(description, /\{ amount, unit, when \} timed and \{ daysBefore, at \} all-day/);
   });
 });
 
