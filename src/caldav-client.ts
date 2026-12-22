@@ -1040,7 +1040,8 @@ function icalProperties(lines: string[]): ICalProperty[] {
     if (component?.begin) { components.push(component.name); continue; }
     if (component) { components.pop(); continue; }
     let last = i;
-    let text = lines[i].replace(/\r$/, '');
+    // A lone CR before a fold is part of the value: only a line break and a space or tab fold.
+    let text = lines[i];
     while (last + 1 < lines.length && isFoldedContinuation(lines[last + 1])) text += lines[++last].substring(1);
     text = text.replace(/\r$/, '');
     const name = propertyName(text) ?? '';

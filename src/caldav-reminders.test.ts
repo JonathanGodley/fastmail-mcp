@@ -102,6 +102,12 @@ describe('get_calendar_event shows reminders (#200)', () => {
     assert.deepEqual(event.reminders, [{ trigger: '-PT1H', action: 'display' }]);
   });
 
+  it('keeps a lone CR before a fold in the value, so the alarm stays one it cannot write', async () => {
+    const strayCr = ['BEGIN:VALARM', 'TRIGGER:-PT1\r', ' 5M', 'ACTION:DISPLAY', 'DESCRIPTION:Stored', 'END:VALARM'];
+    const { event } = await clientOver(eventWith(strayCr)).client.getCalendarEventById(UID);
+    assert.deepEqual(event.reminders, [{ trigger: '-PT1\r5M', action: 'display', unsupported: true }]);
+  });
+
   it('does not count a VALARM nested inside another component', async () => {
     const { event } = await clientOver(eventWith(['BEGIN:X-WRAP', ...POPUP_1H, 'END:X-WRAP'])).client.getCalendarEventById(UID);
     assert.ok(!('reminders' in event));
