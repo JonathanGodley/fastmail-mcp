@@ -649,6 +649,51 @@ raw CalDAV `GET` and `PUT` in collections the probe made and deleted.
   `replaceReminders`, leaving the stored bytes untouched, and applied with it. Adding a reminder to
   the event that followed the defaults left the flag `FALSE` and both alarms stored.
 
+**Measured on 22 December 2026** in the web client, on events made for the test in a collection
+the probe's `create` phase minted, read back by its `dump` phase and deleted
+([#200](https://github.com/JonathanGodley/fastmail-mcp/issues/200)).
+
+- **What the client offers on a timed event.** Presets from "when the event starts" through 5, 10,
+  15 and 30 minutes, 1 and 2 hours, and 1 and 2 days before, then a custom form: an amount, a unit
+  (minute, hour, day, week) and before or after.
+- **What it offers on an all-day event.** "On the day", or a number of days or weeks before, each
+  **at a clock time**, 9:00 AM unless changed. There is no amount-and-unit form.
+- **What it stores** is the offset from the start, written in weeks or days when they divide it and
+  otherwise in hours and minutes. 14 days and 2 weeks are one stored value. On an all-day event the offset counts from midnight at the start of the day.
+
+  | Entered | Stored `TRIGGER` value |
+  | --- | --- |
+  | when the event starts | `PT0S` |
+  | 120 minutes before | `-PT2H` |
+  | 90 minutes after | `PT1H30M` |
+  | 36 hours before | `-PT36H` |
+  | 25 hours after | `PT25H` |
+  | 2 days before, 3 days before | `-P2D`, `-P3D` |
+  | 14 days before | `-P2W` |
+  | 1 week before | `-P1W` |
+  | all-day, on the day at 9:00 AM | `PT9H` |
+  | all-day, 1 day before at 9:00 AM | `-PT15H` |
+  | all-day, 1 day before at 12:00 AM | `-P1D` |
+  | all-day, 1 week before at 9:00 AM | `-PT159H` |
+
+  The `reminders` parameter takes those two forms and writes these values: the probe's `server`
+  phase, the same day, passed nine of the entries above through the built server and read the
+  same stored values back.
+
+  A whole number of days is stored as days however it is entered. On a second test event the
+  same day, three custom reminders on a timed event stored:
+
+  | Entered | Stored `TRIGGER` value |
+  | --- | --- |
+  | 24 hours before | `-P1D` |
+  | 48 hours before | `-P2D` |
+  | 1440 minutes before | `-P1D` |
+
+  So the client counts a day as 24 hours when it writes, and the server does the same: 24 hours
+  and 1 day are one reminder. A day in a stored duration is a calendar day (RFC 5545 §3.3.6),
+  so such a reminder fires at the same clock time the day before, an hour off 24 across a
+  daylight-saving change, here as in the client.
+
 **Unmeasured.**
 
 - **Which calendars have defaults, and what they are.** Upstream Cyrus keeps them per calendar and per

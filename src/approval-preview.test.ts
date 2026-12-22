@@ -8,6 +8,7 @@ import {
 } from './approval-preview.js';
 import type { PreviewSources } from './approval-preview.js';
 import type { SchedulingFacts, WritePlan } from './caldav-client.js';
+import { ReminderRemovalError } from './calendar-reminders.js';
 import type { MemoAccess } from './memo.js';
 
 const SAM = { name: 'Sam Lee', email: 'sam@example.com' };
@@ -577,6 +578,95 @@ describe('bulk and event details', () => {
     assert.deepEqual((await preview('delete_calendar_event', { eventId: 'e1' }, sources({ event }))).updatedInput, { '1_delete': 'Note', eventId: 'e1' });
     const contact = { id: 'c1' };
     assert.deepEqual((await preview('delete_contact', { contactId: 'c1' }, sources({ contact }))).updatedInput, { '1_delete': 'a contact with no name', contactId: 'c1' });
+  });
+});
+
+describe('reminder details (#200)', () => {
+  const HOUR_BEFORE = { amount: 1, unit: 'hours' as const, when: 'before' as const, action: 'display' };
+  const DAY_BEFORE_EMAIL = { amount: 1, unit: 'days' as const, when: 'before' as const, action: 'email' };
+  const created = async (reminders: unknown, start = '2027-01-10T09:00:00') =>
+    (await preview('create_calendar_event', { calendarId: 'Work', title: 'x', start, ...(reminders === undefined ? {} : { reminders }) })).updatedInput;
+
+  it('words the reminders a create sets, with no guests listed', async () => {
+    const shown = await created([{ amount: 30, unit: 'minutes' }, { amount: 1, unit: 'days', action: 'email' }, { amount: 0, unit: 'minutes', relativeTo: 'end' }]);
+    assert.equal(shown['3_reminders'], 'pop-up 30 minutes before; email 1 day before; pop-up at the end');
+    assert.equal(shown['1_calendar'], 'Work');
+    assert.ok(!Object.keys(shown).some(k => k.startsWith('2_')));
+    const split = splitPreview('create_calendar_event', shown);
+    await assertPreviewMatches('create_calendar_event', split.args, split.preview!, sources());
+  });
+
+  it('reads a create\'s reminders as the tool does, a JSON string and lenient values included', async () => {
+    assert.equal((await created('[{"amount":"120","unit":"Minute","when":" After "}]'))['3_reminders'], 'pop-up 2 hours after');
+  });
+
+  it('says a create sets none for an empty list, and shows nothing when the call passes no list', async () => {
+    assert.equal((await created([]))['3_reminders'], 'none');
+    const omitted = await created(undefined);
+    assert.ok(!('3_reminders' in omitted) && !('3_refused' in omitted));
+  });
+
+  it('shows why a create\'s list would be refused, instead of its reminders', async () => {
+    const shown = await created([{ trigger: '-PT5M' }]);
+    assert.ok(!('3_reminders' in shown));
+    assert.match(shown['3_refused'], /^reminders\[0\]\.trigger cannot set a reminder\. Give \{ amount, unit, when\? \}/);
+  });
+
+  it('words an all-day create\'s reminders, taking the frame from a date-only start', async () => {
+    const shown = await created([{ daysBefore: 1, at: '09:00', action: 'email' }, { daysBefore: 0, at: '08:00' }], ' 2027-01-10 ');
+    assert.equal(shown['3_reminders'], 'email 1 day before at 09:00; pop-up on the day at 08:00');
+  });
+
+  it('takes a start that only ends in a date as timed', async () => {
+    assert.equal((await created([{ amount: 5, unit: 'minutes' }], 'x2027-01-10'))['3_reminders'], 'pop-up 5 minutes before');
+  });
+
+  // The write refuses each of these, so the prompt must not word them as reminders it will set.
+  it('shows the refusal for a list the create itself would refuse', async () => {
+    const refusedFor = async (reminders: unknown, start?: string) => {
+      const shown = await created(reminders, start);
+      assert.ok(!('3_reminders' in shown));
+      return String(shown['3_refused']);
+    };
+    assert.match(await refusedFor([{ amount: 1, unit: 'days' }], '2027-01-10'), /this event is all-day: give \{ daysBefore, at \}/);
+    assert.match(await refusedFor([{ daysBefore: 1, at: '09:00' }]), /this event is not all-day: give \{ amount, unit, when\? \}/);
+    // The untrusted trigger is not echoed: the refusal is this server's own sentence.
+    const marked = await refusedFor([{ trigger: 'X"\n3_reminders: "none', action: 'audio', unsupported: true }]);
+    assert.equal(marked, 'reminders[0] is marked unsupported; a new event takes only reminders this server can write.');
+  });
+
+  describe('on an update', () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00' };
+    const withReminders = (reminders: WritePlan['reminders']): WritePlan => ({ ...NOTHING_PLANNED, ...(reminders ? { reminders } : {}) });
+    const show = async (input: object, plan: WritePlan | Error) =>
+      (await preview('update_calendar_event', { eventId: 'e1', ...input }, sources({ event, plan }))).updatedInput;
+    const reminderKeys = (shown: Record<string, unknown>) => Object.keys(shown).filter(k => /^\d_(reminders|refused)/.test(k));
+
+    it('words the reminders it adds', async () => {
+      const shown = await show({ reminders: [{ amount: 1, unit: 'hours' }, { amount: 30, unit: 'minutes' }] },
+        withReminders({ added: [{ amount: 30, unit: 'minutes', when: 'before', action: 'display' }], removed: [] }));
+      assert.equal(shown['5_reminders_added'], 'pop-up 30 minutes before');
+      assert.deepEqual(reminderKeys(shown), ['5_reminders_added']);
+    });
+
+    it('words the reminders it removes with replaceReminders', async () => {
+      const shown = await show({ reminders: [], replaceReminders: true }, withReminders({ added: [], removed: [HOUR_BEFORE, { daysBefore: 0, at: '09:00', action: 'display' }] }));
+      assert.equal(shown['5_reminders_removed'], 'pop-up 1 hour before; pop-up on the day at 09:00');
+      assert.deepEqual(reminderKeys(shown), ['5_reminders_removed']);
+    });
+
+    it('says a removal without replaceReminders would be refused, naming what would go', async () => {
+      const shown = await show({ reminders: [] }, new ReminderRemovalError('This would remove 2 reminders', [HOUR_BEFORE, DAY_BEFORE_EMAIL]));
+      assert.equal(shown['3_refused'], 'would remove pop-up 1 hour before; email 1 day before, and replaceReminders is not set');
+      assert.ok(!('3_email' in shown));
+      assert.deepEqual(reminderKeys(shown), ['3_refused']);
+    });
+
+    it('shows no reminder field when the list passed back is the one stored, or none is passed', async () => {
+      const unchanged = await show({ reminders: [{ amount: 1, unit: 'hours' }] }, withReminders({ added: [], removed: [] }));
+      assert.deepEqual(reminderKeys(unchanged), []);
+      assert.deepEqual(reminderKeys(await show({ title: 'Moved' }, withReminders(undefined))), []);
+    });
   });
 });
 

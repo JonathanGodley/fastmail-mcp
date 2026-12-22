@@ -12,7 +12,7 @@ import { foldICalLine } from './ical-fold.js';
 import { getDefaultTimezone } from './email-formatter.js';
 import { generateVTimezone } from './vtimezone.js';
 import { randomUUID } from 'node:crypto';
-import { classifyAlarm, coerceReminders, planReminders, reminderLines } from './calendar-reminders.js';
+import { assertReminderForms, classifyAlarm, coerceReminders, newEventReminders, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
 
@@ -1463,11 +1463,24 @@ function followsDefaultReminders(vevent: string): boolean {
   return parseICalValue(vevent, 'X-JMAP-USEDEFAULTALERTS')?.trim().toUpperCase() === 'TRUE';
 }
 
-function storedReminders(text: string, login: string): { stored: StoredReminder[]; followsDefaults: boolean } {
+// A reminder reads and writes in the all-day form exactly when DTSTART is a date (#200).
+function startsOnADate(vevent: string): boolean {
+  const start = parseAllICalProperties(vevent, 'DTSTART')[0];
+  return start !== undefined && describeDateProperty(start).frame === 'date';
+}
+
+function storedReminders(text: string, login: string): { stored: StoredReminder[]; followsDefaults: boolean; allDay: boolean } {
   const vevent = extractVEvent(text) ?? '';
   const followsDefaults = followsDefaultReminders(vevent);
+  const allDay = startsOnADate(vevent);
   const { blocks } = scanAlarmBlocks(text.split(/\r?\n/));
-  return { stored: blocks.map(b => classifyAlarm(b.lines, login, followsDefaults, b.nested)), followsDefaults };
+  return { stored: blocks.map(b => classifyAlarm(b.lines, login, followsDefaults, b.nested, allDay)), followsDefaults, allDay };
+}
+
+/** The reminders a write adds and removes, as a read shows them, for the approval preview (#200). */
+export interface ReminderChanges {
+  added: CalendarReminder[];
+  removed: CalendarReminder[];
 }
 
 /** What a `reminders` write did, for the response (#200). */
@@ -1490,13 +1503,15 @@ export interface ReminderOutcome {
 export function applyReminders(
   data: string, wanted: ReturnType<typeof coerceReminders> & object, replace: boolean, login: string,
   lineEnding: string, newUid: () => string = randomUUID,
-): { data: string; outcome?: ReminderOutcome } {
+): { data: string; outcome?: ReminderOutcome; changes: ReminderChanges } {
   const lines = data.split(/\r?\n/);
   refuseFoldedComponentMarkers(lines);
   const { blocks, veventEnd } = scanAlarmBlocks(lines);
-  const { stored, followsDefaults } = storedReminders(data, login);
+  const { stored, followsDefaults, allDay } = storedReminders(data, login);
+  assertReminderForms(wanted, allDay);
   const plan = planReminders(stored, wanted, replace);
-  if (plan.add.length === 0 && plan.remove.length === 0) return { data };
+  const changes = { added: plan.add.map(specReminder), removed: plan.remove.map(at => stored[at].reminder) };
+  if (plan.add.length === 0 && plan.remove.length === 0) return { data, changes };
   if (plan.add.some(spec => spec.action === 'email')) validateOrganizerUsername(login);
 
   const removed = plan.remove.map(at => lines.slice(blocks[at].start, blocks[at].end + 1).join(lineEnding));
@@ -1512,6 +1527,7 @@ export function applyReminders(
   return {
     data: lines.join(lineEnding),
     outcome: { removed, leftDefaults: followsDefaults, unsupportedKept: removed.length > 0 ? plan.unsupportedKept : 0 },
+    changes,
   };
 }
 
@@ -5048,6 +5064,8 @@ export interface WritePlan {
   /** The end could be placed as an instant. */
   endKnown: boolean;
   guests: GuestPlan[];
+  /** Set when the call passed `reminders`. */
+  reminders?: ReminderChanges;
 }
 
 /**
@@ -5966,10 +5984,6 @@ export class CalDAVCalendarClient {
     const notifyArg = coerceBool(event.notify, 'notify');
     const notify = notifyArg ?? true;
     const reminders = coerceReminders(event.reminders);
-    const unwritable = reminders?.findIndex(spec => spec.unsupported) ?? -1;
-    if (unwritable !== -1) {
-      throw new InvalidInputError(`reminders[${unwritable}] is marked unsupported; a new event takes only reminders this server can write.`);
-    }
     if (reminders?.some(spec => spec.action === 'email')) validateOrganizerUsername(this.config.username);
     // Before discovery, and by update's rules.
     assertTextType('title', event.title);
@@ -6023,6 +6037,7 @@ export class CalDAVCalendarClient {
     const startFrame = describeWrittenSide(startFormatted);
     const endFrame = describeWrittenSide(endFormatted);
     validateDateConsistency(startFrame, endFrame);
+    const newReminders = reminders && newEventReminders(reminders, startFrame.frame === 'date');
 
     // RFC 5545 §3.6.5 requires a VTIMEZONE for every TZID a component uses. A `text/calendar`
     // PUT — the only body type this server sends — gets none from Cyrus, so this generates one
@@ -6104,10 +6119,10 @@ export class CalDAVCalendarClient {
     // NO LIST FOLLOWS THE CALENDAR'S DEFAULTS, as an event made in the Fastmail client does
     // (#200). The flag and an explicit alarm never go together: on a new event the server keeps
     // the flag and drops the alarm (docs/fastmail-action-availability.md).
-    if (reminders === undefined) {
+    if (newReminders === undefined) {
       icalLines.push(DEFAULT_REMINDERS_FLAG);
     } else {
-      for (const spec of reminders) {
+      for (const spec of newReminders) {
         icalLines.push(...reminderLines(spec, this.config.username, randomUUID()).map(line => foldICalLine(line)));
       }
     }
@@ -6475,8 +6490,13 @@ export class CalDAVCalendarClient {
     }
 
     let reminderOutcome: ReminderOutcome | undefined;
+    let reminderChanges: ReminderChanges | undefined;
     if (reminders !== undefined) {
-      ({ data, outcome: reminderOutcome } = applyReminders(data, reminders, replaceReminders ?? false, this.config.username, lineEnding));
+      // The caller read the reminders in the frame the event is leaving, and what is writable differs between the two.
+      if (startsOnADate(extractVEvent(normalizedData) ?? '') !== startsOnADate(extractVEvent(data) ?? '')) {
+        throw new InvalidInputError('This call changes the event between all-day and timed, and reminders are written differently on each. Make that change without reminders, read the event again, then pass reminders in a second call.');
+      }
+      ({ data, outcome: reminderOutcome, changes: reminderChanges } = applyReminders(data, reminders, replaceReminders ?? false, this.config.username, lineEnding));
     }
 
     // The event's own attendees: an email reminder's ATTENDEE is its recipient, not a guest (#284).
@@ -6521,6 +6541,7 @@ export class CalDAVCalendarClient {
             // The ORGANIZER this write gives an event that had none is its own line, not a guest.
             isSelf: key => storedFacts.isSelf(key) || key === writtenOrganizerKey(data),
           }),
+          ...(reminderChanges ? { reminders: reminderChanges } : {}),
         },
       };
     }

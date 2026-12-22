@@ -18,7 +18,10 @@
 //   server   Through the BUILT server (run npm run build first): create with reminders
 //            omitted, [] and a pop-up plus an email; an update that adds; the read list passed
 //            back unchanged; a removal refused without replaceReminders and applied with it;
-//            an add on an event following the defaults. Mints a collection and deletes it.
+//            an add on an event following the defaults; then that each unit and each
+//            all-day form is stored as the web client stores it, reads back as written, and
+//            that the form for the other kind of event is refused. Mints a collection and
+//            deletes it.
 //   dump     Prints every event in the minted collections, raw: the first-party reference
 //            the cases are diffed against.
 //   cleanup  Deletes every collection this probe minted.
@@ -304,10 +307,10 @@ async function server() {
 
     const s1 = await make('S1 reminders omitted'); await record('S1', s1);
     const s2 = await make('S2 reminders []', []); await record('S2', s2);
-    const s3 = await make('S3 pop-up and email', [{ trigger: '-PT30M' }, { trigger: '-P1D', action: 'email' }]); await record('S3', s3);
+    const s3 = await make('S3 pop-up and email', [{ amount: 30, unit: 'minutes' }, { amount: 1, unit: 'days', action: 'email' }]); await record('S3', s3);
     show('S3 as stored', await stored(s3));
 
-    const add = await call('update_calendar_event', { eventId: s3, reminders: [{ trigger: '-PT30M' }, { trigger: '-P1D', action: 'email' }, { trigger: '-PT10M' }] });
+    const add = await call('update_calendar_event', { eventId: s3, reminders: [{ amount: 30, unit: 'minutes' }, { amount: 1, unit: 'days', action: 'email' }, { amount: 10, unit: 'minutes' }] });
     check('S3 add a third reminder, no flag: accepted', add.ok, redact(add.items[0] ?? '').slice(0, 300)); await record('S3 after add', s3);
 
     const before = await stored(s3);
@@ -317,17 +320,36 @@ async function server() {
     check('S3 list passed back unchanged: accepted', same.ok, redact(same.items[0] ?? '').slice(0, 300));
     check('S3 list passed back unchanged: the stored alarms are byte for byte the same', alarmText(before) === alarmText(after) && alarmText(after) !== '');
 
-    const refusedCall = await call('update_calendar_event', { eventId: s3, reminders: [{ trigger: '-PT30M' }] });
+    const refusedCall = await call('update_calendar_event', { eventId: s3, reminders: [{ amount: 30, unit: 'minutes' }] });
     check('S3 dropping two reminders without replaceReminders: refused', !refusedCall.ok && /This would remove 2 reminders/.test(refusedCall.items[0] ?? ''), redact(refusedCall.items[0] ?? '').slice(0, 200));
     check('S3 after the refusal: stored bytes unchanged', (await stored(s3)) === after);
-    const removal = await call('update_calendar_event', { eventId: s3, reminders: [{ trigger: '-PT30M' }], replaceReminders: true });
+    const removal = await call('update_calendar_event', { eventId: s3, reminders: [{ amount: 30, unit: 'minutes' }], replaceReminders: true });
     let removedCount = -1; try { removedCount = JSON.parse(removal.items[1]).removedReminders.length; } catch { /* reported below */ }
     check('S3 with replaceReminders: accepted, and two removed reminders returned', removal.ok && removedCount === 2, `items ${removal.items.length}`); await record('S3 after removal', s3);
 
-    const onDefault = await call('update_calendar_event', { eventId: s1, reminders: [...((await got(s1)).reminders ?? []), { trigger: '-PT5M' }] });
+    const onDefault = await call('update_calendar_event', { eventId: s1, reminders: [...((await got(s1)).reminders ?? []), { amount: 5, unit: 'minutes' }] });
     check('S1 add to an event following the defaults: accepted', onDefault.ok, redact(onDefault.items[0] ?? '').slice(0, 300));
     console.log(`RECORD S1 response says the event left the defaults: ${/no longer follows its calendar's default reminders/.test(onDefault.items[0] ?? '')}`);
     await record('S1 after add', s1);
+
+    // The values the web client stored for the same entries (docs/fastmail-action-availability.md).
+    const triggers = data => alarmsOf(data).map(a => valueOf(a.find(l => propName(l) === 'TRIGGER') ?? ':?')).sort().join(' ');
+    const s4 = await make('S4 units', [{ amount: 120, unit: 'minutes' }, { amount: 90, unit: 'minutes', when: 'after' }, { amount: 36, unit: 'hours' }, { amount: 14, unit: 'days' }, { amount: 0, unit: 'minutes' }, { amount: 48, unit: 'hours' }]);
+    check('S4 timed units are stored as the web client stores them', triggers(await stored(s4)) === '-P2D -P2W -PT2H -PT36H PT0S PT1H30M', triggers(await stored(s4)));
+    const s4Back = await call('update_calendar_event', { eventId: s4, reminders: (await got(s4)).reminders });
+    check('S4 list passed back unchanged: accepted', s4Back.ok, redact(s4Back.items[0] ?? '').slice(0, 300));
+    const allDay = async (label, reminders) => call('create_calendar_event', { calendarId: calUrl, title: `MCP-200 ${label}`, start: day, end: new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10), reminders });
+    const s5 = await allDay('S5 all-day', [{ daysBefore: 1, at: '09:00' }, { daysBefore: 0, at: '09:00' }, { daysBefore: 1, at: '00:00' }, { daysBefore: 7, at: '09:00' }]);
+    const s5Id = s5.items[0]?.match(/Event ID: (\S+?)\.(?:\s|$)/)?.[1];
+    check('S5 all-day reminders: created', s5.ok && !!s5Id, redact(s5.items[0] ?? '').slice(0, 300));
+    check('S5 all-day reminders are stored as the web client stores them', triggers(await stored(s5Id)) === '-P1D -PT159H -PT15H PT9H', triggers(await stored(s5Id)));
+    await record('S5', s5Id);
+    const s5Back = await call('update_calendar_event', { eventId: s5Id, reminders: (await got(s5Id)).reminders });
+    check('S5 list passed back unchanged: accepted', s5Back.ok, redact(s5Back.items[0] ?? '').slice(0, 300));
+    const wrongForm = await allDay('S6 timed form on an all-day event', [{ amount: 1, unit: 'days' }]);
+    check('S6 the timed form on an all-day event: refused, naming daysBefore', !wrongForm.ok && /daysBefore/.test(wrongForm.items[0] ?? ''), redact(wrongForm.items[0] ?? '').slice(0, 200));
+    const oldShape = await call('update_calendar_event', { eventId: s4, reminders: [{ trigger: '-PT30M' }] });
+    check('S4 a trigger entry: refused, naming amount and unit', !oldShape.ok && /amount/.test(oldShape.items[0] ?? ''), redact(oldShape.items[0] ?? '').slice(0, 200));
   } finally {
     client.close();
     const del = await dav('DELETE', calUrl);

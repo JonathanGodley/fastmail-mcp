@@ -340,17 +340,23 @@ function remindersSchemaProperty(rules: string) {
     items: {
       type: 'object',
       properties: {
-        trigger: { type: 'string', description: 'Signed iCalendar duration from the start: "-PT30M", "-P1D", "PT0S".' },
+        amount: { type: ['integer', 'string'], description: 'Timed event: how many of `unit`; 0 is at the start itself.' },
+        unit: { type: 'string', enum: ['minutes', 'hours', 'days', 'weeks'], description: 'Timed event: the unit of `amount`.' },
+        when: { type: 'string', enum: ['before', 'after'], description: 'Timed event: "before" (default) or "after" the start.' },
+        daysBefore: { type: ['integer', 'string'], description: 'All-day event: days before the day it starts; 0 is that day.' },
+        at: { type: 'string', description: 'All-day event: 24-hour clock time on that day, such as "09:00".' },
         action: { type: 'string', enum: ['display', 'email'], description: '"display" (default) or "email".' },
-        relativeTo: { type: 'string', enum: ['start', 'end'], description: '"end" counts the trigger from the end.' },
+        relativeTo: { type: 'string', enum: ['start', 'end'], description: 'Timed event: "end" counts `amount` before or after the end.' },
+        unsupported: { type: 'boolean', description: 'Only on an entry get_calendar_event showed with it: pass that entry back unchanged.' },
+        trigger: { type: 'string', description: 'Only beside `unsupported`, as shown. It cannot set a reminder.' },
       },
-      required: ['trigger'],
     },
     description:
-      `Reminders (at most ${MAX_REMINDERS}), each { trigger, action?, relativeTo? }. \`trigger\` is a signed iCalendar duration from the start, negative for before it: ` +
-      '"-PT30M" is 30 minutes before, "-P1D" a day before, "PT0S" at the start, and "PT30M" with no minus sign is 30 minutes after the start. ' +
+      `Reminders (at most ${MAX_REMINDERS}). On a timed event each is { amount, unit, when? }: { amount: 30, unit: "minutes" } is 30 minutes before the start, ` +
+      '{ amount: 1, unit: "days" } or 24 hours the same clock time the day before, { amount: 10, unit: "minutes", when: "after" } 10 minutes after it, and adding `relativeTo: "end"` to that one makes it 10 minutes after the end. ' +
+      'On an all-day event each is { daysBefore, at }, both required: { daysBefore: 1, at: "09:00" } is 9am the day before, { daysBefore: 0, at: "08:00" } 8am on the day. The form for the other kind of event is refused. ' +
       '`action` is "display" (a notification, the default) or "email": the server emails this account at that time, with no send_draft call. ' +
-      `\`relativeTo: "end"\` counts from the end instead. ${rules} The whole array may also be sent as a JSON string.`,
+      `${rules} The whole array may also be sent as a JSON string.`,
   };
 }
 
@@ -1534,7 +1540,7 @@ const TOOLS = [
           'A repeating event comes back as the series master, unexpanded: `isRecurring` is set and start/end are the series\' original dates, not the next occurrence; list_calendar_events with a window gives the occurrences. A record holding only edited occurrences returns one of them with a `recurrenceId`, so a `recurrenceId` here means this is not the master. ' + CALENDAR_RECURRENCE_RULE + ' The id is the series id: update_calendar_event and respond_to_calendar_event refuse it, and delete_calendar_event deletes one occurrence of it given `occurrence`. ' +
           `${CALENDAR_READ_TIMES} \`unresolvedTimeZone\` names a zone this server cannot resolve that \`start\` is in: \`start\`, and \`end\` unless stored otherwise, are on that zone's clock, unconverted (\`unresolvedEndTimeZone\` for an \`end\` in another zone). ` +
           '`transparency` is always present: "busy" or "free", or a nonstandard stored token verbatim; a record that says nothing is reported "busy" by default. ' +
-          '`reminders` lists each reminder as { trigger, action, relativeTo? }, the shape update_calendar_event takes: `default: true` marks one the calendar\'s default reminders supply, `unsupported: true` one this server cannot write, shown as stored. `usesDefaultReminders` says the event follows its calendar\'s defaults, which may be none. ' +
+          '`reminders` lists each reminder as update_calendar_event takes it, { amount, unit, when } timed and { daysBefore, at } all-day: `default: true` marks one the calendar\'s default reminders supply, `unsupported: true` one this server cannot write, shown with its stored `trigger`. `usesDefaultReminders` says the event follows its calendar\'s defaults, which may be none. ' +
           'An id two calendars share returns the first copy (the one at the url, when a url is passed) and adds `otherCopies`, naming each other copy\'s calendar and `url`, with a trailing "Note:" line; the write tools refuse that id, so pass a copy\'s `url` to act on it alone. A record holding this id that this server could not use as the event is named in `unreadableCopies` beside the event it could use, with a "Note:" line, and the write tools refuse the id while one is there; with no usable event the call fails naming them. ' +
           'A collection broken in the calendar listing was not searched: a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" gives its path, and a "Calendar event not found" error carries it too, since the event may be there. An answer that cannot be parsed fails the call, never reads as not found.',
         inputSchema: {
@@ -1659,8 +1665,8 @@ const TOOLS = [
             },
             reminders: remindersSchemaProperty(
               'The whole list: a stored reminder left out is removed, which is refused unless replaceReminders is true, the refusal listing what would go. ' +
-              'Pass get_calendar_event\'s `reminders` back with your change (`default` is ignored; keep `unsupported` on an entry shown with it, since without it the entry is added as a new reminder): a reminder that stays keeps everything stored on it, and a call that only adds needs no flag. ' +
-              'One shown `unsupported` is never removed here and need not be passed. Omitted, the reminders are untouched; [] removes them all. ' +
+              'Pass get_calendar_event\'s `reminders` back with your change (`default` is ignored; an entry shown `unsupported` goes back exactly as shown): a reminder that stays keeps everything stored on it, and a call that only adds needs no flag. Changing a reminder\'s time or action is removing it and adding another, so it needs the flag. ' +
+              'One shown `unsupported` is never removed here and need not be passed. Omitted, the reminders are untouched; [] removes them all. A call that also changes the event between all-day and timed is refused: make that change first. ' +
               'Any change to an event that follows its calendar\'s defaults ends that: its reminders become the ones stored on it, the response says so, and no tool here puts it back.',
             ),
             replaceReminders: {

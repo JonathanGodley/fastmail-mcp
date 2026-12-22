@@ -9,6 +9,8 @@ import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
 import { AddressSetUnreadableError, UpdateNotOrganisedError } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
+import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
+import type { CalendarReminder } from './calendar-reminders.js';
 import { memoCallState } from './memo.js';
 import type { MemoAccess } from './memo.js';
 
@@ -150,6 +152,10 @@ const FATE_TEXT: Record<GuestFate, string> = {
 const guestList = (guests: GuestPlan[], fate = (g: GuestPlan) => ` (${FATE_TEXT[g.fate]})`) =>
   (guests.length ? joinCapped(guests.map(g => `${person(g)}${fate(g)}`), ', ', LISTED_PEOPLE) : undefined);
 
+/** Reminders in words (#200), undefined for none. */
+const reminderList = (reminders: CalendarReminder[]) =>
+  (reminders.length ? joinCapped(reminders.map(r => shown(describeReminder(r), TEXT_MAX)), '; ', LISTED_PEOPLE) : undefined);
+
 /** The fields an update or delete adds from the write's own plan (#271), so they say what it sends. */
 function planFields(plan: WritePlan, byChange: boolean): Record<string, string | undefined> {
   const { outcome } = plan;
@@ -171,6 +177,11 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
     ...(byChange ? { '4_added': of('added'), '4_kept': of('kept'), '4_removed': of('removed') } : { '4_guests': guestList(plan.guests) }),
   };
 }
+
+const reminderFields = (plan: WritePlan): Record<string, string | undefined> => ({
+  '5_reminders_added': plan.reminders && reminderList(plan.reminders.added),
+  '5_reminders_removed': plan.reminders && reminderList(plan.reminders.removed),
+});
 
 type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1];
 
@@ -217,6 +228,7 @@ async function eventFields(
       // The write will refuse as the plan did; the prompt says why when no argument can fix it,
       // and otherwise that it cannot tell what the write would send.
       if (err instanceof UpdateNotOrganisedError) refused = shown(err.why, REFUSAL_MAX);
+      if (err instanceof ReminderRemovalError) refused = `would remove ${reminderList(err.wouldRemove)}, and replaceReminders is not set`;
     }
   }
   // Shown whenever the default turns on it, so an event ending after the prompt changes what was approved.
@@ -232,7 +244,7 @@ async function eventFields(
   return {
     [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${eventTitle(event)}`,
     '2_when': one ? shown(args.occurrence) : [eventWhen(event), ends].filter(Boolean).join(', '),
-    ...(plan ? planFields(plan, verb === 'change' && args.participants !== undefined)
+    ...(plan ? { ...planFields(plan, verb === 'change' && args.participants !== undefined), ...reminderFields(plan) }
       : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
     // Deleting someone else's event can send them a decline.
     '6_organizer': event.organizer && `${person(event.organizer)}${whose}`,
@@ -277,6 +289,14 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Recor
   const listed = coerceParticipants(args.participants) ?? [];
   const notify = coerceBool(args.notify, 'notify') ?? true;
   const fields: Record<string, string | undefined> = { '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found' };
+  try {
+    const reminders = coerceReminders(args.reminders);
+    // A date-only start is the one spelling create makes an all-day event from.
+    const allDay = /^\d{4}-\d{2}-\d{2}$/.test(String(args.start).trim());
+    if (reminders) fields['3_reminders'] = reminderList(newEventReminders(reminders, allDay).map(specReminder)) ?? 'none';
+  } catch (err) {
+    fields['3_refused'] = shown((err as Error).message, REFUSAL_MAX);
+  }
   if (!calendar || listed.length === 0) return fields;
   try {
     fields[notify ? '2_will_email' : '2_will_not_email'] = people(await sources.calendar().planCalendarCreate(wanted, listed));

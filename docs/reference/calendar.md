@@ -216,24 +216,35 @@ The caller-facing values are **`busy`** and **`free`** — what the `transparenc
 
 `create_calendar_event` and `update_calendar_event` take `reminders`, and `get_calendar_event` shows them ([#200](https://github.com/JonathanGodley/fastmail-mcp/issues/200)). `list_calendar_events` rows never carry them.
 
-**One reminder is `{ trigger, action?, relativeTo? }`.**
+A reminder is written the way the Fastmail web app asks for one, in one of two forms. The form for the other kind of event is refused, naming the right one.
 
-- `trigger` is a signed iCalendar duration counted from the event's start, **negative for before it**: `"-PT30M"` is 30 minutes before, `"-P1D"` a day before, `"PT0S"` at the start. `"PT30M"`, with no minus sign, is 30 minutes *after* the start. A reminder at a fixed date and time cannot be set.
-- `action` is `"display"` (a notification on your devices, the default) or `"email"`. An email reminder is mailed by the server to this account's own CalDAV login at that time, with no `send_draft` call; it cannot be addressed to anyone else.
-- `relativeTo: "end"` counts the trigger from the event's end instead.
+**On a timed event, one reminder is `{ amount, unit, when?, action?, relativeTo? }`.**
 
-At most 20 reminders are accepted in one call. Any other key in an entry is refused by name.
+- `amount` is a whole number of `unit`, which is `"minutes"`, `"hours"`, `"days"` or `"weeks"`. `amount: 0` is a reminder at the start itself.
+- `when` is `"before"` (the default) or `"after"`. `{ amount: 30, unit: "minutes" }` is 30 minutes before the start.
+- A whole number of days is stored as days however it is given, as the Fastmail web app stores it: `{ amount: 24, unit: "hours" }` and `{ amount: 1, unit: "days" }` are the same reminder, which on a 2pm meeting fires at 2pm the day before. Across a daylight-saving change that is 23 or 25 hours earlier.
+- `relativeTo: "end"` counts from the event's end instead: with `when: "after"`, after it ends.
+
+**On an all-day event, one reminder is `{ daysBefore, at, action? }`**, both required.
+
+- `daysBefore` is a whole number of days before the day the event starts; `0` is that day.
+- `at` is a 24-hour clock time on that day: `{ daysBefore: 1, at: "09:00" }` is 9am the day before.
+- A time after the day the event starts, and one counted from its end, cannot be set.
+
+**In both forms**, `action` is `"display"` (a notification on your devices, the default) or `"email"`. An email reminder is mailed by the server to this account's own CalDAV login at that time, with no `send_draft` call; it cannot be addressed to anyone else. A reminder at a fixed date and time cannot be set.
+
+At most 20 reminders are accepted in one call. Any other key in an entry is refused by name, and so is `trigger`, which only an entry read as `unsupported` carries.
 
 **On create, leaving `reminders` out makes the event follow its calendar's default reminders**, if the calendar has any, as an event made in the Fastmail client does. `reminders: []` makes an event with none, and a list makes an event with exactly those.
 
-**On a read**, `reminders` lists each stored reminder in the same shape, with two marks:
+**On a read**, `reminders` lists each stored reminder in the form for the event's kind, in the largest unit that divides it (a stored 90 minutes reads as `{ amount: 90, unit: "minutes", when: "before" }`, a stored 48 hours as 2 days), with two marks:
 
 - `default: true`: the server supplies this reminder from the calendar's defaults. `usesDefaultReminders: true` on the event says it follows those defaults, which may be none, so the flag can appear with no `reminders` at all.
-- `unsupported: true`: a reminder this server cannot write, shown with its stored `action` and `trigger`. That is one at a fixed time, one that repeats, one with a sound or another action, an email reminder to any address other than this account's login, or one carrying a property this server does not know.
+- `unsupported: true`: a reminder this server cannot write, shown with its stored `action` and, as `trigger`, its stored offset. That is one neither form can say (a part of a minute; on an all-day event, a time after the day or one counted from the end), one at a fixed time, one that repeats, one with a sound or another action, an email reminder to any address other than this account's login, or one carrying a property this server does not know.
 
-**On update, `reminders` is the whole list.** Read the event, change the list, and pass it back. `default` is accepted and ignored. `unsupported` is not ignored: an entry carrying it stands for the stored reminder it was shown on, and is refused when it matches none, while the same entry without the mark is added as a new reminder beside the stored one.
+**On update, `reminders` is the whole list.** Read the event, change the list, and pass it back. `default` is accepted and ignored. `unsupported` is not ignored: an entry carrying it stands for the stored reminder it was shown on, and is refused when it matches none, and the same entry without the mark is refused for its `trigger`. A call that also changes the event between all-day and timed is refused: make that change first, read the event again, then pass `reminders`.
 
-- A reminder that stays keeps everything stored on it. Two triggers are the same reminder when they are the same length of time (`"-PT60M"` and `"-PT1H"`), with the same `action` and `relativeTo`; `"-P1D"` and `"-PT24H"` are different reminders, since a day is not always 24 hours.
+- A reminder that stays keeps everything stored on it. Two entries are the same reminder when they are the same offset (60 minutes and 1 hour, 14 days and 2 weeks, 24 hours and 1 day), with the same `action` and `relativeTo`. Changing a reminder's time or action is therefore a removal and an addition.
 - A call that only adds needs nothing else.
 - A call that would **remove** a stored reminder is refused unless `replaceReminders: true` is passed. The refusal lists the reminders that would go, in the shape above, and changes nothing. With the flag, the response carries a second item, `{"removedReminders": [...]}`, holding each removed reminder as it was stored.
 - `reminders: []` with the flag removes every reminder this server can write.

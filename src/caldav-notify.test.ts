@@ -1095,11 +1095,11 @@ describe('update_calendar_event on an event this account does not organise (#278
     { title: 'New' }, { description: 'D' }, { location: 'L' }, { start: '2027-01-10T08:00:00Z' },
     { end: '2027-01-10T11:00:00Z' }, { clearFields: ['location'] }, { transparency: 'free' },
     { participants: [{ email: 'alice@example.com' }] }, { participants: [] },
-    { notify: true }, { notify: false }, { reminders: [{ trigger: '-PT5M' }] }, { clearFields: ['transparency'] },
+    { notify: true }, { notify: false }, { reminders: [{ amount: 5, unit: 'minutes' }] }, { clearFields: ['transparency'] },
   ];
   /** What an invitation someone else organises refuses: every field but its own free/busy and reminders (#287). */
   const mixed: typeof EVERY_FIELD = [
-    { transparency: 'free', title: 'New' }, { transparency: 'free', notify: false }, { reminders: [{ trigger: '-PT5M' }], notify: true },
+    { transparency: 'free', title: 'New' }, { transparency: 'free', notify: false }, { reminders: [{ amount: 5, unit: 'minutes' }], notify: true },
     { reminders: [], replaceReminders: true, location: 'L' }, { clearFields: ['transparency', 'location'] }, { transparency: 'free', timeZone: 'UTC' },
     // Nothing of its own to change is not an own-copy edit.
     {}, { clearFields: [] },
@@ -1136,9 +1136,9 @@ describe('update_calendar_event on an event this account does not organise (#278
       const cases: Array<[Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1], RegExp]> = [
         [{ transparency: 'free' }, /\r\nTRANSP:TRANSPARENT\r\n/],
         [{ transparency: 'busy' }, /\r\nTRANSP:OPAQUE\r\n/],
-        [{ reminders: [{ trigger: '-PT1H' }] }, /\r\nBEGIN:VALARM\r\nUID:[0-9a-f-]{36}\r\nTRIGGER;RELATED=START:-PT1H\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n/],
-        [{ transparency: 'free', reminders: [{ trigger: '-PT1H' }] }, /\r\nTRANSP:TRANSPARENT\r\n[\s\S]*BEGIN:VALARM/],
-        [{ reminders: [{ trigger: '-P1D', action: 'email' }] }, /\r\nTRIGGER;RELATED=START:-P1D\r\nACTION:EMAIL\r\nATTENDEE:mailto:me@example\.com\r\nEND:VALARM\r\n/],
+        [{ reminders: [{ amount: 1, unit: 'hours' }] }, /\r\nBEGIN:VALARM\r\nUID:[0-9a-f-]{36}\r\nTRIGGER;RELATED=START:-PT1H\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n/],
+        [{ transparency: 'free', reminders: [{ amount: 1, unit: 'hours' }] }, /\r\nTRANSP:TRANSPARENT\r\n[\s\S]*BEGIN:VALARM/],
+        [{ reminders: [{ amount: 1, unit: 'days', action: 'email' }] }, /\r\nTRIGGER;RELATED=START:-P1D\r\nACTION:EMAIL\r\nATTENDEE:mailto:me@example\.com\r\nEND:VALARM\r\n/],
       ];
       for (const [fields, written] of cases) {
         const { result, params } = await update(stored, fields);
