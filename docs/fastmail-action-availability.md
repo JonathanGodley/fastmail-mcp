@@ -762,6 +762,25 @@ no prompt, and within a minute a bounce for that guest arrived whose attached or
 invitation: sent as `method=REQUEST`, carrying `METHOD:REQUEST`, with a subject beginning
 "Invitation:".
 
+## Authoring: adding a guest, and removing the last one
+
+What the web client sends when a guest is added to an event this account organises, and when
+its last guest is removed, decides `create_calendar_event`'s default (#282) and what
+`update_calendar_event` does with `participants: []` (#283).
+
+**Measured on 21 December 2026** in the web client, one account, on a throwaway event in the
+account's own calendar with one guest at a `.invalid` address:
+
+- **Adding a guest.** The guest form offers a status (Invited, Going, Maybe, Not going) and no way
+  to add a guest without inviting them; it says everyone you invite gets an email invitation.
+  Saving showed no prompt, and a bounce arrived whose attached original was `METHOD:REQUEST`. The
+  stored event carried the `ORGANIZER` and an `ATTENDEE` line for the organiser with
+  `PARTSTAT=ACCEPTED`, beside the guest's `NEEDS-ACTION` line.
+- **Removing the last guest.** Saving showed no prompt. The stored event kept its `ORGANIZER` and
+  the organiser's own `ACCEPTED` line, and a bounce arrived whose attached original was
+  `METHOD:CANCEL` with `STATUS:CANCELLED`, subject beginning "Cancelled:".
+- **Deleting the event** once it had no guests sent nothing.
+
 ## Authoring: what the client writes for a memo
 
 A Fastmail memo is a message of its own in the `memos` mailbox, linked to the message it annotates.
