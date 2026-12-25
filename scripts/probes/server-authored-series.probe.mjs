@@ -740,14 +740,18 @@ const seriesTitled = async (calendarUrl, title) =>
 
 // --- calling the tool
 
-/** The tool's own words in a rejection: the harness gives a JSON-RPC error as its JSON, which
- *  escapes the quotes `publishable` pairs up. */
-function rejectionText(err) {
+/** The tool's own words in a rejection, and the error's code: the harness gives a JSON-RPC error as
+ *  its JSON, which escapes the quotes `publishable` pairs up. Any other rejection is the harness's
+ *  own, the server having gone without answering. */
+function rejectionOf(err) {
   const message = err?.message ?? String(err);
+  const [prefix] = /^JSON-RPC error: /.exec(message) ?? [];
+  if (prefix === undefined) return { message, noAnswer: true };
   try {
-    return JSON.parse(message.replace(/^JSON-RPC error: /, '')).message ?? message;
+    const { message: said = message, code } = JSON.parse(message.slice(prefix.length));
+    return { message: said, code };
   } catch {
-    return message;
+    return { message };
   }
 }
 
@@ -756,11 +760,14 @@ async function callTool(client, name, args) {
     const res = await client.call(name, args);
     return { failed: Boolean(res.isError), message: text(res), data: res.content?.[1]?.text };
   } catch (err) {
-    return { failed: true, message: rejectionText(err) };
+    const rejection = rejectionOf(err);
+    if (rejection.noAnswer) check(`${name} answered`, false, publishable(rejection.message));
+    return { failed: true, ...rejection };
   }
 }
 
-function verdictOf({ failed, message }) {
+function verdictOf({ failed, message, noAnswer }) {
+  if (noAnswer) return 'no answer';
   if (!failed) {
     return /^(Not confirmed|Not as asked)/.exec(message)?.[0] ?? (message.startsWith('Calendar event updated.') ? 'updated'
       : message.startsWith('Nothing was written:') ? 'nothing written' : 'unrecognised');
@@ -2076,10 +2083,14 @@ async function runRaw5(calendarUrl) {
 
 // --- split: one occurrence and every later one, changed or deleted through this server's tools
 
-/** The class of the tool's answer, by its leading words. */
-const splitOutcome = ({ failed, message }) =>
-  /^(Not confirmed|Not as asked|Nothing was changed|Nothing was written)/.exec(message)?.[0] ?? (failed ? 'refused'
-    : /^(Calendar event updated\.|Deleted the occurrence of)/.test(message) ? 'done' : 'unrecognised');
+/** The class of the tool's answer, by its leading words after what a thrown error is wrapped in. A
+ *  refused argument only ends with "Nothing was changed." */
+function splitOutcome({ failed, message, noAnswer }) {
+  if (noAnswer) return 'no answer';
+  const said = message.replace(/^(MCP error -?\d+: )?(Tool execution failed: )?/, '');
+  return /^(Not confirmed|Not as asked|Nothing was changed|Nothing was written)/.exec(said)?.[0] ?? (failed ? 'refused'
+    : /^(Calendar event updated\.|Deleted the occurrence of)/.test(said) ? 'done' : 'unrecognised');
+}
 
 /** One block's reminders: those the probe invented by action, trigger and whether the id line is the
  *  one it sent (`idLine`), any other only counted. */
@@ -2128,6 +2139,8 @@ async function callFrom(client, tool, record, from, args = {}) {
   const answer = await callTool(client, tool, { eventId: record.url, fromOccurrence: isoOf(keyOf(from)), ...args });
   const outcome = splitOutcome(answer);
   measured('the tool\'s answer', outcome);
+  if (outcome === 'no answer') return { ...answer, outcome };
+  measured('it arrived as an internal error (code -32603)', yesNo(answer.code === -32603 || /^MCP error -32603: /.test(answer.message)));
   if (outcome !== 'done') measured('it says a record is stored as something else than was sent', yesNo(answer.message.includes('what the calendar server now holds is')));
   return { ...answer, outcome };
 }
@@ -2174,6 +2187,7 @@ async function runSplit(client, calendarUrl) {
     /** An update from `from`, and what it leaves; `known` holds the records there before it. */
     const updateFrom = async (record, from, args, known = [record], options = {}) => {
       const answer = await callFrom(client, 'update_calendar_event', record, from, args);
+      if (options.says && !answer.noAnswer) measured(`it says "${options.says}"`, yesNo(answer.message.includes(options.says)));
       const made = await newSeriesOf(context, answer, known);
       if (made) raw.adopt(made.url);
       await printSplit(raw, { original: record, ...(made ? { 'new series': made } : {}) }, { window: SPLIT_WINDOW, ...options });
@@ -2184,7 +2198,8 @@ async function runSplit(client, calendarUrl) {
     await splitCase('S1. A weekly series with no end, a title change from the 3rd occurrence', 's1', s1, async (record) => {
       const made = await updateFrom(record, onDay('DTSTART', '2027-02-17'), { title: splitTitle('S1', 'later') });
       console.log('\nS7. The same call again, from the original\'s 2nd occurrence, now its last');
-      await updateFrom(record, onDay('DTSTART', '2027-02-10'), { title: splitTitle('S1', 'later') }, [record, ...(made ? [made] : [])]);
+      await updateFrom(record, onDay('DTSTART', '2027-02-10'), { title: splitTitle('S1', 'later') }, [record, ...(made ? [made] : [])],
+        { says: 'that is its last occurrence' });
     });
     await splitCase('S7. A series already split from its 5th occurrence, split again from its 2nd', 's7', [[...weekly('2027-02-03'), `SUMMARY:${splitTitle('S7')}`]], async (record) => {
       const made = await updateFrom(record, onDay('DTSTART', '2027-03-03'), { title: splitTitle('S7', 'later') });
@@ -2220,12 +2235,12 @@ async function runSplit(client, calendarUrl) {
     await splitCase('S6. delete_calendar_event from the 3rd of a series with an edited occurrence after the cut', 's6', [
       [...weekly('2027-02-03', 'COUNT=6'), `SUMMARY:${splitTitle('S6')}`], editedOn('S6', '2027-02-24'),
     ], async (record) => {
-      const { data } = await callFrom(client, 'delete_calendar_event', record, onDay('DTSTART', '2027-02-17'));
+      const { data, noAnswer } = await callFrom(client, 'delete_calendar_event', record, onDay('DTSTART', '2027-02-17'));
       let previous;
       try {
         previous = JSON.parse(data ?? '{}').previousICalendar;
       } catch { /* Said below as a field that is not there. */ }
-      measured('the answer has a previousICalendar', typeof previous === 'string' ? `yes, with ${recordBlocks(previous).length} event block(s)` : 'no');
+      if (!noAnswer) measured('the answer has a previousICalendar', typeof previous === 'string' ? `yes, with ${recordBlocks(previous).length} event block(s)` : 'no');
       await printSplit(raw, { original: record }, { window: SPLIT_WINDOW });
     });
   });
