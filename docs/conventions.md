@@ -2324,7 +2324,7 @@ yearly rule, and the change in force when the span starts is one of them. Otherw
 listed on its own: for a span across a change of rule, for one that starts before the rule has made
 its first change (New York on 1 February 2007), and for a long span in Africa/Cairo, Asia/Gaza or
 Asia/Hebron, whose changes keep to one weekday rule only for some years at a time (a short event
-there gets the yearly form). Three things differ from the app's block:
+there may get either form). Three things differ from the app's block:
 
 - there is no `LAST-MODIFIED`, which is the stamp of the app's server's zone data;
 - both parts start in the first year from which the two together give the runtime's offsets, no
