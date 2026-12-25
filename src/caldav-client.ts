@@ -1906,8 +1906,10 @@ interface RecoveredOccurrence {
 /**
  * The occurrences of a stored series that the server's expansion leaves out because another holds
  * their instant (`expansionOf`): an edited one from its own block, the rule's own from the series.
- * Empty for a record `wholeSeries` does not accept; the rule's own is missing where the rule is
- * not one this server can step, and so are two edited copies of one occurrence.
+ * Empty for a record `wholeSeries` does not accept, and for one with a start or a name that cannot
+ * be read or lies outside four-digit years, since a listing of other events reads it too; the
+ * rule's own is missing where the rule is not one this server can step, and so are two edited
+ * copies of one occurrence.
  */
 function hiddenOccurrences(icalData: string, configuredZone: string): RecoveredOccurrence[] {
   const blocks = extractVEventBlocks(icalData);
@@ -1918,40 +1920,43 @@ function hiddenOccurrences(icalData: string, configuredZone: string): RecoveredO
   const copies = new Map<number | undefined, number>();
   for (const { name } of edited) copies.set(name, (copies.get(name) ?? 0) + 1);
 
-  const recovered = (of: string, startMs: number, nameLine: string | undefined, endMs: number | undefined): RecoveredOccurrence => {
+  const seriesLine = parseAllICalProperties(master, 'DTSTART')[0];
+  const seriesStart = seriesLine === undefined ? undefined : placedKey(seriesLine);
+  if (seriesStart === undefined) return [];
+  const recovered = (of: string, startMs: number, named: { ms: number; isDate: boolean } | undefined, endMs: number | undefined): RecoveredOccurrence | undefined => {
     const lineOf = (property: string, ms: number, isDate: boolean) => (isDate ? `${property};VALUE=DATE:${icalUtc(ms).slice(0, 8)}` : `${property}:${icalUtc(ms)}`);
-    const isDate = storedFrame(of, 'DTSTART')!.frame === 'date';
-    const name = nameLine === undefined ? [] : [lineOf('RECURRENCE-ID', expandedMs(placedKey(nameLine)!), describeDateProperty(nameLine).frame === 'date')];
+    const isDate = describeDateProperty(parseAllICalProperties(of, 'DTSTART')[0]).frame === 'date';
+    const name = named === undefined ? [] : [lineOf('RECURRENCE-ID', named.ms, named.isDate)];
     let block = replaceICalProperty(removeAllICalProperties(of, 'RECURRENCE-ID'), 'DTSTART', [...name, lineOf('DTSTART', startMs, isDate)].join(detectLineEnding(of)));
     // One stored as a clock keeps its length, which says how many days it is on.
     if (endMs !== undefined && !isDayStoredAsClock(of)) {
       block = replaceICalProperty(removeAllICalProperties(block, 'DURATION'), 'DTEND', lineOf('DTEND', endMs, isDate));
     }
-    return { block, key: occurrenceMapKey(expandedOccurrenceKey(block)!), startMs, endMs: endMs ?? startMs };
+    const key = expandedOccurrenceKey(block);
+    return key && { block, key: occurrenceMapKey(key), startMs, endMs: endMs ?? startMs };
   };
-  const zoneFor = (block: string) => (['floating', 'date'].includes(storedFrame(block, 'DTSTART')!.frame) ? 'UTC' : configuredZone);
+  const zoneFor = (frame: DateFrame) => (frame === 'floating' || frame === 'date' ? 'UTC' : configuredZone);
 
-  const ofEdited = edited.flatMap(({ at, start, name }) => {
-    if (start === undefined || name === undefined || held.get(start) === at || copies.get(name)! > 1) return [];
+  const ofEdited = edited.map(({ at, start, name }) => {
+    if (start === undefined || name === undefined) return undefined;
+    if (held.get(start) === at || (copies.get(name) ?? 0) > 1) return [];
     const block = blocks[at];
-    const { value, frame } = storedFrame(block, 'DTSTART')!;
-    const startMs = frame === 'floating' ? msFromICalDateTime(value) : start;
-    return [recovered(block, startMs, parseAllICalProperties(block, 'RECURRENCE-ID')[0], veventEnd(block, zoneFor(block), 0).endMs)];
+    const [own, named] = ['DTSTART', 'RECURRENCE-ID'].map(property => describeDateProperty(parseAllICalProperties(block, property)[0]));
+    const startMs = own.frame === 'floating' ? msFromICalDateTime(own.value) : start;
+    return recovered(block, startMs, { ms: name, isDate: named.frame === 'date' }, veventEnd(block, zoneFor(own.frame), 0).endMs);
   });
-  if (!isListed) return ofEdited;
-  const { frame, value, tzid } = storedFrame(master, 'DTSTART')!;
-  const seriesStartMs = expandedMs(placedKey(parseAllICalProperties(master, 'DTSTART')[0])!);
+  const { frame, value, tzid } = describeDateProperty(seriesLine);
   const taken = [...new Set(moved.flatMap(({ start }) => start ?? []))];
-  const ofRule = taken.filter(ms => held.get(ms) !== undefined && !replaced.has(ms) && given(ms) === 'occurrence').map((ms) => {
-    const clockMs = frame === 'zoned' ? seriesClockAt(ms, value, tzid!) ?? ms + zoneOffsetMsAt(ms, tzid!) : ms;
+  const ofRule = !isListed ? [] : taken.filter(ms => held.get(ms) !== undefined && !replaced.has(ms) && given(ms) === 'occurrence').map((ms) => {
+    const clockMs = tzid === undefined ? ms : seriesClockAt(ms, value, tzid) ?? ms + zoneOffsetMsAt(ms, tzid);
     const clock = formatWallClockIso(clockMs);
-    const endMs = occurrenceEndMs(master, frame === 'date' ? clock.slice(0, 10) : clock, zoneFor(master));
+    const endMs = occurrenceEndMs(master, frame === 'date' ? clock.slice(0, 10) : clock, zoneFor(frame));
     const plain = removeAllICalProperties(removeAllICalProperties(master, 'RRULE'), 'EXDATE');
     // The server names every occurrence but the first.
-    const name = ms === seriesStartMs ? undefined : frame === 'date' ? `RECURRENCE-ID;VALUE=DATE:${icalUtc(ms).slice(0, 8)}` : `RECURRENCE-ID:${icalUtc(ms)}`;
-    return recovered(plain, ms, name, endMs);
+    return recovered(plain, ms, ms === expandedMs(seriesStart) ? undefined : { ms, isDate: frame === 'date' }, endMs);
   });
-  return [...ofEdited, ...ofRule];
+  const all = [...ofEdited, ...ofRule];
+  return all.includes(undefined) ? [] : all.flatMap(occurrence => occurrence ?? []);
 }
 
 /** Whether an occurrence is on during `window`, so that the server's expansion of it would hold the occurrence. */
@@ -9327,8 +9332,10 @@ export class CalDAVCalendarClient {
     record = match.object.data ?? '',
   ): Promise<{ shown: Map<string, string> } | { unusable: string }> {
     const shown = new Map<string, string>();
-    const daysAsClocks = new Set(extractVEventBlocks(match.object.data ?? '').filter(isDayStoredAsClock)
-      .map(block => occurrenceMapKey(expandedOccurrenceKey(block)!)));
+    const daysAsClocks = new Set(extractVEventBlocks(match.object.data ?? '').filter(isDayStoredAsClock).map((block) => {
+      const key = expandedOccurrenceKey(block);
+      return key && occurrenceMapKey(key);
+    }));
     // The expansion writes a clock with no zone as that clock in UTC (measured), which reads as a time.
     const withItsClock = (key: string, given: string) => {
       const asStored = daysAsClocks.has(key) ? mapICalProperties(given, 'DTSTART', line => line.replace(/Z$/, '')) : given;

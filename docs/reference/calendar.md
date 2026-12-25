@@ -356,6 +356,7 @@ What this does not reach:
 
 - An unedited occurrence hidden behind an edited one, where the repeat rule is one create could not make. It is missing from the listing, and reading or changing it is refused. A move that would hide one is refused.
 - Two edited copies of one occurrence.
+- Any hidden occurrence, an edited one included, in a series with extra dates, an exclusion rule or an occurrence edited together with every later one, or in one that stores a start this server cannot read.
 - A window in which the calendar server lists nothing of the series, though a hidden occurrence is on then: one that goes on for more than 14 hours after the occurrence that hides it has ended, or one in a series changed elsewhere so that two edited occurrences took each other's starts, or are stored in the order the server does not list.
 - `delete_calendar_event`, which refuses an occurrence the calendar server does not list. Move it to another start first.
 

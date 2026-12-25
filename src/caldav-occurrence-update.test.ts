@@ -1447,6 +1447,45 @@ describe('two occurrences at one start', () => {
     }
   });
 
+  it('a series with a date this server cannot read, or place in four-digit years, is listed as the server gives it', async () => {
+    const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
+    const daily = (start: string) => vevent(start, 'DURATION:P1D', 'RRULE:FREQ=DAILY;COUNT=9', 'SUMMARY:Camp');
+    const edited = vevent(day('RECURRENCE-ID', '20270107'), day('DTSTART', '20270108'), 'DURATION:P1D', 'SUMMARY:Moved');
+    const days = ['20270105', '20270106', '20270107', '20270108', '20270109'];
+    const listed = await rows(record([daily(day('DTSTART', '20270105T000000')), edited], []), days, undefined, undefined, record([daily(day('DTSTART', '20270105')), edited], []));
+    assert.deepEqual(listed.map(row => row[1]), ['2027-01-05', '2027-01-06', '2027-01-08', '2027-01-09']);
+
+    const newYork = (name: string, clock: string) => `${name};TZID=America/New_York:${clock}`;
+    const weekly = vevent(newYork('DTSTART', '20271108T000000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Night');
+    const late = vevent(newYork('RECURRENCE-ID', '99991231T235959'), newYork('DTSTART', '20271227T000000'), 'DURATION:PT1H', 'SUMMARY:Late');
+    const moved = vevent(newYork('RECURRENCE-ID', '20271115T000000'), 'DTSTART:20271227T050000Z', 'DURATION:PT1H', 'SUMMARY:Moved');
+    const mondays = ['20271108', '20271115', '20271122', '20271129'].map(d => `${d}T000000`);
+    assert.ok((await rows(record([weekly, late, moved], []), mondays, undefined, ['2027-11-01', '2027-11-30'])).length > 0);
+    assert.equal((await accepted(makeServer(record([weekly, late, moved], []), mondays).client.getCalendarEventById(UID, '2027-11-22T05:00:00Z'))).event.title, 'Night');
+  });
+
+  it('no stored form of a start, a name, an exclusion, a length or a rule fails a listing', async () => {
+    const forms = ['', ':', ':soon', ':20270128', ':20270128T090000', ':20270128T090000Z', ':20271332T996199Z', ':00000000T000000', ':99991231T235959Z', ';VALUE=DATE:', ';VALUE=DATE:20270128', ';VALUE=DATE:20270128T000000', ';VALUE=DATE:99991231', ';VALUE=DATE:20271399',
+      `;TZID=${SYDNEY}:20270128T090000`, `;TZID=${SYDNEY}:20270128`, ';TZID=America/New_York:99991231T235959', `;TZID=${SYDNEY}:00010101T000000`, ';TZID=Nowhere/Land:20270128T090000', ';TZID=:20270128T090000', ';TZID="Australia/Sydney:20270128T090000'];
+    const lengths = ['DURATION:soon', 'DURATION:-P1D', 'DURATION:P99999999999D', 'DURATION:P9999999999999999999W', 'DTEND:soon', 'DTEND;VALUE=DATE:20270129', 'DTEND:99991231T235959Z', 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE'];
+    const rules = ['RRULE:', 'RRULE:FREQ=WEEKLY;UNTIL=99991231T235959Z', 'RRULE:FREQ=WEEKLY;UNTIL=00000000', 'RRULE:FREQ=WEEKLY;COUNT=99999999999', 'RRULE:FREQ=YEARLY;INTERVAL=9999'];
+    const plain = record([SERIES]);
+    const allDay = vevent('DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning');
+    for (const series of [SERIES, allDay]) {
+      const put = (name: string, line: string) => series.map(l => (l.startsWith(name) ? line : l));
+      const records = [
+        ...forms.flatMap(form => [put('DTSTART', `DTSTART${form}`), [...series.slice(0, -1), `EXDATE${form}`, 'END:VEVENT']]).map(changed => [changed, OVER]),
+        ...lengths.map(line => [put('DURATION', line), OVER]), ...rules.map(line => [put('RRULE', line), OVER]),
+        ...forms.flatMap(form => forms.map(other => [series, OVER, vevent(`RECURRENCE-ID${form}`, `DTSTART${other}`, 'DURATION:PT1H')])),
+        ...forms.flatMap(form => lengths.map(line => [series, OVER, vevent(`RECURRENCE-ID${form}`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, line)])),
+      ];
+      for (const blocks of records) {
+        const listed = await rows(record(blocks), THURSDAYS, undefined, undefined, plain).catch((err: Error) => err.message);
+        assert.ok(Array.isArray(listed) && listed.length >= 6, `${listed}\n${blocks.flat().join('\n')}`);
+      }
+    }
+  });
+
   it('are both read by the starts the series gave them', async () => {
     const { client } = makeServer(record([SERIES, OVER]), THURSDAYS);
     for (const [occurrence, wanted] of [[FOURTH, 'Planning'], [FIFTH, 'Moved']]) {
