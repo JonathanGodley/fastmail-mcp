@@ -5,7 +5,7 @@ import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCalendarObjects, type DAVClient } from 'tsdav';
 import { CalDAVCalendarClient, SeriesWriteError, deleteCalendarEventContent, seriesWriteErrorResult, updateCalendarEventContent } from './caldav-client.js';
-import type { UpdateEventFields } from './caldav-client.js';
+import type { UpdateCalendarEventResult, UpdateEventFields } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { dataProp, etagProp, makeFakeCalDAVServer, multistatus, resp, type FakeOverride } from './testing/caldav-fake-server.js';
@@ -937,8 +937,26 @@ describe('what a whole-series write says and refuses', () => {
     assert.deepEqual((await planOf(daily, fields)).series?.length, length);
     const { result } = await changeAll(daily, fields);
     assert.deepEqual(result.series, { length });
-    assert.match(updateCalendarEventContent(result, '')[0].text, /Each occurrence now runs for 4 days 1 hour 30 minutes; before, 1 hour\./);
+    assert.match(updateCalendarEventContent(result, '')[0].text, /The series' length changed from 1 hour to 4 days 1 hour 30 minutes\.(?! \d+ edited)/);
     assert.equal((await changeAll(daily, { start })).result.series, undefined, 'a move alone changes no length');
+  });
+
+  it('a changed length counts the edited occurrences that keep their own, and is the one event\'s where the repeat goes', async () => {
+    const longer = swapped(OWN, { DURATION: 'DURATION:PT3H' });
+    const length = { before: '1 hour', after: '2 hours' };
+    const end = '2027-01-07T11:00:00';
+    const allDay = vevent(at('RECURRENCE-ID', '20270218T090000'), 'DTSTART;VALUE=DATE:20270218', 'SEQUENCE:3');
+    const textOf = (result: UpdateCalendarEventResult) => updateCalendarEventContent(result, '')[0].text;
+    const one = record([SERIES, FOLLOWER, longer]);
+    assert.deepEqual((await planOf(one, { end })).series?.length, { ...length, keepOwn: 1 });
+    const kept = (await changeAll(one, { end })).result;
+    assert.deepEqual(kept.series, { length: { ...length, keepOwn: 1 } });
+    assert.match(textOf(kept), /The series' length changed from 1 hour to 2 hours\. 1 edited occurrence keeps its own length\./);
+    assert.match(textOf((await changeAll(record([SERIES, FOLLOWER, longer, allDay]), { end })).result), / 2 edited occurrences keep their own length\./);
+    const left = (await changeAll(one, { end, clearFields: ['recurrenceRule'] })).result;
+    assert.deepEqual(left.series, { length });
+    assert.match(textOf(left), /One event is left, [\s\S]*\. The event left runs for 2 hours; the series' occurrences ran for 1 hour\./);
+    assert.doesNotMatch(textOf(left), /length changed|keeps its own/);
   });
 
   it('a rule end a move rewrote is stated, before and after, by the plan and the result', async () => {

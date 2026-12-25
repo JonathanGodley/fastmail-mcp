@@ -1680,7 +1680,7 @@ const TOOLS = [
               description: lenientBool('true changes every occurrence of the repeating event eventId names. A changed field also changes on an occurrence edited on its own whose value was the series\' old one; one with a value of its own keeps it. ' +
                 '`start` and `end` are the first occurrence\'s own new times (get_calendar_event shows them), not a later row\'s. When `start` moves, deleted occurrences stay deleted at the new time, an edited occurrence with a time of its own keeps it, and an `until` in the rule becomes the end of its day, which can let in one more occurrence that day. ' +
                 'Refused: another date than the first occurrence\'s without moveSeriesTo, `participants`, a change of the series\' time zone or between all-day and timed, and a series that lists extra dates, among others; the error says why. It mails no one, whatever `notify` says. ' +
-                'The response states a new length and a moved `until`, each before and after. The event is read back after the write: a result that starts "Not confirmed" could not be shown to have been stored or not, and it, like an error raised once the write was sent, carries the record from before, raw, as `previousICalendar`'),
+                'The response states a new length of the series and a moved `until`, each before and after, and how many edited occurrences keep a length of their own. The event is read back after the write: a result that starts "Not confirmed" could not be shown to have been stored or not, and it, like an error raised once the write was sent, carries the record from before, raw, as `previousICalendar`'),
             },
             moveSeriesTo: {
               type: ['boolean', 'string'],

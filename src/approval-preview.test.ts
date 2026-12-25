@@ -695,6 +695,8 @@ describe('bulk and event details', () => {
       const shift = { length: { before: '1 hour', after: '4 days' }, ruleEnd: { before: '2026-03-01T09:00:00', after: '2026-03-01T23:59:59' } };
       const changed = await show('update', { series: true, end: '2026-01-19T12:00' }, { series: { firstStart, ...shift } });
       assert.equal(changed['3_length'], '1 hour, which becomes 4 days');
+      const kept = await show('update', { series: true, end: '2026-01-19T12:00' }, { series: { firstStart, length: { ...shift.length, keepOwn: 2 } } });
+      assert.equal(kept['3_length'], '1 hour, which becomes 4 days; 2 edited occurrences keep their own length');
       assert.equal(changed['3_repeat_end'], '2026-03-01T09:00:00, which becomes 2026-03-01T23:59:59');
       const gone = await show('delete', { series: true }, { series: { firstStart, notRemakeable: true } });
       assert.equal(gone['5_cannot_be_remade'], 'create_calendar_event cannot make a series with these times and this repeat rule again');

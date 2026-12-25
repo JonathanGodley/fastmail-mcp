@@ -1394,8 +1394,8 @@ interface WholeSeriesRequest {
 
 /** What a whole-series change did to every occurrence beside its start (#146). */
 interface SeriesShift {
-  /** How long each occurrence runs, in words. */
-  length?: { before: string; after: string };
+  /** The series' own length, in words, and how many edited occurrences keep one of their own. */
+  length?: { before: string; after: string; keepOwn?: number };
   /** The `until` a move rewrote, as a read shows it. */
   ruleEnd?: { before: string; after: string };
 }
@@ -1587,6 +1587,9 @@ function planWholeSeries(
   }
 
   const lengthMs = givesTimes && !sameLength(master, block) ? blockTimes(block)?.lengthMs : undefined;
+  // An all-day length has no meaning on a timed occurrence, nor hours on an all-day one.
+  const followsLength = (edited: string) => startsOnADate(edited) === startsOnADate(master) && sameLength(edited, master);
+  const keepOwn = endsRepeat ? 0 : overrides.filter(edited => !followsLength(edited)).length;
   const cleared = new Set(fields.clearFields);
   const followed = (edited: string): string => {
     let out = edited;
@@ -1606,8 +1609,7 @@ function planWholeSeries(
     const movesToo = byMs !== 0 && starts !== undefined && starts === wallOf(edited, 'RECURRENCE-ID');
     if (byMs !== 0) out = mapICalProperties(out, 'RECURRENCE-ID', moved);
     if (movesToo) out = mapICalProperties(out, 'DTSTART', moved);
-    // An all-day length has no meaning on a timed occurrence, nor hours on an all-day one.
-    const takesLength = lengthMs !== undefined && startsOnADate(edited) === startsOnADate(master) && sameLength(edited, master);
+    const takesLength = lengthMs !== undefined && followsLength(edited);
     if (takesLength || (movesToo && parseAllICalProperties(edited, 'DTEND').length > 0)) {
       if (!own) throw refuse('an edited occurrence of it has a start or an end that cannot be read');
       out = withLength(out, takesLength ? lengthMs : own.lengthMs);
@@ -1628,7 +1630,8 @@ function planWholeSeries(
   if (givesTimes || rule || endsRepeat) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, rule ? 'refuse' : 'as-forever'));
   return {
     data, startSide, endSide, reminderOutcome, reminderChanges, dropped, ruleEnd,
-    ...(lengthMs === undefined ? {} : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs) } }),
+    ...(lengthMs === undefined ? {}
+      : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
     firstStart: { before: shownStart(master, configuredZone), after: shownStart(block, configuredZone) },
   };
 }
@@ -6651,7 +6654,7 @@ export function describeCreateCalendarEventResult(result: CreateCalendarEventRes
 
 // As above, for the sides the update wrote.
 export function describeUpdateCalendarEventResult(result: UpdateCalendarEventResult): string {
-  const text = [describeStoppedRepeating(result.stoppedRepeating), describeSeriesShift(result.series), describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
+  const text = [describeStoppedRepeating(result.stoppedRepeating), describeSeriesShift(result.series, result.stoppedRepeating !== undefined), describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
     .filter(Boolean).join(' ');
   return text === '' ? '' : `. ${text}`;
 }
@@ -6669,10 +6672,15 @@ function describeStoppedRepeating(stopped: UpdateCalendarEventResult['stoppedRep
   return `One event is left, starting ${stopped.start}. Dropped with the repeat rule: ${describeDropped(stopped.dropped) ?? 'no edited or deleted occurrences'}.`;
 }
 
+/** How many edited occurrences a new series length does not reach. */
+export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrence')} ${n === 1 ? 'keeps its' : 'keep their'} own length`;
+
 /** A length, which a mistaken `end` can make days long, and a rule end the call did not name, each before and after. */
-function describeSeriesShift({ length, ruleEnd }: SeriesShift = {}): string {
+function describeSeriesShift({ length, ruleEnd }: SeriesShift = {}, oneLeft: boolean): string {
   return [
-    length && `Each occurrence now runs for ${length.after}; before, ${length.before}.`,
+    length && (oneLeft ? `The event left runs for ${length.after}; the series' occurrences ran for ${length.before}.`
+      : `The series' length changed from ${length.before} to ${length.after}.`),
+    length?.keepOwn && `${describeOwnLengths(length.keepOwn)}.`,
     ruleEnd && `The end of the repeat rule moved from ${ruleEnd.before} to ${ruleEnd.after}.`,
   ].filter(Boolean).join(' ');
 }
