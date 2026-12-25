@@ -199,6 +199,8 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
 const reminderFields = (plan: WritePlan): Record<string, string | undefined> => ({
   '5_reminders_added': plan.reminders && reminderList(plan.reminders.added),
   '5_reminders_removed': plan.reminders && reminderList(plan.reminders.removed),
+  '5_reminders_series': plan.reminders?.seriesLeavesDefaults
+    && 'This change will take the whole repeating event, not only this occurrence, off its calendar\'s default reminders: every occurrence will have the reminders stored on it.',
 });
 
 type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1];
@@ -208,15 +210,15 @@ type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>
  * step by hand: tool-schema.test.ts reads that handler's own destructure as text.
  */
 function updateEventFields(args: any): UpdateEventFields {
-  const { title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders } = args;
+  const { title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders, occurrence } = args;
   return {
-    title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders,
+    title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders, occurrence,
     participants: coerceParticipants(args.participants),
     clearFields: coerceStringArrayStrict(args.clearFields, 'clearFields'),
   };
 }
 
-const eventTitle = (event: CalendarEvent) => shown(event.title, TEXT_MAX) || 'an event with no title';
+const eventTitle = (event: { title?: string }) => shown(event.title, TEXT_MAX) || 'an event with no title';
 
 function eventWhen(event: CalendarEvent): string {
   const clock = (time: string | undefined, unresolvedZone: string | undefined) =>
@@ -226,17 +228,20 @@ function eventWhen(event: CalendarEvent): string {
   return [clock(start, unresolvedTimeZone), clock(end, unresolvedEndTimeZone)].filter(Boolean).join(' to ');
 }
 
+const occurrenceWhen = ({ on, now }: { on: string; now?: string }) => `one occurrence, on ${now === undefined ? on : `${now}, moved from ${on}`}`;
+
 async function eventFields(
   verb: string, args: any, sources: PreviewSources,
 ): Promise<BuiltFields> {
   const calendar = sources.calendar();
   const { event, scheduling } = await calendar.getCalendarEventById(args.eventId);
   const one = args.occurrence != null;
+  const deletesOne = one && verb === 'delete';
   // A single-occurrence delete refuses any series that schedules, so it mails no one.
   let plan: WritePlan | undefined;
-  let planned = one;
+  let planned = deletesOne;
   let refused: string | undefined;
-  if (!one) {
+  if (!deletesOne) {
     try {
       plan = verb === 'change'
         ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
@@ -260,8 +265,8 @@ async function eventFields(
   const cannotTell = scheduling.role === 'unknown' ? 'cannot tell: this account\'s calendar addresses could not be read'
     : 'cannot tell: the server could not plan this write now';
   return {
-    [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${eventTitle(event)}`,
-    '2_when': one ? shown(args.occurrence) : [eventWhen(event), ends].filter(Boolean).join(', '),
+    [`1_${verb}`]: `${deletesOne ? 'one occurrence of ' : ''}${eventTitle(plan?.occurrence ?? event)}`,
+    '2_when': deletesOne ? shown(args.occurrence) : one ? occurrenceWhen(plan?.occurrence ?? { on: shown(args.occurrence) }) : [eventWhen(event), ends].filter(Boolean).join(', '),
     ...(plan ? { ...planFields(plan, verb === 'change' && args.participants !== undefined), ...reminderFields(plan) }
       : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
     '4_unreadable_guests': plan?.unreadableGuests

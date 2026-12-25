@@ -494,13 +494,17 @@ input. `src/approval-preview.ts` puts them there
   event (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. A
   change to this account's own free/busy or reminders on an invitation it received (#287)
   shows `3_email` as no, by default, since that write always goes with scheduling off.
+  An update of one occurrence of a series (#146) shows that occurrence's own title, and in `2_when`
+  its date, or where it is now and where the series had it. It takes no series with guests, so it
+  mails no one and gets no `ask`.
   A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
   event's own clock and its zone named, unless the value carries its own offset. A rule, times
   only a single event can have, or reminders the write would refuse, or a
   series too long or too far off for a time zone definition, show as `3_refused`.
   Reminders are said in words (#200): a create shows the ones it sets as `3_reminders`, and an
   update shows `5_reminders_added` and `5_reminders_removed`, taken from the same run of the
-  write. An update that would be refused for removing a reminder without `replaceReminders`
+  write, and `5_reminders_series` when a change to one occurrence takes the whole series off its
+  calendar's defaults. An update that would be refused for removing a reminder without `replaceReminders`
   shows what would go as `3_refused`.
   Since the inputs are fields, an event that ends between the prompt and the call no longer
   matches, and the call is refused.
@@ -970,8 +974,8 @@ One nearby throw is a plain `Error`. The ORGANIZER address check validates the o
 configured CalDAV username through the participant validator — a configuration fault no
 argument can fix, so it is re-thrown in the plain class with its own wording.
 
-**The repeating-event refusal is `InvalidInputError`.** On update no argument fixes it, and on
-delete only `occurrence` does, and only for one occurrence of a series that qualifies (#146).
+**The repeating-event refusal is `InvalidInputError`.** On update and delete only `occurrence`
+fixes it, and only for one occurrence of a series that qualifies (#146).
 `InvalidParams` means "re-form the call", not "add a parameter": the caller resolves this by
 pointing a different id at it, passing `occurrence`, or doing the edit in the web client, all
 caller-side changes. `InternalError` would say a bare retry might work, and it never will: the
@@ -980,7 +984,12 @@ the write are `InvalidInputError` for the same reason. After it nothing is throw
 PUT, which is a plain `Error`: once the write has landed, an occurrence still listed or one the
 read could not show gone is returned as a result that leads with `Not removed:` or
 `Not confirmed:` and still carries `previousICalendar`, because an error would drop the recovery
-copy of a write that happened.
+copy of a write that happened. An update of one occurrence does the same, except that a series it
+undid is a plain `Error`: the record is as it was, so there is nothing to recover. Its PUT that
+gets a 5xx or no answer may have been stored, so the same read decides: a success where the
+occurrence reads as asked, the PUT's own error where the series reads as before (saying the write may still
+land, since a gateway can give up on one the server goes on to store), and otherwise
+`Not confirmed:`. Nothing is undone there, since what is stored may not be this call's write.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
 the call chain: it runs in the `create_calendar_event` / `update_calendar_event` handlers,
@@ -1966,8 +1975,8 @@ start, and a `Z` end beside it, because its rule repeats that UTC time and no `n
 carry it. `recurrenceId` follows the same rule, read in the frame of its own `RECURRENCE-ID`
 (on a listing, the stored frame of the occurrence: its override's `RECURRENCE-ID`, else the
 `RDATE` value or master start that produced it), so a floating one stays its clock. That makes
-it the value `delete_calendar_event` reads back as `occurrence`: a plain time there is read on
-the configured clock, the series' own frame serving only to write the `EXDATE` and to refuse an
+it the value `occurrence` reads back: a plain time there is read on the configured clock, the
+series' own frame serving only to write the `EXDATE` or `RECURRENCE-ID` and to refuse an
 occurrence that frame cannot name. The read descriptions share one constant for this
 (`CALENDAR_READ_TIMES` in `src/index.ts`), which states that an event in the configured zone
 carries nothing more. The row is rebuilt without the parse metadata, because
@@ -2162,8 +2171,10 @@ its own in that zone. Such a side is written in UTC when every side of the event
 instant (both carry `Z`/an offset, or the other is stored in UTC); beside a wall clock it is
 refused, since the pair would otherwise be in two forms. On update, a stored UTC side whose
 rewrite would land in that second pass keeps the pair in UTC. A write moves a skipped clock
-forward and its refusals say so, but `delete_calendar_event` refuses a plain `occurrence` in the
-gap: read forward, it would name the next occurrence, and the exclusion cannot be undone.
+forward and its refusals say so, but a plain `occurrence` in the gap is refused: read forward, it
+would name the next occurrence. A repeating event's start is refused there too, and so is the new start
+of one occurrence; both refuse a start or an end in the second pass (#146). An end in the gap is
+moved forward as on any event.
 
 **The write is canonicalised; the read is not, and that is a real round-trip asymmetry.** A
 `timeZone` argument is written as `validateCallerTimezone`'s canonical spelling, as is the
@@ -2303,9 +2314,7 @@ year. A stored definition with no `TZUNTIL`, the web app's own form for such a s
 alone and assumed not to run out: only that line is looked for, not whether the definition's own
 yearly rules end or it has none. A menu rule whose end lies past either limit is refused
 with `SeriesTooLongError`, or treated as having no end where the caller says it was already
-stored. A record carrying `RDATE` is refused outright. Only `create_calendar_event` reaches
-any of this yet: `update_calendar_event` refuses every repeating event first
-(`recurringSeriesRefusal`).
+stored. A record carrying `RDATE` is refused outright.
 
 ### A calendar window's DAY is a local day
 
@@ -2670,7 +2679,8 @@ write path.
 
 **A success answer that is not a complete multistatus is an error** (#239), on this follow-up
 read and on every other calendar-object read: the listing, the lookup's UID query and url fetch,
-and the occurrence delete's expansion. tsdav hands back one stand-in entry for a 2xx body it
+the expansions the occurrence delete, update and read make, and the reads of the stored record an
+occurrence update makes when undoing a write, after it and, where its answer had no etag, before. tsdav hands back one stand-in entry for a 2xx body it
 cannot parse, and the query leg filters that entry out, so the calendar reads as empty; xml-js
 also recovers a body cut after a complete `response` as if it were whole. RFC 4791 §7.8 and §7.9
 require a multistatus. So every such read passes `checkedReadFetch`, which throws
@@ -2678,9 +2688,9 @@ require a multistatus. So every such read passes `checkedReadFetch`, which throw
 `multistatus` does not close. An empty multistatus, self-closed or not, is the valid empty window
 (RFC 4918 §13). A non-2xx answer passes untouched, so tsdav's own throw and the url fetch's
 not-found classification see it as before. The check lives in the fetch, not in what tsdav
-returns, because the stand-in never reaches the caller of a query. The only read after a write,
-the occurrence delete's confirmation, already catches every throw as not confirmed, so the
-error's "Nothing was changed" holds.
+returns, because the stand-in never reaches the caller of a query. Every read after a write (the
+confirmation of an occurrence delete or update, and those reads around an undo) catches the throw and
+reports the write in its own words, so the error's "Nothing was changed" is never shown for one.
 
 One row that carries no recurrence claim in either direction is the placeholder a resource
 with no parseable VEVENT produces (`{ id, url, title: 'Untitled', unreadable: true }`). It is

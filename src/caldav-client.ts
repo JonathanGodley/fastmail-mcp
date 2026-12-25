@@ -482,7 +482,7 @@ export function extractVEvent(data: string): string | null {
 }
 
 /**
- * Whether a STORED calendar resource holds a repeating series; what update refuses on, and delete
+ * Whether a STORED calendar resource holds a repeating series; what update and delete refuse on
  * without `occurrence`.
  * Read off the resource, never a listing row, whose RRULE expansion has stripped.
  *
@@ -527,12 +527,12 @@ export type EventWriteAction = 'update' | 'delete' | 'respond';
 const actionVerb = (action: EventWriteAction) => (action === 'respond' ? 'answer' : action);
 
 /**
- * The refusal update, delete and respond raise on a whole repeating event: no tool can say yet
- * which occurrences a write is for (#146). There is no override parameter, and the message says
- * so, or an LLM caller spends turns hunting for one. Delete's message offers `occurrence` only
- * when `assessOccurrenceSeries` would accept the series, so a caller is never sent to a parameter
- * the next call refuses; otherwise it gives that function's reason. Respond refuses for its own
- * reason: an answer would answer every occurrence, and one occurrence cannot be answered here.
+ * The refusal update, delete and respond raise on a whole repeating event (#146). There is no
+ * override parameter, and the message says so, or an LLM caller spends turns hunting for one.
+ * Update's and delete's offer `occurrence` only when it would accept the series, so a caller is
+ * never sent to a parameter the next call refuses; otherwise they give the reason. Respond
+ * refuses for its own reason: an answer would answer every occurrence, and one occurrence cannot
+ * be answered here.
  */
 export function recurringSeriesRefusal(
   action: EventWriteAction,
@@ -555,11 +555,13 @@ export function recurringSeriesRefusal(
   const readOnly = 'get_calendar_event still works on this id and is read-only.';
   if (action === 'update') {
     return new InvalidInputError(
-      `${name} is a repeating event, and this server will not update it. `
-      + 'Changing it would move every occurrence, and where single occurrences have already been edited on their own there is no agreed answer for what should happen to them. '
+      `${name} is a repeating event, and this server will not update it as a whole. `
       + 'There is no parameter, flag or confirmation that overrides this, so do not look for one: '
       + notWhole
-      + 'Use the Fastmail web interface to change a repeating event, including a single occurrence of one. '
+      + (occurrenceRefusal === undefined
+        ? `To change one occurrence, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row${rowHint('update')}. `
+        : `One occurrence of it cannot be changed here either: ${occurrenceRefusal}. `)
+      + 'Use the Fastmail web interface to change every occurrence. '
       + readOnly,
     );
   }
@@ -576,7 +578,7 @@ export function recurringSeriesRefusal(
   );
 }
 
-// ---- deleting one occurrence of a series (#146) ----
+// ---- one occurrence of a series (#146) ----
 
 /** Which occurrence a value names: a date for an all-day series, else an instant. */
 type OccurrenceKey = { kind: 'date'; date: string } | { kind: 'instant'; ms: number };
@@ -612,7 +614,7 @@ function readOccurrenceKey(line: string): OccurrenceKey | undefined {
   return { kind: 'instant', ms: resolveCalendarInstantMs(wallClockIso(d.value), zone) };
 }
 
-/** A series `deleteCalendarEvent` can remove one occurrence from; see `assessOccurrenceSeries`. */
+/** A series one occurrence of which can be written or read; see `assessOccurrenceSeries`. */
 interface OccurrenceSeries {
   frame: 'date' | 'utc' | 'zoned';
   /** The master DTSTART's value: `YYYYMMDD`, `YYYYMMDDTHHMMSS` or `…Z`. */
@@ -682,16 +684,17 @@ function resourcePropertyNames(icalData: string): string[] | undefined {
 }
 
 /**
- * Whether one occurrence of this stored series can be excluded here, or why not.
+ * Whether one occurrence of this stored series can be deleted, changed or read here, or why not.
  *
  * Accepted: exactly one master (no RECURRENCE-ID) carrying the resource's only RRULE, plus
  * override blocks. The property gates read the whole resource (`resourcePropertyNames`), so
- * an email VALARM's ATTENDEE refuses too. Any ATTENDEE or ORGANIZER refuses because whether a
- * series write may mail attendees is undecided (#114).
+ * an email VALARM's ATTENDEE refuses too. Any ATTENDEE or ORGANIZER refuses a delete because
+ * whether a series write may mail attendees is undecided (#114); a change has its own test of who
+ * the series reaches (`occurrencePeopleRefusal`), and a read mails no one.
  *
  * Returns the reason as a clause of the server's own words with any stored value already echoed.
  */
-function assessOccurrenceSeries(icalData: string): { series: OccurrenceSeries } | { reason: string } {
+function assessOccurrenceSeries(icalData: string, action: OccurrenceAction): { series: OccurrenceSeries } | { reason: string } {
   const names = resourcePropertyNames(icalData);
   if (!names) {
     return { reason: 'it is stored in a malformed form' };
@@ -704,7 +707,7 @@ function assessOccurrenceSeries(icalData: string): { series: OccurrenceSeries } 
   if (masters.length !== 1 || count('RRULE') !== 1 || !hasOwnICalProperty(master, 'RRULE')) {
     return { reason: 'it is not one series with a single repeat rule on one main event' };
   }
-  if (count('ATTENDEE') + count('ORGANIZER') > 0) {
+  if (action === 'delete' && count('ATTENDEE') + count('ORGANIZER') > 0) {
     return { reason: 'it has attendees or an organizer, and this server writes no repeating event that could mail them' };
   }
   if (count('RDATE') > 0) {
@@ -775,12 +778,49 @@ function assessOccurrenceSeries(icalData: string): { series: OccurrenceSeries } 
   };
 }
 
-/** What the occurrence argument resolves to: the occurrence to verify, and the EXDATE value. */
+type OccurrenceAction = 'delete' | 'update' | 'read';
+
+const OCCURRENCE_DONE: Record<OccurrenceAction, string> = { delete: 'deleted', update: 'changed', read: 'read' };
+/** What a refusal ends its first sentence with; a read leaves nothing to reassure about. */
+const nothingDone = (action: OccurrenceAction) => (action === 'read' ? '' : ` Nothing was ${OCCURRENCE_DONE[action]}.`);
+const rowHint = (action: OccurrenceAction) => (action === 'delete' ? ''
+  : ', or its start for the first occurrence, whose row has no recurrenceId');
+
+function occurrenceSeriesRefusal(action: OccurrenceAction, title: string, reason: string): InvalidInputError {
+  return new InvalidInputError(
+    `"${echoCallerText(title)}" is a repeating event, but one occurrence of it cannot be ${OCCURRENCE_DONE[action]} here: ${reason}.${nothingDone(action)}`,
+  );
+}
+
+function requireOccurrenceText(occurrence: unknown, action: OccurrenceAction): string {
+  if (typeof occurrence === 'string' && occurrence.trim() !== '') return occurrence;
+  throw new InvalidInputError(
+    `occurrence must be a non-empty string; received ${typeof occurrence === 'string' ? 'a blank string' : Array.isArray(occurrence) ? 'array' : typeof occurrence}.`
+    + `${nothingDone(action)} Pass the recurrenceId of the occurrence's list_calendar_events row${rowHint(action)}.`,
+  );
+}
+
+function unusableExpansion(action: OccurrenceAction, title: string, occurrence: string, why: string): InvalidInputError {
+  return new InvalidInputError(
+    `The calendar server's expansion of "${echoCallerText(title)}" around occurrence "${echoCallerText(occurrence)}" cannot be used: ${why}.${nothingDone(action)}`,
+  );
+}
+
+function notAnOccurrence(action: OccurrenceAction, title: string, occurrence: string): InvalidInputError {
+  return new InvalidInputError(
+    `occurrence "${echoCallerText(occurrence)}" is not a current occurrence of "${echoCallerText(title)}": the calendar server's own expansion of the `
+    + `series has no occurrence there, which is also what an occurrence already deleted looks like.${nothingDone(action)} `
+    + `Pass the recurrenceId of a list_calendar_events row of this series${rowHint(action)}.`,
+  );
+}
+
+/** What the occurrence argument resolves to: the occurrence to verify, and how the series' own frame writes it. */
 interface ResolvedOccurrence {
   target: OccurrenceKey;
-  /** The EXDATE line, unfolded. */
-  line: string;
-  /** The excluded occurrence by the display rule in the configured zone, or its date. */
+  /** The parameters, each with its leading `;`, and the value that name it on any property line. */
+  params: string;
+  value: string;
+  /** The occurrence by the display rule in the configured zone, or its date. */
   display: string;
   written: CalendarZoneWriteInfo;
   /** See `DeleteCalendarEventResult.occurrence.writtenAs`. */
@@ -795,28 +835,30 @@ interface ResolvedOccurrence {
  * the same instant, which refuses DST-shifted instances and the second pass through a repeated
  * hour there.
  */
-function resolveOccurrence(occurrence: string, series: OccurrenceSeries, title: string, configuredZone: string): ResolvedOccurrence {
+function resolveOccurrence(
+  occurrence: string, series: OccurrenceSeries, title: string, configuredZone: string, action: OccurrenceAction,
+): ResolvedOccurrence {
   let serialized: string;
   try {
     serialized = validateAndFormatICalDate(occurrence, 'occurrence');
   } catch (err) {
-    if (err instanceof InvalidInputError) throw new InvalidInputError(`${err.message}. Nothing was deleted.`);
+    if (err instanceof InvalidInputError) throw new InvalidInputError(`${err.message}.${nothingDone(action)}`);
     throw err;
   }
   const quoted = `"${echoCallerText(occurrence)}"`;
   const refuse = (why: string) => new InvalidInputError(
-    `occurrence ${quoted} does not name an occurrence of "${echoCallerText(title)}": ${why}. Nothing was deleted. `
-    + 'Pass the recurrenceId of the occurrence\'s list_calendar_events row.',
+    `occurrence ${quoted} does not name an occurrence of "${echoCallerText(title)}": ${why}.${nothingDone(action)} `
+    + `Pass the recurrenceId of the occurrence's list_calendar_events row${rowHint(action)}.`,
   );
-  // For a real occurrence this server will not exclude, unlike `refuse`.
+  // For a real occurrence this server will not write, unlike `refuse`.
   const decline = (why: string) => new InvalidInputError(
-    `occurrence ${quoted} of "${echoCallerText(title)}" ${why}. Nothing was deleted.`,
+    `occurrence ${quoted} of "${echoCallerText(title)}" ${why}.${nothingDone(action)}`,
   );
   const isDate = /^\d{8}$/.test(serialized);
   if (series.frame === 'date') {
     if (!isDate) throw refuse('the series is all-day, so its occurrences are dates; pass a date-only value (YYYY-MM-DD)');
     const display = formatICalDate(serialized)!;
-    return { target: { kind: 'date', date: serialized }, line: `EXDATE;VALUE=DATE:${serialized}`, display, written: { kind: 'allday' } };
+    return { target: { kind: 'date', date: serialized }, params: ';VALUE=DATE', value: serialized, display, written: { kind: 'allday' } };
   }
   if (isDate) throw refuse('the series has a time of day, so a date alone does not say which occurrence; pass the row\'s recurrenceId or start');
 
@@ -832,34 +874,40 @@ function resolveOccurrence(occurrence: string, series: OccurrenceSeries, title: 
 
   const offset = series.frame === 'zoned' ? zoneOffsetMsAt(ms, series.zone) : 0;
   const wall = new Date(ms + offset).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, '');
-  // A rule (BYHOUR) or a clock change can put a real occurrence at another time of day; the
-  // exclusion is built from the start's time, so only those occurrences are accepted.
-  if (wall.slice(9, 15) !== series.value.slice(9, 15)) {
-    throw decline('is not at the series\' own start time of day, and this server only removes occurrences at that time');
+  // A rule (BYHOUR) or a clock change can put a real occurrence at another time of day; what is
+  // written names it by the start's time, so a write accepts only those occurrences.
+  if (action !== 'read' && wall.slice(9, 15) !== series.value.slice(9, 15)) {
+    throw decline(`is not at the series' own start time of day, and this server only ${action === 'delete' ? 'removes' : 'changes'} occurrences at that time`);
   }
   if (series.frame === 'utc') {
-    return { target: { kind: 'instant', ms }, line: `EXDATE:${wall}Z`, display, written: { kind: 'utc' }, writtenAs: formatICalDate(`${wall}Z`)! };
+    return { target: { kind: 'instant', ms }, params: '', value: `${wall}Z`, display, written: { kind: 'utc' }, writtenAs: formatICalDate(`${wall}Z`)! };
   }
   if (resolveCalendarInstantMs(wallClockIso(wall), series.zone) !== ms) {
-    throw decline('falls in the second pass through an hour the clocks repeat, which an exclusion in the series\' zone cannot name');
+    if (action === 'read') return { target: { kind: 'instant', ms }, params: '', value: icalUtc(ms), display, written: { kind: 'utc' } };
+    throw decline(`falls in the second pass through an hour the clocks repeat, which ${action === 'delete' ? 'an exclusion' : 'a clock'} in the series' zone cannot name`);
   }
   return {
     target: { kind: 'instant', ms },
-    line: `EXDATE;TZID=${series.storedTzid}:${wall}`,
+    params: `;TZID=${series.storedTzid}`,
+    value: wall,
     display,
     written: { kind: 'zoned', zone: series.zone },
     ...(!zoneNamesEqual(series.zone!, configuredZone) && { writtenAs: formatICalDate(wall)! }),
   };
 }
 
-/** Whether an expanded resource holds the occurrence: by RECURRENCE-ID, or as the bare first instance. */
+/** What `CalDAVCalendarClient.expandSeries` read of one series. */
+type ExpandedSeries = { blocks: string[] } | { absent: true } | { unusable: string };
+
+/** The occurrence an expanded block is: by RECURRENCE-ID, or its start as the bare first instance. */
+function expandedOccurrenceKey(block: string): OccurrenceKey | undefined {
+  const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0] ?? parseAllICalProperties(block, 'DTSTART')[0];
+  return line === undefined ? undefined : readOccurrenceKey(line);
+}
+
+/** Whether an expanded resource holds the occurrence. */
 function expandedHoldsOccurrence(blocks: string[], target: OccurrenceKey): boolean {
-  return blocks.some((block) => {
-    const id = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
-    if (id !== undefined) return sameOccurrence(readOccurrenceKey(id), target);
-    const start = parseAllICalProperties(block, 'DTSTART')[0];
-    return start !== undefined && sameOccurrence(readOccurrenceKey(start), target);
-  });
+  return blocks.some(block => sameOccurrence(expandedOccurrenceKey(block), target));
 }
 
 /**
@@ -883,6 +931,172 @@ function occurrenceWindow(target: OccurrenceKey): { start: string; end: string }
     start: shiftIsoMs(new Date(from).toISOString(), -MAX_UTC_OFFSET_MS),
     end: shiftIsoMs(new Date(to).toISOString(), MAX_UTC_OFFSET_MS),
   };
+}
+
+/** `occurrenceWindow` around each of `keys`, the overlapping ones joined. */
+function occurrenceWindows(keys: OccurrenceKey[]): Array<{ start: string; end: string }> {
+  const windows = keys.map(occurrenceWindow).sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+  const joined: typeof windows = [];
+  for (const window of windows) {
+    const last = joined.at(-1);
+    if (last && Date.parse(window.start) <= Date.parse(last.end)) {
+      if (Date.parse(window.end) > Date.parse(last.end)) last.end = window.end;
+    } else joined.push(window);
+  }
+  return joined;
+}
+
+/** An occurrence's start as a read shows it. */
+const displayOccurrence = (key: OccurrenceKey, zone: string) => (key.kind === 'date' ? formatICalDate(key.date)! : displayInstant(key.ms, zone));
+
+const occurrenceMapKey = (key: OccurrenceKey) => (key.kind === 'date' ? `date:${key.date}` : `ms:${key.ms}`);
+
+/** What a block says of an occurrence, in a form that compares equal however the server spells it. */
+interface OccurrenceContent {
+  start?: string;
+  endMs?: number;
+  title: string;
+  description: string;
+  location: string;
+  transparency: string;
+}
+
+/**
+ * Reminders are left out: how the server's expansion returns an alarm it was just sent is not
+ * measured, and a false mismatch would undo a good write.
+ */
+function occurrenceContent(block: string, configuredZone: string): OccurrenceContent {
+  const startLine = parseAllICalProperties(block, 'DTSTART')[0];
+  const start = startLine === undefined ? undefined : readOccurrenceKey(startLine);
+  const text = (name: string) => unescapeICalText(parseICalValue(block, name) ?? '').trim();
+  return {
+    start: start && occurrenceMapKey(start),
+    // Dates are compared as dates: two of them can be one midnight in a zone that skipped a day.
+    endMs: veventEnd(block, start?.kind === 'date' ? 'UTC' : configuredZone, 0).endMs,
+    title: text('SUMMARY'),
+    description: text('DESCRIPTION'),
+    location: text('LOCATION'),
+    transparency: readTransparency(block),
+  };
+}
+
+const sameContent = (a: OccurrenceContent, b: OccurrenceContent) =>
+  (Object.keys({ ...a, ...b }) as Array<keyof OccurrenceContent>).every(key => a[key] === b[key]);
+
+/** The largest value an iCalendar INTEGER holds. */
+const MAX_ICAL_INTEGER = 2_147_483_647;
+
+/**
+ * One above the highest SEQUENCE on any of `blocks`, or undefined where that is not a number the
+ * property can hold, or a stored one is not: a write refuses rather than replace such a value.
+ */
+function raisedSequence(blocks: string[]): number | undefined {
+  const stored = blocks.map((block) => {
+    const lines = parseAllICalProperties(block, 'SEQUENCE');
+    const value = parseICalValue(block, 'SEQUENCE')?.trim() ?? '';
+    return lines.length === 0 ? 0 : lines.length === 1 && /^\d+$/.test(value) ? Number(value) : NaN;
+  });
+  const next = 1 + Math.max(...stored);
+  return next <= MAX_ICAL_INTEGER ? next : undefined;
+}
+
+/**
+ * Why no occurrence of this series can be changed, whichever it is, as far as the record alone
+ * says; else its ORGANIZER values and ATTENDEE lines, which decide the rest. Both are read over
+ * the whole record: one outside a block's own lines could still reach the server. An alarm's are
+ * not, since an email reminder's recipient is no guest.
+ */
+function occurrencePeople(data: string): { reason: string } | { organizers: string[]; attendees: string[] } {
+  const organizers: string[] = [];
+  const attendees: string[] = [];
+  let unnamed = false;
+  walkICalComponents(data, (line, stack) => {
+    if (stack.includes('VALARM')) return;
+    const name = propertyName(line);
+    if (name === 'ORGANIZER') organizers.push(line);
+    if (name === 'ATTENDEE') attendees.push(line);
+    // A line whose name cannot be read could be an ORGANIZER to the server (#278), where one can stand.
+    const holdsPeople = stack.length > 1 && stack[1] !== 'VTIMEZONE';
+    if (holdsPeople && name === undefined && line.trim() !== '') unnamed = true;
+  });
+  if (unnamed) return { reason: 'it is stored in a malformed form' };
+  const blocks = extractVEventBlocks(data);
+  if (blocks.some(block => parseAllICalProperties(block, 'ORGANIZER').length > 1)) return { reason: 'it names more than one organizer' };
+  if (organizers.length === 0 && attendees.length > 0) {
+    return { reason: 'it lists attendees but no organizer, so whether anyone would be mailed is unknown' };
+  }
+  const addresses = organizers.map((line) => {
+    const split = splitPropertyLine(line);
+    return split && organizerAddress(split.value);
+  });
+  if (addresses.some(address => address === undefined)) return { reason: 'its organizer cannot be read' };
+  if (raisedSequence(blocks) === undefined) return { reason: 'the revision number stored on it is not one this server can raise' };
+  return { organizers: addresses.map(address => asciiLower(address!)), attendees };
+}
+
+/** `data` with each VEVENT block replaced by what `edit` returns for it; every byte outside them is kept. */
+function editVEvents(data: string, edit: (block: string, index: number) => string): string {
+  const lines = icalContentLines(data);
+  let out = '';
+  let at = 0;
+  veventSpans(lines.map(l => l.text)).forEach((span, index) => {
+    const start = lines[span.start].start;
+    const end = lines[span.end].end;
+    out += data.slice(at, start) + edit(data.slice(start, end), index);
+    at = end;
+  });
+  return out + data.slice(at);
+}
+
+/**
+ * The whole event block an unedited occurrence stands for (#146), as the web app stores an edited
+ * one (docs/fastmail-action-availability.md, "Editing one occurrence of a series"): the series
+ * block without its rule and exclusions, naming and starting at the occurrence. Its end is the one
+ * the server's own expansion gives it, written as the series writes its own; a length is kept.
+ */
+function occurrenceBlock(master: string, resolved: ResolvedOccurrence, expandedBlock: string, configuredZone: string): string {
+  const lineEnding = detectLineEnding(master);
+  const fold = (line: string) => foldICalLine(line, lineEnding);
+  let block = removeAllICalProperties(removeAllICalProperties(master, 'RRULE'), 'EXDATE');
+  const named = `${resolved.params}:${resolved.value}`;
+  block = replaceICalProperty(block, 'DTSTART', [`RECURRENCE-ID${named}`, `DTSTART${named}`].map(fold).join(lineEnding));
+  const endLine = parseAllICalProperties(master, 'DTEND')[0];
+  if (endLine === undefined) return block;
+
+  const unreadable = () => new InvalidInputError('The end of that occurrence cannot be read. Nothing was changed.');
+  if (resolved.target.kind === 'date') {
+    const date = parseICalValue(expandedBlock, 'DTEND')?.trim() ?? '';
+    if (!/^\d{8}$/.test(date)) throw unreadable();
+    return replaceICalProperty(block, 'DTEND', fold(`DTEND;VALUE=DATE:${date}`));
+  }
+  const { endMs } = veventEnd(expandedBlock, configuredZone, 0);
+  if (endMs === undefined) throw unreadable();
+  const end = describeDateProperty(endLine);
+  if (end.frame === 'utc') return replaceICalProperty(block, 'DTEND', fold(`DTEND:${icalUtc(endMs)}`));
+  const zone = end.frame === 'zoned' ? normalizeZoneForComparison(end.tzid!) : undefined;
+  const clock = zone !== undefined && isUsableTimezone(zone) ? plainClockIn(endMs, zone) : undefined;
+  if (clock !== undefined && WALL_CLOCK_ISO_RE.test(clock)) {
+    return replaceICalProperty(block, 'DTEND', fold(`DTEND;TZID=${extractTzidParam(endLine)}:${clock.replace(/[-:]/g, '')}`));
+  }
+  // No clock in its zone names this end (the second pass of a repeated hour): a length does.
+  const startMs = resolved.target.ms;
+  return replaceICalProperty(block, 'DTEND', `DURATION:PT${(endMs - startMs) / 1000}S`);
+}
+
+/** One occurrence the server's own expansion has shown to exist, for a change or a read. */
+interface ProvenOccurrence {
+  /** The caller's own value. */
+  named: string;
+  resolved: ResolvedOccurrence;
+  series: OccurrenceSeries;
+  /** Where the block of an occurrence already edited stands among the record's VEVENTs. */
+  editedAt?: number;
+  /** Its block as stored, else the one `occurrenceBlock` makes. */
+  block: string;
+  /** Where it is now, which for an edited one need not be near `resolved.target`. */
+  currentStart: OccurrenceKey;
+  /** The server's expansion around both, by `occurrenceMapKey`. */
+  shown: Map<string, string>;
 }
 
 /**
@@ -1481,6 +1695,8 @@ function storedReminders(text: string, login: string): { stored: StoredReminder[
 export interface ReminderChanges {
   added: CalendarReminder[];
   removed: CalendarReminder[];
+  /** A change to one occurrence takes the whole series off its calendar's defaults. */
+  seriesLeavesDefaults?: true;
 }
 
 /** What a `reminders` write did, for the response (#200). */
@@ -1491,6 +1707,8 @@ export interface ReminderOutcome {
   leftDefaults: boolean;
   /** Stored reminders this server cannot write, kept beside a removal. */
   unsupportedKept: number;
+  /** The write was to one occurrence, and `leftDefaults` is of the whole series. */
+  ofOccurrence?: true;
 }
 
 /**
@@ -2887,6 +3105,7 @@ function writeUpdatedTimes(
   callerZone: string | undefined,
   configuredZone: string,
   lineEnding: string,
+  ofSeries: boolean,
 ): WrittenSides {
   const configured: WriteTarget = {
     kind: 'zone', tzid: configuredZone, zone: configuredZone, source: callerZone === undefined ? 'default' : 'configured',
@@ -2975,10 +3194,12 @@ function writeUpdatedTimes(
       othersStoredUtc.push(other.frame === 'utc');
     }
   }
-  settleSecondPass(sides, othersStoredUtc, (label) => {
+  const zoneOf = (label: 'start' | 'end') => {
     const target = targets.get(label);
     return target?.kind === 'zone' ? target.zone : configuredZone;
-  }, lineEnding);
+  };
+  if (ofSeries) refuseSeriesClock(sides, 'An occurrence of a repeating event', callerZone ?? configuredZone, zoneOf);
+  settleSecondPass(sides, othersStoredUtc, zoneOf, lineEnding);
   return sides;
 }
 
@@ -4967,6 +5188,13 @@ export interface UpdateCalendarEventResult {
   reminders?: ReminderOutcome;
   /** Set, and nothing written, on a dry run. */
   plan?: WritePlan;
+  /** Set when a change to one occurrence landed but was not shown to have done what was asked (#146). */
+  unconfirmed?: {
+    /** The sentence that leads the result, starting `Not confirmed:` or `Not as asked:`. */
+    failure: string;
+    /** The whole stored resource before the write, raw. */
+    previousICalendar: string;
+  };
   /** Collections that failed to list, so were not searched for another copy (#136). */
   brokenCollections?: BrokenCollections;
 }
@@ -5143,6 +5371,24 @@ class SeriesTimesError extends InvalidInputError {}
 
 type NewEventTimes = { start: string; end: string; timeZone?: string | null };
 
+/**
+ * Refuse a start or end no clock in its zone names, and a start daylight saving skips: a single
+ * event is written in UTC or moved forward there, which in a series would be another clock than
+ * its other occurrences'. Runs before `settleSecondPass`, which clears the mark.
+ */
+function refuseSeriesClock(sides: WrittenSides, what: string, readZone: string, zoneOf: (label: 'start' | 'end') => string): void {
+  const named = (zone: string) => describeUntrustedAt(zone, ZONE_ECHO_LIMIT);
+  const secondPass = sides.find(side => side.formatted.secondPass);
+  if (secondPass) {
+    throw new SeriesTimesError(`${what} cannot start or end in the hour that repeats when daylight saving ends, and `
+      + `${secondPass.label} "${echoCallerText(secondPass.formatted.input ?? '')}" falls in its second pass in time zone "${named(zoneOf(secondPass.label))}". Pick another time.`);
+  }
+  const start = sides.find(side => side.label === 'start');
+  if (start?.formatted.moved) {
+    throw new SeriesTimesError(`${what} cannot start at "${echoCallerText(start.formatted.input ?? '')}": daylight saving skips that time that day in time zone "${named(readZone)}". Pick another time.`);
+  }
+}
+
 /** A new event's `timeZone`, refused beside a start or end that names its own zone (#157). */
 function newEventCallerZone(event: NewEventTimes): string | undefined {
   if (event.timeZone === undefined) return undefined;
@@ -5166,16 +5412,7 @@ function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, con
     { label: 'start', propName: 'DTSTART', formatted: formatDateTimeProperty('DTSTART', event.start, target, zone, configuredZone, '\r\n') },
     { label: 'end', propName: 'DTEND', formatted: formatDateTimeProperty('DTEND', event.end, target, zone, configuredZone, '\r\n') },
   ];
-  if (repeating) {
-    const secondPass = sides.find(side => side.formatted.secondPass);
-    if (secondPass) {
-      throw new SeriesTimesError('A repeating event cannot start or end in the hour that repeats when daylight saving ends, and '
-        + `${secondPass.label} "${echoCallerText(event[secondPass.label])}" falls in its second pass in time zone "${zone}". Pick another time.`);
-    }
-    if (sides[0].formatted.moved) {
-      throw new SeriesTimesError(`A repeating event cannot start at "${echoCallerText(event.start)}": daylight saving skips that time that day in time zone "${zone}". Pick another time.`);
-    }
-  }
+  if (repeating) refuseSeriesClock(sides, 'A repeating event', zone, () => zone);
   settleSecondPass(sides, [], () => zone, '\r\n');
   const [startFormatted, endFormatted] = sides.map(side => side.formatted);
 
@@ -5419,6 +5656,11 @@ export interface WritePlan {
   unreadableGuests: number;
   /** Set when the call passed `reminders`. */
   reminders?: ReminderChanges;
+  /**
+   * The one occurrence the write is for: the start the series gives it, its own title, and its
+   * current start where a change has moved it, times as a read shows them.
+   */
+  occurrence?: { on: string; title: string; now?: string };
 }
 
 /**
@@ -5708,7 +5950,9 @@ export function describeUpdateCalendarEventResult(result: UpdateCalendarEventRes
 function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
   if (!outcome) return '';
   return [
-    outcome.leftDefaults ? 'The event no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.' : '',
+    !outcome.leftDefaults ? ''
+      : outcome.ofOccurrence ? 'The whole repeating event, not only this occurrence, no longer follows its calendar\'s default reminders: every occurrence now has the reminders stored on it.'
+        : 'The event no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.',
     outcome.unsupportedKept > 0
       ? `${outcome.unsupportedKept === 1 ? 'One reminder' : `${outcome.unsupportedKept} reminders`} this server cannot write ${outcome.unsupportedKept === 1 ? 'was' : 'were'} kept; remove ${outcome.unsupportedKept === 1 ? 'it' : 'them'} in Fastmail.`
       : '',
@@ -5717,16 +5961,21 @@ function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
 
 /**
  * update_calendar_event's result content: the confirmation sentence with `brokenNote` appended,
- * and for a reminders removal a second item carrying the removed alarms raw, as data
+ * and for a reminders removal, or a change to one occurrence not shown to have worked, a second
+ * item carrying the removed alarms or the pre-write resource raw, as data
  * (docs/conventions.md, "Writing a record the tool can only partly see").
  */
 export function updateCalendarEventContent(
   result: UpdateCalendarEventResult,
   brokenNote: string,
 ): Array<{ type: 'text'; text: string }> {
-  const text = `Calendar event updated. Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${brokenNote}`;
+  const text = `${result.unconfirmed?.failure ?? 'Calendar event updated.'} Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${brokenNote}`;
   const removed = result.reminders?.removed ?? [];
-  return removed.length === 0 ? [{ type: 'text', text }] : [{ type: 'text', text }, { type: 'text', text: toolJson({ removedReminders: removed }) }];
+  const extra = {
+    ...(removed.length === 0 ? {} : { removedReminders: removed }),
+    ...(result.unconfirmed && { previousICalendar: result.unconfirmed.previousICalendar }),
+  };
+  return Object.keys(extra).length === 0 ? [{ type: 'text', text }] : [{ type: 'text', text }, { type: 'text', text: toolJson(extra) }];
 }
 
 /**
@@ -5777,6 +6026,202 @@ function rejectTimezoneConflict(value: string, label: 'start' | 'end', callerZon
       `bare wall-clock value (no Z, no offset) for timeZone to qualify.`
     );
   }
+}
+
+/** What `updateCalendarEvent` takes beside the id. */
+export interface UpdateEventFields {
+  title?: string;
+  description?: string;
+  start?: string;
+  end?: string;
+  location?: string;
+  participants?: Array<{ email: string; name?: string }>;
+  clearFields?: string[];
+  // The zone a designator-less start/end is read in (#157, #257); omitted, the configured zone,
+  // or floating on a floating event. With both sides it also re-zones the event; with one, the
+  // value is still written in the event's own zone (`writeUpdatedTimes`).
+  timeZone?: string | null;
+  /**
+   * Free/busy (#194). Omitted leaves the stored value alone; exclusive with
+   * `clearFields: ['transparency']`.
+   */
+  transparency?: string;
+  /** Whether the server's scheduling runs for this write (#271); coerced leniently. */
+  notify?: unknown;
+  /** The whole reminder list (#200); omitted leaves the stored reminders alone. */
+  reminders?: unknown;
+  /** Allows `reminders` to remove a stored reminder; coerced leniently. */
+  replaceReminders?: unknown;
+  /** One occurrence of a repeating event (#146), as `deleteCalendarEvent` takes it. */
+  occurrence?: unknown;
+  /** Refused beside `occurrence`: a rule is the series' own. */
+  recurrenceRule?: unknown;
+}
+
+/**
+ * Validate an update's own fields and patch them into the first VEVENT of `stored`: everything but
+ * guests, reminders and the timestamps. `ofSeries` marks one occurrence of a repeating event,
+ * whose new times are held to what create holds a series' times to.
+ */
+function patchEventFields(stored: string, fields: UpdateEventFields, configuredZone: string, ofSeries = false) {
+  const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+  const dateTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+  // Trimmed as validateAndFormatICalDate trims, or a padded value it accepts is refused here.
+  const isoShaped = (value: string) => {
+    const trimmed = String(value).trim();
+    return datePattern.test(trimmed) || dateTimePattern.test(trimmed);
+  };
+  // Unvalidated by definition, so echoed.
+  if (fields.start !== undefined && !isoShaped(fields.start)) {
+    throw new InvalidInputError(`Invalid start date format: "${echoCallerText(fields.start)}". Expected ISO 8601 (e.g. 2026-04-07T14:00:00Z or 2026-04-07)`);
+  }
+  if (fields.end !== undefined && !isoShaped(fields.end)) {
+    throw new InvalidInputError(`Invalid end date format: "${echoCallerText(fields.end)}". Expected ISO 8601 (e.g. 2026-04-07T14:00:00Z or 2026-04-07)`);
+  }
+
+  // `transparency` is clearable (#194) though an enum: removing TRANSP is the only way back to
+  // the shape the Fastmail client writes for a busy event, a change to the record, not the state.
+  const CLEARABLE_FIELDS = new Set(['description', 'location', 'transparency']);
+  const providedStringFields = new Set<string>();
+  if (fields.description !== undefined) providedStringFields.add('description');
+  if (fields.location !== undefined) providedStringFields.add('location');
+  if (fields.transparency !== undefined) providedStringFields.add('transparency');
+  validateClearFields(fields.clearFields, CLEARABLE_FIELDS, providedStringFields);
+
+  const callerTransparency = fields.transparency !== undefined
+    ? normalizeTransparency(fields.transparency)
+    : undefined;
+
+  const lineEnding = detectLineEnding(stored);
+  const fold = (line: string) => foldICalLine(line, lineEnding);
+
+  const originalVevent = extractVEvent(stored);
+  if (!originalVevent) {
+    throw new Error('Cannot update event: the stored record holds no event');
+  }
+
+  let data = stored;
+
+  // timeZone validation (#157), before any patching.
+  let callerZone: string | undefined;
+  if (fields.timeZone !== undefined) {
+    callerZone = validateCallerTimezone(fields.timeZone);
+    if (fields.start === undefined && fields.end === undefined) {
+      throw new InvalidInputError(
+        `timeZone was supplied ('${callerZone}'${etcGmtOffsetNote(callerZone)}) but neither start nor end was. timeZone only ` +
+        "qualifies a start/end value being written in this same call — it cannot be applied to a " +
+        "stored value on its own. Pass both start and end, as that zone's clock times, alongside timeZone to re-zone the event, " +
+        "or drop timeZone."
+      );
+    }
+    if (fields.start !== undefined) rejectTimezoneConflict(fields.start, 'start', callerZone);
+    if (fields.end !== undefined) rejectTimezoneConflict(fields.end, 'end', callerZone);
+  }
+
+  if (fields.title !== undefined) {
+    assertTextType('title', fields.title);
+    const title = requireNonEmptyText(fields.title, 'title');
+    data = replaceICalProperty(data, 'SUMMARY', fold(`SUMMARY:${escapeICalText(title)}`));
+  }
+
+  if (fields.description !== undefined) {
+    const description = requireNonEmptyText(fields.description, 'description');
+    data = replaceICalProperty(data, 'DESCRIPTION', fold(`DESCRIPTION:${escapeICalText(description)}`));
+  }
+
+  const written = fields.start !== undefined || fields.end !== undefined
+    ? writeUpdatedTimes(originalVevent, fields.start, fields.end, callerZone, configuredZone, lineEnding, ofSeries)
+    : [];
+  for (const side of written) {
+    data = replaceICalProperty(data, side.propName, side.formatted.line);
+    // DTEND and DURATION are mutually exclusive (RFC 5545 §3.6.1).
+    if (side.propName === 'DTEND') data = removeAllICalProperties(data, 'DURATION');
+  }
+  const startSide = written.find(side => side.propName === 'DTSTART');
+  const endSide = written.find(side => side.propName === 'DTEND');
+
+  // AN UPDATE CHANGES FREE/BUSY ONLY WHEN ASKED (#195, #194): an absent TRANSP already says
+  // busy, so there is no gap to fill. No fold or escape: the line is a short owned literal.
+  if (callerTransparency !== undefined) {
+    data = replaceICalProperty(data, 'TRANSP', transpLine(callerTransparency));
+  }
+
+  // ONE OCCURRENCE EACH: RFC 5545 allows these at most once per VEVENT.
+  // `removeAllICalProperties` is the tool if that changes.
+  if (fields.clearFields && fields.clearFields.length > 0) {
+    const KEY_BY_FIELD: Record<string, string> = { description: 'DESCRIPTION', location: 'LOCATION', transparency: 'TRANSP' };
+    for (const field of fields.clearFields) {
+      data = replaceICalProperty(data, KEY_BY_FIELD[field], null);
+    }
+  }
+
+  // Judged on the pair that will be WRITTEN, the stored line standing in for an untouched side,
+  // which is where single-sided frame flips come from. Skipped when neither side changed, so
+  // a title edit is never blocked by an inconsistency already stored.
+  if (fields.start !== undefined || fields.end !== undefined) {
+    const describeSide = (side: typeof startSide, prop: 'DTSTART' | 'DTEND'): DatePropertyFrame | undefined => {
+      if (side && !side.rewritten) return describeWrittenSide(side.formatted);
+      const line = side?.formatted.line ?? parseAllICalProperties(originalVevent, prop)[0];
+      return line === undefined ? undefined : describeStoredSide(line, configuredZone);
+    };
+    const startFrame = describeSide(startSide, 'DTSTART');
+    const endFrame = describeSide(endSide, 'DTEND');
+    if (startFrame && endFrame) {
+      validateDateConsistency(startFrame, endFrame);
+    } else if (startSide && startFrame && !endFrame) {
+      // A kept DURATION stands in for DTEND: a DATE DTSTART takes only a dur-day or dur-week
+      // one (RFC 5545 §3.6.1).
+      const duration = parseICalValue(originalVevent, 'DURATION')?.trim();
+      const start = startFrame;
+      if (duration && start.frame === 'date' && duration.includes('T')) {
+        throw new InvalidInputError(
+          `A date-only start takes only a length in whole days — start "${echoCallerText(start.input ?? start.display)}" `
+          + `is ${describeFrame(start)} but the stored length "${echoCallerText(duration)}" has a time part. `
+          + 'Pass start with a time, or pass end as well, which replaces the length.',
+        );
+      }
+    }
+  }
+
+  if (fields.location !== undefined) {
+    const location = requireNonEmptyText(fields.location, 'location');
+    data = replaceICalProperty(data, 'LOCATION', fold(`LOCATION:${escapeICalText(location)}`));
+  }
+  return { data, startSide, endSide, lineEnding };
+}
+
+/** Apply an update's `reminders` to the first VEVENT of `data`, whose times before the update are `stored`'s. */
+function patchReminders(
+  stored: string, data: string, reminders: ReturnType<typeof coerceReminders> & object, replace: boolean, login: string, lineEnding: string,
+): ReturnType<typeof applyReminders> {
+  // The caller read the reminders in the frame the event is leaving, and what is writable differs between the two.
+  if (startsOnADate(extractVEvent(stored) ?? '') !== startsOnADate(extractVEvent(data) ?? '')) {
+    throw new InvalidInputError('This call changes the event between all-day and timed, and reminders are written differently on each. Make that change without reminders, read the event again, then pass reminders in a second call.');
+  }
+  return applyReminders(data, reminders, replace, login, lineEnding);
+}
+
+/**
+ * How the expansion after a write to one occurrence differs from the one before it with only the
+ * wanted change made, as what the server did; undefined when it does not. `isOurs` tells the
+ * written block from one the server kept, which a change of reminders alone does not show.
+ */
+function occurrenceMismatch(
+  before: Map<string, string>, after: Map<string, string>, target: string, currentStart: string,
+  wanted: OccurrenceContent, isOurs: (block: string) => boolean, configuredZone: string,
+): string | undefined {
+  const shown = after.get(target);
+  if (shown === undefined) return 'no longer lists that occurrence';
+  if (!isOurs(shown) || !sameContent(occurrenceContent(shown, configuredZone), wanted)) return 'does not show the change on it';
+  if (currentStart !== target && !before.has(currentStart) && after.has(currentStart)) {
+    return 'shows another occurrence at the start this one had, which the two shared';
+  }
+  const others = new Set([...before.keys(), ...after.keys()].filter(key => key !== target));
+  const changed = [...others].some((key) => {
+    const [was, is] = [before.get(key), after.get(key)];
+    return was === undefined || is === undefined || !sameContent(occurrenceContent(was, configuredZone), occurrenceContent(is, configuredZone));
+  });
+  return changed ? 'shows another occurrence of the series changed too' : undefined;
 }
 
 export class CalDAVCalendarClient {
@@ -6281,7 +6726,11 @@ export class CalDAVCalendarClient {
     };
   }
 
-  async getCalendarEventById(eventId: string): Promise<CalendarEventResult> {
+  /**
+   * `occurrence` (#146) reads one occurrence of a repeating event in place of the series block:
+   * its own block when it has been edited, else the one the series gives it.
+   */
+  async getCalendarEventById(eventId: string, occurrence?: unknown): Promise<CalendarEventResult> {
     const { matches, addressed, collision, unreadable, brokenCollections } = await this.findCalendarObjectByUID(eventId);
     // A hit at a match's own url is that match failing the writes' stricter rule, not a copy.
     const answered = new Set(matches.map(m => addressComparisonKey(m.object.url)));
@@ -6298,10 +6747,18 @@ export class CalDAVCalendarClient {
     }
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     // Always states free/busy (#194): on a single event, absence cannot mean "busy".
-    const parsed = parseCalendarObject(obj, { includeParticipants: true, includeDefaultTransparency: true, configuredZone, reminderLogin: this.config.username });
+    let data = obj.data ?? '';
+    const one = occurrence !== undefined && occurrence !== null;
+    if (one) {
+      const { block } = await this.proveOccurrence(await this.getClient(), matches[0], occurrence, 'read', eventId, configuredZone);
+      data = ['BEGIN:VCALENDAR', block, 'END:VCALENDAR'].join('\n');
+    }
+    const parsed = parseCalendarObject({ ...obj, data }, { includeParticipants: true, includeDefaultTransparency: true, configuredZone, reminderLogin: this.config.username });
     const event = presentCalendarEvent(parsed, configuredZone);
-    const isOwn = await this.ownAddressTest(await this.getClient(), matches[0].calendar.url, obj.data ?? '');
-    const { isSelf: _isSelf, ...scheduling } = eventSchedulingFacts(obj.data ?? '', isOwn, configuredZone, (this.config.now ?? Date.now)());
+    // The caller passed it.
+    if (one) delete event.recurrenceId;
+    const isOwn = await this.ownAddressTest(await this.getClient(), matches[0].calendar.url, data);
+    const { isSelf: _isSelf, ...scheduling } = eventSchedulingFacts(data, isOwn, configuredZone, (this.config.now ?? Date.now)());
     return {
       event,
       scheduling,
@@ -6473,30 +6930,7 @@ export class CalDAVCalendarClient {
     };
   }
 
-  async updateCalendarEvent(eventId: string, fields: {
-    title?: string;
-    description?: string;
-    start?: string;
-    end?: string;
-    location?: string;
-    participants?: Array<{ email: string; name?: string }>;
-    clearFields?: string[];
-    // The zone a designator-less start/end is read in (#157, #257); omitted, the configured zone,
-    // or floating on a floating event. With both sides it also re-zones the event; with one, the
-    // value is still written in the event's own zone (`writeUpdatedTimes`).
-    timeZone?: string | null;
-    /**
-     * Free/busy (#194). Omitted leaves the stored value alone; exclusive with
-     * `clearFields: ['transparency']`.
-     */
-    transparency?: string;
-    /** Whether the server's scheduling runs for this write (#271); coerced leniently. */
-    notify?: unknown;
-    /** The whole reminder list (#200); omitted leaves the stored reminders alone. */
-    reminders?: unknown;
-    /** Allows `reminders` to remove a stored reminder; coerced leniently. */
-    replaceReminders?: unknown;
-  }, options: { dryRun?: boolean } = {}): Promise<UpdateCalendarEventResult> {
+  async updateCalendarEvent(eventId: string, fields: UpdateEventFields, options: { dryRun?: boolean } = {}): Promise<UpdateCalendarEventResult> {
     const notifyArg = coerceBool(fields.notify, 'notify');
     const reminders = coerceReminders(fields.reminders);
     const replaceReminders = coerceBool(fields.replaceReminders, 'replaceReminders');
@@ -6539,10 +6973,23 @@ export class CalDAVCalendarClient {
       throw hiddenLayoutRefusal('update', calendarObjectTitle(obj.data, eventId));
     }
 
-    // Before ANY argument validation: nothing in the arguments can make this legal. Keyed on
-    // the resolved RESOURCE, so the url form of the id reaches it too (#146).
+    // Before ANY argument validation: only `occurrence` can make this legal. Keyed on the
+    // resolved RESOURCE, so the url form of the id reaches it too (#146).
+    const oneOccurrence = fields.occurrence !== undefined && fields.occurrence !== null;
     if (isRecurringSeriesResource(obj.data)) {
-      throw recurringSeriesRefusal('update', calendarObjectTitle(obj.data, eventId));
+      if (oneOccurrence) {
+        return this.updateOneOccurrence(client, matches[0], eventId, fields, { reminders, replaceReminders }, options.dryRun ?? false, brokenCollections);
+      }
+      const assessed = assessOccurrenceSeries(obj.data, 'update');
+      throw recurringSeriesRefusal('update', calendarObjectTitle(obj.data, eventId), 'reason' in assessed ? assessed.reason
+        // Refused whatever the answer, so a failed address lookup only leaves the reason out.
+        : await this.occurrencePeopleRefusal(client, matches[0].calendar.url, obj.data).catch(() => undefined));
+    }
+    if (oneOccurrence) {
+      throw new InvalidInputError(
+        `occurrence was passed, but "${echoCallerText(calendarObjectTitle(obj.data, eventId))}" is not a repeating event, so it has no occurrences to change. `
+        + 'Nothing was changed. To change this event, call again without occurrence.',
+      );
     }
 
     const nowMs = (this.config.now ?? Date.now)();
@@ -6571,137 +7018,14 @@ export class CalDAVCalendarClient {
       );
     }
 
-    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
-    const dateTimePattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
-    // Trimmed as validateAndFormatICalDate trims, or a padded value it accepts is refused here.
-    const isoShaped = (value: string) => {
-      const trimmed = String(value).trim();
-      return datePattern.test(trimmed) || dateTimePattern.test(trimmed);
-    };
-    // Unvalidated by definition, so echoed.
-    if (fields.start !== undefined && !isoShaped(fields.start)) {
-      throw new InvalidInputError(`Invalid start date format: "${echoCallerText(fields.start)}". Expected ISO 8601 (e.g. 2026-04-07T14:00:00Z or 2026-04-07)`);
-    }
-    if (fields.end !== undefined && !isoShaped(fields.end)) {
-      throw new InvalidInputError(`Invalid end date format: "${echoCallerText(fields.end)}". Expected ISO 8601 (e.g. 2026-04-07T14:00:00Z or 2026-04-07)`);
-    }
-
-    // `transparency` is clearable (#194) though an enum: removing TRANSP is the only way back to
-    // the shape the Fastmail client writes for a busy event, a change to the record, not the state.
-    const CLEARABLE_FIELDS = new Set(['description', 'location', 'transparency']);
-    const providedStringFields = new Set<string>();
-    if (fields.description !== undefined) providedStringFields.add('description');
-    if (fields.location !== undefined) providedStringFields.add('location');
-    if (fields.transparency !== undefined) providedStringFields.add('transparency');
-    validateClearFields(fields.clearFields, CLEARABLE_FIELDS, providedStringFields);
-
-    const callerTransparency = fields.transparency !== undefined
-      ? normalizeTransparency(fields.transparency)
-      : undefined;
-
-    const lineEnding = detectLineEnding(obj.data);
-    const fold = (line: string) => foldICalLine(line, lineEnding);
-
-    const normalizedData = normalizeMasterVEventFirst(obj.data);
-
-    const originalVevent = extractVEvent(normalizedData);
-    if (!originalVevent) {
-      throw new Error('Cannot update event: the stored record holds no event');
-    }
-
+    const configuredZone = configuredZoneForFacts;
+    const originalVevent = extractVEvent(normalizeMasterVEventFirst(obj.data))!;
     // Trimmed: returned as `eventId`, which a caller may feed to an exact-match lookup.
     const existingUid = parseICalValue(originalVevent, 'UID')?.trim() || eventId;
-    let data = normalizedData;
-
-    // timeZone validation (#157), before any patching.
-    let callerZone: string | undefined;
-    if (fields.timeZone !== undefined) {
-      callerZone = validateCallerTimezone(fields.timeZone);
-      if (fields.start === undefined && fields.end === undefined) {
-        throw new InvalidInputError(
-          `timeZone was supplied ('${callerZone}'${etcGmtOffsetNote(callerZone)}) but neither start nor end was. timeZone only ` +
-          "qualifies a start/end value being written in this same call — it cannot be applied to a " +
-          "stored value on its own. Pass both start and end, as that zone's clock times, alongside timeZone to re-zone the event, " +
-          "or drop timeZone."
-        );
-      }
-      if (fields.start !== undefined) rejectTimezoneConflict(fields.start, 'start', callerZone);
-      if (fields.end !== undefined) rejectTimezoneConflict(fields.end, 'end', callerZone);
-    }
-
-    let timeChanged = false;
-
-    if (fields.title !== undefined) {
-      assertTextType('title', fields.title);
-      const title = requireNonEmptyText(fields.title, 'title');
-      data = replaceICalProperty(data, 'SUMMARY', fold(`SUMMARY:${escapeICalText(title)}`));
-    }
-
-    if (fields.description !== undefined) {
-      const description = requireNonEmptyText(fields.description, 'description');
-      data = replaceICalProperty(data, 'DESCRIPTION', fold(`DESCRIPTION:${escapeICalText(description)}`));
-    }
-
-    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
-    const written = fields.start !== undefined || fields.end !== undefined
-      ? writeUpdatedTimes(originalVevent, fields.start, fields.end, callerZone, configuredZone, lineEnding)
-      : [];
-    for (const side of written) {
-      data = replaceICalProperty(data, side.propName, side.formatted.line);
-      // DTEND and DURATION are mutually exclusive (RFC 5545 §3.6.1).
-      if (side.propName === 'DTEND') data = removeAllICalProperties(data, 'DURATION');
-      timeChanged = true;
-    }
-    const startSide = written.find(side => side.propName === 'DTSTART');
-    const endSide = written.find(side => side.propName === 'DTEND');
-
-    // AN UPDATE CHANGES FREE/BUSY ONLY WHEN ASKED (#195, #194): an absent TRANSP already says
-    // busy, so there is no gap to fill. No fold or escape: the line is a short owned literal.
-    if (callerTransparency !== undefined) {
-      data = replaceICalProperty(data, 'TRANSP', transpLine(callerTransparency));
-    }
-
-    // ONE OCCURRENCE EACH: RFC 5545 allows these at most once per VEVENT.
-    // `removeAllICalProperties` is the tool if that changes.
-    if (fields.clearFields && fields.clearFields.length > 0) {
-      const KEY_BY_FIELD: Record<string, string> = { description: 'DESCRIPTION', location: 'LOCATION', transparency: 'TRANSP' };
-      for (const field of fields.clearFields) {
-        data = replaceICalProperty(data, KEY_BY_FIELD[field], null);
-      }
-    }
-
-    // Judged on the pair that will be WRITTEN, the stored line standing in for an untouched side,
-    // which is where single-sided frame flips come from. Skipped when neither side changed, so
-    // a title edit is never blocked by an inconsistency already stored.
-    if (fields.start !== undefined || fields.end !== undefined) {
-      const describeSide = (side: typeof startSide, prop: 'DTSTART' | 'DTEND'): DatePropertyFrame | undefined => {
-        if (side && !side.rewritten) return describeWrittenSide(side.formatted);
-        const line = side?.formatted.line ?? parseAllICalProperties(originalVevent, prop)[0];
-        return line === undefined ? undefined : describeStoredSide(line, configuredZone);
-      };
-      const startFrame = describeSide(startSide, 'DTSTART');
-      const endFrame = describeSide(endSide, 'DTEND');
-      if (startFrame && endFrame) {
-        validateDateConsistency(startFrame, endFrame);
-      } else if (startSide && startFrame && !endFrame) {
-        // A kept DURATION stands in for DTEND: a DATE DTSTART takes only a dur-day or dur-week
-        // one (RFC 5545 §3.6.1).
-        const duration = parseICalValue(originalVevent, 'DURATION')?.trim();
-        const start = startFrame;
-        if (duration && start.frame === 'date' && duration.includes('T')) {
-          throw new InvalidInputError(
-            `A date-only start takes only a length in whole days — start "${echoCallerText(start.input ?? start.display)}" `
-            + `is ${describeFrame(start)} but the stored length "${echoCallerText(duration)}" has a time part. `
-            + 'Pass start with a time, or pass end as well, which replaces the length.',
-          );
-        }
-      }
-    }
-
-    if (fields.location !== undefined) {
-      const location = requireNonEmptyText(fields.location, 'location');
-      data = replaceICalProperty(data, 'LOCATION', fold(`LOCATION:${escapeICalText(location)}`));
-    }
+    const patched = patchEventFields(normalizeMasterVEventFirst(obj.data), fields, configuredZone);
+    const { startSide, endSide, lineEnding } = patched;
+    let { data } = patched;
+    const fold = (line: string) => foldICalLine(line, lineEnding);
 
     // "Ended" is judged on the end this write leaves. Guests added to an event with no guest of its
     // own are invited by default, as on create (#282); on an event with no organizer they make this
@@ -6809,11 +7133,7 @@ export class CalDAVCalendarClient {
     let reminderOutcome: ReminderOutcome | undefined;
     let reminderChanges: ReminderChanges | undefined;
     if (reminders !== undefined) {
-      // The caller read the reminders in the frame the event is leaving, and what is writable differs between the two.
-      if (startsOnADate(extractVEvent(normalizedData) ?? '') !== startsOnADate(extractVEvent(data) ?? '')) {
-        throw new InvalidInputError('This call changes the event between all-day and timed, and reminders are written differently on each. Make that change without reminders, read the event again, then pass reminders in a second call.');
-      }
-      ({ data, outcome: reminderOutcome, changes: reminderChanges } = applyReminders(data, reminders, replaceReminders ?? false, this.config.username, lineEnding));
+      ({ data, outcome: reminderOutcome, changes: reminderChanges } = patchReminders(originalVevent, data, reminders, replaceReminders ?? false, this.config.username, lineEnding));
     }
 
     // The event's own attendees: an email reminder's ATTENDEE is its recipient, not a guest (#284).
@@ -6839,7 +7159,7 @@ export class CalDAVCalendarClient {
     }
 
     // LAST, after every patch; regeneration before the orphan sweep.
-    if (timeChanged) {
+    if (startSide || endSide) {
       data = regenerateVTimezones(data, lineEnding);
       data = removeOrphanedVTimezones(data);
     }
@@ -6878,6 +7198,316 @@ export class CalDAVCalendarClient {
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
+  }
+
+  /**
+   * Find `occurrence` in the series and prove it against the server's own expansion, never by
+   * expanding the rule here (see `deleteCalendarEvent`). Delete also checks the series' first
+   * occurrence, for the exclusion's sake; here finding the occurrence at the instant this server
+   * works out is itself the evidence that both read the series' zone alike.
+   */
+  private async proveOccurrence(
+    client: DAVClient, match: CalendarObjectMatch, occurrence: unknown, action: 'update' | 'read', eventId: string, configuredZone: string,
+  ): Promise<ProvenOccurrence> {
+    const data = match.object.data ?? '';
+    const title = calendarObjectTitle(data, eventId);
+    if (!isRecurringSeriesResource(data)) {
+      throw new InvalidInputError(
+        `occurrence was passed, but "${echoCallerText(title)}" is not a repeating event, so it has no occurrences to read. Call again without occurrence.`,
+      );
+    }
+    const assessed = assessOccurrenceSeries(data, action);
+    if ('reason' in assessed) throw occurrenceSeriesRefusal(action, title, assessed.reason);
+    const { series } = assessed;
+    const named = requireOccurrenceText(occurrence, action);
+    const resolved = resolveOccurrence(named, series, title, configuredZone, action);
+    const { target } = resolved;
+
+    const blocks = extractVEventBlocks(data);
+    // `series.overrides` holds one key per edited block, in record order.
+    const editedBlocks = blocks.flatMap((block, at) => (hasRecurrenceId(block) ? [at] : []))
+      .filter((_, i) => sameOccurrence(series.overrides[i], target));
+    if (editedBlocks.length > 1) throw occurrenceSeriesRefusal(action, title, 'it stores more than one edited copy of that occurrence');
+    const editedAt = editedBlocks[0];
+    let currentStart: OccurrenceKey | undefined = target;
+    if (editedAt === undefined) {
+      if (series.exclusions.some(excluded => sameOccurrence(excluded, target))) throw notAnOccurrence(action, title, named);
+    } else {
+      const startLine = parseAllICalProperties(blocks[editedAt], 'DTSTART')[0];
+      currentStart = startLine === undefined ? undefined : readOccurrenceKey(startLine);
+      if (currentStart === undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and its own start cannot be read');
+    }
+
+    const around = await this.expandAround(client, match, [target, currentStart], series.start);
+    if ('unusable' in around) throw unusableExpansion(action, title, named, around.unusable);
+    const expandedBlock = around.shown.get(occurrenceMapKey(target));
+    if (expandedBlock === undefined) {
+      const isHidden = blocks.some((block, at) => {
+        const startLine = at === editedAt || !hasRecurrenceId(block) ? undefined : parseAllICalProperties(block, 'DTSTART')[0];
+        return startLine !== undefined && sameOccurrence(readOccurrenceKey(startLine), currentStart);
+      });
+      if (isHidden) {
+        throw occurrenceSeriesRefusal(action, title, 'another occurrence of the series is stored at the same start, and the calendar server shows only one of them');
+      }
+      if (editedAt !== undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and the calendar server does not list it');
+      throw notAnOccurrence(action, title, named);
+    }
+    const block = editedAt !== undefined ? blocks[editedAt]
+      : occurrenceBlock(blocks.find(b => !hasRecurrenceId(b))!, resolved, expandedBlock, configuredZone);
+    return { named, resolved, series, editedAt, block, currentStart, shown: around.shown };
+  }
+
+  /**
+   * The server's expansion of one series around each of `keys`, by `occurrenceMapKey`. An entry
+   * that does not name its occurrence is taken for the one at its start only at `seriesStart`,
+   * the one place the server leaves the name off: elsewhere it could be one moved there.
+   */
+  private async expandAround(
+    client: DAVClient, match: CalendarObjectMatch, keys: OccurrenceKey[], seriesStart: OccurrenceKey,
+  ): Promise<{ shown: Map<string, string> } | { unusable: string }> {
+    const shown = new Map<string, string>();
+    for (const window of occurrenceWindows(keys)) {
+      const expanded = await this.expandSeries(client, match.calendar, match.object.url, window);
+      if ('unusable' in expanded) return expanded;
+      if ('absent' in expanded) continue;
+      const answered = new Set<string>();
+      for (const block of expanded.blocks) {
+        const occurrence = expandedOccurrenceKey(block)!;
+        if (!hasRecurrenceId(block) && !sameOccurrence(occurrence, seriesStart)) {
+          return { unusable: 'the answer does not say which occurrence one of its entries is' };
+        }
+        const key = occurrenceMapKey(occurrence);
+        // One long enough to reach two windows is in both answers, the same in each.
+        if (answered.has(key) || (shown.has(key) && shown.get(key) !== block)) {
+          return { unusable: 'the answer holds one occurrence more than once' };
+        }
+        answered.add(key);
+        shown.set(key, block);
+      }
+    }
+    return { shown };
+  }
+
+  /**
+   * Why no occurrence of a series can be changed, or undefined (#146). Only a series this account
+   * organises, or one with no organizer, and with no guest: what the server mails for one
+   * occurrence is unmeasured.
+   */
+  private async occurrencePeopleRefusal(client: DAVClient, collectionUrl: string, data: string): Promise<string | undefined> {
+    const people = occurrencePeople(data);
+    if ('reason' in people) return people.reason;
+    if (people.organizers.length === 0) return undefined;
+    const own = await this.schedulingAddresses(client, collectionUrl, 'update');
+    if (people.organizers.some(address => !own.has(address))) {
+      return 'someone else organises it, and this server does not change one occurrence of an invitation';
+    }
+    const guest = people.attendees.some((line) => {
+      const split = splitPropertyLine(line);
+      return !split || !own.has(calendarAddressKey(split.value));
+    });
+    return guest ? 'it has guests, and an occurrence of an event with guests cannot yet be changed here' : undefined;
+  }
+
+  /**
+   * Change one occurrence of a repeating event (#146): its own block is patched, or one is added,
+   * and every block takes the same raised SEQUENCE. The server's expansion around the occurrence,
+   * where it was and where it goes, is read before and after, and a write after which it does not
+   * show exactly the change is undone. A write that gave an error may have been stored all the
+   * same, so it is judged by the same reading, and never undone.
+   */
+  private async updateOneOccurrence(
+    client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields,
+    parsed: { reminders: ReturnType<typeof coerceReminders>; replaceReminders: boolean | undefined },
+    dryRun: boolean, brokenCollections: BrokenCollections,
+  ): Promise<UpdateCalendarEventResult> {
+    const obj = match.object;
+    const previousICalendar = obj.data!;
+    const title = calendarObjectTitle(previousICalendar, eventId);
+    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+    const people = await this.occurrencePeopleRefusal(client, match.calendar.url, previousICalendar);
+    if (people !== undefined) throw occurrenceSeriesRefusal('update', title, people);
+    if (fields.recurrenceRule !== undefined) {
+      throw new InvalidInputError('recurrenceRule cannot be passed with occurrence: a repeat rule belongs to the whole series, not to one occurrence. Nothing was changed.');
+    }
+    if (fields.participants !== undefined) {
+      throw new InvalidInputError('participants cannot be passed with occurrence: this server does not give one occurrence guests of its own. Nothing was changed.');
+    }
+    const { reminders } = parsed;
+    const changes = [fields.title, fields.description, fields.location, fields.start, fields.end, fields.timeZone, fields.transparency, reminders];
+    if (changes.every(value => value === undefined) && !fields.clearFields?.length) {
+      throw new InvalidInputError('Nothing to change on that occurrence: pass title, description, location, start, end, transparency, reminders or clearFields. notify changes nothing here, since no one is mailed.');
+    }
+
+    const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone);
+    const { resolved, editedAt, currentStart } = proven;
+    const patched = patchEventFields(proven.block, fields, configuredZone, true);
+    const { startSide, endSide, lineEnding } = patched;
+    let { data: block } = patched;
+    let reminderOutcome: ReminderOutcome | undefined;
+    let reminderChanges: ReminderChanges | undefined;
+    if (reminders !== undefined) {
+      ({ data: block, outcome: reminderOutcome, changes: reminderChanges } =
+        patchReminders(proven.block, block, reminders, parsed.replaceReminders ?? false, this.config.username, lineEnding));
+      // The server drops the defaults from every block at once (derived from the Cyrus source).
+      if (reminderOutcome) {
+        const leftDefaults = extractVEventBlocks(previousICalendar).some(followsDefaultReminders);
+        reminderOutcome = { ...reminderOutcome, ofOccurrence: true, leftDefaults };
+        if (leftDefaults) reminderChanges = { ...reminderChanges!, seriesLeavesDefaults: true };
+      }
+    }
+    const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+    block = replaceICalProperty(block, 'DTSTAMP', `DTSTAMP:${now}`);
+    block = replaceICalProperty(block, 'LAST-MODIFIED', `LAST-MODIFIED:${now}`);
+
+    const stored = extractVEventBlocks(previousICalendar);
+    const sequence = raisedSequence(stored)!;
+    const numbered = (b: string) => {
+      const line = parseAllICalProperties(b, 'SEQUENCE')[0];
+      const head = line === undefined ? 'SEQUENCE' : line.slice(0, findValueBoundary(line));
+      return replaceICalProperty(b, 'SEQUENCE', foldICalLine(`${head}:${sequence}`, lineEnding));
+    };
+    let data = editVEvents(previousICalendar, (b, at) => {
+      if (at === editedAt) return numbered(block);
+      return editedAt === undefined && at === stored.length - 1 ? `${numbered(b)}${lineEnding}${numbered(block)}` : numbered(b);
+    });
+    if (startSide || endSide) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever'));
+
+    const newStart = readOccurrenceKey(parseAllICalProperties(block, 'DTSTART')[0])!;
+    const checked = [resolved.target, currentStart, newStart];
+    const targetKey = occurrenceMapKey(resolved.target);
+    const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
+    const before = new Map(proven.shown);
+    if (startSide) {
+      const there = await this.expandAround(client, match, [newStart], proven.series.start);
+      if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
+      // The server's expansion holds one occurrence at any instant, so one of the two would vanish.
+      if ([...there.shown].some(([key, shown]) => key !== targetKey && sameOccurrence(readOccurrenceKey(parseAllICalProperties(shown, 'DTSTART')[0]), newStart))) {
+        throw new InvalidInputError(
+          `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)} cannot be moved to start at "${displayOccurrence(newStart, configuredZone)}": `
+          + 'another occurrence of the series starts then, and the calendar server would show only one of them. Nothing was changed.',
+        );
+      }
+      for (const [key, shown] of there.shown) before.set(key, shown);
+    }
+    const eventUid = ownUid(obj) || eventId;
+    if (dryRun) {
+      return {
+        eventId: eventUid,
+        plan: {
+          notify: false, role: 'none', ended: false, endKnown: true, guests: [], unreadableGuests: 0,
+          occurrence: {
+            on: resolved.display,
+            title: unescapeICalText(parseICalValue(proven.block, 'SUMMARY') ?? ''),
+            ...(sameOccurrence(currentStart, resolved.target) ? {} : { now: displayOccurrence(currentStart, configuredZone) }),
+          },
+          ...(reminderChanges ? { reminders: reminderChanges } : {}),
+        },
+      };
+    }
+
+    // The series has no guests, so there is no one to mail.
+    const put = (calendarObject: DAVCalendarObject) =>
+      davCall(() => client.updateCalendarObject({ calendarObject, headers: { ...SUPPRESS_SCHEDULING } }));
+    let written: unknown;
+    let putError: Error | undefined;
+    try {
+      written = await put({ ...obj, data });
+      assertDavOk(written, 'change one occurrence');
+    } catch (err) {
+      const status = (written as { status?: number } | undefined)?.status;
+      if (status !== undefined && status < 500) throw err;
+      putError = err as Error;
+    }
+
+    // Times this call did not write are expected where the server itself showed them.
+    const was = occurrenceContent(before.get(targetKey)!, configuredZone);
+    const wanted = occurrenceContent(block, configuredZone);
+    if (!startSide && !endSide) Object.assign(wanted, { start: was.start, endMs: was.endMs });
+    // Another client's write can reach the same number, so after an error the stamp must match too.
+    const isOurs = (shown: string) => {
+      const number = parseICalValue(shown, 'SEQUENCE');
+      const isStamped = parseICalValue(shown, 'DTSTAMP')?.trim() === now;
+      return number === undefined ? isStamped : Number(number) === sequence && (putError === undefined || isStamped);
+    };
+    const check = async (): Promise<{ mismatch?: string; isUnchanged?: boolean } | { unusable: string }> => {
+      const after = await this.expandAround(client, match, checked, proven.series.start);
+      if ('unusable' in after) return after;
+      return {
+        mismatch: occurrenceMismatch(before, after.shown, targetKey, occurrenceMapKey(currentStart), wanted, isOurs, configuredZone),
+        isUnchanged: before.size === after.shown.size && [...before].every(([key, shown]) => after.shown.get(key) === shown),
+      };
+    };
+    const seen = await check().catch(() => ({ unusable: 'the read that would confirm it failed' }));
+
+    let failure: string | undefined;
+    if (putError !== undefined) {
+      if ('isUnchanged' in seen && seen.isUnchanged) {
+        // A gateway can give up on a write the server goes on to store.
+        throw new Error(`${putError.message}. The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again.`);
+      }
+      const why = 'unusable' in seen ? seen.unusable : seen.mismatch && `after it the calendar server ${seen.mismatch}`;
+      if (why) {
+        failure = `Not confirmed: the write that changes ${occurrenceText} gave an error (${putError.message}), and ${why}, `
+          + 'so whether the change is stored is unknown; check it with list_calendar_events.';
+      }
+    } else if ('unusable' in seen) {
+      failure = `Not confirmed: the change to ${occurrenceText} was written, but ${seen.unusable}, so whether the series now reads as asked is unknown; check it with list_calendar_events.`;
+    } else if (seen.mismatch !== undefined) {
+      const why = `after the write the calendar server ${seen.mismatch}`;
+      const state = await this.restoreRecord(client, match, put, { before: previousICalendar, written: data }, written);
+      if (state !== undefined) throw new Error(`Nothing was changed: ${occurrenceText} could not be changed as asked, because ${why}. The series ${state}.`);
+      return {
+        eventId: eventUid,
+        unconfirmed: {
+          failure: `Not as asked: ${occurrenceText} was written, but ${why}, and the series was not shown to be put back as it was; check it with list_calendar_events.`,
+          previousICalendar,
+        },
+        brokenCollections: asBrokenCollectionsField(brokenCollections),
+      };
+    }
+
+    return {
+      eventId: eventUid,
+      start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
+      end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
+      ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
+      ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar } }),
+      brokenCollections: asBrokenCollectionsField(brokenCollections),
+    };
+  }
+
+  /**
+   * Put a record back as it was before this call's write, only while it is still what that write
+   * stored, and say how it stands then; undefined unless a read then shows the earlier text. The
+   * write's own etag proves that it is still what was stored. The server leaves it out for some
+   * records (derived from the Cyrus source: one that follows the calendar's default reminders is
+   * one), and any etag read later could be another client's, so without it the record and its etag
+   * are read together and the text must be the one sent.
+   */
+  private async restoreRecord(
+    client: DAVClient, match: CalendarObjectMatch, put: (obj: DAVCalendarObject) => Promise<unknown>,
+    record: { before: string; written: string }, answer: unknown,
+  ): Promise<string | undefined> {
+    const { calendar, object } = match;
+    const text = (data: unknown) => (typeof data === 'string' ? unfoldedICalLines(data).join('\n') : undefined);
+    const readRecord = async () => (await davCall(() => client.fetchCalendarObjects({
+      calendar, objectUrls: [object.url], urlFilter: calendarResourceUrlFilter(calendar.url), fetch: checkedReadFetch(client, calendar),
+    })))[0];
+    try {
+      let etag = (answer as { headers?: { get?: (name: string) => string | null } })?.headers?.get?.('etag');
+      if (!etag) {
+        const held = await readRecord();
+        if (text(held?.data) === text(record.before)) return 'is stored as it was';
+        if (text(held?.data) !== text(record.written)) return undefined;
+        etag = held.etag;
+      }
+      if (!etag) return undefined;
+      // Neither its answer nor its failure says what is stored; the read does.
+      await put({ ...object, data: record.before, etag }).catch(() => undefined);
+      return text((await readRecord())?.data) === text(record.before) ? 'was put back as it was' : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -7047,7 +7677,7 @@ export class CalDAVCalendarClient {
   }
 
   /** What `updateCalendarEvent` would send, with nothing written: the approval preview's source. */
-  async planCalendarUpdate(eventId: string, fields: Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1]): Promise<WritePlan> {
+  async planCalendarUpdate(eventId: string, fields: UpdateEventFields): Promise<WritePlan> {
     return (await this.updateCalendarEvent(eventId, fields, { dryRun: true })).plan!;
   }
 
@@ -7072,6 +7702,49 @@ export class CalDAVCalendarClient {
       if (action !== undefined) throw err;
       return undefined;
     }
+  }
+
+  /**
+   * The resource's own response to an expand query over `timeRange`. A calendar-query answers only
+   * the resources with an instance in the window (RFC 4791 section 7.8), so `absent` is what an
+   * empty window looks like, but also what a server spelling the href differently looks like;
+   * callers tell the two apart. Fastmail also answers an empty window with the resource and
+   * calendar data holding no event, so that is `absent` too. `unusable` says why the response
+   * cannot be read. In `blocks`, every block names an occurrence `readOccurrenceKey` can place.
+   */
+  private async expandSeries(
+    client: DAVClient, calendar: DAVCalendar, url: string, timeRange: { start: string; end: string },
+  ): Promise<ExpandedSeries> {
+    const objects = await davCall(() => client.fetchCalendarObjects({
+      calendar,
+      timeRange,
+      expand: true,
+      urlFilter: calendarResourceUrlFilter(calendar.url),
+      fetch: checkedReadFetch(client, calendar),
+    }));
+    const wanted = resolveResponseHref(url, calendar.url);
+    const own = objects.find(o => typeof o.url === 'string' && resolveResponseHref(o.url, calendar.url) === wanted);
+    if (!own) return { absent: true };
+    // tsdav gives text only for calendar-data that holds some; a missing, empty or failed
+    // property arrives as no data or an object, and never shows the window empty.
+    const blocks = typeof own.data === 'string' ? extractVEventBlocks(own.data) : [];
+    if (blocks.length === 0) {
+      // Any trace of a VEVENT, even one this server cannot read whole, may be the target.
+      const noEvent = typeof own.data === 'string' && !unfoldedICalLines(own.data).some(line => /VEVENT/i.test(line));
+      return noEvent ? { absent: true } : { unusable: 'the answer holds the series without any event data' };
+    }
+    if (blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) {
+      return {
+        unusable: `it expanded to ${blocks.length} occurrences, more than the ${CALENDAR_MAX_OCCURRENCES_PER_SERIES} this server will read for one series`,
+      };
+    }
+    if (blocks.some(b => hasICalProperty(b, 'RRULE'))) return { unusable: 'the calendar server did not expand the series' };
+    // A block this server cannot place could be the target, or the first instance, under a
+    // spelling it does not read, so it voids both the existence proof and the proof of absence.
+    if (blocks.some(block => expandedOccurrenceKey(block) === undefined)) {
+      return { unusable: 'the answer holds an occurrence whose date cannot be read' };
+    }
+    return { blocks };
   }
 
   /**
@@ -7119,7 +7792,7 @@ export class CalDAVCalendarClient {
     const isSeries = isRecurringSeriesResource(obj.data);
     if (wholeEvent) {
       if (isSeries) {
-        const assessed = assessOccurrenceSeries(obj.data);
+        const assessed = assessOccurrenceSeries(obj.data, 'delete');
         throw recurringSeriesRefusal('delete', title, 'reason' in assessed ? assessed.reason : undefined);
       }
       const isOwn = await this.ownAddressTest(client, match.calendar.url, obj.data ?? '', 'delete');
@@ -7164,22 +7837,12 @@ export class CalDAVCalendarClient {
       );
     }
     // Before the value is read: no value of occurrence could fix these.
-    const assessed = assessOccurrenceSeries(obj.data);
-    if ('reason' in assessed) {
-      throw new InvalidInputError(
-        `"${echoCallerText(title)}" is a repeating event, but one occurrence of it cannot be deleted here: ${assessed.reason}. `
-        + 'Nothing was deleted.',
-      );
-    }
+    const assessed = assessOccurrenceSeries(obj.data, 'delete');
+    if ('reason' in assessed) throw occurrenceSeriesRefusal('delete', title, assessed.reason);
     const { series } = assessed;
-    if (typeof occurrence !== 'string' || occurrence.trim() === '') {
-      throw new InvalidInputError(
-        `occurrence must be a non-empty string; received ${typeof occurrence === 'string' ? 'a blank string' : Array.isArray(occurrence) ? 'array' : typeof occurrence}. `
-        + 'Nothing was deleted. Pass the recurrenceId of the occurrence\'s list_calendar_events row.',
-      );
-    }
-    const resolved = resolveOccurrence(occurrence, series, title, resolveUsableTimezone(getDefaultTimezone()));
-    const quotedOccurrence = `occurrence "${echoCallerText(occurrence)}"`;
+    const named = requireOccurrenceText(occurrence, 'delete');
+    const resolved = resolveOccurrence(named, series, title, resolveUsableTimezone(getDefaultTimezone()), 'delete');
+    const quotedOccurrence = `occurrence "${echoCallerText(named)}"`;
 
     // An overridden occurrence's content is not the master's, and what to do with its block is
     // undecided.
@@ -7197,59 +7860,12 @@ export class CalDAVCalendarClient {
       );
     }
 
-    // The resource's own response to an expand query over the window around `target`. A
-    // calendar-query answers only the resources with an instance in the window (RFC 4791 section
-    // 7.8), so `absent` is what an empty window looks like, but also what a server spelling the
-    // href differently looks like; callers tell the two apart. Fastmail also answers an empty
-    // window with the resource and calendar data holding no event, so that is `absent` too.
-    // `unusable` says why the response cannot be read.
-    type Expanded = { blocks: string[] } | { absent: true } | { unusable: string };
-    const expanded = async (target: OccurrenceKey): Promise<Expanded> => {
-      const objects = await davCall(() => client.fetchCalendarObjects({
-        calendar: match.calendar,
-        timeRange: occurrenceWindow(target),
-        expand: true,
-        urlFilter: calendarResourceUrlFilter(match.calendar.url),
-        fetch: checkedReadFetch(client, match.calendar),
-      }));
-      const wanted = resolveResponseHref(obj.url, match.calendar.url);
-      const own = objects.find(o => typeof o.url === 'string' && resolveResponseHref(o.url, match.calendar.url) === wanted);
-      if (!own) return { absent: true };
-      // tsdav gives text only for calendar-data that holds some; a missing, empty or failed
-      // property arrives as no data or an object, and never shows the window empty.
-      const blocks = typeof own.data === 'string' ? extractVEventBlocks(own.data) : [];
-      if (blocks.length === 0) {
-        // Any trace of a VEVENT, even one this server cannot read whole, may be the target.
-        const noEvent = typeof own.data === 'string' && !unfoldedICalLines(own.data).some(line => /VEVENT/i.test(line));
-        return noEvent ? { absent: true } : { unusable: 'the answer holds the series without any event data' };
-      }
-      if (blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) {
-        return {
-          unusable: `it expanded to ${blocks.length} occurrences, more than the ${CALENDAR_MAX_OCCURRENCES_PER_SERIES} this server will read for one series`,
-        };
-      }
-      if (blocks.some(b => hasICalProperty(b, 'RRULE'))) return { unusable: 'the calendar server did not expand the series' };
-      // A block this server cannot place could be the target, or the first instance, under a
-      // spelling it does not read, so it voids both the existence proof and the proof of absence.
-      const unplaceable = blocks.some((block) => {
-        const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0] ?? parseAllICalProperties(block, 'DTSTART')[0];
-        return line === undefined || readOccurrenceKey(line) === undefined;
-      });
-      if (unplaceable) return { unusable: 'the answer holds an occurrence whose date cannot be read' };
-      return { blocks };
-    };
-    const unusableBeforeWrite = (why: string) => new InvalidInputError(
-      `The calendar server's expansion of "${echoCallerText(title)}" around ${quotedOccurrence} cannot be used: ${why}. Nothing was deleted.`,
-    );
+    const expanded = (target: OccurrenceKey) => this.expandSeries(client, match.calendar, obj.url, occurrenceWindow(target));
 
     const before = await expanded(resolved.target);
-    if ('unusable' in before) throw unusableBeforeWrite(before.unusable);
+    if ('unusable' in before) throw unusableExpansion('delete', title, named, before.unusable);
     if ('absent' in before || !expandedHoldsOccurrence(before.blocks, resolved.target)) {
-      throw new InvalidInputError(
-        `${quotedOccurrence} is not a current occurrence of "${echoCallerText(title)}": the calendar server's own expansion of the `
-        + 'series has no occurrence there, which is also what an occurrence already deleted looks like. Nothing was deleted. '
-        + 'Pass the recurrenceId of a list_calendar_events row of this series.',
-      );
+      throw notAnOccurrence('delete', title, named);
     }
 
     // The first instance is never removed and must be listed where this server reads the start:
@@ -7263,7 +7879,7 @@ export class CalDAVCalendarClient {
       );
     }
     const first = await expanded(series.start);
-    if ('unusable' in first) throw unusableBeforeWrite(first.unusable);
+    if ('unusable' in first) throw unusableExpansion('delete', title, named, first.unusable);
     if ('absent' in first || !expandedHoldsFirstInstance(first.blocks, series.start)) {
       throw new InvalidInputError(
         `${quotedOccurrence} cannot be deleted here: the calendar server does not list the first occurrence of "${echoCallerText(title)}", `
@@ -7277,7 +7893,7 @@ export class CalDAVCalendarClient {
     const previousICalendar = obj.data!;
     const lineEnding = detectLineEnding(previousICalendar);
     let data = normalizeMasterVEventFirst(previousICalendar);
-    data = insertBeforeEndVEvent(data, foldICalLine(resolved.line, lineEnding));
+    data = insertBeforeEndVEvent(data, foldICalLine(`EXDATE${resolved.params}:${resolved.value}`, lineEnding));
     // SEQUENCE is left alone: update bumps it only for an event with attendees, which this path
     // never writes.
     const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');

@@ -477,8 +477,10 @@ describe('a calendar create or update asks only when it mails someone or cannot 
       assert.equal(await updateAsks(new UpdateNotOrganisedError('"Sync" is organised by someone else', 'is organised by someone else')), true);
       assert.equal(await updateAsks(new ReminderRemovalError('This would remove 1 reminder', [{ amount: 1, unit: 'hours', when: 'before', action: 'display' }])), true);
     });
-    it('a call naming an occurrence, which is not planned: asks', async () => {
-      assert.equal(await updateAsks(NOTHING_PLANNED, { occurrence: '2027-01-10T09:00' }), true);
+    it('one occurrence of a series, which takes no guests: no decision, and one it could not plan asks', async () => {
+      const one = { occurrence: '2027-01-10T09:00', title: 'Moved' };
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, occurrence: { on: '2027-01-10T09:00:00', title: 'Standup' } }, one), false);
+      assert.equal(await updateAsks(new Error('is not a current occurrence'), one), true);
     });
   });
 
@@ -607,6 +609,26 @@ describe('bulk and event details', () => {
     const shown = (await preview('delete_calendar_event', { eventId: 'e1', occurrence: '2026-02-05T12:00' })).updatedInput;
     assert.equal(shown['1_delete'], 'one occurrence of Lunch');
     assert.equal(shown['2_when'], '2026-02-05T12:00');
+  });
+
+  it('states the scope and date when one occurrence is changed, planned from the call\'s own arguments', async () => {
+    const asked: unknown[] = [];
+    const from = (plan: () => WritePlan): PreviewSources => ({
+      ...sources(),
+      calendar: () => ({ ...sources().calendar(), planCalendarUpdate: async (_id, fields) => { asked.push(fields.occurrence); return plan(); } }),
+    });
+    const input = { eventId: 'e1', occurrence: '2026-02-05T01:00:00Z', title: 'x' };
+    const { updatedInput } = await preview('update_calendar_event', input, from(() => ({ ...NOTHING_PLANNED, occurrence: { on: '2026-02-05T12:00:00', title: 'Lunch with Sam\n' } })));
+    assert.equal(updatedInput['1_change'], 'Lunch with Sam', 'its own title, not the series\' one');
+    assert.equal(updatedInput['2_when'], 'one occurrence, on 2026-02-05T12:00:00');
+    assert.ok(!('3_email' in updatedInput));
+    const moved = (await preview('update_calendar_event', input, from(() => ({ ...NOTHING_PLANNED, occurrence: { on: '2026-02-05T12:00:00', title: '', now: '2026-02-06T13:00:00' } })))).updatedInput;
+    assert.equal(moved['1_change'], 'an event with no title');
+    assert.equal(moved['2_when'], 'one occurrence, on 2026-02-06T13:00:00, moved from 2026-02-05T12:00:00');
+    const unplanned = (await preview('update_calendar_event', input, from(() => { throw new Error('offline'); }))).updatedInput;
+    assert.equal(unplanned['1_change'], 'Lunch');
+    assert.equal(unplanned['2_when'], 'one occurrence, on 2026-02-05T01:00:00Z');
+    assert.deepEqual(asked, [input.occurrence, input.occurrence, input.occurrence]);
   });
 
   it('says a new event\'s guests will be emailed unless notify is false (#282)', async () => {
@@ -886,6 +908,11 @@ describe('reminder details (#200)', () => {
       const shown = await show({ reminders: [], replaceReminders: true }, withReminders({ added: [], removed: [HOUR_BEFORE, { daysBefore: 0, at: '09:00', action: 'display' }] }));
       assert.equal(shown['5_reminders_removed'], 'pop-up 1 hour before; pop-up on the day at 09:00');
       assert.deepEqual(reminderKeys(shown), ['5_reminders_removed']);
+    });
+
+    it('says when a change to one occurrence will take the whole series off its defaults, as something still to happen', async () => {
+      const shown = await show({ occurrence: '2027-01-10T09:00', reminders: [HOUR_BEFORE] }, withReminders({ added: [HOUR_BEFORE], removed: [], seriesLeavesDefaults: true }));
+      assert.equal(shown['5_reminders_series'], 'This change will take the whole repeating event, not only this occurrence, off its calendar\'s default reminders: every occurrence will have the reminders stored on it.');
     });
 
     it('says a removal without replaceReminders would be refused, naming what would go', async () => {

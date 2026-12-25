@@ -425,7 +425,11 @@ const CALENDAR_RECURRENCE_RULE =
 
 // How both calendar reads show a time (#257); `presentCalendarEvent` in caldav-client.ts.
 const CALENDAR_READ_TIMES =
-  `Times are on the ${CONFIGURED_TIMEZONE} clock: \`start\`/\`end\` is a plain local time, or a date when all-day, whatever zone the event is stored in. Only a time in the second pass of an hour repeated when daylight saving ends carries an offset; a year outside 0001-9999 is UTC with Z; a series master stored in UTC keeps its UTC times with Z. An event stored in that zone, in UTC or as all-day carries nothing more. A side stored in another named zone adds \`native\` ({ timeZone, start, end, endTimeZone }: that side on its own clock). \`floating: true\` means \`start\` has no zone and is shown as written, as is \`end\` unless zoned; \`endFloating: true\` means only \`end\` is. \`recurrenceId\` follows the same rule and is what delete_calendar_event's \`occurrence\` takes.`;
+  `Times are on the ${CONFIGURED_TIMEZONE} clock: \`start\`/\`end\` is a plain local time, or a date when all-day, whatever zone the event is stored in. Only a time in the second pass of an hour repeated when daylight saving ends carries an offset; a year outside 0001-9999 is UTC with Z; a series master stored in UTC keeps its UTC times with Z. An event stored in that zone, in UTC or as all-day carries nothing more. A side stored in another named zone adds \`native\` ({ timeZone, start, end, endTimeZone }: that side on its own clock). \`floating: true\` means \`start\` has no zone and is shown as written, as is \`end\` unless zoned; \`endFloating: true\` means only \`end\` is. \`recurrenceId\` follows the same rule and is what \`occurrence\` takes.`;
+
+// How a call names one occurrence (#146), for the read and the update; `resolveOccurrence` in caldav-client.ts.
+const CALENDAR_OCCURRENCE_DESC =
+  `pass that occurrence's \`recurrenceId\` from list_calendar_events, or for the first occurrence, whose row has none, the row's \`start\`. Spellings: a date (YYYY-MM-DD) for an all-day series and only for one, a Z or offset instant, or a time with no Z/offset read on the ${CONFIGURED_TIMEZONE} clock, as list_calendar_events shows it. One the calendar server does not list for the series, a deleted one included, is refused. null reads as omitted.`;
 
 // Wrap a boolean parameter's description with LENIENT_BOOL_DESC. Adds sentence-ending
 // punctuation first when the description lacks it, so the two clauses don't run
@@ -1537,7 +1541,7 @@ const TOOLS = [
         name: 'get_calendar_event',
         description:
           'Get one calendar event by id, with its `organizer` and `participants`, which list_calendar_events does not return: call it before changing or deleting an event to see who the server can mail. A participant shown `silent: true` is not mailed; the write tools\' `notify` decides when the rest are. `malformedStructure: true` means the event\'s data is not well formed and the details shown may be incomplete; a trailing "Note:" line says so. ' +
-          'A repeating event comes back as the series master, unexpanded: `isRecurring` is set and start/end are the series\' original dates, not the next occurrence; list_calendar_events with a window gives the occurrences. A record holding only edited occurrences returns one of them with a `recurrenceId`, so a `recurrenceId` here means this is not the master. ' + CALENDAR_RECURRENCE_RULE + ' The id is the series id: update_calendar_event and respond_to_calendar_event refuse it, and delete_calendar_event deletes one occurrence of it given `occurrence`. ' +
+          'A repeating event comes back as the series master, unexpanded: `isRecurring` is set and start/end are the series\' original dates, not the next occurrence; list_calendar_events with a window gives the occurrences. A record holding only edited occurrences returns one of them with a `recurrenceId`, so a `recurrenceId` here means this is not the master. ' + CALENDAR_RECURRENCE_RULE + ' Its id is the series id: update_calendar_event and delete_calendar_event take one occurrence of it with `occurrence`, and respond_to_calendar_event refuses it. ' +
           `${CALENDAR_READ_TIMES} \`unresolvedTimeZone\` names a zone this server cannot resolve that \`start\` is in: \`start\`, and \`end\` unless stored otherwise, are on that zone's clock, unconverted (\`unresolvedEndTimeZone\` for an \`end\` in another zone). ` +
           '`transparency` is always present: "busy" or "free", or a nonstandard stored token verbatim; a record that says nothing is reported "busy" by default. ' +
           '`reminders` lists each reminder as update_calendar_event takes it, { amount, unit, when } timed and { daysBefore, at } all-day: `default: true` marks one the calendar\'s default reminders supply, `unsupported: true` one this server cannot write, shown with its stored `trigger`. `usesDefaultReminders` says the event follows its calendar\'s defaults, which may be none. ' +
@@ -1549,6 +1553,11 @@ const TOOLS = [
             eventId: {
               type: 'string',
               description: 'ID of the event to read.' + CALENDAR_EVENT_ID_DESC,
+            },
+            occurrence: {
+              // 'null' is admitted because it reads as omitted; a validating client would refuse it first.
+              type: ['string', 'null'],
+              description: 'Read one occurrence of a repeating event, with its own start, end and content whether or not it has been edited on its own: ' + CALENDAR_OCCURRENCE_DESC + ' Refused on an event that does not repeat, and on a series this server cannot read one occurrence of (a start with no time zone, `recurrenceDates`, among others); the error says why.',
             },
           },
           required: ['eventId'],
@@ -1609,7 +1618,7 @@ const TOOLS = [
             reminders: remindersSchemaProperty('Omitted, the event follows its calendar\'s default reminders, if the calendar has any, as an event made in Fastmail does; [] makes an event with none.'),
             recurrenceRule: {
               type: ['object', 'string'],
-              description: 'Makes the event repeat, in the shape get_calendar_event shows: { frequency, interval?, byDay?, count? or until? }, as an object or as one JSON string. With neither count nor until it repeats forever. Any other part is refused. Each occurrence keeps the clock time of `start` in the zone the event is written in. A start in an hour daylight saving skips, or a start or end in the second pass of one it repeats, is refused with a rule, and so is a first occurrence that runs across a daylight-saving change. A month or year without the start\'s date (the 31st, 29 February) has no occurrence. Once made, a series cannot be changed, or deleted whole, with this server\'s tools; delete_calendar_event can delete some single occurrences.',
+              description: 'Makes the event repeat, in the shape get_calendar_event shows: { frequency, interval?, byDay?, count? or until? }, as an object or as one JSON string. With neither count nor until it repeats forever. Any other part is refused. Each occurrence keeps the clock time of `start` in the zone the event is written in. A start in an hour daylight saving skips, or a start or end in the second pass of one it repeats, is refused with a rule, and so is a first occurrence that runs across a daylight-saving change. A month or year without the start\'s date (the 31st, 29 February) has no occurrence. Once made, a series cannot be changed or deleted as a whole with this server\'s tools; update_calendar_event can change one occurrence of a series without guests, and delete_calendar_event can delete some single occurrences.',
               properties: {
                 frequency: { type: 'string', description: '"daily", "weekly", "monthly" or "yearly". Weekly alone repeats on the weekday of `start`, monthly alone on its day of the month.' },
                 interval: { type: ['integer', 'string'], description: 'Every how many days, weeks, months or years; default 1. On a weekly rule a week runs Monday to Sunday.' },
@@ -1631,7 +1640,7 @@ const TOOLS = [
       },
       {
         name: 'update_calendar_event',
-        description: `Update a single (non-repeating) event. A field left out is unchanged, and everything else stored (attendees, other properties) is kept; reminders change only through \`reminders\`. A repeating event is refused whatever is passed (change it in the Fastmail web interface), and so is one someone else organises (answer it with respond_to_calendar_event), except that its \`transparency\` and \`reminders\` can be changed in a call that passes nothing else; that write mails no one. Adding guests to an event that has none besides you invites them and lists you as an accepted participant unless notify is false, as on create; on an event with no organizer it also makes you its organizer. A blank title, description or location is refused; clearFields deletes description, location or transparency. ` +
+        description: `Update an event, or with \`occurrence\` one occurrence of a repeating event. A field left out is unchanged, and everything else stored (attendees, other properties) is kept; reminders change only through \`reminders\`. A repeating event is refused without \`occurrence\` (change every occurrence in the Fastmail web interface). An event someone else organises is refused (answer it with respond_to_calendar_event), except that its \`transparency\` and \`reminders\` can be changed, where it does not repeat, in a call that passes nothing else; that write mails no one. Adding guests to an event that has none besides you invites them and lists you as an accepted participant unless notify is false, as on create; on an event with no organizer it also makes you its organizer. A blank title, description or location is refused; clearFields deletes description, location or transparency. ` +
           `A new time is written in the event's own zone: a wall clock (no Z or offset) is read in \`timeZone\`, or else the configured zone, a Z/offset value names its own instant, and either is written as that instant on the clock of the zone that side is stored in, so an event stored at 09:00 Pacific/Auckland moved to "06:00" on an Australia/Sydney account is written as 08:00 Pacific/Auckland. On a floating event a wall clock stays floating and a Z/offset value is written in the configured zone. A value for a side stored in UTC is written in the configured zone, or in the named zone the other side keeps, and a UTC side left alone is rewritten to the same instant on that clock (both stay in UTC where that instant is a second pass through a repeated hour). A wall clock the zone skips when daylight saving starts is moved forward by the gap; one it repeats is read as its first pass; a Z/offset value in the second pass is written in UTC only when both values end up in UTC, and is refused otherwise. Spellings are as \`start\` gives them. ` +
           `A new value must end up in the same form as the start or end it sits beside, passed or stored, with end later than start, so moving an event to another day takes both start and end; ends in two different named zones are ordered by instant (Rome 10:00 to New York 08:00 the same day is written), and not ordered at all where either zone cannot be resolved. An event stored with a length instead of an end keeps that length when only start changes, so its end moves with the start; passing end replaces the length. A stored start or end that is malformed, or in a zone this server cannot resolve, refuses a write into it, the error saying what to pass. Free/busy changes only through \`transparency\` or clearFields, never as a side effect, even when the event switches between all-day and timed. The response gives each side written on the configured clock and where it was written: a zone (and its clock there, where not the configured one), UTC, floating or all-day. ` +
           `Mail follows \`notify\` (see it). Warning: \`participants\` replaces the guest list and each guest's data (status, role), except that a guest who stays keeps whether they are silent; your own lines (as organizer, and any alias's) are kept, and participants: [] removes every guest. Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
@@ -1642,6 +1651,14 @@ const TOOLS = [
             eventId: {
               type: 'string',
               description: 'ID of the event to update.' + CALENDAR_EVENT_ID_DESC + CALENDAR_WRITE_ID_DESC,
+            },
+            occurrence: {
+              // 'null' is admitted because it reads as omitted; a validating client would refuse it first.
+              type: ['string', 'null'],
+              description: 'Change one occurrence of the repeating event eventId names and leave the others as they are: ' + CALENDAR_OCCURRENCE_DESC +
+                ' Not with participants; every other field applies to that occurrence alone, `start` and `end` being its own new times, except that `reminders` can stop the whole series following its calendar\'s defaults (see it). A new start daylight saving skips or another occurrence already has, or a start or end in the second pass of an hour daylight saving repeats, is refused, never moved. ' +
+                'Refused on an event with guests or one someone else organises, among others; the error says why. It mails no one, whatever `notify` says. ' +
+                'The calendar server is asked before the write whether the occurrence exists, and after it whether that occurrence, and no other within 14 hours of where it was or went, reads as changed (which reminders it has is not compared). If not, the write is undone and the call fails. A result that starts "Not confirmed" (that check could not be made, or the write gave an error and may not be stored) or "Not as asked" (the write was stored wrongly and was not shown to be undone) carries the record from before the call, raw, as `previousICalendar`.',
             },
             title: {
               type: 'string',
@@ -1685,7 +1702,7 @@ const TOOLS = [
               'The whole list: a stored reminder left out is removed, which is refused unless replaceReminders is true, the refusal listing what would go. ' +
               'Pass get_calendar_event\'s `reminders` back with your change (`default` is ignored; an entry shown `unsupported` goes back exactly as shown): a reminder that stays keeps everything stored on it, and a call that only adds needs no flag. Changing a reminder\'s time or action is removing it and adding another, so it needs the flag. ' +
               'One shown `unsupported` is never removed here and need not be passed. Omitted, the reminders are untouched; [] removes them all. A call that also changes the event between all-day and timed is refused: make that change first. ' +
-              'Any change to an event that follows its calendar\'s defaults ends that: its reminders become the ones stored on it, the response says so, and no tool here puts it back.',
+              'Any change to an event that follows its calendar\'s defaults ends that: its reminders become the ones stored on it, the response says so, and no tool here puts it back. With `occurrence` that reaches the whole series: every occurrence stops following the defaults, not only this one.',
             ),
             replaceReminders: {
               type: ['boolean', 'string'],
@@ -2321,7 +2338,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'get_calendar_event': {
-        const { eventId } = args as any;
+        const { eventId, occurrence } = args as any;
         if (eventId == null) {
           throw new McpError(ErrorCode.InvalidParams, 'eventId is required');
         }
@@ -2329,7 +2346,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!davClient) {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD in the environment or in ~/.fastmail-mcp/.env.');
         }
-        const { event, otherCopies, addressedByUrl, addressCollision, unreadableCopies, brokenCollections } = await davClient.getCalendarEventById(eventId);
+        const { event, otherCopies, addressedByUrl, addressCollision, unreadableCopies, brokenCollections } = await davClient.getCalendarEventById(eventId, occurrence);
         // The `otherCopies` merge lives in calendarEventBody rather than here: it is a branch,
         // and a branch in this switch has no test harness (#101).
         const body = calendarEventBody(event, otherCopies, unreadableCopies);
@@ -2359,7 +2376,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'update_calendar_event': {
-        const { eventId, title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders } = args as any;
+        const { eventId, title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders, occurrence } = args as any;
         // Same coercion, ordering and bound as create_calendar_event. An omitted
         // participants stays undefined ("leave the attendees alone").
         const participants = coerceParticipants((args as any).participants);
@@ -2379,7 +2396,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!davClient) {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD in the environment or in ~/.fastmail-mcp/.env.');
         }
-        const fields = { title, description, start, end, location, participants, clearFields, timeZone, transparency, notify, reminders, replaceReminders };
+        const fields = { title, description, start, end, location, participants, clearFields, timeZone, transparency, notify, reminders, replaceReminders, occurrence };
         const result = await davClient.updateCalendarEvent(eventId, fields);
         return { content: updateCalendarEventContent(result, buildBrokenCollectionNote(result.brokenCollections, 'write')) };
       }

@@ -6190,11 +6190,12 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assertNothingWritten(mockDAVClient);
     });
 
-    it('update\'s refusal does not name occurrence', async () => {
+    it('update\'s refusal names occurrence as the way to change one', async () => {
       const { client } = makeClient(GOLDEN, GOLDEN_INSTANCES);
       await assert.rejects(() => client.updateCalendarEvent(UID, { title: 'New' }), (err: Error) => {
         assert.match(err.message, /will not update it/);
-        assert.doesNotMatch(err.message, /occurrence:/);
+        assert.match(err.message, /To change one occurrence, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row, or its start for the first occurrence/);
+        assert.match(err.message, /so do not look for one: this server can create a repeating event, but cannot change or delete a whole one\. To change one/);
         return true;
       });
     });
