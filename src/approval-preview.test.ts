@@ -747,6 +747,12 @@ describe('bulk and event details', () => {
       assert.equal(own['3_later_ones_move'], `the series' start for this occurrence, ${at}, becomes 2026-02-05T09:00:00, and the later ones move with it`);
       assert.equal(own['4_on_both_series'], 'an occurrence on 2026-02-03, 2026-02-04, …and 20 more');
 
+      const retimed = await show('update', { ...input, start: at, timeZone: 'Asia/Tokyo' }, { series: {
+        firstStart: { before: at, after: '2026-02-05T14:00:00' }, zone: { before: 'Australia/Sydney', after: 'Asia/Tokyo', from: at },
+        from: { ...cut, now: '2026-02-05T15:00:00', keeps: { what: [], now: { start: '2026-02-05T17:00:00' }, under: '2026-02-05T14:00:00' } },
+      } });
+      assert.equal(retimed['3_keeps'], 'this occurrence was edited on its own and will start at 2026-02-05T17:00:00, and the later ones change');
+
       const same = await show('update', input, { unchanged: { of: 'series' }, series: { firstStart: here, from: cut } });
       assert.deepEqual(Object.keys(keys(same)), ['1_change', '2_when', '3_no_change']);
 

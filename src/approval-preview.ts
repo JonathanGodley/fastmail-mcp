@@ -249,7 +249,7 @@ function cutFields({ series, unchanged }: WritePlan): Record<string, string | un
   return {
     '3_original': `keeps the earlier occurrences and ends ${describeEnds(ends)}`,
     '3_new_series': isDelete ? undefined : `the change goes to a new series${remaining === undefined ? '' : ` of the ${remaining} left`}`,
-    '3_keeps': keeps && `this occurrence ${describeKeeps(keeps)}, and the later ones change`,
+    '3_keeps': keeps && `this occurrence ${describeKeeps(keeps, 'planned')}, and the later ones change`,
     '3_later_ones_move': laterOnesMove(series) ? `the series' start for this occurrence, ${shown(before)}, becomes ${shown(after)}, and the later ones move with it` : undefined,
     '4_on_both_series': bothOn && `an occurrence on ${describeBothOn(bothOn)}`,
     '4_go_to_new_series': isDelete ? undefined : describeDropped(parts),

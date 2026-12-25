@@ -2566,9 +2566,9 @@ interface FromOccurrence {
   ends: SeriesEnd;
   parts: DroppedParts;
   remaining?: number;
-  /** Set where that occurrence was edited on its own and a change passed does not reach it: what it keeps, and the start the new series has it under. */
-  keeps?: { what: string[]; under: string };
-  /** The dates on which a move back leaves both series with an occurrence: how many, and the first of them. */
+  /** Set where that occurrence was edited on its own and a change passed does not reach it: what it keeps, the start and the length it then has where those are neither its old ones nor the series', and the start the new series has it under. */
+  keeps?: { what: string[]; now?: { start?: string; length?: string }; under: string };
+  /** The dates on which both series then have an occurrence: how many, and the first of them. */
   bothOn?: { count: number; first: string[] };
 }
 
@@ -2719,24 +2719,57 @@ function asNewSeries(data: string, original: string, uid: string, configuredZone
 }
 
 /**
- * What of the values a call passes the first occurrence of the changed later series does not have,
- * where it was edited on its own. As in the web app, the change is judged against the series' values
- * and reaches such an occurrence only where it still had them (measured).
+ * What a call leaves the first occurrence of the later series of its own, where it was edited on
+ * its own, and what the call did to the series without that. As in the web app, the change is
+ * judged against the series' values and reaches such an occurrence only where it still had them
+ * (measured). It keeps a value passed where a read shows it as before; a new time zone, or a switch
+ * between all-day and timed, can give it a start or a length that is neither that nor the series'.
  */
-function keptByFirst(changed: string, fields: UpdateEventFields, { reminders, login }: WholeSeriesRequest, shift: SeriesShift): string[] {
-  const { master, overrides } = wholeSeries(changed) as RuledSeries;
+function toldOfFirst(
+  before: string, after: string, fields: UpdateEventFields, { reminders, login }: WholeSeriesRequest, shift: SeriesShift, configuredZone: string,
+): { keeps?: Omit<NonNullable<FromOccurrence['keeps']>, 'under'>; shift: SeriesShift } {
   const keyOf = (block: string, name: string) => { const line = parseAllICalProperties(block, name)[0]; const key = line === undefined ? undefined : placedKey(line); return key && expandedMs(key); };
-  const first = keyOf(master, 'DTSTART');
-  const own = overrides.find(block => first !== undefined && keyOf(block, 'RECURRENCE-ID') === first);
-  if (own === undefined) return [];
+  const firstOf = (data: string) => {
+    const { master, overrides } = wholeSeries(data) as RuledSeries;
+    const first = keyOf(master, 'DTSTART');
+    return { master, own: overrides.find(block => first !== undefined && keyOf(block, 'RECURRENCE-ID') === first) };
+  };
+  const [{ master: series, own: was }, { master, own }] = [before, after].map(firstOf);
+  if (was === undefined || own === undefined) return { shift };
   const names = { title: 'title', description: 'description', location: 'location', transparency: 'free/busy' };
-  const [ofSeries, ofOwn] = [master, own].map(block => blockTimes(block));
-  return [
-    ...SERIES_TEXT_FIELDS.filter(([field, property]) => (fields[field] !== undefined || fields.clearFields?.includes(field)) && fieldValue(own, property) !== fieldValue(master, property)).map(([field]) => names[field]),
-    ...(fields.start !== undefined && ofOwn?.startMs !== ofSeries?.startMs ? ['start'] : []),
-    ...((fields.end !== undefined || shift.length) && ofOwn?.lengthMs !== ofSeries?.lengthMs ? ['length'] : []),
-    ...(reminders && reminderState(own, login) !== reminderState(master, login) ? ['reminders'] : []),
+  const isKept = (valueOf: (block: string) => unknown) => valueOf(own) !== valueOf(master) && valueOf(own) === valueOf(was);
+  const timesOf = (block: string) => blockTimes(withItsDates(block));
+  const startOf = (block: string) => shownStart(withItsDates(block), configuredZone);
+  const lengthOf = (block: string) => timesOf(block)?.lengthMs;
+  const [passesLength, losesLength] = [fields.end !== undefined || shift.length !== undefined, lengthOf(own) !== lengthOf(was)];
+  const hasOwnStart = fields.start !== undefined && timesOf(own)?.startMs !== timesOf(master)?.startMs;
+  const keepsStart = hasOwnStart && startOf(own) === startOf(was);
+  const what = [
+    ...SERIES_TEXT_FIELDS.filter(([field, property]) => (fields[field] !== undefined || fields.clearFields?.includes(field)) && isKept(block => fieldValue(block, property))).map(([field]) => names[field]),
+    ...(keepsStart ? ['start'] : []),
+    ...(passesLength && isKept(lengthOf) ? ['length'] : []),
+    ...(reminders && isKept(block => reminderState(block, login)) ? ['reminders'] : []),
   ];
+  const now = {
+    ...(hasOwnStart && !keepsStart ? { start: startOf(own) } : {}),
+    ...(passesLength && losesLength && lengthOf(own) !== lengthOf(master) ? { length: lengthInWords(lengthOf(own)) } : {}),
+  };
+  const hasNow = Object.keys(now).length > 0;
+
+  // What is told of that one is not told again of the series.
+  const others = <K extends string>(of: Partial<Record<K, Array<{ of: string; start: string }>>>, ...keys: K[]) => (now.start === undefined ? {}
+    : Object.fromEntries(keys.map((key) => { const list = of[key]?.filter(one => one.of !== shownName(was, configuredZone)); return [key, list?.length ? list : undefined]; })));
+  const { zone, switched, length } = shift;
+  const keepOwn = (length?.keepOwn ?? 0) - (losesLength && !sameLength(was, series) ? 1 : 0);
+  return {
+    ...(what.length || hasNow ? { keeps: { what, ...(hasNow ? { now } : {}) } } : {}),
+    shift: {
+      ...shift,
+      ...(length ? { length: { before: length.before, after: length.after, ...(keepOwn > 0 ? { keepOwn } : {}) } } : {}),
+      ...(zone ? { zone: { ...zone, ...others(zone, 'retimed') } } : {}),
+      ...(switched ? { switched: { ...switched, ...others(switched, 'edited', 'midnight', 'redated') } } : {}),
+    },
+  };
 }
 
 /** The dates, as a listing shows them, on which both of two series have an occurrence, the first of them bounded. */
@@ -8166,9 +8199,15 @@ export function describeDropped({ exclusions, edited }: DroppedParts): string | 
 /** Where the earlier part of a series that was cut now ends. */
 export const describeEnds = (ends: SeriesEnd) => ('count' in ends ? `after ${counted(ends.count, 'occurrence')}, deleted ones counted` : `on ${ends.until}`);
 
-/** What an occurrence edited on its own keeps of a change to it and every later one. */
-export const describeKeeps = ({ what }: NonNullable<FromOccurrence['keeps']>) =>
-  `was edited on its own and keeps its own ${what.length > 1 ? `${what.slice(0, -1).join(', ')} and ` : ''}${what[what.length - 1]}`;
+/** What an occurrence edited on its own has after a change to it and every later one that did not all reach it. */
+export function describeKeeps({ what, now = {} }: NonNullable<FromOccurrence['keeps']>, tense: 'done' | 'planned'): string {
+  const [starts, lasts] = tense === 'done' ? ['starts', 'lasts'] : ['start', 'last'];
+  const times = [now.start && `${starts} at ${now.start}`, now.length && `${lasts} ${now.length}`].filter(Boolean).join(' and ');
+  return `was edited on its own and ${[
+    what.length ? `keeps its own ${what.length > 1 ? `${what.slice(0, -1).join(', ')} and ` : ''}${what[what.length - 1]}` : '',
+    times && `${tense === 'done' ? 'now' : 'will'} ${times}`,
+  ].filter(Boolean).join(', and ')}`;
+}
 
 /** The dates on which both series have an occurrence. */
 export const describeBothOn = ({ count, first }: NonNullable<FromOccurrence['bothOn']>) => `${first.join(', ')}${count > first.length ? `, …and ${count - first.length} more` : ''}`;
@@ -8176,7 +8215,7 @@ export const describeBothOn = ({ count, first }: NonNullable<FromOccurrence['bot
 function describeSplit({ at, newEventId, ends, parts, remaining, keeps, bothOn }: NonNullable<UpdateCalendarEventResult['split']>): string {
   const went = describeDropped(parts);
   return `The occurrence of ${at} and every later one are now a series of their own, event ID "${newEventId}"${keeps ? '' : ', which has the change'}. `
-    + (keeps ? `The later ones have the change. The one of ${at} ${describeKeeps(keeps)}. To change it, pass that event ID with occurrence "${keeps.under}". ` : '')
+    + (keeps ? `The later ones have the change. The one of ${at} ${describeKeeps(keeps, 'done')}. To change it, pass that event ID with occurrence "${keeps.under}". ` : '')
     + `The original series keeps the earlier ones and now ends ${describeEnds(ends)}.`
     + (remaining === undefined ? '' : ` The new series has the ${counted(remaining, 'occurrence')} that were left, deleted ones counted.`)
     + (went === undefined ? '' : ` Moved to the new series: ${went}.`)
@@ -9841,16 +9880,16 @@ export class CalDAVCalendarClient {
     const later = wholeSeries(tail);
     if ('reason' in later) throw refuse(later.reason);
     const change = planWholeSeries(tail, later, fields, request, configuredZone, refuse);
-    const { reminderChanges, shift, firstStart } = change;
-    const told = toldChange(change, later.master, configuredZone);
+    const { reminderChanges, firstStart } = change;
+    const { keeps, shift } = toldOfFirst(tail, change.data, fields, request, change.shift, configuredZone);
+    const told = toldChange({ ...change, shift }, later.master, configuredZone);
     const newEventId = newEventUid();
     const earlier = cut.earlierWith(newEventId);
-    const kept = keptByFirst(change.data, fields, request, shift);
     const bothOn = firstStart.before === firstStart.after ? undefined : datesOnBoth(earlier, change.data, configuredZone);
     const from: FromOccurrence = {
       ...cutAt,
       ...(remaining === undefined || (rule !== undefined && !passesStoredRule) ? {} : { remaining }),
-      ...(kept.length ? { keeps: { what: kept, under: firstStart.after } } : {}),
+      ...(keeps ? { keeps: { ...keeps, under: firstStart.after } } : {}),
       ...(bothOn ? { bothOn } : {}),
     };
     if (dryRun) {

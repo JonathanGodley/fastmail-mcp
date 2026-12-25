@@ -510,6 +510,67 @@ describe('fromOccurrence: an occurrence edited on its own, as in the web app', (
       [{ before: FOURTH, after: '2027-01-28T11:00:00' }, '2027-01-28T14:00:00', ['start']]);
   });
 
+  // A daily series whose 8 January was edited to an afternoon of its own.
+  const EIGHTH = '2027-01-08T09:00:00';
+  const days = Array.from({ length: 12 }, (_, i) => `202701${String(5 + i).padStart(2, '0')}T090000`);
+  const daily = vevent(at('DTSTART', '20270105T090000'), 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=12', 'SUMMARY:x', 'SEQUENCE:1');
+  const editedOn = (date: string, clock: string) => vevent(at('RECURRENCE-ID', `202701${date}T090000`), at('DTSTART', clock), 'DURATION:PT1H', 'SUMMARY:own', 'SEQUENCE:1');
+  const both = async (fields: UpdateEventFields, ...blocks: string[][]) => {
+    const stored = record([daily, ...blocks]);
+    const { text, result } = await split(stored, days, { fromOccurrence: EIGHTH, ...fields });
+    return { text, result, plan: await makeServer(stored, days).client.planCalendarUpdate(UID, { fromOccurrence: EIGHTH, ...fields }) };
+  };
+
+  it('a start of its own that a new time zone moves is told once, as what it becomes', async () => {
+    const fields = { start: EIGHTH, end: '2027-01-08T09:30:00', timeZone: 'Asia/Tokyo' };
+    const { text, result, plan } = await both(fields, editedOn('08', '20270108T140000'));
+    // 14:00 in Tokyo is 16:00 in Sydney, and 09:00 there is 11:00.
+    const own = { what: [], now: { start: '2027-01-08T16:00:00' }, under: '2027-01-08T11:00:00' };
+    assert.deepEqual(result.split?.keeps, own);
+    assert.ok(text.includes(` The later ones have the change. The one of ${EIGHTH} was edited on its own and now starts at 2027-01-08T16:00:00. To change it, pass that event ID with occurrence "2027-01-08T11:00:00".`), text);
+    assert.equal(text.split('2027-01-08T16:00:00').length, 2, text);
+    assert.deepEqual([plan.series?.from?.keeps, plan.series?.zone?.retimed], [own, undefined]);
+    // Another one is told among the edited ones still.
+    const two = await both(fields, editedOn('08', '20270108T140000'), editedOn('10', '20270110T150000'));
+    assert.deepEqual(two.result.series?.zone?.retimed, [{ of: '2027-01-10T09:00:00', start: '2027-01-10T17:00:00' }]);
+  });
+
+  it('a start of its own that a switch to all-day or timed changes is told once, as what it becomes', async () => {
+    const { text, result, plan } = await both({ start: '2027-01-06' }, editedOn('08', '20270108T140000'));
+    const own = { what: [], now: { start: '2027-01-08' }, under: '2027-01-06' };
+    assert.deepEqual(result.split?.keeps, own);
+    assert.match(text, / was edited on its own and now starts at 2027-01-08\. To change it, pass that event ID with occurrence "2027-01-06"\./);
+    assert.deepEqual([plan.series?.from?.keeps, plan.series?.switched?.edited], [own, undefined]);
+    // One stored in Los Angeles goes by its date there, a day before the one a listing showed.
+    const abroad = await both({ start: '2027-01-07' }, swapped(editedOn('08', ''), { DTSTART: 'DTSTART;TZID=America/Los_Angeles:20270108T140000' }));
+    assert.deepEqual(abroad.result.split?.keeps?.now, { start: '2027-01-08' });
+    assert.equal(abroad.result.series?.switched?.redated, undefined, 'not told again among those now on another date');
+    const allDay = [vevent('DTSTART;VALUE=DATE:20270105', 'DURATION:P1D', 'RRULE:FREQ=DAILY;COUNT=12', 'SUMMARY:x', 'SEQUENCE:1'),
+      vevent('RECURRENCE-ID;VALUE=DATE:20270108', 'DTSTART;VALUE=DATE:20270109', 'DURATION:P1D', 'SUMMARY:own', 'SEQUENCE:1')];
+    const timed = (await split(record(allDay, []), days.map(d => d.slice(0, 8)), { fromOccurrence: '2027-01-08', start: EIGHTH })).result;
+    assert.deepEqual(timed.split?.keeps?.now, { start: '2027-01-09T00:00:00' });
+    assert.equal(timed.series?.switched?.midnight, undefined, 'nor among those now at midnight');
+    const away = await both({ start: '2027-01-08', title: 'NEW' }, editedOn('08', '20270109T140000'));
+    assert.deepEqual(away.result.split?.keeps, { what: ['title'], now: { start: '2027-01-09' }, under: '2027-01-08' });
+    assert.match(away.text, / keeps its own title, and now starts at 2027-01-09\. /);
+    // On the date the series has there, it has nothing of its own left.
+    assert.equal((await both({ start: '2027-01-08' }, editedOn('08', '20270108T140000'))).result.split?.keeps, undefined);
+  });
+
+  it('a length of its own in hours, which an all-day series does not show, is not one it keeps', async () => {
+    const long = swapped(editedOn('08', '20270108T090000'), { 'DURATION:': 'DURATION:PT30H' });
+    const { text, result, plan } = await both({ start: '2027-01-08', end: '2027-01-10' }, long);
+    assert.deepEqual(result.split?.keeps, { what: [], now: { length: '1 day' }, under: '2027-01-08' });
+    assert.match(text, / was edited on its own and now lasts 1 day\. /);
+    assert.deepEqual([result.series?.length, plan.series?.length], Array(2).fill({ before: '1 hour', after: '2 days' }), 'nor counted among those that do');
+    // With a day for each, it has the series' length.
+    const day = await both({ start: '2027-01-08' }, long);
+    assert.deepEqual([day.result.split?.keeps, day.result.series?.length], [undefined, { before: '1 hour', after: '1 day' }]);
+    // Whole days are shown as before.
+    const days = await both({ start: '2027-01-08' }, swapped(long, { 'DURATION:': 'DURATION:P2D' }));
+    assert.deepEqual([days.result.split?.keeps?.what, days.result.series?.length?.keepOwn], [['length'], 1]);
+  });
+
   it('names each value passed that it keeps, and none that it takes', async () => {
     const keeps = async (edited: string[], fields: UpdateEventFields, series = x) =>
       (await split(record([series, edited]), THURSDAYS, { fromOccurrence: FOURTH, ...fields })).result.split?.keeps?.what;
