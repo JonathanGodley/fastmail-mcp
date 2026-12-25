@@ -729,6 +729,9 @@ describe('update_calendar_event: making an event repeat', () => {
     await accepted(client.updateCalendarEvent(UID, { recurrenceRule, reminders: [{ amount: 1, unit: 'hours' }] }));
     assert.equal(puts[0].headers?.['X-Cyrus-rewrite-usedefaultalerts'], undefined);
     assert.ok((puts[0].calendarObject.data as string).includes('X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE'), 'the server ends them itself there');
+    const single = makeServer(record([SINGLE]));
+    await accepted(single.client.updateCalendarEvent(UID, { title }));
+    assert.equal(single.puts[0].headers?.['X-Cyrus-rewrite-usedefaultalerts'], undefined);
   });
 
   it('adds the rule, raises the number and covers the last occurrence, with no scope', async () => {

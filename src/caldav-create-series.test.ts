@@ -206,6 +206,13 @@ describe('create_calendar_event with a repeat rule', () => {
     assert.deepEqual(await ends({ frequency: 'weekly' }), ['21270318T220000Z']);
   });
 
+  it('sends no header about default reminders, which only an update of a stored series needs', async () => {
+    const { client, dav } = makeClient();
+    await client.createCalendarEvent({ ...TIMED, recurrenceRule: { frequency: 'weekly' } });
+    const sent = dav.createCalendarObject.mock.calls[0].arguments[0] as { headers?: Record<string, string> };
+    assert.equal(sent.headers?.['X-Cyrus-rewrite-usedefaultalerts'], undefined);
+  });
+
   it('says only what it says for a single event', async () => {
     const [series, single] = [await created({ recurrenceRule: { frequency: 'weekly' } }), await created({})];
     assert.equal(describeCreateCalendarEventResult(series.result), describeCreateCalendarEventResult(single.result));
