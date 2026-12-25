@@ -17,8 +17,20 @@ export function makeChecker() {
 
 // PROVENANCE for a probe that deletes a whole calendar collection: only a collection whose last
 // path segment starts with the probe's own prefix is eligible to be written into or deleted.
+//
+// `isMinted` reads that segment alone. `isMintedUnder` also wants the server's own origin and the
+// account's calendar home as the collection's parent; it throws when it is given no home.
 export function mintedPath(prefix) {
+  // Decoded one by one, so that an encoded slash cannot make two segments of one.
+  const segmentsOf = url => new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent);
   return {
+    isMintedUnder: (url, root, home) => {
+      const segments = segmentsOf(url);
+      const parent = segmentsOf(home);
+      return [url, home].every(u => new URL(u).origin === new URL(root).origin) &&
+        segments.length === parent.length + 1 && parent.every((segment, i) => segment === segments[i]) &&
+        segments.at(-1).startsWith(prefix);
+    },
     mintedSegment: () => `${prefix}${Date.now()}`,
     isMinted: url => {
       const segments = new URL(url).pathname.split('/').filter(Boolean);
