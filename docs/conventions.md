@@ -463,8 +463,8 @@ input. `src/approval-preview.ts` puts them there
 - **A failed lookup still asks.** The prompt then carries one fixed sentence saying so, and the
   tool accepts that sentence only word for word, because it is the one field it cannot check.
 - **A calendar create or update that mails nobody gets the fields and no decision**
-  ([#296](https://github.com/JonathanGodley/fastmail-mcp/issues/296)), an update of a whole series
-  aside (below), which leaves the call
+  ([#296](https://github.com/JonathanGodley/fastmail-mcp/issues/296)), an update of a whole series,
+  or of an occurrence and every later one, aside (below), which leaves the call
   to the client's own rules: it runs if the tool is allowed and prompts, fields shown, if it
   is not. Every other answer says `ask`. "Mails nobody" is read from the write's plan, not from
   the worded fields: a create with no guest listed, with `notify` false, or whose listed
@@ -511,6 +511,13 @@ input. `src/approval-preview.ts` puts them there
   Starts that more than one occurrence then has show as `4_shared_starts`, for one occurrence too.
   A new length shows as `3_length`, with how many edited occurrences keep their own, and an `until` a move rewrites as `3_repeat_end`, each before and
   after, and a delete of a series create could not make again says so as `5_cannot_be_remade`.
+  A write with `fromOccurrence` (#146) says "this occurrence and every later one" in `2_when`, with the
+  date, and always gets an `ask`. Where the original then ends shows as `3_original`, the series a change
+  makes as `3_new_series`, and the edited and deleted occurrences that go as `4_go_to_new_series`, or as
+  `4_drops` on a delete. Where the occurrence named was edited on its own, `3_keeps` says what it keeps, or the
+  start or length a new zone or an all-day form gives it, which `4_edited_times` and `3_length` then leave out, and
+  `3_later_ones_move` where the others go. `4_on_both_series` names the dates on which both series then
+  have an occurrence.
   Making an event repeat shows `3_repeats` and follows the rule for any other update.
   A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
   event's own clock and its zone named, unless the value carries its own offset. A rule, times
@@ -988,8 +995,8 @@ One nearby throw is a plain `Error`. The ORGANIZER address check validates the o
 configured CalDAV username through the participant validator — a configuration fault no
 argument can fix, so it is re-thrown in the plain class with its own wording.
 
-**The repeating-event refusal is `InvalidInputError`.** On update and delete `occurrence` or
-`series` fixes it, for a series that qualifies (#146).
+**The repeating-event refusal is `InvalidInputError`.** On update and delete `occurrence`,
+`fromOccurrence` or `series` fixes it, for a series that qualifies (#146).
 `InvalidParams` means "re-form the call", not "add a parameter": the caller resolves this by
 pointing a different id at it, passing one of those, or doing the edit in the web client, all
 caller-side changes. `InternalError` would say a bare retry might work, and it never will: the
@@ -1009,6 +1016,17 @@ A write to a whole series is always read back, a success answer included, and is
 way. Its error is a `SeriesWriteError`, returned as an `isError` result rather than thrown, so that
 `previousICalendar` goes with it as a second content item: the write was sent, and a gateway can
 give up on one the server goes on to store, so the caller may yet need the record.
+
+A change from one occurrence on (`fromOccurrence`) is two writes, and nothing makes them one. The new
+series goes first, and the original is ended only once a read shows the new one stored: a failure
+between them leaves occurrences listed twice, which can be seen and put right, where the other order
+would leave them nowhere.
+Once a read has shown the new series stored as sent, it is taken back only where the server refused to end the original and a read then shows the original as it was; a refusal alone
+is not enough, since a request sent twice on its way can be stored and then answered with a 412. After a 5xx or
+a lost answer that write may still land, and with the new series gone the later occurrences would be
+too, so both are left and the result names both. A new series that reads back as something else,
+or that a first read could not show and the next one finds, is taken back before the original is
+touched, even where it was stored as sent.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
 the call chain: it runs in the `create_calendar_event` / `update_calendar_event` handlers,
@@ -2343,7 +2361,7 @@ end of the year 9999 if that comes first; after that another client reads the ev
 occurrence dated later, an hour out for part of the year. A stored definition with no `TZUNTIL`,
 the form the web app and this server both write for such a series, is left alone and assumed not
 to run out, whoever wrote it, unless a time in the record now comes before the definition's first
-date; then it is replaced. Whether its own yearly rules end, or it has none, is not looked at. A
+date, or the write gives a series an end it did not have (`fromOccurrence`); then it is replaced. Whether its own yearly rules end, or it has none, is not looked at. A
 menu rule whose end lies past either limit is refused with `SeriesTooLongError`, or treated as
 having no end where the caller says it was already stored. A record carrying `RDATE` is refused outright.
 
