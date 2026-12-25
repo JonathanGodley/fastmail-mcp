@@ -3,9 +3,12 @@
 // server has no timezone database of its own; the offsets below all come from `Intl` through
 // `zoneOffsetMsAt`.
 //
-// It emits one explicit, RRULE-free observance per offset change inside the event's span, plus
-// the observance already in force when the span starts: valid RFC 5545, resolving to the zone's
-// offset for every instant the event touches.
+// Where the zone follows one yearly rule across the event's span, it writes the block the Fastmail
+// web app stores (measured 2026-12-25, #146): a part per change with a yearly RRULE, or one part
+// for a zone that keeps one offset. The app's LAST-MODIFIED is the stamp of its server's zone data
+// and is left out. Elsewhere it emits one explicit, RRULE-free observance per offset change inside
+// the span, plus the observance already in force when the span starts. Either way the block
+// resolves to the zone's offset for every instant the event touches.
 
 import { zoneOffsetMsAt, InvalidInputError, utcMsFromComponents, canonicalZoneName } from './coerce.js';
 import { foldICalLine } from './ical-fold.js';
@@ -26,11 +29,12 @@ const LOOKBACK_MS = 366 * DAY_MS;
 const MIN_LOOKBACK_START_MS = utcMsFromComponents(1, 1, 2, 0, 0, 0);
 
 // The longest span this generator will compute. Both findTransitions (one sample per day) and
-// generateVTimezone (one observance per transition found) are linear in the span, and nothing
+// a listed definition (one observance per transition found) are linear in the span, and nothing
 // else bounds it: the caller controls it, up to validateAndFormatICalDate's own year-9999
-// ceiling. Measured on this code: a century (100 366-day years, this file's own leap-safe unit)
-// costs about 190ms and 201 observances per zone; the reachable ceiling, a DTEND in year 9999,
-// costs about 15 seconds, ~16000 observances and a 1.64 MB payload — unacceptable on a
+// ceiling. A century (100 366-day years, this file's own leap-safe unit) costs 150 to 300 ms the
+// first time a zone is asked for, and 201 observances or more where they are listed (Node 26,
+// December 2026); the reachable ceiling, a DTEND in year 9999, is about 80 times that, ~16000
+// observances and a 1.64 MB payload when listed — unacceptable on a
 // single-threaded stdio server, for a PUT the server rejects on size anyway. The span is bounded
 // here, rather than the observance count or the output size, because it is the only one of the
 // three known before the cost of finding out is paid.
@@ -80,8 +84,7 @@ interface Observance {
  * Requires `fromMs <= toMs`, unchecked: an inverted span silently returns no transitions, and
  * cannot occur because `generateVTimezone`'s two callers pass `Math.min`/`Math.max` of their instants.
  */
-// Exported for its own test coverage; every real caller goes through `generateVTimezone`.
-export function findTransitions(zone: string, fromMs: number, toMs: number): Transition[] {
+function scanTransitions(zone: string, fromMs: number, toMs: number): Transition[] {
   const transitions: Transition[] = [];
   const to = Math.floor(toMs / SECOND_MS) * SECOND_MS;
   let prevMs = Math.floor(fromMs / SECOND_MS) * SECOND_MS;
@@ -99,6 +102,32 @@ export function findTransitions(zone: string, fromMs: number, toMs: number): Tra
     if (offsetMs !== prevOffsetMs) {
       transitions.push({ utcMs: bisectTransition(zone, prevMs, to, prevOffsetMs), fromOffsetMs: prevOffsetMs, toOffsetMs: offsetMs });
     }
+  }
+  return transitions;
+}
+
+// Each zone's changes by UTC year, since one definition reads the same years several times over and
+// the next event in the zone reads them again. Emptied when full: a caller can name any zone and
+// year, and a century in one zone is about a hundred entries.
+const YEAR_CACHE_LIMIT = 20_000;
+const yearTransitionsCache = new Map<string, Transition[]>();
+
+/** What `scanTransitions` finds, read a whole UTC year at a time. */
+// Exported for its own test coverage; every real caller goes through `generateVTimezone`.
+export function findTransitions(zone: string, fromMs: number, toMs: number): Transition[] {
+  const canonical = canonicalZoneName(zone);
+  const transitions: Transition[] = [];
+  const lastYear = new Date(toMs).getUTCFullYear();
+  // A change on the first second of a year belongs to the year before it.
+  for (let year = new Date(fromMs).getUTCFullYear(); year <= lastYear; year++) {
+    const key = `${year} ${canonical}`;
+    let inYear = yearTransitionsCache.get(key);
+    if (inYear === undefined) {
+      inYear = scanTransitions(zone, utcMsFromComponents(year, 1, 1, 0, 0, 0), utcMsFromComponents(year + 1, 1, 1, 0, 0, 0));
+      if (yearTransitionsCache.size >= YEAR_CACHE_LIMIT) yearTransitionsCache.clear();
+      yearTransitionsCache.set(key, inYear);
+    }
+    transitions.push(...inYear.filter(t => t.utcMs > fromMs && t.utcMs <= toMs));
   }
   return transitions;
 }
@@ -129,6 +158,160 @@ export function bisectTransition(zone: string, lowMs: number, highMs: number, lo
     else highSec = midSec;
   }
   return highSec * SECOND_MS;
+}
+
+/**
+ * One offset change that comes every year: on the `weekday` (0 is Sunday) that falls in the seven
+ * days from `firstDay` of `month` (1 to 12), at `wallSecond` seconds past midnight on the clock
+ * running until then.
+ */
+export interface YearlyChange {
+  month: number;
+  weekday: number;
+  firstDay: number;
+  wallSecond: number;
+  fromOffsetMs: number;
+  toOffsetMs: number;
+}
+
+/** What a zone does over a span: one offset throughout, or the same two changes every year. */
+export type ZoneRule = { offsetMs: number; changes?: undefined } | { changes: [YearlyChange, YearlyChange] };
+
+// Within 12 years a date falls on every weekday, so a yearly change shows its whole seven days.
+const RULE_SIGHT_MS = 12 * LOOKBACK_MS;
+
+/**
+ * The rule `zone` follows across the span, or null where its changes there are not the same two
+ * every year. The years after the span are read too: they show the rule of a span too short to
+ * hold a year's changes, and tell apart rules that agree inside it. One that stops holding after
+ * the span still answers for it.
+ */
+export function yearlyZoneRule(zone: string, spanStartUtcMs: number, spanEndUtcMs: number): ZoneRule | null {
+  const sightMs = spanEndUtcMs + RULE_SIGHT_MS;
+  const seen = findTransitions(zone, spanStartUtcMs, sightMs);
+  if (seen.length === 0) return { offsetMs: zoneOffsetMsAt(spanStartUtcMs, zone) };
+  const inSpan = seen.filter(t => t.utcMs <= spanEndUtcMs).length;
+  for (let count = seen.length; count >= inSpan; count--) {
+    const toMs = count === seen.length ? sightMs : seen[count].utcMs - SECOND_MS;
+    const changes = yearlyChangesOf(seen.slice(0, count), spanStartUtcMs, toMs);
+    if (changes) return { changes };
+  }
+  return null;
+}
+
+/** The two yearly changes that give exactly `transitions` between `fromMs` and `toMs`, or null. */
+function yearlyChangesOf(transitions: Transition[], fromMs: number, toMs: number): [YearlyChange, YearlyChange] | null {
+  if (transitions.length < 2) return null;
+  const first = yearlyChangeOf(transitions.filter((_, i) => i % 2 === 0));
+  const second = yearlyChangeOf(transitions.filter((_, i) => i % 2 === 1));
+  if (!first || !second || first.fromOffsetMs !== second.toOffsetMs) return null;
+
+  const given = yearlyOnsets([first, second], new Date(fromMs).getUTCFullYear() - 1, new Date(toMs).getUTCFullYear() + 1)
+    .filter(o => o.utcMs > fromMs && o.utcMs <= toMs);
+  const same = given.length === transitions.length &&
+    given.every((o, i) => o.utcMs === transitions[i].utcMs && o.toOffsetMs === transitions[i].toOffsetMs);
+  return same ? [first, second] : null;
+}
+
+/** The day the last seven of `month` start on in a common year, so the last week of a leap February fits no rule. */
+function lastWeekStart(month: number): number {
+  return new Date(Date.UTC(2001, month, 0)).getUTCDate() - 6;
+}
+
+/** The yearly change every one of `transitions` is an instance of, or null. */
+function yearlyChangeOf(transitions: Transition[]): YearlyChange | null {
+  const { fromOffsetMs, toOffsetMs } = transitions[0];
+  const clocks = transitions.map(t => new Date(t.utcMs + fromOffsetMs));
+  const month = clocks[0].getUTCMonth() + 1;
+  const days = clocks.map(c => c.getUTCDate());
+  const lastWeek = lastWeekStart(month);
+  const earliest = Math.max(1, Math.max(...days) - 6);
+  const latest = Math.min(lastWeek, Math.min(...days));
+  if (earliest > latest) return null;
+  // Too few years to show all seven days: take the first to fourth, or the last, of its weekday.
+  const firstDay = [1, 8, 15, 22, lastWeek].find(day => day >= earliest && day <= latest) ?? earliest;
+  const wallSecond = clocks[0].getUTCHours() * 3600 + clocks[0].getUTCMinutes() * 60 + clocks[0].getUTCSeconds();
+  return { month, weekday: clocks[0].getUTCDay(), firstDay, wallSecond, fromOffsetMs, toOffsetMs };
+}
+
+type YearlyOnset = Transition & { change: YearlyChange };
+
+/** Every onset of `changes` in the years from `fromYear` to `toYear`, in chronological order. */
+function yearlyOnsets(changes: YearlyChange[], fromYear: number, toYear: number): YearlyOnset[] {
+  const onsets: YearlyOnset[] = [];
+  for (let year = fromYear; year <= toYear; year++) {
+    for (const change of changes) {
+      const firstMs = utcMsFromComponents(year, change.month, change.firstDay, 0, 0, 0);
+      const daysOn = (change.weekday - new Date(firstMs).getUTCDay() + 7) % 7;
+      const { fromOffsetMs, toOffsetMs } = change;
+      onsets.push({ utcMs: firstMs + daysOn * DAY_MS + change.wallSecond * SECOND_MS - fromOffsetMs, fromOffsetMs, toOffsetMs, change });
+    }
+  }
+  return onsets.sort((a, b) => a.utcMs - b.utcMs);
+}
+
+// How far back a rule is followed. The century keeps an event in a far year from a scan of all the
+// years before it.
+const RULE_START_YEAR = 1970;
+const RULE_WALK_YEARS = 100;
+
+/**
+ * The first onset of each change in the run that reaches `spanStartUtcMs` with no other change by
+ * the runtime in between, so the two parts together hold from the earlier of them on. The web app
+ * dates each part by its own history: its London summer part starts in 1981 and its winter one in
+ * 1996, which gives the winters between an hour too much. Null where the run does not reach back
+ * to a change before the span.
+ */
+function firstOnsets(zone: string, changes: YearlyChange[], spanStartUtcMs: number): [YearlyOnset, YearlyOnset] | null {
+  const startYear = new Date(spanStartUtcMs).getUTCFullYear();
+  const onsets = yearlyOnsets(changes, Math.max(RULE_START_YEAR, startYear - RULE_WALK_YEARS), startYear + 1);
+  let first: number | null = null;
+  let clearTo = spanStartUtcMs;
+  for (let i = onsets.filter(o => o.utcMs <= spanStartUtcMs).length - 1; i >= 0; i--) {
+    const { utcMs, fromOffsetMs, toOffsetMs } = onsets[i];
+    const real = zoneOffsetMsAt(utcMs - SECOND_MS, zone) === fromOffsetMs && zoneOffsetMsAt(utcMs, zone) === toOffsetMs;
+    if (!real || findTransitions(zone, utcMs, clearTo).length > 0) break;
+    first = i;
+    clearTo = utcMs - SECOND_MS;
+  }
+  return first === null ? null : [onsets[first], onsets[first + 1]];
+}
+
+const RULE_WEEKDAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+
+/** The yearly RRULE of `change`, with the day spelled as the web app's definitions spell it. */
+function yearlyRuleLine({ month, weekday, firstDay }: YearlyChange): string {
+  const day = RULE_WEEKDAY_CODES[weekday];
+  const which = firstDay % 7 === 1 && firstDay < 29 ? `BYDAY=${(firstDay + 6) / 7}${day}`
+    : firstDay === lastWeekStart(month) ? `BYDAY=-1${day}`
+      : `BYMONTHDAY=${[0, 1, 2, 3, 4, 5, 6].map(n => firstDay + n).join(',')};BYDAY=${day}`;
+  return `RRULE:FREQ=YEARLY;BYMONTH=${month};${which}`;
+}
+
+/** The lines of a definition by rule, or null where the span has none that covers it. */
+function ruleLines(zone: string, spanStartUtcMs: number, spanEndUtcMs: number, endless: boolean): string[] | null {
+  const rule = yearlyZoneRule(zone, spanStartUtcMs, spanEndUtcMs);
+  if (rule === null) return null;
+  const head = ['BEGIN:VTIMEZONE', `TZID:${zone}`, `X-LIC-LOCATION:${zone}`, ...(endless ? [] : [`TZUNTIL:${toUtcStamp(spanEndUtcMs)}`])];
+  const part = (t: Transition, change?: YearlyChange) => {
+    const kind = t.toOffsetMs > t.fromOffsetMs ? 'DAYLIGHT' : 'STANDARD';
+    return [
+      `BEGIN:${kind}`,
+      `TZNAME:${zoneAbbreviation(zone, t.utcMs)}`,
+      `TZOFFSETFROM:${formatOffset(t.fromOffsetMs)}`,
+      `TZOFFSETTO:${formatOffset(t.toOffsetMs)}`,
+      `DTSTART:${localWallClockString(t.utcMs, t.fromOffsetMs)}`,
+      ...(change ? [yearlyRuleLine(change)] : []),
+      `END:${kind}`,
+    ];
+  };
+  if (rule.changes) {
+    const onsets = firstOnsets(zone, rule.changes, spanStartUtcMs);
+    return onsets && [...head, ...onsets.flatMap(o => part(o, o.change)), 'END:VTIMEZONE'];
+  }
+  // A clock ahead of UTC can already be in the year 10000, which has no four-digit spelling.
+  if (spanStartUtcMs + rule.offsetMs >= MAX_SPAN_END_MS) return null;
+  return [...head, ...part({ utcMs: spanStartUtcMs, fromOffsetMs: rule.offsetMs, toOffsetMs: rule.offsetMs }), 'END:VTIMEZONE'];
 }
 
 function pad(n: number, width = 2): string {
@@ -162,37 +345,37 @@ function toUtcStamp(utcMs: number): string {
     `T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
 }
 
-const abbreviationFormatterCache = new Map<string, Intl.DateTimeFormat>();
+// ICU gives a zone's abbreviation only in a locale of the region that uses it, and `GMT+11` in the
+// others. Asked in this order; the first is the one whose `GMT+11` is written when none has one.
+const ABBREVIATION_LOCALES = ['en-US', 'en-AU', 'en-GB', 'en-HK', 'en-IN', 'en-IE', 'en-ZA', 'en-NZ', 'en-CA'];
 
+const abbreviationFormatterCache = new Map<string, Intl.DateTimeFormat[]>();
+
+/** How many zones have formatters cached. */
 export function abbreviationFormatterCacheSize(): number {
   return abbreviationFormatterCache.size;
 }
 
-/** ICU's `en-US` short name for `zone` at `utcMs` (e.g. `AEDT`, or `GMT+11` where ICU has no
- * abbreviation for it) — the `TZNAME` value. Cached per canonical zone for the same reason
- * `zoneOffsetMsAt`'s formatter is: one generated block can look this up several times.
+/** `zone`'s abbreviation at `utcMs` (`AEDT`), or its offset (`GMT-3`) where ICU has none in
+ * English: the `TZNAME` value. The formatters are cached per canonical zone, as `zoneOffsetMsAt`'s
+ * are, and a locale is asked only once those before it had no abbreviation.
  *
- * The key is canonical but the formatter is built from the first spelling looked up, and ICU
+ * The key is canonical but the formatters are built from the first spelling looked up, and ICU
  * names some aliases differently (`Etc/Greenwich` is `GMT`, its canonical `UTC` is `UTC`), so
  * TZNAME follows whichever alias came first in this process. Accepted: the offsets are
  * identical, and TZNAME is descriptive only (RFC 5545 section 3.8.3.2). */
 function zoneAbbreviation(zone: string, utcMs: number): string {
   const key = canonicalZoneName(zone);
-  let formatter = abbreviationFormatterCache.get(key);
-  if (formatter === undefined) {
-    try {
-      formatter = new Intl.DateTimeFormat('en-US', {
-        timeZone: zone, timeZoneName: 'short',
-        year: 'numeric', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-      });
-    } catch {
-      return zone;
-    }
-    abbreviationFormatterCache.set(key, formatter);
+  let formatters = abbreviationFormatterCache.get(key);
+  if (formatters === undefined) abbreviationFormatterCache.set(key, formatters = []);
+  let fallback: string | undefined;
+  for (const [i, locale] of ABBREVIATION_LOCALES.entries()) {
+    formatters[i] ??= new Intl.DateTimeFormat(locale, { timeZone: zone, timeZoneName: 'short' });
+    const name = formatters[i].formatToParts(new Date(utcMs)).find(p => p.type === 'timeZoneName')?.value;
+    if (name !== undefined && /^[A-Za-z]+$/.test(name)) return name;
+    fallback ??= name;
   }
-  const name = formatter.formatToParts(new Date(utcMs)).find(p => p.type === 'timeZoneName')?.value;
-  return name ?? zone;
+  return fallback ?? zone;
 }
 
 /**
@@ -200,8 +383,13 @@ function zoneAbbreviation(zone: string, utcMs: number): string {
  * (the event's own start and end, as UTC instants) — folded content lines joined by
  * `lineEnding`, `BEGIN:VTIMEZONE` through `END:VTIMEZONE` inclusive.
  *
- * One observance covers the instant the span starts at, found by scanning backwards over a
- * lookback of a year plus a day: a zone with no transition anywhere in that lookback is
+ * `endless` is for an event that never ends, whose span is only as far as the zone is checked: a
+ * definition by rule then has no `TZUNTIL`, as the web app writes one. One that lists its changes
+ * keeps it, since it does run out.
+ *
+ * What follows is the list, written where `ruleLines` finds no rule. One observance covers the
+ * instant the span starts at, found by scanning backwards over a lookback of a year plus a day: a zone
+ * with no transition anywhere in that lookback is
  * fixed-offset for this purpose, and that observance's `DTSTART` is then the lookback boundary
  * itself (there being no real onset in range to report). Every further offset change up to
  * `spanEndUtcMs` gets its own observance. `TZOFFSETFROM`/`TZOFFSETTO` are exact per observance;
@@ -217,13 +405,14 @@ function zoneAbbreviation(zone: string, utcMs: number): string {
  * touches exactly two offsets the same way a DST cycle does but never reverts, so it stays
  * `STANDARD` throughout. A zone with only one offset in range is `STANDARD` outright.
  *
- * `TZUNTIL` (RFC 7808 §7.1) is always set to `spanEndUtcMs`.
+ * `TZUNTIL` (RFC 7808 §7.1) is `spanEndUtcMs`, in either form, but for the `endless` one above.
  */
 export function generateVTimezone(
   zone: string,
   spanStartUtcMsInput: number,
   spanEndUtcMsInput: number,
   lineEnding: string = '\r\n',
+  endless: boolean = false,
 ): string {
   // Floored to a whole second: `spanDays` and the lookback boundary are plain arithmetic on
   // these, bypassing `zoneOffsetMsAt`'s own floor, so this keeps `DTSTART`/`TZUNTIL` and the
@@ -247,6 +436,10 @@ export function generateVTimezone(
       'Cannot write a time zone definition this far ahead: the event must end before year 10000 (UTC).'
     );
   }
+  const fold = (lines: string[]) => lines.map(l => foldICalLine(l, lineEnding)).join(lineEnding);
+  const byRule = ruleLines(zone, spanStartUtcMs, spanEndUtcMs, endless);
+  if (byRule) return fold(byRule);
+
   const priorTransitions = findTransitions(zone, lookbackStartMs, spanStartUtcMs);
 
   let initial: Observance;
@@ -298,5 +491,5 @@ export function generateVTimezone(
   }
   lines.push('END:VTIMEZONE');
 
-  return lines.map(l => foldICalLine(l, lineEnding)).join(lineEnding);
+  return fold(lines);
 }

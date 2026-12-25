@@ -515,7 +515,7 @@ describe('update_calendar_event series: a move', () => {
     assert.equal(definitionOf((await change(record([inserted(SINGLE, 'LOCATION:Here')], BOUNDED), { title, notify: false })).data), definitionOf(record([counted], BOUNDED)));
     // Longer than a new rule may be, but already stored.
     const long = swapped(SERIES, { RRULE: 'RRULE:FREQ=YEARLY;COUNT=200' });
-    assert.match(definitionOf((await changeAll(record([long], BOUNDED), { start: '2027-01-07T11:00:00' })).data), /^TZUNTIL:2127/m);
+    assert.doesNotMatch(definitionOf((await changeAll(record([long], BOUNDED), { start: '2027-01-07T11:00:00' })).data), /^TZUNTIL/m, 'made again with no end');
   });
 });
 

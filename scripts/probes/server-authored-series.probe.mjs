@@ -7,12 +7,22 @@
 // between, as in `server-authored-events.probe.mjs`. Three phases between them measure what a
 // later write to a stored series does: `tool` changes single occurrences of the series `create`
 // made through update_calendar_event, `app` does so on two series made by hand in the web app,
-// and `raw` writes the probe's own records. Two more need only the calendar `create` minted:
+// and `raw` writes the probe's own records. `tool` also makes six series of its own, removed at its
+// end: one on the calendar's default reminders, for one occurrence's own reminder, and five for
+// changes to a whole series. It checks each write's SEQUENCE and stamps against the table under
+// "The number and the stamps" in docs/reference/calendar.md, so it needs a build whose
+// update_calendar_event takes `series`, and stops before any write without one. Three more need
+// only the calendar `create` minted:
 //
 //   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
 //           this server generated; and whether the request header `X-Cyrus-rewrite-usedefaultalerts: F`
 //           keeps a series on its calendar's default reminders when a PUT gives one occurrence its
 //           own. Needs the built server, which makes three of its events. Removes all it makes.
+//   raw3    Where the server's expansion puts an occurrence whose clock time daylight saving skips
+//           (02:30 on 2027-03-14 in New York), as a series' first start and as a later one, checked
+//           against how this server reads such a time; and what the expansion and this server's own
+//           reads (needs the built server) give for an occurrence of an all-day series stored as a
+//           time with no zone, as the web app stores one. Removes all it makes.
 //   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
 //           to look at in the web app and for later phases. Refuses to add a second of either.
 //
@@ -36,6 +46,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs app     [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw     [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw2    [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw3    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
@@ -88,7 +99,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'invite', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'invite', 'cleanup', 'mail'];
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
@@ -580,7 +591,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw, raw2, invite: what a write to a stored series does ---------------------
+// --- tool, app, raw, raw2, raw3, invite: what a write to a stored series does ---------------
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -638,9 +649,14 @@ function namesDiffering(from, to) {
   });
   return [...new Set([...gone.map(line => `-${nameOf(line)}`), ...added.map(line => `+${nameOf(line)}`)])].sort().join(' ') || 'none';
 }
+const flagOf = block => valueOf(prop(block, 'X-JMAP-USEDEFAULTALERTS')) ?? 'absent';
+/** A block's lines and its alarms', but for what the server may write again on a block that follows
+ *  the calendar's default reminders: the flag line's parameters, and all of an alarm but its trigger. */
 const allLines = (block, ...except) => [
-  ...block.lines.filter(line => !except.includes(nameOf(line))),
-  ...block.alarms.flatMap(alarm => alarm.map(line => `VALARM.${line}`)),
+  ...block.lines.filter(line => !except.includes(nameOf(line)))
+    .map(line => (nameOf(line) === 'X-JMAP-USEDEFAULTALERTS' ? `X-JMAP-USEDEFAULTALERTS:${flagOf(block)}` : line)),
+  ...(flagOf(block) === 'TRUE' ? triggersOf(block).map(trigger => `VALARM.TRIGGER:${trigger}`)
+    : block.alarms.flatMap(alarm => alarm.map(line => `VALARM.${line}`))),
 ];
 
 const wallMs = value => Date.parse(`${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T` +
@@ -657,6 +673,21 @@ function keyOf(line) {
   const value = valueOf(line);
   const zone = /;TZID="?([^":;]+)/.exec(line)?.[1];
   return zone === undefined ? value : utcStamp(instantOf(new Date(wallMs(value)).toISOString().slice(0, 19), zone));
+}
+/** The lines that say when a block happens, moved on their own clock. A repeating event can be
+ *  stored with an end or with a length, which moves with its start. */
+const timeLines = (lines, ms = 0) => ['DTSTART', 'DTEND', 'DURATION'].flatMap(name => linesNamed(lines, name))
+  .map(line => (nameOf(line) === 'DURATION' ? line : shiftLine(line, ms)));
+/** What the end of a block's lines names, whichever of the two is stored. Weeks and days of a length
+ *  are counted on the start's own clock, hours and less as time that passes. */
+function endKeyOf(lines) {
+  const [start, end, length] = ['DTSTART', 'DTEND', 'DURATION'].map(name => linesNamed(lines, name)[0]);
+  if (end !== undefined || length === undefined) return keyOf(end);
+  const parts = /^P(?=.)(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(valueOf(length));
+  if (!parts) throw new Error('a stored length is in a form this probe cannot read');
+  const [weeks, days, hours, minutes, seconds] = parts.slice(1).map(part => Number(part ?? 0));
+  const from = keyOf(shiftLine(start, (weeks * 7 + days) * DAY));
+  return from.length === 8 ? from : utcStamp(wallMs(from) + ((hours * 60 + minutes) * 60 + seconds) * 1000).slice(0, from.length);
 }
 /** A key in the spelling the tools take. */
 const isoOf = key => new Date(wallMs(key)).toISOString().slice(0, key.length === 8 ? 10 : 19) + (key.length === 8 ? '' : 'Z');
@@ -707,10 +738,63 @@ async function callTool(client, name, args) {
 }
 
 function verdictOf({ failed, message }) {
-  if (!failed) return /^(Not confirmed|Not as asked)/.exec(message)?.[0] ?? (message.startsWith('Calendar event updated.') ? 'updated' : 'unrecognised');
+  if (!failed) {
+    return /^(Not confirmed|Not as asked)/.exec(message)?.[0] ?? (message.startsWith('Calendar event updated.') ? 'updated'
+      : message.startsWith('Nothing was written:') ? 'nothing written' : 'unrecognised');
+  }
   if (message.includes('could not be changed as asked, because')) return 'undone';
   if (message.includes('read as unchanged just afterwards')) return 'write error, series reads unchanged';
   return message.includes('server returned') ? 'write refused by the calendar server' : 'refused';
+}
+/** The verdict, and for anything but a plain success the first clause of what the tool said. */
+const answerClass = (answer, verdict) => (['updated', 'nothing written'].includes(verdict) ? verdict
+  : `${verdict}: ${publishable(answer.message).split(/[.:;](?:\s|$)/)[0]}`);
+
+const updateEvent = (client, url, args) => {
+  if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
+  return callTool(client, 'update_calendar_event', { eventId: url, ...args });
+};
+
+// --- the number and the stamps, by the table under "The number and the stamps" in
+// docs/reference/calendar.md
+
+const STAMPS = ['DTSTAMP', 'LAST-MODIFIED'];
+const numberIn = block => Number(valueOf(prop(block, 'SEQUENCE')) ?? 0);
+
+/** Whether changing one occurrence raises the number, and the place of the change in the record's
+ *  history that says so. `existing` is the block the occurrence already had, if any; `quiet` a change
+ *  of reminders or free/busy alone. */
+function placeOfChange(before, existing, quiet) {
+  const edited = before.filter(block => editedKey(block) !== undefined).length;
+  const excluded = linesNamed(seriesBlock(before).lines, 'EXDATE').flatMap(line => valueOf(line).split(',')).length;
+  if (edited + excluded === 0) return { raises: true, place: 'the first change to any one occurrence of this record' };
+  const earlier = `the record has ${edited} edited and ${excluded} deleted occurrence(s) already`;
+  if (!existing) return { raises: false, place: `a first change to an untouched occurrence, and ${earlier}` };
+  return quiet ? { raises: false, place: `a change of only reminders to an occurrence edited before, and ${earlier}` }
+    : { raises: true, place: `another change to an occurrence edited before, and ${earlier}` };
+}
+
+/** The number and the stamps after a write. `pairs` holds each block stored after it beside the one
+ *  it came from: for a new block, the series' own. */
+function compareNumbers(strict, label, { before, pairs, calledAt, raises, place }) {
+  const highest = Math.max(...before.map(numberIn));
+  const wanted = highest + (raises ? 1 : 0);
+  const after = pairs.map(([, is]) => is);
+  measured(`${label}: this change is`, `${place}, so the number should ${raises ? 'rise by one' : 'not rise'}`);
+  measured(`${label}: SEQUENCE per stored block`, `${before.map(numberIn).join(', ')} before, ${after.map(numberIn).join(', ')} after`);
+  report(strict, `${label}: every stored block has SEQUENCE ${wanted}, ${raises ? 'one above the highest before' : 'the highest before'}`,
+    after.length > 0 && after.every(block => numberIn(block) === wanted));
+
+  const stampsOf = block => STAMPS.map(name => valueOf(prop(block, name)));
+  const movedOn = pairs.filter(([was, is]) => stampsOf(was).join() !== stampsOf(is).join()).length;
+  measured(`${label}: ${STAMPS.join(' or ')} moved`, movedOn === 0 ? 'no' : movedOn === pairs.length ? 'yes, on every block' : `on ${movedOn} of ${pairs.length} blocks`);
+  if (raises) {
+    report(strict, `${label}: every block's ${STAMPS.join(' and ')} are the time of this write`,
+      after.length > 0 && after.every(block => stampsOf(block).every(stamp => stamp !== undefined && stamp >= calledAt)));
+  } else {
+    report(strict, `${label}: every block keeps its ${STAMPS.join(' and ')}, a new one having the series'`, after.length > 0 && movedOn === 0);
+  }
+  return wanted;
 }
 
 const EXPANSION_DAYS = 200;
@@ -718,7 +802,8 @@ const EXPANSION_DAYS = 200;
 /**
  * Change one occurrence with update_calendar_event, then compare the stored record and the
  * server's expansion with what they were. `occurrences` are the numbers to choose from, 0 the
- * first; `change` gives the tool's arguments and the property lines they should leave.
+ * first; `change`, given the lines that say when the occurrence is, gives the tool's arguments and
+ * the property lines they should leave, and says when it is `quiet` (see `placeOfChange`).
  */
 async function changeOne({ client, calendarUrl }, { label, title, stepDays, occurrences, strict, change }) {
   const resource = await seriesTitled(calendarUrl, title);
@@ -730,25 +815,24 @@ async function changeOne({ client, calendarUrl }, { label, title, stepDays, occu
   const before = recordBlocks(resource.data);
   const series = seriesBlock(before);
   const startLine = prop(series, 'DTSTART');
-  const endLine = prop(series, 'DTEND');
   const first = wallMs(valueOf(startLine));
   const window = { startMs: first - 2 * DAY, endMs: first + EXPANSION_DAYS * DAY };
   const shownBefore = byKey((await expansionOf(calendarUrl, href, window)).blocks);
-  const lineOf = (line, n) => shiftLine(line, n * stepDays * DAY);
-  const listed = occurrences.filter(n => shownBefore.has(keyOf(lineOf(startLine, n))));
-  const isEdited = n => before.some(block => editedKey(block) === keyOf(lineOf(startLine, n)));
+  const startOf = n => shiftLine(startLine, n * stepDays * DAY);
+  const listed = occurrences.filter(n => shownBefore.has(keyOf(startOf(n))));
+  const isEdited = n => before.some(block => editedKey(block) === keyOf(startOf(n)));
   const number = listed.find(n => !isEdited(n)) ?? listed.at(-1);
   if (number === undefined) throw new Error('the server lists none of the occurrences to choose from');
 
-  const ownStart = lineOf(startLine, number);
-  const ownEnd = endLine && lineOf(endLine, number);
+  const ownStart = startOf(number);
+  const ownTimes = timeLines(series.lines, number * stepDays * DAY);
   const key = keyOf(ownStart);
   const existing = before.find(block => editedKey(block) === key);
-  const { args, lines = [], triggers } = change({ ownStart, ownEnd });
+  const { args, lines = [], triggers, quiet = false } = change({ ownTimes });
   console.log(`Occurrence ${number + 1} of ${JSON.stringify(title)}${existing ? ', already edited on its own' : ''}: ${Object.keys(args).join(', ')}`);
 
   const calledAt = utcStamp(Date.now());
-  const answer = await callTool(client, 'update_calendar_event', { eventId: abs(href), occurrence: isoOf(key), ...args });
+  const answer = await updateEvent(client, abs(href), { occurrence: isoOf(key), ...args });
   const verdict = verdictOf(answer);
   check(`${label}: the tool made the change`, verdict === 'updated', verdict === 'updated' ? verdict : `${verdict}: ${publishable(answer.message)}`);
 
@@ -763,48 +847,55 @@ async function changeOne({ client, calendarUrl }, { label, title, stepDays, occu
 
   // The stored record.
   const edited = after.find(block => editedKey(block) === key);
-  const holds = block => block !== undefined && lines.every(line => block.lines.includes(line)) &&
-    (triggers === undefined || triggersOf(block).join() === triggers.join());
-  report(strict, `${label}: the occurrence's own block holds the change`, holds(edited));
   const source = existing?.lines ?? [
-    ...series.lines.filter(line => !['RRULE', 'EXDATE', 'DTSTART', 'DTEND'].includes(nameOf(line))),
-    ownStart, `RECURRENCE-ID${ownStart.slice('DTSTART'.length)}`, ...(ownEnd ? [ownEnd] : []),
+    ...series.lines.filter(line => !['RRULE', 'EXDATE', 'DTSTART', 'DTEND', 'DURATION'].includes(nameOf(line))),
+    ...ownTimes, `RECURRENCE-ID${ownStart.slice('DTSTART'.length)}`,
   ];
-  const stamps = ['DTSTAMP', 'LAST-MODIFIED', 'SEQUENCE'];
+  const stamps = [...STAMPS, 'SEQUENCE'];
   const expected = [...source.filter(line => !lines.some(changed => nameOf(changed) === nameOf(line))), ...lines]
     .filter(line => !stamps.includes(nameOf(line)));
+  // The end is compared by what it names, since either form of it can be stored.
+  const wantedEnd = endKeyOf(expected);
+  const told = lines.filter(line => !['DTEND', 'DURATION'].includes(nameOf(line)));
+  report(strict, `${label}: the occurrence's own block holds the change`, edited !== undefined &&
+    told.every(line => edited.lines.includes(line)) && endKeyOf(edited.lines) === wantedEnd &&
+    (triggers === undefined || triggersOf(edited).join() === triggers.join()));
+  measured(`${label}: that block's end is stored as`, ['DTEND', 'DURATION'].filter(name => prop(edited, name)).join(' and ') || 'nothing');
   measured(`${label}: properties of that block other than ${stamps.join(', ')} that differ from the ${existing ? 'block it had' : 'series\' own'} with the change made`,
     namesDiffering(expected, (edited?.lines ?? []).filter(line => !stamps.includes(nameOf(line)))));
   measured(`${label}: reminders on that block`, `${(existing ?? series).alarms.length} before, ${edited?.alarms.length ?? 0} after`);
 
+  const { raises, place } = placeOfChange(before, existing, quiet);
+  const free = raises ? ['SEQUENCE', ...STAMPS] : ['SEQUENCE'];
+  const apart = raises ? `${free.join(', ')}, which a raised number moves` : 'SEQUENCE';
   const others = blocks => blocks.filter(block => editedKey(block) !== key);
   const [was, is] = [others(before), others(after)];
   const changedNames = is.map((block) => {
     const same = was.find(b => editedKey(b) === editedKey(block));
-    return same ? namesDiffering(allLines(same, 'SEQUENCE'), allLines(block, 'SEQUENCE')) : 'a new block';
+    return same ? namesDiffering(allLines(same, ...free), allLines(block, ...free)) : 'a new block';
   }).filter(names => names !== 'none');
-  report(strict, `${label}: the record's ${was.length} other block(s) are unchanged apart from SEQUENCE`,
+  report(strict, `${label}: the record's ${was.length} other block(s) are unchanged apart from ${apart}`,
     was.length === is.length && changedNames.length === 0, changedNames.join('; '));
-  const sequence = String(Math.max(0, ...before.map(block => Number(valueOf(prop(block, 'SEQUENCE')) ?? 0))) + 1);
-  report(strict, `${label}: every stored block has SEQUENCE one above the highest before`,
-    after.every(block => valueOf(prop(block, 'SEQUENCE')) === sequence));
+  const sequence = compareNumbers(strict, label, {
+    before, calledAt, raises, place, pairs: after.map(block => [before.find(b => editedKey(b) === editedKey(block)) ?? series, block]),
+  });
 
   // The expansion.
   const shown = shownAfter.get(key);
-  const shownLines = lines.filter(line => !['DTSTART', 'DTEND'].includes(nameOf(line)));
-  const shownTimes = lines.filter(line => ['DTSTART', 'DTEND'].includes(nameOf(line)));
+  const [toldTimes, toldRest] = [true, false].map(isStart => told.filter(line => (nameOf(line) === 'DTSTART') === isStart));
   report(strict, `${label}: the server's expansion shows the change`, shown !== undefined &&
-    shownLines.every(line => shown.lines.includes(line)) && shownTimes.every(line => keyOf(prop(shown, nameOf(line))) === keyOf(line)) &&
-    (triggers === undefined || triggersOf(shown).join() === triggers.join()));
-  const shownNumber = valueOf(prop(shown, 'SEQUENCE'));
-  measured(`${label}: the expanded occurrence carries the raised SEQUENCE`, shownNumber === undefined ? 'no SEQUENCE at all' : yesNo(shownNumber === sequence));
+    toldRest.every(line => shown.lines.includes(line)) && toldTimes.every(line => keyOf(prop(shown, 'DTSTART')) === keyOf(line)) &&
+    endKeyOf(shown.lines) === wantedEnd && (triggers === undefined || triggersOf(shown).join() === triggers.join()));
+  measured(`${label}: the expanded occurrence carries the stored block's SEQUENCE`,
+    prop(shown, 'SEQUENCE') === undefined ? 'no SEQUENCE at all' : yesNo(numberIn(shown) === sequence));
   const stamp = valueOf(prop(shown, 'DTSTAMP'));
-  measured(`${label}: the expanded occurrence carries this write's DTSTAMP`,
-    stamp === undefined ? 'no DTSTAMP at all' : yesNo(stamp === valueOf(prop(edited, 'DTSTAMP')) && stamp >= calledAt));
-  const moved = [...shownBefore].filter(([k, block]) => k !== key &&
-    (!shownAfter.has(k) || namesDiffering(allLines(block, 'SEQUENCE'), allLines(shownAfter.get(k), 'SEQUENCE')) !== 'none'));
-  report(strict, `${label}: every other expanded occurrence is unchanged apart from SEQUENCE`,
-    moved.length === 0 && shownAfter.size === shownBefore.size, `${shownBefore.size - 1} compared, ${moved.length} changed`);
+  measured(`${label}: the expanded occurrence carries the stored block's DTSTAMP`,
+    stamp === undefined ? 'no DTSTAMP at all' : yesNo(stamp === valueOf(prop(edited, 'DTSTAMP'))));
+  const moved = [...shownBefore].filter(([k]) => k !== key)
+    .map(([k, block]) => (shownAfter.has(k) ? namesDiffering(allLines(block, ...free), allLines(shownAfter.get(k), ...free)) : 'no longer listed'))
+    .filter(names => names !== 'none');
+  report(strict, `${label}: every other expanded occurrence is unchanged apart from ${apart}`, moved.length === 0 && shownAfter.size === shownBefore.size,
+    `${shownBefore.size - 1} compared, ${moved.length} changed${moved.length ? `: ${[...new Set(moved)].join('; ')}` : ''}`);
   return result;
 }
 
@@ -826,7 +917,8 @@ const between = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => fr
 const RUN = utcStamp(Date.now());
 const retitled = () => ({ args: { title: `MCP-146 changed ${RUN}` }, lines: [`SUMMARY:MCP-146 changed ${RUN}`] });
 // A pop-up, and not one any fixture or calendar default is likely to have already.
-const reminded = () => ({ args: { reminders: [{ amount: 47, unit: 'minutes' }], replaceReminders: true }, triggers: ['-PT47M'] });
+const reminded = () => ({ args: { reminders: [{ amount: 47, unit: 'minutes' }], replaceReminders: true }, triggers: ['-PT47M'], quiet: true });
+const HOUR = 60 * 60 * 1000;
 
 async function runTool(client, calendarUrl, zone) {
   const context = { client, calendarUrl, zone };
@@ -839,10 +931,9 @@ async function runTool(client, calendarUrl, zone) {
   const moved = await section('A2. A time move of another occurrence', () =>
     changeOne(context, {
       ...weekly, label: 'time move', occurrences: free,
-      change: ({ ownStart, ownEnd }) => {
-        const lines = [ownStart, ownEnd].map(line => shiftLine(line, 3 * 60 * 60 * 1000));
-        const [start, end] = lines.map(line => isoOf(keyOf(line)));
-        return { args: { start, end }, lines };
+      change: ({ ownTimes }) => {
+        const lines = timeLines(ownTimes, 3 * HOUR);
+        return { args: { start: isoOf(keyOf(linesNamed(lines, 'DTSTART')[0])), end: isoOf(endKeyOf(lines)) }, lines };
       },
     }));
   if (titled) {
@@ -861,24 +952,200 @@ async function runTool(client, calendarUrl, zone) {
     const resource = await seriesTitled(calendarUrl, weekly.title);
     if (!resource) throw new Error('the weekly series is not in the calendar');
     const series = seriesBlock(recordBlocks(resource.data));
-    const at = (name, n) => keyOf(shiftLine(prop(series, name), n * 7 * DAY));
-    const own = (n, more) => ({ title: weekly.title, start: at('DTSTART', n), end: at('DTEND', n), ...more });
-    await readOne(context, 'read: an unedited occurrence gives the series\' content at its own times', resource.href, at('DTSTART', 1), own(1));
+    const own = (n, { movedBy = 0, ...more } = {}) => {
+      const lines = timeLines(series.lines, n * 7 * DAY + movedBy);
+      return { title: weekly.title, start: keyOf(linesNamed(lines, 'DTSTART')[0]), end: endKeyOf(lines), ...more };
+    };
+    await readOne(context, 'read: an unedited occurrence gives the series\' content at its own times', resource.href, own(1).start, own(1));
     if (titled) {
       await readOne(context, 'read: the occurrence A1 and A3 edited gives its own content', resource.href, titled.key,
         own(titled.number, { title: `MCP-146 changed ${RUN}`, location: `Room ${RUN}` }));
     }
     if (moved) {
-      const threeHoursOn = k => utcStamp(wallMs(k) + 3 * 60 * 60 * 1000);
-      await readOne(context, 'read: the occurrence A2 moved gives its new times', resource.href, moved.key,
-        { title: weekly.title, start: threeHoursOn(at('DTSTART', moved.number)), end: threeHoursOn(at('DTEND', moved.number)) });
+      await readOne(context, 'read: the occurrence A2 moved gives its new times', resource.href, moved.key, own(moved.number, { movedBy: 3 * HOUR }));
     }
+  });
+
+  await withRawRecords(calendarUrl, async (raw) => {
+    await section('A7. The reminders of one occurrence, in a series on the calendar\'s default reminders', () => changeOneOnDefaults(context, raw));
+    await runSeriesChanges(context, raw);
+  });
+}
+
+// --- tool, on series made for one case each and removed after it: default reminders, whole series
+
+const defaultAlarms = block => block.alarms.filter(alarm => linesNamed(alarm, 'X-JMAP-DEFAULT-ALARM').length).length;
+const followsDefaults = block => block !== undefined && flagOf(block) === 'TRUE' && defaultAlarms(block) > 0;
+
+async function changeOneOnDefaults(context, raw) {
+  const title = `MCP-146 tool defaults ${RUN}`;
+  if (!await makeWithTool(context, raw, title)) return;
+  const label = 'defaults';
+  const result = await changeOne(context, { label, title, stepDays: 7, strict: true, occurrences: [2], change: reminded });
+  if (!result) return;
+  describeDefaults(label, result);
+  const { key, before, after, shownBefore, shownAfter } = result;
+  const untouched = shown => [...shown].filter(([k]) => k !== key).map(([, block]) => block);
+  const all = blocks => blocks.length > 0 && blocks.every(followsDefaults);
+  check(`${label}: before the change the series block and every occurrence listed follow the defaults (flag TRUE, a default alarm)`,
+    followsDefaults(seriesBlock(before)) && all([...shownBefore.values()]));
+  check(`${label}: after it the series block still follows the defaults`, followsDefaults(seriesBlock(after)));
+  check(`${label}: after it every untouched occurrence still follows the defaults`, all(untouched(shownAfter)), `${untouched(shownAfter).length} compared`);
+  const changed = after.filter(block => !followsDefaults(block));
+  check(`${label}: the changed occurrence's block is the only one off them, with no default alarm`,
+    changed.length === 1 && editedKey(changed[0]) === key && flagOf(changed[0]) !== 'TRUE' && defaultAlarms(changed[0]) === 0);
+}
+
+const nthStart = (series, n) => shiftLine(prop(series, 'DTSTART'), n * 7 * DAY);
+
+/** A weekly series with no reminders made for one case, its occurrence number `exclude` deleted by a
+ *  raw write and its number `edit.n` changed through the tool; undefined, a check having failed,
+ *  when it could not be made so. */
+async function seriesFor(context, raw, name, { exclude, edit } = {}) {
+  const title = `MCP-146 tool ${name} ${RUN}`;
+  const made = await makeWithTool(context, raw, title, { reminders: [] });
+  if (!made) return undefined;
+  const stored = await raw.read(made);
+  const series = seriesBlock(recordBlocks(stored.text));
+  if (exclude !== undefined) {
+    const line = exclusionOf(nthStart(series, exclude));
+    const put = await writeRaw('PUT', made.url, stored.text.replace(/^BEGIN:VEVENT\r?$/m, () => `BEGIN:VEVENT\r\n${line}\r`), { 'If-Match': stored.etag ?? '*' });
+    check(`${name}: occurrence ${exclude + 1} deleted first, by a raw write`, succeeded(put), outcomeOf(put));
+    if (!succeeded(put)) return undefined;
+  }
+  if (edit) {
+    const answer = await updateEvent(context.client, made.url, { occurrence: isoOf(keyOf(nthStart(series, edit.n))), ...edit.args });
+    const verdict = verdictOf(answer);
+    check(`${name}: occurrence ${edit.n + 1} given its own ${Object.keys(edit.args).join(' and ')} first`, verdict === 'updated', answerClass(answer, verdict));
+    if (verdict !== 'updated') return undefined;
+  }
+  return { ...made, title };
+}
+
+/** What a block says apart from its number and stamps: its end by what it names, its reminders by
+ *  their triggers, and the default-reminders flag as on or not, since FALSE and no flag say the same. */
+const stateOf = ({ lines, triggers }) => [
+  ...lines.filter(line => !['SEQUENCE', ...STAMPS, 'DTEND', 'DURATION', 'X-JMAP-USEDEFAULTALERTS'].includes(nameOf(line))),
+  `END:${endKeyOf(lines)}`, `REMINDERS:${triggers.join()}`, `FOLLOWS-DEFAULTS:${yesNo(flagOf({ lines }) === 'TRUE')}`,
+];
+/** What a person sees of an expanded occurrence, and which one it is. */
+const occurrenceState = ({ lines, triggers }) => [
+  ...['RECURRENCE-ID', 'DTSTART'].map(name => `${name}:${keyOf(linesNamed(lines, name)[0])}`), `END:${endKeyOf(lines)}`,
+  ...['SUMMARY', 'LOCATION'].flatMap(name => linesNamed(lines, name)), `REMINDERS:${triggers.join()}`,
+].join('\n');
+const contentOf = block => ({ lines: block.lines, triggers: triggersOf(block) });
+
+/**
+ * Change a whole series with update_calendar_event, then compare the stored record and the server's
+ * expansion with what they should be. `args` and `becomes` are given the series block: `becomes`
+ * turns the content of a block, stored or expanded, into what the change should leave of it, and
+ * `listed`, where the change alters which occurrences there are, gives the expansion instead.
+ */
+async function changeSeries({ client }, raw, record, { label, args, place, raises = true, verdict: wanted = 'updated', becomes = content => content, listed }) {
+  const stored = await raw.read(record);
+  const before = recordBlocks(stored.text);
+  const series = seriesBlock(before);
+  const shownBefore = (await raw.expand(record)).blocks;
+  const passed = args(series);
+  console.log(`The whole series, ${before.length - 1} edited and ${linesNamed(series.lines, 'EXDATE').length} deleted occurrence(s) stored: ${Object.keys(passed).join(', ')}`);
+
+  const calledAt = utcStamp(Date.now());
+  const answer = await updateEvent(client, record.url, { series: true, ...passed });
+  const verdict = verdictOf(answer);
+  check(`${label}: the tool's answer is "${wanted}"`, verdict === wanted, answerClass(answer, verdict));
+
+  const now = await raw.read(record);
+  const after = recordBlocks(now.text);
+  const shownAfter = (await raw.expand(record)).blocks;
+  const etags = stored.etag && now.etag ? (stored.etag === now.etag ? 'the same' : 'another') : 'missing from a read';
+  if (verdict !== wanted) {
+    measured(`${label}: the stored record is as it was before the call`, `${yesNo(stored.text === now.text)}, ETag: ${etags}`);
+    return undefined;
+  }
+
+  const change = block => becomes(contentOf(block), series);
+  const expected = before.map(block => ({ was: block, content: change(block) }));
+  const nameOfBlock = lines => keyOf(linesNamed(lines, 'RECURRENCE-ID')[0]);
+  const pairs = after.map(is => [expected.find(({ content }) => nameOfBlock(content.lines) === editedKey(is)), is]);
+  const differing = pairs.map(([want, is]) => (want ? namesDiffering(stateOf(want.content), stateOf(contentOf(is))) : 'an unexpected block')).filter(names => names !== 'none');
+  check(`${label}: the ${expected.length} stored block(s) hold the change and nothing else but SEQUENCE and stamps differs`,
+    after.length === expected.length && differing.length === 0, `${after.length} stored${differing.length ? `, differing in ${differing.join('; ')}` : ''}`);
+  measured(`${label}: the end of each block is stored as`, after.map(block => ['DTEND', 'DURATION'].filter(name => prop(block, name)).join(' and ') || 'nothing').join(', '));
+  compareNumbers(true, label, { before, calledAt, raises, place, pairs: pairs.map(([want, is]) => [want?.was ?? series, is]) });
+
+  const wantedShown = (listed ? listed(series) : shownBefore.map(change)).map(occurrenceState).sort();
+  const gotShown = shownAfter.map(block => occurrenceState(contentOf(block))).sort();
+  check(`${label}: the server's expansion lists the ${wantedShown.length} occurrence(s) the change should leave, as it should leave them`,
+    shownBefore.length > 0 && wantedShown.length === gotShown.length && wantedShown.every((state, i) => state === gotShown[i]),
+    `${shownBefore.length} listed before, ${gotShown.length} after, ${gotShown.filter(state => !wantedShown.includes(state)).length} not as expected`);
+  if (wanted === 'nothing written') check(`${label}: the record's ETag and text are unchanged`, etags === 'the same' && stored.text === now.text, `ETag: ${etags}`);
+  else measured(`${label}: the record's ETag after the write, against the one before`, etags);
+  return answer;
+}
+
+/** `content` with each line `change` gives another for replaced, and each it gives `null` for gone. */
+const withLines = ({ lines, triggers }, change) => ({ lines: lines.map(line => change(line)).filter(line => line !== null), triggers });
+
+async function runSeriesChanges(context, raw) {
+  const { reminders, replaceReminders } = reminded().args;
+  const ownTitle = `MCP-146 tool own title ${RUN}`;
+  // Each case's changes before the one it measures are part of what the number should do.
+  await section('A8. The title of a whole series, one of whose occurrences has its own location', async () => {
+    const record = await seriesFor(context, raw, 'title', { edit: { n: 2, args: { location: `Room ${RUN}` } } });
+    if (!record) return;
+    const title = `MCP-146 tool retitled ${RUN}`;
+    await changeSeries(context, raw, record, {
+      label: 'series title', place: 'a title change of the whole series', args: () => ({ title }),
+      becomes: content => withLines(content, line => (line === `SUMMARY:${record.title}` ? `SUMMARY:${title}` : line)),
+    });
+  });
+
+  await section('A9. Only the reminders of a whole series, one of whose occurrences has its own title', async () => {
+    const record = await seriesFor(context, raw, 'reminders', { edit: { n: 2, args: { title: ownTitle } } });
+    if (!record) return;
+    await changeSeries(context, raw, record, {
+      label: 'series reminders', raises: false, place: 'a change of only the reminders of the whole series', args: () => ({ reminders, replaceReminders }),
+      becomes: ({ lines }) => ({ lines, triggers: reminded().triggers }),
+    });
+  });
+
+  await section('A10. The times of a whole series with one edited and one deleted occurrence', async () => {
+    const record = await seriesFor(context, raw, 'time move', { exclude: 3, edit: { n: 2, args: { title: ownTitle } } });
+    if (!record) return;
+    const dates = ['DTSTART', 'DTEND', 'RECURRENCE-ID', 'EXDATE'];
+    await changeSeries(context, raw, record, {
+      label: 'series time move', place: 'a time change of the whole series',
+      args: ({ lines }) => {
+        const later = timeLines(lines, 3 * HOUR);
+        return { start: isoOf(keyOf(linesNamed(later, 'DTSTART')[0])), end: isoOf(endKeyOf(later)) };
+      },
+      becomes: content => withLines(content, line => (dates.includes(nameOf(line)) ? shiftLine(line, 3 * HOUR) : line)),
+    });
+  });
+
+  await section('A11. The repeat taken off a series whose first occurrence was deleted', async () => {
+    const record = await seriesFor(context, raw, 'repeat off', { exclude: 0 });
+    if (!record) return;
+    const answer = await changeSeries(context, raw, record, {
+      label: 'repeat off', place: 'the repeat taken off', args: () => ({ clearFields: ['recurrenceRule'] }),
+      becomes: content => withLines(content, line => (['RRULE', 'EXDATE'].includes(nameOf(line)) ? null : line)),
+      // The first occurrence alone, which the expansion before did not list.
+      listed: series => [contentOf(series)],
+    });
+    if (answer) measured('repeat off: the tool says the event left is the first occurrence, which had been deleted', yesNo(/first occurrence, which had been deleted/.test(answer.message)));
+  });
+
+  await section('A12. A call that changes nothing', async () => {
+    const record = await seriesFor(context, raw, 'no change');
+    if (!record) return;
+    await changeSeries(context, raw, record, {
+      label: 'no change', verdict: 'nothing written', raises: false, place: 'no change: the title the series already has', args: () => ({ title: record.title }),
+    });
   });
 }
 
 // --- app: the same on series the Fastmail web app made, and what ends default reminders
 
-const flagOf = block => valueOf(prop(block, 'X-JMAP-USEDEFAULTALERTS')) ?? 'absent';
 const flagsOf = blocks => `series block ${flagOf(seriesBlock(blocks))}` +
   blocks.filter(block => editedKey(block) !== undefined).map((block, i) => `, edited block ${i + 1} ${flagOf(block)}`).join('');
 const alarmsOf = blocks => blocks.map(({ alarms }) =>
@@ -940,7 +1207,8 @@ async function runApp(client, calendarUrl, zone) {
       changeOne(context, { label: `${title}, reminders`, title, stepDays, occurrences: reminders, strict: false, change: reminded }));
     if (changed?.verdict === 'updated') {
       describeDefaults(`${title}, reminders`, changed);
-      measured(`${title}, reminders: the tool said the whole series stops following the defaults`, yesNo(changed.message.includes('no longer follows its calendar\'s default reminders')));
+      measured(`${title}, reminders: what the tool said stops following the defaults`,
+        /(This occurrence|The series|The event) no longer follows its calendar's default reminders/.exec(changed.message)?.[1] ?? 'nothing');
       sawDefaultsEnd ||= flagOf(seriesBlock(changed.before)) === 'TRUE';
     }
   }
@@ -1055,16 +1323,16 @@ async function withRawRecords(calendarUrl, run) {
       if (!res || !(succeeded(res) || res.status === 404)) refused++;
     }
     const left = await rawRecordsLeft(calendarUrl).catch(() => undefined);
-    check('the probe\'s own raw records are removed', refused === 0 && left?.length === 0,
+    check('the records this phase made to remove are gone', refused === 0 && left?.length === 0,
       `${refused} delete(s) refused, ${left === undefined ? 'and the calendar could not be listed afterwards' : `${left.length} of this run's records left in the calendar`}`);
   }
 }
 
-/** This run's own raw records in the calendar: by UID, or by title when this server made them. */
+/** The records this run made to remove: by UID, or by title when this server made them. */
 const rawRecordsLeft = async calendarUrl => (await fetchResources(calendarUrl)).filter(({ data }) => {
   const series = seriesBlock(recordBlocks(data));
   const [uid, title] = ['UID', 'SUMMARY'].map(name => prop(series, name) ?? '');
-  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (title.startsWith('SUMMARY:MCP-146 raw2 ') && title.endsWith(RUN));
+  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (/^SUMMARY:MCP-146 (raw2|tool) /.test(title) && title.endsWith(RUN));
 }).map(({ href }) => abs(href));
 
 /** Two texts of a record compared: byte for byte, else the property names that differ. */
@@ -1233,7 +1501,7 @@ async function runRaw(calendarUrl) {
 // The values of these, and of the parameters, are the event's own; any other can be one the server
 // assigned (X-JMAP-ID, a UID, X-JMAP-ATAG), so only its name is printed.
 const SHOWN_PROPERTIES = new Set(['VERSION', 'PRODID', 'CALSCALE', 'METHOD', 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID',
-  'SUMMARY', 'SEQUENCE', 'STATUS', 'TRANSP', 'CLASS', 'ORGANIZER', 'ATTENDEE', 'TRIGGER', 'ACTION', 'DESCRIPTION', 'X-JMAP-USEDEFAULTALERTS', 'X-JMAP-DEFAULT-ALARM']);
+  'SUMMARY', 'SEQUENCE', 'STATUS', 'TRANSP', 'CLASS', 'ORGANIZER', 'ATTENDEE', 'TRIGGER', 'ACTION', 'DESCRIPTION', 'X-JMAP-USEDEFAULTALERTS', 'X-JMAP-DEFAULT-ALARM', 'SHOW-WITHOUT-TIME']);
 const SHOWN_PARAMETERS = new Set(['TZID', 'VALUE', 'PARTSTAT', 'ROLE', 'RSVP', 'CUTYPE', 'RELATED', 'SCHEDULE-AGENT', 'SCHEDULE-STATUS']);
 
 /** A property line fit to print. `people` maps a lower-case address to who it is. */
@@ -1327,7 +1595,7 @@ async function measureOwnDefinition(context, raw) {
   // generator reaches (regenerateVTimezones in src/caldav-client.ts).
   const { generateVTimezone, MAX_VTIMEZONE_SPAN_DAYS, MAX_SPAN_END_MS } = await import('../../dist/vtimezone.js');
   const from = wallMs(keyOf(start));
-  const generated = unfold(generateVTimezone(RAW_ZONE, from, Math.min(from + MAX_VTIMEZONE_SPAN_DAYS * DAY, MAX_SPAN_END_MS - 1000))).split('\n');
+  const generated = unfold(generateVTimezone(RAW_ZONE, from, Math.min(from + MAX_VTIMEZONE_SPAN_DAYS * DAY, MAX_SPAN_END_MS - 1000), '\r\n', true)).split('\n');
   const asGenerated = own.length === 1 && own[0].join('\n') === generated.join('\n');
   measured('first write, by this server\'s create: the definition stored is the one it generated',
     asGenerated ? `yes, ${generated.length} lines` : `no, already replaced or altered: ${own.length} stored, ` +
@@ -1359,11 +1627,11 @@ async function measureFlagRewrite(context, raw, withHeader) {
     return;
   }
 
-  const [start, end] = ['DTSTART', 'DTEND'].map(name => shiftLine(prop(series, name), 7 * DAY));
+  const times = timeLines(series.lines, 7 * DAY);
   const added = [
     'BEGIN:VEVENT',
-    ...series.lines.filter(line => !['RRULE', 'DTSTART', 'DTEND', 'X-JMAP-USEDEFAULTALERTS'].includes(nameOf(line))),
-    start, end, `RECURRENCE-ID${start.slice('DTSTART'.length)}`, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE',
+    ...series.lines.filter(line => !['RRULE', 'DTSTART', 'DTEND', 'DURATION', 'X-JMAP-USEDEFAULTALERTS'].includes(nameOf(line))),
+    ...times, `RECURRENCE-ID${linesNamed(times, 'DTSTART')[0].slice('DTSTART'.length)}`, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE',
     'BEGIN:VALARM', `UID:mcp-146-raw2-alarm-${RUN}`, 'TRIGGER;RELATED=START:-PT47M', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM',
     'END:VEVENT', 'END:VCALENDAR',
   ].join('\r\n');
@@ -1448,7 +1716,97 @@ async function runInvite(calendarUrl) {
   printCleanupCommand();
 }
 
-/** `tool`, `app` and `raw2` need the built server; `raw` and `invite` do not. */
+// --- raw3: a start daylight saving skips, and a zoneless time in an all-day series
+
+const NEW_YORK = 'America/New_York';
+const NEW_YORK_DEFINITION = definitionOf(NEW_YORK,
+  ['DTSTART:20071104T020000', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU', 'TZOFFSETFROM:-0400', 'TZOFFSETTO:-0500'],
+  'BEGIN:DAYLIGHT', 'DTSTART:20070311T020000', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU', 'TZOFFSETFROM:-0500', 'TZOFFSETTO:-0400', 'END:DAYLIGHT');
+const daysFrom = (from, to) => ({ startMs: dateMs(from), endMs: dateMs(to) });
+const timesOf = block => ['DTSTART', 'DTEND', 'DURATION', 'RECURRENCE-ID']
+  .flatMap(name => linesNamed(block?.lines ?? [], name)).map(line => shownLine(line)).join('  ') || 'nothing';
+const inOrder = blocks => blocks.slice().sort((a, b) => (keyOf(prop(a, 'DTSTART')) ?? '').localeCompare(keyOf(prop(b, 'DTSTART')) ?? ''));
+
+/** `expected` holds each occurrence's start in UTC; one with no `what` is reported, never failed. */
+async function measureSkippedStart(raw, name, start, window, expected) {
+  const record = await raw.store(name, NEW_YORK_DEFINITION, [[
+    `DTSTART;TZID=${NEW_YORK}:${start}`, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=3', `SUMMARY:MCP-146 raw3 ${name}`,
+  ]]);
+  if (!record) return;
+  measured('sent', `DTSTART;TZID=${NEW_YORK}:${start}`);
+  measured('stored', timesOf(seriesBlock(recordBlocks((await raw.read(record)).text))));
+  const { answer, blocks } = await raw.expand(record, window);
+  measured('the server\'s expansion', answer);
+  const listed = inOrder(blocks);
+  listed.forEach((block, i) => console.log(`  ${i + 1}: ${timesOf(block)}`));
+  check('three occurrences are listed', listed.length === 3, `${listed.length}`);
+  expected.forEach(({ utc, what }, i) => {
+    const got = keyOf(prop(listed[i], 'DTSTART'));
+    const label = `occurrence ${i + 1} starts at ${utc}, as this server reads it`;
+    if (what) check(`${label} (${what})`, got === utc, `got ${got ?? 'none'}`);
+    else measured(`${label} (a later start the zone skips)`, `${yesNo(got === utc)}, got ${got ?? 'none'}`);
+  });
+}
+
+/** What this server's own read gives for an event; `all-day` is read off a start with no clock,
+ *  which is how it says so. */
+const readFields = event => ['title', 'start', 'end', 'recurrenceId', 'floating', 'endFloating', 'unreadable', 'malformedStructure']
+  .filter(name => event[name] !== undefined).map(name => `${name} ${publishable(event[name])}`).join(', ') +
+  `, all-day: ${event.start === undefined ? 'no start given' : yesNo(/^\d{4}-\d\d-\d\d$/.test(event.start))}`;
+
+async function measureZonelessTime({ client, calendarUrl }, raw) {
+  // The edited occurrence as the web app stores it: "Editing a whole series" in
+  // docs/fastmail-action-availability.md.
+  const record = await raw.store('zoneless', [], [
+    ['DTSTART;VALUE=DATE:20270201', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=4', 'TRANSP:TRANSPARENT', 'SUMMARY:MCP-146 raw3 all-day'],
+    ['DTSTART:20270208T123000', 'RECURRENCE-ID;VALUE=DATE:20270208', 'DURATION:P1D', 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE', 'TRANSP:TRANSPARENT',
+      'SUMMARY:MCP-146 raw3 zoneless'],
+  ]);
+  if (!record) return;
+  measured('the PUT', accepted(record.put));
+  printBeside(record.text, (await raw.read(record)).text);
+
+  const flag = block => linesNamed(block.lines, 'SHOW-WITHOUT-TIME').map(line => shownLine(line)).join(' ') || 'no SHOW-WITHOUT-TIME';
+  for (const [what, from, to] of [
+    ['2027-02-07 to 2027-02-10', '2027-02-07', '2027-02-10'], ['the whole series, the control for an empty answer', '2027-01-31', '2027-02-24'],
+  ]) {
+    const { answer, blocks } = await raw.expand(record, daysFrom(from, to));
+    measured(`the server's expansion, ${what}`, answer);
+    for (const block of inOrder(blocks)) console.log(`  ${timesOf(block)}  ${flag(block)}`);
+  }
+
+  for (const [occurrence, what] of [['2027-02-08', 'the edited occurrence'], ['2027-02-15', 'an unedited one, the control']]) {
+    const answer = await callTool(client, 'get_calendar_event', { eventId: record.url, occurrence });
+    measured(`get_calendar_event, occurrence ${occurrence}, ${what}`, answer.failed ? `refused: ${publishable(answer.message)}` : readFields(jsonOf(answer.message)));
+
+    // One day at a time: the calendar holds other series, and a list is cut at its limit.
+    const list = await callTool(client, 'list_calendar_events', { calendarId: calendarUrl, startDate: occurrence, endDate: occurrence, limit: 100 });
+    const label = `list_calendar_events on ${occurrence}, rows of this series`;
+    if (list.failed) {
+      measured(label, `refused: ${publishable(list.message)}`);
+      continue;
+    }
+    const rows = (/"title"/.test(list.message) ? [jsonOf(list.message)].flat() : []).filter(row => String(row.title).startsWith('MCP-146 raw3 '));
+    measured(label, `${rows.length}`);
+    for (const row of rows) console.log(`  ${readFields(row)}`);
+  }
+}
+
+async function runRaw3(client, calendarUrl) {
+  await withRawRecords(calendarUrl, async (raw) => {
+    await section('1. A weekly series whose first start is a time the zone skips', () =>
+      measureSkippedStart(raw, 'skipped', '20270314T023000', daysFrom('2027-03-13', '2027-03-29'), [
+        { utc: '20270314T073000Z', what: 'the skipped start' }, { utc: '20270321T063000Z', what: 'a real time' }, { utc: '20270328T063000Z', what: 'a real time' },
+      ]));
+    await section('1. Control: the same series from a week earlier, a real time', () =>
+      measureSkippedStart(raw, 'skipped-second', '20270307T023000', daysFrom('2027-03-06', '2027-03-22'), [
+        { utc: '20270307T073000Z', what: 'a real time' }, { utc: '20270314T073000Z' }, { utc: '20270321T063000Z', what: 'a real time' },
+      ]));
+    await section('2. An all-day series with an edited occurrence stored as a time with no zone', () => measureZonelessTime({ client, calendarUrl }, raw));
+  });
+}
+
+/** `tool`, `app`, `raw2` and `raw3` need the built server; `raw` and `invite` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -1461,15 +1819,18 @@ async function runWrites() {
   try {
     await client.init();
     const update = (await client.list()).tools.find(t => t.name === 'update_calendar_event');
-    const takesOccurrence = 'occurrence' in (update?.inputSchema?.properties ?? {});
-    // A build without the parameter would drop it and act on the whole series.
-    check('the built server\'s update_calendar_event takes occurrence', takesOccurrence, takesOccurrence ? '' : 'run `npm run build` first');
+    // A build without `occurrence` would drop it and act on the whole series, and one without
+    // `series` numbers and stamps a record by other rules than those `tool` checks.
+    const needed = ['occurrence', ...(MODE === 'tool' ? ['series'] : [])];
+    const missing = needed.filter(name => !(name in (update?.inputSchema?.properties ?? {})));
+    check(`the built server's update_calendar_event takes ${needed.join(' and ')}`, missing.length === 0,
+      missing.length ? `no ${missing.join(' or ')}: build a version that has it first` : '');
     const zone = await configuredZoneOf(client);
-    if (!takesOccurrence || zone === undefined) {
+    if (missing.length || zone === undefined) {
       console.error('\nStopping: nothing was written.');
       return;
     }
-    await { tool: runTool, app: runApp, raw2: runRaw2 }[MODE](client, calendarUrl, zone);
+    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3 }[MODE](client, calendarUrl, zone);
   } finally {
     client.close();
   }
