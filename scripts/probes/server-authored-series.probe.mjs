@@ -541,8 +541,8 @@ async function section(title, run) {
 }
 
 /** A message without the ids and addresses in it: they are always quoted or a URL. */
-const publishable = message => redact(message).replace(/\\"/g, '"').replace(/https?:\/\/[^\s"]+/g, '<url>')
-  .replace(/"[^"]*"/g, '"..."').replace(/\s+/g, ' ').slice(0, 500);
+const publishable = message => redact(message).replace(/https?:\/\/[^\s"]+/g, '<url>')
+  .replace(/"[^"]*"/g, '"..."').replace(/\s+/g, ' ').slice(0, 1000);
 
 /** The one collection `create` minted under this name. With several, nothing says which holds the
  *  series the operator made in the web app. */
@@ -622,12 +622,23 @@ const seriesTitled = async (calendarUrl, title) =>
 
 // --- calling the tool
 
+/** The tool's own words in a rejection: the harness gives a JSON-RPC error as its JSON, which
+ *  escapes the quotes `publishable` pairs up. */
+function rejectionText(err) {
+  const message = err?.message ?? String(err);
+  try {
+    return JSON.parse(message.replace(/^JSON-RPC error: /, '')).message ?? message;
+  } catch {
+    return message;
+  }
+}
+
 async function callTool(client, name, args) {
   try {
     const res = await client.call(name, args);
     return { failed: Boolean(res.isError), message: text(res) };
   } catch (err) {
-    return { failed: true, message: err?.message ?? String(err) };
+    return { failed: true, message: rejectionText(err) };
   }
 }
 
@@ -1027,7 +1038,8 @@ async function measureExclusions(raw) {
     const after = await raw.expand(record);
     measured(`${label}: occurrences listed`, `${numbersShown(before.blocks, frame.start)} before, ${numbersShown(after.blocks, frame.start)} after`);
     const later = blocks => blocks.map(block => prop(block, 'RECURRENCE-ID')).filter(Boolean).sort().join();
-    measured(`${label}: the later occurrences keep their RECURRENCE-ID lines`, yesNo(later(before.blocks) === later(after.blocks)));
+    measured(`${label}: the later occurrences keep their RECURRENCE-ID lines`,
+      later(before.blocks) ? yesNo(later(before.blocks) === later(after.blocks)) : 'none to compare');
     measured(`${label}: a window of 14 hours either side of the start answers`, (await raw.expand(record, aroundKey(keyOf(frame.start)))).answer);
   }
 
@@ -1061,7 +1073,8 @@ async function measureZoneDefinition(raw) {
     const record = await raw.store(`zone-${name}`, definition(tzid), [seriesLines({ start, end: start.replace('DTSTART', 'DTEND').replace(/T090000$/, 'T100000') }, `zone ${name}`)]);
     if (!record) continue;
     const label = `F, contradicting definition, ${what} (${tzid})`;
-    measured(`${label}: still stored as sent`, yesNo((await raw.read(record)).text.includes('TZOFFSETTO:-1000')));
+    const stored = /^BEGIN:VTIMEZONE\n[\s\S]*?^END:VTIMEZONE$/m.exec(unfold((await raw.read(record)).text))?.[0].split('\n') ?? [];
+    measured(`${label}: properties of the stored definition that differ from the one sent`, namesDiffering(definition(tzid), stored));
     const { answer, blocks } = await raw.expand(record);
     const shown = keyOf(prop(blocks.find(block => prop(block, 'RECURRENCE-ID') === undefined), 'DTSTART'));
     const clock = wallMs(`${RAW_DAY}T090000`);
@@ -1195,7 +1208,9 @@ async function runCleanup() {
 try {
   await (MODE === 'create' ? runCreate() : MODE === 'cleanup' ? runCleanup() : runWrites());
 } catch (err) {
-  check(`${MODE} completed without throwing`, false, redact(err?.message ?? String(err)));
+  const message = err?.message ?? String(err);
+  // The write phases print no id or href, and a failed read's message holds one.
+  check(`${MODE} completed without throwing`, false, ['tool', 'app', 'raw'].includes(MODE) ? publishable(message) : redact(message));
 }
 
 if (failures() > 0) {
