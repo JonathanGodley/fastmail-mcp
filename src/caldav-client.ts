@@ -763,7 +763,7 @@ function wholeSeries(icalData: string): RuledSeries | { reason: string } {
  * Accepted: a `ruledSeries`. The property gates read the whole resource (`resourcePropertyNames`),
  * so an email VALARM's ATTENDEE refuses too. Any ATTENDEE or ORGANIZER refuses a delete because
  * whether a series write may mail attendees is undecided (#114); a change has its own test of who
- * the series reaches (`occurrencePeopleRefusal`), and a read mails no one.
+ * the series reaches (`seriesPeopleRefusal`), and a read mails no one.
  *
  * Returns the reason as a clause of the server's own words with any stored value already echoed.
  */
