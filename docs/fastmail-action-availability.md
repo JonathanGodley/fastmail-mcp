@@ -358,8 +358,11 @@ Measured on 2026-12-25, with "This event only":
 - Deleting an occurrence that had been edited removes its block and adds an `EXDATE` at its
   **original** start: the block with `RECURRENCE-ID;TZID=Australia/Sydney:20270211T090000` and a
   9:30 start became `EXDATE;TZID=Australia/Sydney:20270211T090000`.
-- Deleting the **first** occurrence adds an `EXDATE` equal to the series' `DTSTART`, which stays
-  where it was. †
+- Deleting the **first** occurrence adds an `EXDATE` equal to the series' `DTSTART`, value and form,
+  and changes neither `DTSTART` nor the rule. Read back on a daily series made to occur five times
+  (the probe's `app` phase, below): `RRULE:FREQ=DAILY;COUNT=5` still, with one `TZID` exclusion at
+  the start, and the server listed days 1 to 4 counted from it. **The app's popup says otherwise**:
+  it describes that series as starting on the second day, with four occurrences. †
 
 ### Editing a whole series
 
@@ -502,7 +505,9 @@ two reads; the rest were each seen with one write between two reads.
   the day before the chosen occurrence is on the other side of a daylight-saving change.
 - A whole-series date move on anything but a forever weekly rule with no `BYDAY`.
 - Which side produces these stored states, the web client or the server. The client speaks JMAP, so
-  nothing here shows that a CalDAV write would get any of them without writing them itself.
+  a CalDAV write has to be taken to need to write them itself. What the server was seen to do on its
+  own to a CalDAV write of a series is under
+  ["The platform: writing and expanding a repeating event"](#the-platform-writing-and-expanding-a-repeating-event).
 
 ### How this server's writes render in the client
 
@@ -541,8 +546,16 @@ the Fastmail client, which resolves the zone name itself. **This did not measure
 whether a `VTIMEZONE`-less resource resolves the same way in some *other* CalDAV client was never
 tested.
 
-One bound on this whole subsection: a client popup is not a byte-level check. The bytes in the left
-column were verified by the probe's CalDAV `REPORT` fetch-back of the stored resource, and only the
+**Repeating events show as the client's own do.** On 2026-12-25 `create_calendar_event` wrote nine
+series through the `create` phase of `scripts/probes/server-authored-series.probe.mjs`, and each was
+opened in the web client the same day: weekly with no end, on two weekdays, with reminders, and in
+`Asia/Hong_Kong`; monthly by "2nd tuesday" and by day of month; every second day; yearly; and
+all-day weekly. All nine showed as ordinary repeating events, with the client's own repeat wording,
+and Edit offered the client's three choices. An occurrence that `update_calendar_event` had given a
+title and a location of its own showed both.
+
+One bound on this whole subsection: a client popup is not a byte-level check. The bytes in the table's
+left column were verified by the probe's CalDAV `REPORT` fetch-back of the stored resource, and only the
 right column is pixels.
 
 ## The platform: whether the server will hand this one a `VTIMEZONE`
@@ -740,7 +753,8 @@ raw CalDAV `GET` and `PUT` in collections the probe made and deleted.
   gave two alarms and the flag `FALSE`; as read without the default alarm gave none; alarms stripped
   with a plain `TRUE` flag gave none. On an event with an explicit alarm and no flag, stripping the
   alarm and adding a `TRUE` flag also gave none. So a `PUT` cannot put an existing event back on its
-  calendar's defaults.
+  calendar's defaults. On a series, one occurrence's own reminder does this to the whole record: see
+  [below](#one-occurrences-reminder-and-the-default-reminders).
 - **Explicit alarms are stored as sent**: a `DISPLAY` alarm, an `EMAIL` alarm with an `ATTENDEE` equal
   to the CalDAV login, and an `EMAIL` alarm with no `ATTENDEE`.
 - **What the web client writes.** One event made there with an alert, an email reminder and a second
@@ -814,6 +828,97 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 - **What an email reminder says and who receives it.** Upstream Cyrus builds the message from the
   event and takes recipients from the alarm's `ATTENDEE`; Fastmail's notifier is not in upstream, and
   no reminder was left to fire.
+
+## The platform: writing and expanding a repeating event
+
+**Measured on 2026-12-25** by `scripts/probes/server-authored-series.probe.mjs`
+([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account, no series with
+guests. Its phases are named below: `create` and `tool` wrote through this server's own tools, `app`
+through them on two series made by hand in the web client, and `raw` by the probe's own CalDAV
+requests, on invented series of four occurrences. "Lists" means the server's own expansion.
+
+### Through this server's tools
+
+- **A new series is stored and expanded as asked** (`create`). For each of the nine shapes under
+  ["How this server's writes render in the client"](#how-this-servers-writes-render-in-the-client),
+  the stored `RRULE`, `DTSTART` and number of reminders were the ones asked for, and the server
+  listed exactly the starts the probe had worked out. The clock time held across Sydney's April change.
+- **A change to one occurrence is stored and shown, on either kind of series.** `tool` made a title
+  change, a time move, a second change to an edited occurrence, a title change on an all-day series
+  and a reminders change; `app` made a title and a reminders change on each of the web client's two
+  series, one of them with its first occurrence deleted. Every one was accepted, and the expansion
+  showed it. The occurrence's block was the series' block, or the one it already had, with that
+  change made. No other stored block and no other listed occurrence differed in anything but
+  `SEQUENCE`, except where a reminders change ended the default reminders (below).
+- **The expansion carries the block's `SEQUENCE` and `DTSTAMP`**: the changed occurrence was listed
+  with the raised number and the write's own stamp in all nine changes. This server raises the
+  number on every block at every change, where the web client leaves it on later one-occurrence edits.
+- **`get_calendar_event` with `occurrence`** gave the right title, times and location for an
+  unedited, an edited and a moved occurrence (`tool`).
+
+### One occurrence's reminder and the default reminders
+
+Both of the web client's series followed the calendar's default reminders: the flag was `TRUE`, with
+one alarm marked as the default. A title change on one occurrence left the flag `TRUE` on both blocks,
+each with its default alarm. Giving another occurrence one reminder of its own then turned the flag
+to `FALSE` on **every** block: the series, the occurrence edited before, and the new one (`app`).
+
+**The other occurrences kept their reminders.** Their blocks still held the alarm marked as the
+default, and the flag and `SEQUENCE` were all that differed on them. Of the 28 other occurrences
+listed of the weekly series, and the 3 of the daily one, every one still had its reminder, at the same
+time; each did differ in some other property besides `SEQUENCE`, which the run did not name. What a later change to the calendar's defaults does to them was not tried.
+
+### What a write answers, and what is then stored
+
+One new record without the default-reminders flag and one with it, each then changed under
+`If-Match`, sent a stale tag, and put back (`raw`):
+
+| | No flag | Flag `TRUE`, sent with no alarm |
+| --- | --- | --- |
+| The answer to each of the first two writes carries an `ETag` | yes, the new record's equal to the next `GET`'s | no; the `GET` does |
+| A `GET` after the new record returns | the text sent | the text sent plus the default alarm and `X-JMAP-ID`, with the flag's own line rewritten |
+| A `GET` after a new `SUMMARY` returns | the text sent | the text sent but for the default alarm's `DESCRIPTION` |
+| A write with a stale `If-Match` | `412` | `412` |
+| The earlier text written back under the current tag | accepted, and read back the same | accepted, and read back the same |
+| The first `ETag` returns with that text | yes | no |
+
+### Exclusions
+
+- **An `EXDATE` equal to `DTSTART` removes the first occurrence and nothing else**, on a zoned, an
+  all-day and a UTC series alike. It was accepted and stored as sent, a `COUNT=4` series then listed
+  occurrences 2, 3 and 4, and those kept their `RECURRENCE-ID`s.
+- **The form of the value matters.** For a later occurrence:
+
+  | Series | `EXDATE` | Effect |
+  | --- | --- | --- |
+  | zoned | the zone and clock | excluded |
+  | zoned | the same instant in UTC | excluded |
+  | zoned | the date alone, `VALUE=DATE` | **nothing excluded**, though the write was accepted |
+  | zoned | two values, on one line or on two | both excluded |
+  | all-day | `VALUE=DATE` | excluded |
+  | UTC | the UTC instant | excluded |
+
+### What a window lists
+
+- **A window with nothing left in it can still answer with the record.** 14 hours either side of an
+  excluded start, on all three kinds of series, the answer was the record with no event in it, not
+  the absence of a response.
+- **An edited occurrence is listed where it is, not where it was.** For one moved three days, a window
+  on its new start listed it, and one on its original start answered with the record and no event.
+- **One occurrence is listed at any instant.** With occurrence 2 of a daily series moved onto the
+  start of occurrence 3, the server listed one block there, the moved occurrence 2. Occurrence 3 was
+  not listed at all.
+- **One record can be expanded alone**, by a `calendar-multiget` carrying `expand`, or by a
+  `calendar-query` filtered to its `UID`, with or without a time range beside the filter. Each answered
+  that record only, with the same occurrences as a query over the whole calendar.
+
+### A time zone definition that contradicts its name
+
+Three weekly series were stored, each with a `VTIMEZONE` putting its zone at UTC-10:00, under an
+invented name, `Pacific/Kiritimati` and `Australia/ACT`. All three definitions were stored as sent.
+Under the invented name the server placed the first occurrence by the stored definition. **For the
+two real names this run settled nothing**: each answered with four events, but the probe found no
+first occurrence it could read among them.
 
 ## Availability: what the client offers on a received invitation
 
