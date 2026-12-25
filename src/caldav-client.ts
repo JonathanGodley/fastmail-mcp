@@ -7868,8 +7868,9 @@ export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrenc
  */
 export function describeMoveEffects({ move, recount, ruleEnd, zone, switched, pastEnd }: SeriesShift): { otherDates?: string; retimed?: string; keepStart?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
   const { undeleted, extra, fewer, more }: Partial<DateMove> = move ?? recount ?? {};
+  const endWas = ruleEnd?.before.slice(0, 10);
   // An end that went to the end of its own day is still on that date.
-  const recounted = ({ until, before, after }: Recount) => `The rule still ends on ${ruleEnd?.before.slice(0, 10) === until.slice(0, 10) ? until.slice(0, 10) : until}, up to which it now gives ${counted(after, 'occurrence')}, not ${before}`;
+  const recounted = ({ until, before, after }: Recount) => `The rule ${(endWas ?? until.slice(0, 10)) === until.slice(0, 10) ? 'still' : 'now'} ends on ${endWas === until.slice(0, 10) ? endWas : until}, up to which it now gives ${counted(after, 'occurrence')}, not ${before}`;
   const { retimed, keepStart } = zone ?? {};
   const [one, edited] = [undeleted?.length === 1, pastEnd?.edited];
   const otherDates = ({ count, atLeast, first, isMoved }: OtherDates) => `${atLeast ? 'At least ' : ''}${counted(count, 'occurrence')} `

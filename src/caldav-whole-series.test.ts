@@ -1146,7 +1146,18 @@ describe('update_calendar_event series: between all-day and timed', () => {
       // With every one on the date a listing gave, an end partway through a later day is on that day.
       const { blocks: partway, result } = await changeAll(inUtc('20270104T220000Z', 'FREQ=DAILY;UNTIL=20270108T210000Z'), { start: '2027-01-05' });
       assert.equal(ruleOf(partway), 'RRULE:FREQ=DAILY;UNTIL=20270109T000000Z');
-      assert.match(said(result), /up to which it now gives 5 occurrences, not 4\./);
+      assert.match(said(result), /The rule still ends on 2027-01-09, up to which it now gives 5 occurrences, not 4\./);
+    });
+
+    it('does not say the rule still ends on a date its end was moved to', async () => {
+      const thrice = inUtc('20270329T130000Z', 'FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20270414T130000Z');
+      const change = { start: '2027-04-01', moveSeriesTo: true };
+      const { result } = await changeAll(thrice, change);
+      assert.match(said(result), /The end of the repeat rule moved from 2027-04-14T23:00:00 to 2027-04-15\./);
+      const fewer = 'The rule now ends on 2027-04-15, up to which it now gives 7 occurrences, not 8';
+      assert.ok(said(result).includes(` ${fewer}.`), said(result));
+      const plan = await accepted(makeServer(thrice).client.planCalendarUpdate(UID, { series: true, ...change }));
+      assert.equal(describeMoveEffects(plan.series!).fewer, fewer);
     });
 
     it('at every hour of the day and on both sides of a daylight saving change, keeps its number and says every date that differs', async () => {
