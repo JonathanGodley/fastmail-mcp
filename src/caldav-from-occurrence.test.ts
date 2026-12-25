@@ -571,6 +571,13 @@ describe('fromOccurrence: an occurrence edited on its own, as in the web app', (
     assert.deepEqual([days.result.split?.keeps?.what, days.result.series?.length?.keepOwn], [['length'], 1]);
   });
 
+  it('one that had no length of its own takes none from the count of those that keep theirs', async () => {
+    const renamed = swapped(own, { DTSTART: at('DTSTART', '20270128T090000') });
+    const long = vevent(at('RECURRENCE-ID', '20270204T090000'), at('DTSTART', '20270204T090000'), 'DURATION:P2D', 'SUMMARY:x', 'SEQUENCE:1');
+    const { text } = await split(record([x, renamed, long]), THURSDAYS, { fromOccurrence: FOURTH, start: '2027-01-28' });
+    assert.match(text, / 1 edited occurrence keeps its own length\./);
+  });
+
   it('names each value passed that it keeps, and none that it takes', async () => {
     const keeps = async (edited: string[], fields: UpdateEventFields, series = x) =>
       (await split(record([series, edited]), THURSDAYS, { fromOccurrence: FOURTH, ...fields })).result.split?.keeps?.what;
@@ -623,9 +630,12 @@ describe('fromOccurrence: a move back onto dates the original still has, as in t
     const early = vevent(at('RECURRENCE-ID', '20270114T090000'), at('DTSTART', '20270106T093000'), 'DURATION:PT1H', 'SUMMARY:x', 'SEQUENCE:0');
     const moved = await split(record([twelve, early]), starts, { fromOccurrence: day('12'), start: day('11') });
     assert.deepEqual(moved.result.split?.bothOn, { count: 2, first: ['2027-01-06', '2027-01-11'] });
-    // They share that date with no move too, and it is named.
-    const renamed = await split(record([twelve, early]), starts, { fromOccurrence: day('12'), title });
-    assert.deepEqual(renamed.result.split?.bothOn, { count: 1, first: ['2027-01-06'] });
+  });
+
+  it('names a date they share after a change that moves nothing', async () => {
+    const early = vevent(at('RECURRENCE-ID', '20270111T090000'), at('DTSTART', '20270106T093000'), 'DURATION:PT1H', 'SUMMARY:x', 'SEQUENCE:0');
+    const { text } = await split(record([daily, early]), DAYS, { fromOccurrence: day('08'), title });
+    assert.match(text, / Both series now have an occurrence on 2027-01-06\.$/m);
   });
 
   it('goes by the dates a listing shows', async () => {
