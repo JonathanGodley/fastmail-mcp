@@ -884,6 +884,14 @@ describe('update_calendar_event echoes the resolved event id', () => {
     assert.deepEqual([...read, 'participants', 'clearFields'].sort(), passed.sort());
   });
 
+  // A record in a thrown error would never reach the caller, whose client shows the message alone.
+  it('and a whole-series write that failed is returned with its record, not thrown', () => {
+    const source = readFileSync(join(SRC_DIR, 'index.ts'), 'utf8').replace(/\r\n/g, '\n');
+    const branch = source.indexOf('if (error instanceof SeriesWriteError) {\n      return seriesWriteErrorResult(redactSecrets(error.message), error);\n    }');
+    const generic = source.indexOf('Tool execution failed: ');
+    assert.ok(branch > source.indexOf('  } catch (error) {\n    // EVERY branch below') && branch < generic, 'the shared catch returns it before the generic error');
+  });
+
   // The sentences live in deleteCalendarEventContent, whose echo of deleted.eventId and the url
   // is pinned in caldav-client.test.ts; this pins that the case hands it the client's result.
   it('and delete_calendar_event reports its result through deleteCalendarEventContent', () => {

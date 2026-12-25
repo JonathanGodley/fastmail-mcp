@@ -1149,6 +1149,24 @@ describe('update_calendar_event clearFields', () => {
       }
     });
   }
+
+  it('refuses a call whose only field is an empty recurrenceRule as one with nothing to update', async () => {
+    assertDistIsCurrent();
+    const env = testEnv();
+    env.FASTMAIL_API_TOKEN = FAKE_API_VALUE;
+    const client = createClient({ env });
+    try {
+      await client.init();
+      for (const recurrenceRule of ['', '  ']) {
+        await assert.rejects(
+          client.call('update_calendar_event', { eventId: 'evt-1', recurrenceRule }),
+          (e: any) => /At least one field to update must be provided/.test(String(e?.message)),
+        );
+      }
+    } finally {
+      client.close();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
