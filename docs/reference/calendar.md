@@ -563,7 +563,7 @@ The new series keeps an end date, or has the number of occurrences that were lef
 |---|---|
 | The new series was refused, and a read shows no record at its id | an error starting `Nothing was changed` |
 | The new series was stored otherwise than sent | it is removed again: the same error. If the removal could not be shown, `Not confirmed:` with the new id |
-| The new series could not be shown to be stored, or not to be | `Not confirmed:` with the new id to look for; the original is not touched |
+| The new series could not be shown to be stored, or not to be | the original is not touched. If the next read finds the new series and it can then be shown removed, the same error. Otherwise `Not confirmed:` with the new id to look for |
 | Ending the original was refused, and a read shows it as it was | the new series is removed again: the same error. If the removal could not be shown, `Not as asked:` with both ids, how to find out whether the new series is still there, and how to finish or go back if it is |
 | Anything else that does not show the original ended: it was changed in between, it could not be read, or it read as it was after an answer that was not a refusal | `Not confirmed:` with both ids. The new series is left, because the original may have ended or may still end |
 

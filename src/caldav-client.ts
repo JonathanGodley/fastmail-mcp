@@ -9844,9 +9844,10 @@ export class CalDAVCalendarClient {
    * change, and the original ends before them, as in the web app.
    *
    * THE NEW SERIES IS WRITTEN FIRST, and the original is cut only once a read has shown it stored, so
-   * that no failure leaves the later occurrences nowhere. Once stored as sent, it is taken away again
-   * only where the server refused the cut and a read then shows the original as it was: after a
-   * lost answer the cut may still land, and would then have removed them for good.
+   * that no failure leaves the later occurrences nowhere. It is taken away again where the read
+   * after it did not show it stored as sent, the original being untouched then, or where the server
+   * refused the cut and a read then shows the original as it was. After a lost answer the cut may still land, so
+   * taking the new series away could then remove them for good.
    */
   private async updateFromOccurrence(
     client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields, asked: WholeSeriesRequest,
