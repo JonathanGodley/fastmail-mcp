@@ -1230,7 +1230,14 @@ function seriesWallMs(line: string, series: DatePropertyFrame): number | undefin
   const zone = series.frame === 'utc' ? 'UTC' : series.tzid;
   const key = readOccurrenceKey(line);
   if (key?.kind !== 'instant' || zone === undefined || !isUsableTimezone(zone)) return undefined;
-  return key.ms + zoneOffsetMsAt(key.ms, zone);
+  const wallMs = key.ms + zoneOffsetMsAt(key.ms, zone);
+  if (!/^\d{8}T\d{6}Z?$/.test(series.value)) return wallMs;
+  // An occurrence at a clock daylight saving skips that day happens after the gap, so the clock
+  // read there is not the series' own. A gap that ends at midnight puts it on the next date too.
+  const day = Math.floor(wallMs / DAY_MS) * DAY_MS;
+  const timeOfDay = msFromICalDateTime(`19700101${series.value.slice(8, 15)}`);
+  return [day + timeOfDay, day - DAY_MS + timeOfDay]
+    .find(ms => resolveCalendarInstantMs(formatWallClockIso(ms), zone) === key.ms) ?? wallMs;
 }
 
 /** The value of `line` once the series' clock has moved by `byMs`, in the form it is stored in; undefined where there is none. */
@@ -1287,13 +1294,15 @@ function withoutVEvents(icalData: string, drop: (block: string) => boolean): str
 /**
  * An RRULE line whose end is the last second of its day on the series' clock, as the web app
  * leaves one after a time move (docs/fastmail-action-availability.md, "Editing a whole series").
- * A rule with no end, or one whose end cannot be placed or already is that, comes back as it was.
+ * A rule with no end, one that already is that, or one too late for this server to write comes
+ * back as it was. Undefined for an end that cannot be placed on that clock.
  */
-function ruleEndingWithItsDay(line: string, series: DatePropertyFrame): string {
+function ruleEndingWithItsDay(line: string, series: DatePropertyFrame): string | undefined {
   const until = /(?:^|[;:])UNTIL=([^;]*)/i.exec(line)?.[1];
   if (until === undefined || series.frame === 'date') return line;
   const wallMs = /^\d{8}$/.test(until) ? msFromICalDateTime(`${until}T000000`) : seriesWallMs(`UNTIL:${until}`, series);
-  if (wallMs === undefined || !WALL_CLOCK_ISO_RE.test(formatWallClockIso(wallMs))) return line;
+  if (wallMs === undefined) return undefined;
+  if (!WALL_CLOCK_ISO_RE.test(formatWallClockIso(wallMs))) return line;
   let end: string;
   try {
     end = ruleUntilValue(formatWallClockIso(wallMs).slice(0, 10), seriesStart(series));
@@ -1313,6 +1322,17 @@ function blockTimes(block: string): { startMs: number; lengthMs: number } | unde
   const startMs = d.frame === 'floating' ? seriesWallMs(line, d) : key?.kind === 'date' ? msFromICalDateTime(`${key.date}T000000`) : key?.ms;
   const { endMs } = veventEnd(block, 'UTC', 0);
   return startMs === undefined || endMs === undefined ? undefined : { startMs, lengthMs: endMs - startMs };
+}
+
+function lengthInWords(lengthMs: number | undefined): string {
+  if (lengthMs === undefined) return 'an unreadable length';
+  let left = lengthMs;
+  const words = ([['day', DAY_MS], ['hour', 3_600_000], ['minute', 60_000], ['second', 1000]] as const).flatMap(([unit, ms]) => {
+    const n = Math.floor(left / ms);
+    left -= n * ms;
+    return n === 0 ? [] : [counted(n, unit)];
+  });
+  return words.join(' ') || 'no time';
 }
 
 /** Whether two event blocks run for the same time: as elapsed time, or by the same stored length. */
@@ -1370,8 +1390,16 @@ interface WholeSeriesRequest {
   login: string;
 }
 
+/** What a whole-series change did to every occurrence beside its start (#146). */
+interface SeriesShift {
+  /** How long each occurrence runs, in words. */
+  length?: { before: string; after: string };
+  /** The `until` a move rewrote, as a read shows it. */
+  ruleEnd?: { before: string; after: string };
+}
+
 /** A whole-series change worked out in full, with nothing written. */
-interface WholeSeriesChange {
+interface WholeSeriesChange extends SeriesShift {
   data: string;
   startSide?: WrittenSides[number];
   endSide?: WrittenSides[number];
@@ -1509,6 +1537,7 @@ function planWholeSeries(
   }
 
   let dropped: DroppedParts | undefined;
+  let ruleEnd: SeriesShift['ruleEnd'];
   if (endsRepeat) {
     const firstMs = wallOf(master, 'DTSTART');
     const named = [...exclusionLines(master).map(line => seriesWallMs(line, frame)), ...overrides.map(b => wallOf(b, 'RECURRENCE-ID'))];
@@ -1523,7 +1552,14 @@ function planWholeSeries(
       const at = { ...seriesStart(describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:')), untilZone: configuredZone };
       block = replaceICalProperty(block, 'RRULE', fold(recurrenceRuleLine(rule, at)));
     } else if (byMs !== 0) {
-      block = mapICalProperties(block, 'RRULE', line => ruleEndingWithItsDay(line, frame));
+      block = mapICalProperties(block, 'RRULE', (line) => {
+        const ending = ruleEndingWithItsDay(line, frame);
+        if (ending === undefined) throw refuse('the end of its repeat rule is stored in a form that cannot be moved with the series');
+        return ending;
+      });
+      const endOf = (b: string) => parseRecurrenceRule(parseICalValue(b, 'RRULE')?.trim() ?? '', configuredZone, frame.frame === 'date')?.until;
+      const [before, after] = [endOf(master), endOf(block)];
+      if (before !== undefined && after !== undefined && before !== after) ruleEnd = { before, after };
     }
   }
 
@@ -1563,7 +1599,8 @@ function planWholeSeries(
     const movesToo = byMs !== 0 && starts !== undefined && starts === wallOf(edited, 'RECURRENCE-ID');
     if (byMs !== 0) out = mapICalProperties(out, 'RECURRENCE-ID', moved);
     if (movesToo) out = mapICalProperties(out, 'DTSTART', moved);
-    const takesLength = lengthMs !== undefined && sameLength(edited, master);
+    // An all-day length has no meaning on a timed occurrence, nor hours on an all-day one.
+    const takesLength = lengthMs !== undefined && startsOnADate(edited) === startsOnADate(master) && sameLength(edited, master);
     if (takesLength || (movesToo && parseAllICalProperties(edited, 'DTEND').length > 0)) {
       if (!own) throw refuse('an edited occurrence of it has a start or an end that cannot be read');
       out = withLength(out, takesLength ? lengthMs : own.lengthMs);
@@ -1583,7 +1620,8 @@ function planWholeSeries(
   if (endsRepeat) data = withoutVEvents(data, hasRecurrenceId);
   if (givesTimes || rule || endsRepeat) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, rule ? 'refuse' : 'as-forever'));
   return {
-    data, startSide, endSide, reminderOutcome, reminderChanges, dropped,
+    data, startSide, endSide, reminderOutcome, reminderChanges, dropped, ruleEnd,
+    ...(lengthMs === undefined ? {} : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs) } }),
     firstStart: { before: shownStart(master, configuredZone), after: shownStart(block, configuredZone) },
   };
 }
@@ -5718,6 +5756,8 @@ export interface UpdateCalendarEventResult {
     /** The whole stored resource before the write, raw. */
     previousICalendar: string;
   };
+  /** Set when a whole-series change gave the occurrences another length or moved the rule's end (#146). */
+  series?: SeriesShift;
   /** Collections that failed to list, so were not searched for another copy (#136). */
   brokenCollections?: BrokenCollections;
 }
@@ -6234,7 +6274,7 @@ export interface WritePlan {
     stopsRepeating?: true;
     /** The deleted and edited occurrences the write does away with. */
     dropped?: DroppedParts;
-  };
+  } & SeriesShift;
   /** The repeat rule the call sets, a time in `until` on the event's own clock, in `untilZone`. */
   repeats?: { rule: CalendarRecurrenceRule; untilZone?: string };
 }
@@ -6519,7 +6559,7 @@ export function describeCreateCalendarEventResult(result: CreateCalendarEventRes
 
 // As above, for the sides the update wrote.
 export function describeUpdateCalendarEventResult(result: UpdateCalendarEventResult): string {
-  const text = [describeStoppedRepeating(result.stoppedRepeating), describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
+  const text = [describeStoppedRepeating(result.stoppedRepeating), describeSeriesShift(result.series), describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
     .filter(Boolean).join(' ');
   return text === '' ? '' : `. ${text}`;
 }
@@ -6535,6 +6575,14 @@ export function describeDropped({ exclusions, edited }: DroppedParts): string | 
 function describeStoppedRepeating(stopped: UpdateCalendarEventResult['stoppedRepeating']): string {
   if (!stopped) return '';
   return `One event is left, starting ${stopped.start}. Dropped with the repeat rule: ${describeDropped(stopped.dropped) ?? 'no edited or deleted occurrences'}.`;
+}
+
+/** A length, which a mistaken `end` can make days long, and a rule end the call did not name, each before and after. */
+function describeSeriesShift({ length, ruleEnd }: SeriesShift = {}): string {
+  return [
+    length && `Each occurrence now runs for ${length.after}; before, ${length.before}.`,
+    ruleEnd && `The end of the repeat rule moved from ${ruleEnd.before} to ${ruleEnd.after}.`,
+  ].filter(Boolean).join(' ');
 }
 
 // Only what the caller could not work out: that the calendar's defaults stopped applying, and
@@ -7878,7 +7926,8 @@ export class CalDAVCalendarClient {
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const series = wholeSeries(previousICalendar) as RuledSeries;
     const change = planWholeSeries(previousICalendar, series, fields, request, configuredZone, refuse);
-    const { data, startSide, endSide, firstStart, dropped, reminderOutcome, reminderChanges } = change;
+    const { data, startSide, endSide, firstStart, dropped, reminderOutcome, reminderChanges, length, ruleEnd } = change;
+    const shift: SeriesShift = { ...(length ? { length } : {}), ...(ruleEnd ? { ruleEnd } : {}) };
     const eventUid = ownUid(obj) || eventId;
     if (dryRun) {
       const start = parseAllICalProperties(series.master, 'DTSTART')[0];
@@ -7886,7 +7935,7 @@ export class CalDAVCalendarClient {
         eventId: eventUid,
         plan: {
           ...NO_ONE_MAILED,
-          series: { firstStart, ...(endsRepeat ? { stopsRepeating: true as const } : {}), ...(dropped ? { dropped } : {}) },
+          series: { firstStart, ...(endsRepeat ? { stopsRepeating: true as const } : {}), ...(dropped ? { dropped } : {}), ...shift },
           ...(rule ? { repeats: ruleOnClockOf(rule, (start && seriesStart(describeDateProperty(start)).zone) ?? configuredZone, configuredZone) } : {}),
           ...(reminderChanges ? { reminders: reminderChanges } : {}),
         },
@@ -7900,6 +7949,7 @@ export class CalDAVCalendarClient {
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
       end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
+      ...(length || ruleEnd ? { series: shift } : {}),
       ...(dropped ? { stoppedRepeating: { start: firstStart.after, dropped, previousICalendar } } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };

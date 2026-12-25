@@ -676,6 +676,32 @@ describe('the plan of a whole-series write, for the approval prompt', () => {
   });
 });
 
+describe('update_calendar_event series: a new length and an occurrence of the other kind', () => {
+  it('a timed series\' length never reaches an all-day occurrence, nor an all-day one\'s a timed occurrence', async () => {
+    const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
+    const edited = (...end: string[]) => vevent(at('RECURRENCE-ID', '20270114T090000'), day('DTSTART', '20270114'), ...end, 'SEQUENCE:3');
+    const timed = swapped(SERIES, { DURATION: 'DURATION:P1D' });
+    const ended = swapped(SERIES, { DURATION: at('DTEND', '20270108T090000') });
+    const allDay = vevent(day('DTSTART', '20270117'), day('DTEND', '20270118'), 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
+    const hours = (...end: string[]) => vevent(day('RECURRENCE-ID', '20270124'), at('DTSTART', '20270124T090000'), ...end, 'SEQUENCE:3');
+    const dates = [edited('DURATION:P1D'), edited(), edited(day('DTEND', '20270115'))];
+    const cases: Array<[string[], string[][], UpdateEventFields]> = [
+      [timed, dates, { end: '2027-01-08T08:00:00' }],
+      [timed, dates, { end: '2027-01-08T12:00:00' }],
+      [timed, dates, { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' }],
+      [ended, dates, { start: '2027-01-07T10:00:00' }],
+      [allDay, [hours('DURATION:P1D'), hours('DURATION:PT24H'), hours(at('DTEND', '20270125T090000'))], { start: '2027-01-17', end: '2027-01-19' }],
+    ];
+    for (const [series, others, fields] of cases) {
+      for (const other of others) {
+        const { blocks } = await changeAll(record([series, other]), fields);
+        const times = (b: string[]) => b.filter(l => /^(DTSTART|DTEND|DURATION)/.test(l));
+        assert.deepEqual(times(blocks[1]), times(other), JSON.stringify(fields));
+      }
+    }
+  });
+});
+
 describe('what a whole-series write says and refuses', () => {
   const start = '2027-01-07T11:00:00';
   const until = (value: string) => swapped(SERIES, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${value}` });
@@ -691,6 +717,48 @@ describe('what a whole-series write says and refuses', () => {
       await refuses(record([SINGLE]), { recurrenceRule, title }, /^recurrenceRule is empty\. /);
       await refusesAll(EDITED, { recurrenceRule, title }, /^recurrenceRule is empty\. /);
     }
+  });
+
+  it('a time move is refused where the rule\'s end cannot be placed on the series\' clock', async () => {
+    const cannot = /the end of its repeat rule is stored in a form that cannot be moved with the series\. Nothing was changed\.$/;
+    await refusesAll(record([until('20270210T090000')]), { start }, cannot);
+    const floating = swapped(until('20270210T090000Z'), { DTSTART: 'DTSTART:20270107T090000', EXDATE: undefined });
+    await refusesAll(record([floating], []), { start }, cannot);
+    await changeAll(record([until('20270210T090000')]), { title });
+  });
+
+  it('an exclusion in UTC of an occurrence daylight saving moved keeps to the series\' clock', async () => {
+    // 3 October 2027: Sydney skips 02:00 to 03:00, so that day's 02:30 occurrence is at 03:30.
+    const sydney = vevent(at('DTSTART', '20270926T023000'), 'DURATION:PT20M', 'RRULE:FREQ=WEEKLY', 'EXDATE:20271002T163000Z', 'SEQUENCE:3');
+    const named = vevent('RECURRENCE-ID:20271002T163000Z', at('DTSTART', '20271005T100000'), 'DURATION:PT20M', 'SEQUENCE:3');
+    const { blocks } = await changeAll(record([sydney, named]), { start: '2027-09-26T03:30:00' });
+    assert.ok(blocks[0].includes('EXDATE:20271002T163000Z'), blocks[0].join('\n'));
+    assert.ok(blocks[1].includes('RECURRENCE-ID:20271002T163000Z'), blocks[1].join('\n'));
+    // Nuuk skips 23:00 to midnight on 27 March 2027, which puts that occurrence on the next date.
+    const nuuk = vevent('DTSTART;TZID=America/Nuuk:20270320T233000', 'DURATION:PT20M', 'RRULE:FREQ=WEEKLY', 'EXDATE:20270328T013000Z', 'SEQUENCE:3');
+    const moved = await changeAll(record([nuuk], []), { start: '2027-03-20T22:30:00', end: '2027-03-20T22:50:00', timeZone: 'America/Nuuk' });
+    assert.ok(moved.blocks[0].includes('EXDATE:20270328T003000Z'), moved.blocks[0].join('\n'));
+  });
+
+  it('a changed length is stated, before and after, by the plan and the result', async () => {
+    const daily = record([swapped(SERIES, { RRULE: 'RRULE:FREQ=DAILY' })]);
+    const fields = { start: '2027-01-07T09:00:00', end: '2027-01-11T10:30:00' };
+    const length = { before: '1 hour', after: '4 days 1 hour 30 minutes' };
+    assert.deepEqual((await planOf(daily, fields)).series?.length, length);
+    const { result } = await changeAll(daily, fields);
+    assert.deepEqual(result.series, { length });
+    assert.match(updateCalendarEventContent(result, '')[0].text, /Each occurrence now runs for 4 days 1 hour 30 minutes; before, 1 hour\./);
+    assert.equal((await changeAll(daily, { start })).result.series, undefined, 'a move alone changes no length');
+  });
+
+  it('a rule end a move rewrote is stated, before and after, by the plan and the result', async () => {
+    const ruleEnd = { before: '2027-01-31T09:00:00', after: '2027-01-31T23:59:59' };
+    const series = record([until('20270130T220000Z')]);
+    assert.deepEqual((await planOf(series, { start })).series?.ruleEnd, ruleEnd);
+    const { result } = await changeAll(series, { start });
+    assert.deepEqual(result.series, { ruleEnd });
+    assert.match(updateCalendarEventContent(result, '')[0].text, /The end of the repeat rule moved from 2027-01-31T09:00:00 to 2027-01-31T23:59:59\./);
+    assert.equal((await changeAll(record([until('20270205T125959Z')]), { start })).result.series, undefined);
   });
 
   it('a refusal over the date names the clock the date is on, UTC included', async () => {
