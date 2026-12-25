@@ -1695,7 +1695,7 @@ function storedReminders(text: string, login: string): { stored: StoredReminder[
 export interface ReminderChanges {
   added: CalendarReminder[];
   removed: CalendarReminder[];
-  /** A change to one occurrence takes the whole series off its calendar's defaults; see `SERIES_LEAVES_DEFAULTS`. */
+  /** A change to one occurrence takes the whole series off its calendar's defaults. */
   seriesLeavesDefaults?: true;
 }
 
@@ -5945,15 +5945,13 @@ export function describeUpdateCalendarEventResult(result: UpdateCalendarEventRes
   return text === '' ? '' : `. ${text}`;
 }
 
-export const SERIES_LEAVES_DEFAULTS = 'The whole repeating event, not only this occurrence, no longer follows its calendar\'s default reminders: every occurrence now has the reminders stored on it.';
-
 // Only what the caller could not work out: that the calendar's defaults stopped applying, and
 // what a removal left behind.
 function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
   if (!outcome) return '';
   return [
     !outcome.leftDefaults ? ''
-      : outcome.ofOccurrence ? SERIES_LEAVES_DEFAULTS
+      : outcome.ofOccurrence ? 'The whole repeating event, not only this occurrence, no longer follows its calendar\'s default reminders: every occurrence now has the reminders stored on it.'
         : 'The event no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.',
     outcome.unsupportedKept > 0
       ? `${outcome.unsupportedKept === 1 ? 'One reminder' : `${outcome.unsupportedKept} reminders`} this server cannot write ${outcome.unsupportedKept === 1 ? 'was' : 'were'} kept; remove ${outcome.unsupportedKept === 1 ? 'it' : 'them'} in Fastmail.`
