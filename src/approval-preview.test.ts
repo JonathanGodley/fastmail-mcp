@@ -477,8 +477,10 @@ describe('a calendar create or update asks only when it mails someone or cannot 
       assert.equal(await updateAsks(new UpdateNotOrganisedError('"Sync" is organised by someone else', 'is organised by someone else')), true);
       assert.equal(await updateAsks(new ReminderRemovalError('This would remove 1 reminder', [{ amount: 1, unit: 'hours', when: 'before', action: 'display' }])), true);
     });
-    it('a call naming an occurrence, which is not planned: asks', async () => {
-      assert.equal(await updateAsks(NOTHING_PLANNED, { occurrence: '2027-01-10T09:00' }), true);
+    it('one occurrence of a series, which takes no guests: no decision, and one it could not plan asks', async () => {
+      const one = { occurrence: '2027-01-10T09:00', title: 'Moved' };
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, occurrence: '2027-01-10T09:00:00' }, one), false);
+      assert.equal(await updateAsks(new Error('is not a current occurrence'), one), true);
     });
   });
 
@@ -607,6 +609,22 @@ describe('bulk and event details', () => {
     const shown = (await preview('delete_calendar_event', { eventId: 'e1', occurrence: '2026-02-05T12:00' })).updatedInput;
     assert.equal(shown['1_delete'], 'one occurrence of Lunch');
     assert.equal(shown['2_when'], '2026-02-05T12:00');
+  });
+
+  it('states the scope and date when one occurrence is changed, planned from the call\'s own arguments', async () => {
+    const asked: unknown[] = [];
+    const from = (plan: () => WritePlan): PreviewSources => ({
+      ...sources(),
+      calendar: () => ({ ...sources().calendar(), planCalendarUpdate: async (_id, fields) => { asked.push(fields.occurrence); return plan(); } }),
+    });
+    const input = { eventId: 'e1', occurrence: '2026-02-05T01:00:00Z', title: 'x' };
+    const { updatedInput } = await preview('update_calendar_event', input, from(() => ({ ...NOTHING_PLANNED, occurrence: '2026-02-05T12:00:00' })));
+    assert.equal(updatedInput['1_change'], 'Lunch');
+    assert.equal(updatedInput['2_when'], 'one occurrence, on 2026-02-05T12:00:00');
+    assert.ok(!('3_email' in updatedInput));
+    const unplanned = (await preview('update_calendar_event', input, from(() => { throw new Error('offline'); }))).updatedInput;
+    assert.equal(unplanned['2_when'], 'one occurrence, on 2026-02-05T01:00:00Z');
+    assert.deepEqual(asked, [input.occurrence, input.occurrence]);
   });
 
   it('says a new event\'s guests will be emailed unless notify is false (#282)', async () => {

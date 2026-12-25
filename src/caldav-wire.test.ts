@@ -565,9 +565,10 @@ describe('every calendar-object read passes the checked fetch (#239)', () => {
     assert.ok(calls.length > 0, 'the scan found no fetchCalendarObjects or calendarMultiGet call');
   });
 
-  // The listing, the UID query, the url fetch, readStoredRecords and the occurrence expansion.
-  it('finds exactly the five read sites', () => {
-    assert.equal(calls.length, 5, calls.join('\n\n'));
+  // The listing, the UID query, the url fetch, readStoredRecords, the occurrence expansion and the
+  // etag read before a record is put back.
+  it('finds exactly the six read sites', () => {
+    assert.equal(calls.length, 6, calls.join('\n\n'));
   });
 
   it('passes the checked fetch at every one', () => {

@@ -494,6 +494,8 @@ input. `src/approval-preview.ts` puts them there
   event (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. A
   change to this account's own free/busy or reminders on an invitation it received (#287)
   shows `3_email` as no, by default, since that write always goes with scheduling off.
+  An update of one occurrence of a series (#146) says so with its date in `2_when`. It takes no
+  series with guests, so it mails no one and gets no `ask`.
   A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
   event's own clock and its zone named, unless the value carries its own offset. A rule, times
   only a single event can have, or reminders the write would refuse, or a
@@ -970,8 +972,8 @@ One nearby throw is a plain `Error`. The ORGANIZER address check validates the o
 configured CalDAV username through the participant validator — a configuration fault no
 argument can fix, so it is re-thrown in the plain class with its own wording.
 
-**The repeating-event refusal is `InvalidInputError`.** On update no argument fixes it, and on
-delete only `occurrence` does, and only for one occurrence of a series that qualifies (#146).
+**The repeating-event refusal is `InvalidInputError`.** On update and delete only `occurrence`
+fixes it, and only for one occurrence of a series that qualifies (#146).
 `InvalidParams` means "re-form the call", not "add a parameter": the caller resolves this by
 pointing a different id at it, passing `occurrence`, or doing the edit in the web client, all
 caller-side changes. `InternalError` would say a bare retry might work, and it never will: the
@@ -980,7 +982,8 @@ the write are `InvalidInputError` for the same reason. After it nothing is throw
 PUT, which is a plain `Error`: once the write has landed, an occurrence still listed or one the
 read could not show gone is returned as a result that leads with `Not removed:` or
 `Not confirmed:` and still carries `previousICalendar`, because an error would drop the recovery
-copy of a write that happened.
+copy of a write that happened. An update of one occurrence does the same, except that a series it
+undid is a plain `Error`: the record is as it was, so there is nothing to recover.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
 the call chain: it runs in the `create_calendar_event` / `update_calendar_event` handlers,
@@ -1966,8 +1969,8 @@ start, and a `Z` end beside it, because its rule repeats that UTC time and no `n
 carry it. `recurrenceId` follows the same rule, read in the frame of its own `RECURRENCE-ID`
 (on a listing, the stored frame of the occurrence: its override's `RECURRENCE-ID`, else the
 `RDATE` value or master start that produced it), so a floating one stays its clock. That makes
-it the value `delete_calendar_event` reads back as `occurrence`: a plain time there is read on
-the configured clock, the series' own frame serving only to write the `EXDATE` and to refuse an
+it the value `occurrence` reads back: a plain time there is read on the configured clock, the
+series' own frame serving only to write the `EXDATE` or `RECURRENCE-ID` and to refuse an
 occurrence that frame cannot name. The read descriptions share one constant for this
 (`CALENDAR_READ_TIMES` in `src/index.ts`), which states that an event in the configured zone
 carries nothing more. The row is rebuilt without the parse metadata, because
@@ -2162,8 +2165,9 @@ its own in that zone. Such a side is written in UTC when every side of the event
 instant (both carry `Z`/an offset, or the other is stored in UTC); beside a wall clock it is
 refused, since the pair would otherwise be in two forms. On update, a stored UTC side whose
 rewrite would land in that second pass keeps the pair in UTC. A write moves a skipped clock
-forward and its refusals say so, but `delete_calendar_event` refuses a plain `occurrence` in the
-gap: read forward, it would name the next occurrence, and the exclusion cannot be undone.
+forward and its refusals say so, but a plain `occurrence` in the gap is refused: read forward, it
+would name the next occurrence. A repeating event's start is refused there too, and so are the new
+times of one occurrence, with either side in the second pass (#146).
 
 **The write is canonicalised; the read is not, and that is a real round-trip asymmetry.** A
 `timeZone` argument is written as `validateCallerTimezone`'s canonical spelling, as is the
@@ -2303,9 +2307,7 @@ year. A stored definition with no `TZUNTIL`, the web app's own form for such a s
 alone and assumed not to run out: only that line is looked for, not whether the definition's own
 yearly rules end or it has none. A menu rule whose end lies past either limit is refused
 with `SeriesTooLongError`, or treated as having no end where the caller says it was already
-stored. A record carrying `RDATE` is refused outright. Only `create_calendar_event` reaches
-any of this yet: `update_calendar_event` refuses every repeating event first
-(`recurringSeriesRefusal`).
+stored. A record carrying `RDATE` is refused outright.
 
 ### A calendar window's DAY is a local day
 

@@ -208,9 +208,9 @@ type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>
  * step by hand: tool-schema.test.ts reads that handler's own destructure as text.
  */
 function updateEventFields(args: any): UpdateEventFields {
-  const { title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders } = args;
+  const { title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders, occurrence } = args;
   return {
-    title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders,
+    title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders, occurrence,
     participants: coerceParticipants(args.participants),
     clearFields: coerceStringArrayStrict(args.clearFields, 'clearFields'),
   };
@@ -232,11 +232,12 @@ async function eventFields(
   const calendar = sources.calendar();
   const { event, scheduling } = await calendar.getCalendarEventById(args.eventId);
   const one = args.occurrence != null;
+  const deletesOne = one && verb === 'delete';
   // A single-occurrence delete refuses any series that schedules, so it mails no one.
   let plan: WritePlan | undefined;
-  let planned = one;
+  let planned = deletesOne;
   let refused: string | undefined;
-  if (!one) {
+  if (!deletesOne) {
     try {
       plan = verb === 'change'
         ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
@@ -260,8 +261,8 @@ async function eventFields(
   const cannotTell = scheduling.role === 'unknown' ? 'cannot tell: this account\'s calendar addresses could not be read'
     : 'cannot tell: the server could not plan this write now';
   return {
-    [`1_${verb}`]: `${one ? 'one occurrence of ' : ''}${eventTitle(event)}`,
-    '2_when': one ? shown(args.occurrence) : [eventWhen(event), ends].filter(Boolean).join(', '),
+    [`1_${verb}`]: `${deletesOne ? 'one occurrence of ' : ''}${eventTitle(event)}`,
+    '2_when': deletesOne ? shown(args.occurrence) : one ? `one occurrence, on ${plan?.occurrence ?? shown(args.occurrence)}` : [eventWhen(event), ends].filter(Boolean).join(', '),
     ...(plan ? { ...planFields(plan, verb === 'change' && args.participants !== undefined), ...reminderFields(plan) }
       : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
     '4_unreadable_guests': plan?.unreadableGuests
