@@ -1041,7 +1041,8 @@ describe('update_calendar_event series: between all-day and timed', () => {
       assert.ok(blocks[0].includes('RRULE:FREQ=WEEKLY;UNTIL=20270302T045959Z'), 'the last second of 1 March in New York');
       assert.ok(blocks.every(b => b.includes('TRANSP:TRANSPARENT') && b.includes('DURATION:PT1H')));
     }
-    const long = await changeAll(record([TIMED, timed('20270125', at('DTSTART', '20270125T110000'), 'DURATION:PT1H')]), { ...toDays, end: '2027-01-20', clearFields: ['transparency'] });
+    const busy = [inserted(TIMED, 'TRANSP:OPAQUE'), timed('20270125', at('DTSTART', '20270125T110000'), 'DURATION:PT1H', 'TRANSP:TRANSPARENT')];
+    const long = await changeAll(record(busy), { ...toDays, end: '2027-01-20', clearFields: ['transparency'] });
     assert.ok(long.blocks.every(b => b.includes('DURATION:P2D') && !b.some(l => l.startsWith('TRANSP'))));
     assert.equal(long.result.series?.switched?.byDefault, undefined);
     const offset = await changeAll(record([DAYS], []), { start: '2027-01-17T23:00:00Z' });
