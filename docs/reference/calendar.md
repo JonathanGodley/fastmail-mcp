@@ -256,7 +256,7 @@ A reminder is written the way the Fastmail web app asks for one, in one of two f
 - `daysBefore` is a whole number of days before the day the event starts; `0` is that day.
 - `at` is a 24-hour clock time on that day: `{ daysBefore: 1, at: "09:00" }` is 9am the day before.
 - A time after the day the event starts, and one counted from its end, cannot be set.
-- `at` is the real time the reminder goes off also where an all-day occurrence is stored as [a time with no zone](#calendar-times-shown-on-your-clock), from which its stored offset counts. New dates for that occurrence keep the day and time of each reminder set on it. That the server counts from the stored time is taken from its source, not measured.
+- `at` is the real time the reminder goes off also where an all-day occurrence is stored as [a time with no zone](#calendar-times-shown-on-your-clock), from which its stored offset counts. New dates for that occurrence keep the day and time of each reminder set on it that counts from its start; one counted from its end stays as stored. That the server counts from the stored time is taken from its source, not measured.
 
 **In both forms**, `action` is `"display"` (a notification on your devices, the default) or `"email"`. An email reminder is mailed by the server to this account's own CalDAV login at that time, with no `send_draft` call; it cannot be addressed to anyone else. A reminder at a fixed date and time cannot be set.
 
