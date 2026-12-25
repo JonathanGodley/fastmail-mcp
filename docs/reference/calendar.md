@@ -18,7 +18,7 @@ A calendar write can make the server email people from this account: an invitati
 
 **On an invitation someone else organises, only `transparency` and `reminders` can be changed** ([#287](https://github.com/JonathanGodley/fastmail-mcp/issues/287)), in a call that passes nothing else (`replaceReminders` and `clearFields: ["transparency"]` included); any other field, `notify` among them, refuses the whole call. That is what the Fastmail web app's Edit changes on a received invitation, beside its calendar and colour, which no tool here sets. Such a write always goes with scheduling off, so it mails no one, and it leaves `SEQUENCE`, `DTSTAMP` and `LAST-MODIFIED` as stored (a copy with no `LAST-MODIFIED` gets one equal to its `DTSTAMP`, as the web app's save gives it).
 
-This is the one hole in the draft-first posture, and it matters most if you are relying on tool names for permissions: gating `send_draft` gates every message you *compose*, and gates none of this. A caller that can reach the three write tools can pass `notify: true`, and `respond_to_calendar_event` always mails (it takes no `notify`). An operator who needs the guarantee that nothing leaves the account has to deny `create_calendar_event`, `update_calendar_event`, `respond_to_calendar_event` **and `delete_calendar_event`** alongside `send_draft`; delete belongs on that list because it takes no `participants` and so reads like a local removal. Deleting one occurrence of a repeating event (`occurrence`) never sends mail, because a series with attendees or an organizer is refused, and changing one never does, because a series with guests is refused.
+This is the one hole in the draft-first posture, and it matters most if you are relying on tool names for permissions: gating `send_draft` gates every message you *compose*, and gates none of this. A caller that can reach the three write tools can pass `notify: true`, and `respond_to_calendar_event` always mails (it takes no `notify`). An operator who needs the guarantee that nothing leaves the account has to deny `create_calendar_event`, `update_calendar_event`, `respond_to_calendar_event` **and `delete_calendar_event`** alongside `send_draft`; delete belongs on that list because it takes no `participants` and so reads like a local removal. A change to a repeating event, one occurrence or all of it, never sends mail, because a series with guests is refused; neither does deleting one, for the same reason, nor making an event repeat.
 
 An email reminder ([Reminders](#reminders)) is also mail the server sends with no `send_draft` call, but only to this account's own CalDAV login, never to a guest, and `notify` does not govern it.
 
@@ -285,7 +285,7 @@ The ambiguity refusal is raised **before** the repeating-event refusal below.
 
 ## Repeating events: one occurrence at a time
 
-`update_calendar_event` and `delete_calendar_event` **refuse** a whole repeating event, and act on one occurrence of it when given `occurrence`; `respond_to_calendar_event` refuses to answer one. There is no flag, parameter or confirmation that overrides any of them, and the error message says so. `get_calendar_event` is read-only: it returns the series on the bare id and one occurrence's own content with `occurrence`.
+A repeating event has one id for all its occurrences, so `update_calendar_event` and `delete_calendar_event` need to be told which part a call is for: `occurrence` for one occurrence, or `series: true` for [every occurrence](#changing-or-deleting-a-whole-series). Neither, or both, is refused with nothing written, and the error says which of the two would work on that series and why the other would not. Either one on an event that does not repeat is refused too. `respond_to_calendar_event` refuses to answer a repeating event, and no parameter overrides that. `get_calendar_event` is read-only: it returns the series on the bare id and one occurrence's own content with `occurrence`.
 
 **What counts as repeating** is read off the stored record, not off the row you passed, and any one of four markers is enough: an `RRULE`; an `RDATE`, which is how a series **lists** its occurrences instead of stating a rule ([#162](https://github.com/JonathanGodley/fastmail-mcp/issues/162)); more than one `VEVENT` in the record, since one CalDAV resource holds one id; or a `RECURRENCE-ID` on any block, which makes that block an edited occurrence. The test fails **closed**.
 
@@ -295,7 +295,7 @@ The read tools still list and return such an event, read block by block, so its 
 
 **A record whose event data this server could not read is listed, marked `unreadable: true`** ([#239](https://github.com/JonathanGodley/fastmail-mcp/issues/239)). `list_calendar_events` gives it the `"Untitled"` row carrying only its `id` and `url`, and adds one trailing `Note:`: its title, times, free/busy and whether it repeats are unknown. The calendar server returns such a record when its `calendar-data` failed, came back empty, or came back as something other than text, and a retry may then read it. Three layouts give the same row on every read, so a retry does not help them: `calendar-data` split across two CDATA sections, which a server can send for an event whose own text contains `]]>` (so such an invitation lists as `unreadable`, and update and delete refuse it), `calendar-data` mixing plain text with a CDATA section, and a record whose only `BEGIN:VEVENT` line is legally folded, which the block reader above does not unfold.
 
-`create_calendar_event` can make a repeating event (see [Making a repeating event](#making-a-repeating-event)). Changing, answering or deleting a whole one is done in Fastmail itself.
+`create_calendar_event` can make a repeating event (see [Making a repeating event](#making-a-repeating-event)). `update_calendar_event` can also make a stored event repeat (see [Changing or deleting a whole series](#changing-or-deleting-a-whole-series)). Answering one is done in Fastmail itself.
 
 ### Changing or reading one occurrence
 
@@ -350,13 +350,42 @@ Refused, with nothing deleted:
 - The first occurrence of any series, so no series is left empty: a rule can match no date at all, leaving the start as the only occurrence.
 - Any occurrence while the calendar server does not list the first occurrence, unedited, at the start this server reads from the stored record: once the first is gone or has been edited on its own, and also when the record's own time zone definition disagrees with this server's zone data, which would put the exclusion on the wrong occurrence.
 
-Changing or deleting a whole repeating event is done in the Fastmail web interface, whose occurrence picker offers "This event only", "This and all future occurrences" and "All occurrences", without the second on a series' first and last occurrence ([measured](../fastmail-action-availability.md#editing-a-whole-series)). Whole-series delete with a recovery artifact and series-aware update are still open on [#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146).
+### Changing or deleting a whole series
+
+`series: true` on `update_calendar_event` or `delete_calendar_event` is for every occurrence, past and future ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). It never sends mail, so `notify` changes nothing. The third choice in the Fastmail web app's picker, "This and all future occurrences" ([measured](../fastmail-action-availability.md#editing-a-whole-series)), has no parameter here.
+
+**What a change reaches.** It is written to the series and to each edited occurrence whose value was the series' old one, field by field; an edited occurrence with a value of its own keeps it. The occurrence's length counts as a field, so a new `end` reaches the edited occurrences that ran as long as the series did. That an occurrence with a new length follows is this server's choice, not measured in the web app. Every block of the record then carries the same `SEQUENCE`, one above the highest stored.
+
+**`start` and `end` are the first occurrence's own new times**, which `get_calendar_event` shows on the bare id, on the configured zone's clock like any time. When `start` moves:
+
+- Every exclusion, and the original start each edited occurrence is known by, moves by the same amount on the series' own clock, so a deleted occurrence stays deleted and an edited one stays attached. An edited occurrence still at the series' time moves with it; one with a time of its own stays there.
+- An end date in the rule that is not already the last second of its day becomes that. Where a series had ended partway through a day (as one split in the web app does), that can let in one more occurrence on that day.
+- Another date than the first occurrence's, on the clock of the series' own zone, is refused unless `moveSeriesTo: true` says it is meant. Then every occurrence moves by that many days. It is taken only for a series that repeats daily or weekly, with no weekday named in its rule and no end date, because for the others the rule, not the start, decides the dates. Without `series` and `start` it is refused.
+
+**`recurrenceRule`** replaces the whole repeat rule, and takes what [create takes](#making-a-repeating-event), checked against the start the series is left with. Deleted and edited occurrences stay as stored, so an edited one on a date the new rule leaves out still shows. A series whose stored rule create could not make can still be changed in every field except its times where the rule sets times of day of its own.
+
+**`clearFields: ["recurrenceRule"]`** with `series: true` stops the event repeating. One event is left, at the first occurrence's start; every other occurrence, exclusion and edited occurrence goes. The response counts what was dropped and returns the record from before, raw, as `previousICalendar`. It is refused where the first occurrence was deleted or edited on its own, because the event left would not be the one shown on that day.
+
+**`recurrenceRule` on an event that does not repeat**, with neither `series` nor `occurrence`, makes it repeat, under create's rules for a repeating event's times. An event stored in UTC needs a new `start` and `end` in the same call, which give it a time zone. It mails no one, and an event with guests is refused, as is `participants` in the same call.
+
+**Deleting** with `series: true` removes the record. The response returns it whole, raw, as `previousICalendar`. `create_calendar_event` can make a series again from its start, end, title, description, location and repeat rule, without the deleted and edited occurrences and anything else it has no parameter for; where the rule is one it cannot make, the response says so.
+
+Refused, with nothing written:
+
+- A series with a guest or another person's organizer line anywhere in the record, more than one organizer on a block, or attendees but no organizer; and `participants` beside `series`.
+- A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE` or an `EXRULE`.
+- A change of the time zone a side of the series is stored in, or between all-day and timed. `timeZone` says how to read the new times.
+- A new start where the rule sets its own times of day (`BYHOUR` and the like, or a rule finer than daily) or cannot be read, or where an exclusion or an edited occurrence's original start cannot be moved with it.
+- On an update, a stored `SEQUENCE` that is not a whole number that can go up by one within the format's range (2147483647).
+- A new start or end in the hours [a new series](#making-a-repeating-event) cannot have them, and a series too long for a time zone definition.
+
+The write sends `If-Match` with the etag the lookup read, so a server that honours it refuses the write if the record changed in between. Unlike a change to one occurrence, the result is not read back.
 
 Single (non-repeating) events are unaffected.
 
 ## Calendar known limitations
 
 - **Recurring events, on read**: `list_calendar_events` always expands recurrences, while `get_calendar_event` returns the series master at its original date. How rows are windowed, and the cases that put a row outside the window or keep one out of it, are in the `list_calendar_events` and `get_calendar_event` entries in [tools.md](tools.md#calendar-tools).
-- **Recurring events, on write**: only making a series and changing or deleting one occurrence are supported — see [Making a repeating event](#making-a-repeating-event) and [Repeating events: one occurrence at a time](#repeating-events-one-occurrence-at-a-time) above.
-- **Reminders**: not shown on `list_calendar_events` rows, and settable on a repeating event only when it is created, or on one occurrence of it — see [Reminders](#reminders).
+- **Recurring events, on write**: a series with guests, or one someone else organises, cannot be changed or deleted here, and there is no "this and all future occurrences" — see [Making a repeating event](#making-a-repeating-event) and [Repeating events: one occurrence at a time](#repeating-events-one-occurrence-at-a-time) above.
+- **Reminders**: not shown on `list_calendar_events` rows, and settable on a repeating event only when it is created, or through `update_calendar_event` with `occurrence` or `series` — see [Reminders](#reminders).
 - **Attendee parameters**: RSVP, ROLE, CUTYPE and other attendee parameters are parsed on read but not settable on create/update — only `email` and `name` are accepted.

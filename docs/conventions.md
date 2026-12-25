@@ -300,7 +300,7 @@ hand it over. So the read is the *escape hatch* for the write's refusal, and ref
 would leave a duplicated id with no route out of this server at all.
 
 **The refusal is ordered before the repeating-series refusal.** Both can apply to one id. Told
-"this is a repeating event", a caller goes to the web interface and never learns a second
+"this is a repeating event", a caller names a part of it and never learns a second
 record exists; told the id is ambiguous, they can pass a url and get the repeating answer for
 the copy they meant.
 
@@ -463,7 +463,8 @@ input. `src/approval-preview.ts` puts them there
 - **A failed lookup still asks.** The prompt then carries one fixed sentence saying so, and the
   tool accepts that sentence only word for word, because it is the one field it cannot check.
 - **A calendar create or update that mails nobody gets the fields and no decision**
-  ([#296](https://github.com/JonathanGodley/fastmail-mcp/issues/296)), which leaves the call
+  ([#296](https://github.com/JonathanGodley/fastmail-mcp/issues/296)), an update of a whole series
+  aside (below), which leaves the call
   to the client's own rules: it runs if the tool is allowed and prompts, fields shown, if it
   is not. Every other answer says `ask`. "Mails nobody" is read from the write's plan, not from
   the worded fields: a create with no guest listed, with `notify` false, or whose listed
@@ -497,6 +498,11 @@ input. `src/approval-preview.ts` puts them there
   An update of one occurrence of a series (#146) shows that occurrence's own title, and in `2_when`
   its date, or where it is now and where the series had it. It takes no series with guests, so it
   mails no one and gets no `ask`.
+  A write with `series: true` (#146) says "every occurrence" there, with the first one's start and
+  where a move puts it, and always gets an `ask`, though it too mails no one: it reaches every
+  occurrence, past ones included. A new repeat rule shows as `3_repeats`, and so does taking the
+  rule off; that and a delete count the exclusions and edited occurrences that go, as `4_drops`.
+  Making an event repeat shows `3_repeats` and follows the rule for any other update.
   A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
   event's own clock and its zone named, unless the value carries its own offset. A rule, times
   only a single event can have, or reminders the write would refuse, or a
@@ -974,10 +980,10 @@ One nearby throw is a plain `Error`. The ORGANIZER address check validates the o
 configured CalDAV username through the participant validator — a configuration fault no
 argument can fix, so it is re-thrown in the plain class with its own wording.
 
-**The repeating-event refusal is `InvalidInputError`.** On update and delete only `occurrence`
-fixes it, and only for one occurrence of a series that qualifies (#146).
+**The repeating-event refusal is `InvalidInputError`.** On update and delete `occurrence` or
+`series` fixes it, for a series that qualifies (#146).
 `InvalidParams` means "re-form the call", not "add a parameter": the caller resolves this by
-pointing a different id at it, passing `occurrence`, or doing the edit in the web client, all
+pointing a different id at it, passing one of those, or doing the edit in the web client, all
 caller-side changes. `InternalError` would say a bare retry might work, and it never will: the
 event repeats, and it will still repeat next time. The delete-occurrence refusals that come before
 the write are `InvalidInputError` for the same reason. After it nothing is thrown except a refused
@@ -2172,7 +2178,7 @@ instant (both carry `Z`/an offset, or the other is stored in UTC); beside a wall
 refused, since the pair would otherwise be in two forms. On update, a stored UTC side whose
 rewrite would land in that second pass keeps the pair in UTC. A write moves a skipped clock
 forward and its refusals say so, but a plain `occurrence` in the gap is refused: read forward, it
-would name the next occurrence. A repeating event's start is refused there too, and so is the new start
+would name the next occurrence. A repeating event's start is refused there too, new or moved, and so is the new start
 of one occurrence; both refuse a start or an end in the second pass (#146). An end in the gap is
 moved forward as on any event.
 
@@ -2513,8 +2519,8 @@ far more expensive than parsing a few thousand extra blocks.
 
 **The residual of the refusal, stated plainly: a hostile series DOES fail every listing whose
 window covers it**, until the caller narrows the window past it or scopes the call to a calendar
-that does not hold it (`calendarId`). This server refuses to delete any recurring series (#146),
-so removal is never something a caller can do from here. Leaving the series out with a note would keep the listing answering; the refusal gives
+that does not hold it (`calendarId`). `delete_calendar_event` refuses a series someone else
+organises (#146), so removing a hostile invitation is not something a caller can do from here. Leaving the series out with a note would keep the listing answering; the refusal gives
 that up, so nothing here promises that one hostile invitation cannot blank a listing - it can,
 and that is the accepted price of the caller being told rather than left to notice.
 
