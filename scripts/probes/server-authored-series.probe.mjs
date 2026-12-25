@@ -16,6 +16,16 @@
 //   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
 //           to look at in the web app and for later phases. Refuses to add a second of either.
 //
+// One phase stands apart, needing neither that calendar nor a build:
+//
+//   mail    READ-ONLY. What Fastmail mailed for repeating events a person made and changed in the
+//           web app, with guests at the invented `guests.invalid`, and for answers to the organiser
+//           of the `invite` phase, at `probe.invalid`: each such message bounces back. Reads the
+//           account's mail received since a given time and matching the title prefix or either
+//           domain, through one function that refuses any JMAP method but Email/query, Email/get
+//           and Email/parse, plus downloads of the matched messages' parts. Marks and moves
+//           nothing. A bounce can lag, so a message missing from a run is not proof that none went.
+//
 // Usage (via the token launcher; `npm run build` first):
 //
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs create  [calendarName]
@@ -28,8 +38,11 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw2    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
 //
 // `calendarName` defaults to "MCP series probe calendar" and must be the SAME in every phase.
+// `sinceISO` ends in Z or an offset (2026-12-25T22:15:00+11:00); `titlePrefix` defaults to "mcp-146 ",
+// and one that does not start with "mcp-146" is refused: it is all that parts test events from real mail.
 //
 // WHY THE FIXTURES PERSIST. A person has to view them, so `create` leaves them in place and only
 // `cleanup` removes them. Three never end (five with the invitations), so an un-run `cleanup`
@@ -61,6 +74,13 @@
 // WHAT `create` PRINTS, per series: the tool's response verbatim, the stored resource raw (REPORT,
 // no expand), the starts the server expanded it to, the checks, and what to look for in the web app.
 // Output redacts the account name, every email-shaped string, and every URL and href.
+//
+// WHAT `mail` PRINTS, per message whose event has a title with the prefix: when it was received,
+// bounce or direct, the recipient as a, b, organiser(.invalid) or other, and from its calendar part
+// METHOD and each event block's title, SEQUENCE, RECURRENCE-ID, STATUS, EXDATE and guest answers;
+// then a summary per title. Every other match is only counted, and of those the bounces from an
+// invented address by that address's label. Never an id, a mailbox, a subject
+// line, a name, an address or body text.
 
 import { makeChecker, mintedPath, text, jsonOf } from './probelib.mjs';
 import { createClient } from '../mcp-harness.mjs';
@@ -68,7 +88,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'invite', 'cleanup'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'invite', 'cleanup', 'mail'];
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
@@ -80,6 +100,7 @@ const MODE = process.argv[2];
 if (!MODES.includes(MODE)) {
   console.error(`FAIL  first argument must be one of ${MODES.join(', ')}.`);
   console.error(`      ${SCRIPT} <phase> [calendarName]`);
+  console.error(`      ${SCRIPT} mail <sinceISO> [titlePrefix]`);
   process.exit(1);
 }
 const CAL_NAME = process.argv[3] || 'MCP series probe calendar';
@@ -1375,6 +1396,8 @@ async function runRaw2(client, calendarUrl) {
   });
 }
 
+const INVITE_DOMAIN = 'probe.invalid';
+
 /** The two invitations, each a list of event blocks. The organiser is never this account, which
  *  would make the server treat the guests as this account's to invite. */
 async function runInvite(calendarUrl) {
@@ -1390,7 +1413,7 @@ async function runInvite(calendarUrl) {
         check(`${title}: not in the calendar yet`, false, 'one is there from an earlier run; nothing was written');
         return;
       }
-      const address = who => `mcp146-${who}-${name}-${RUN}@probe.invalid`.toLowerCase();
+      const address = who => `mcp146-${who}-${name}-${RUN}@${INVITE_DOMAIN}`.toLowerCase();
       const people = new Map([[address('org'), '<organiser>'], [address('guest'), '<other guest>'], [me.replace(/^mailto:/i, '').toLowerCase(), '<this account>']]);
       const guests = [
         'SEQUENCE:0',
@@ -1450,6 +1473,177 @@ async function runWrites() {
   } finally {
     client.close();
   }
+}
+
+// --- mail: what Fastmail mailed for events a person changed in the web app -------------------
+
+const MAIL_READS = ['Email/query', 'Email/get', 'Email/parse'];
+const GUEST_DOMAIN = 'guests.invalid';
+
+/** An error whose message this probe wrote: any other can quote a response, so only its kind shows. */
+class MailReadError extends Error {}
+const mailErrorText = err => (err instanceof MailReadError ? err.message
+  : /^(session|download|JMAP|non-JSON response) \d+/.exec(err?.message ?? '')?.[0] ?? err?.name ?? 'an error');
+
+/** Who an address is; none is ever printed. */
+function mailRole(address) {
+  const bare = address.replace(/^mailto:/i, '').toLowerCase();
+  if (bare === `mcp146-a@${GUEST_DOMAIN}`) return 'a';
+  if (bare === `mcp146-b@${GUEST_DOMAIN}`) return 'b';
+  return bare.startsWith('mcp146-org-') && bare.endsWith(`@${INVITE_DOMAIN}`) ? 'organiser(.invalid)' : 'other';
+}
+const mailRoles = addresses => [...new Set(addresses.map(mailRole))].sort().join('+') || 'other';
+
+/** The value of a property line, which can hold colons, as can a quoted parameter. */
+const wholeValue = line => /^[\w.-]+(?:;[\w-]+=(?:"[^"]*"|[^";:])*)*:(.*)$/.exec(line ?? '')?.[1];
+/** A value that is a plain protocol word or number; anything else is not printed. */
+const tokenOf = line => (line === undefined ? 'none' : /^[\w-]+$/.exec(wholeValue(line) ?? '')?.[0] ?? '<not printed>');
+const titleOf = block => (wholeValue(prop(block, 'SUMMARY')) ?? '').replace(/\\([\\;,nN])/g, (_, c) => (/n/i.test(c) ? '\n' : c));
+const isOccurrence = block => prop(block, 'RECURRENCE-ID') !== undefined;
+const shownTitle = (title, prefix) => (title.startsWith(prefix) ? redact(title.replace(/\p{C}/gu, '?')) : '<not printed>');
+
+function describeMailBlock(block, prefix) {
+  const dates = name => linesNamed(block.lines, name).map(line => shownLine(line)).join(' ');
+  const answers = linesNamed(block.lines, 'ATTENDEE').map(line =>
+    `${mailRole(wholeValue(line) ?? '')} ${/;PARTSTAT=([\w-]+)/i.exec(line)?.[1] ?? 'no PARTSTAT'}`);
+  const kind = isOccurrence(block) ? 'one occurrence' : prop(block, 'RRULE') ? 'whole series (RRULE)' : 'an event with no RRULE';
+  return `[${[kind, `SUMMARY ${shownTitle(titleOf(block), prefix)}`, `SEQUENCE ${tokenOf(prop(block, 'SEQUENCE'))}`,
+    dates('RECURRENCE-ID'), `STATUS ${tokenOf(prop(block, 'STATUS'))}`, dates('EXDATE') || 'no EXDATE',
+    `guests: ${answers.join(', ') || 'none'}`].filter(Boolean).join(', ')}]`;
+}
+
+/** Every part of a message, with its type in lower case. */
+const mailParts = part => (part ? [{ ...part, type: (part.type ?? '').toLowerCase() }, ...(part.subParts ?? []).flatMap(mailParts)] : []);
+const isCalendarPart = ({ type }) => type === 'text/calendar' || type === 'application/ics';
+
+/** One matched message; `event` is undefined when no calendar part has a title with the prefix. */
+async function readMail({ read, download }, email, prefix) {
+  const parts = mailParts(email.bodyStructure);
+  const status = parts.find(({ type }) => type === 'message/delivery-status');
+  const bounce = status !== undefined || parts.some(({ type }) => type === 'multipart/report');
+  let calendars = parts.filter(isCalendarPart);
+  let to = email.to ?? [];
+  const original = parts.find(({ type }) => type === 'message/rfc822');
+  if (bounce && original) {
+    const parsed = (await read('Email/parse', { blobIds: [original.blobId], properties: ['to', 'bodyStructure'] })).parsed?.[original.blobId];
+    to = parsed?.to ?? [];
+    if (!calendars.length) calendars = mailParts(parsed?.bodyStructure).filter(isCalendarPart);
+  }
+
+  let event;
+  for (const part of calendars) {
+    const data = await download(part);
+    const blocks = recordBlocks(data);
+    if (!blocks.some(block => titleOf(block).startsWith(prefix))) continue;
+    const cut = (unfold(data).match(/^BEGIN:VEVENT$/gm) ?? []).length !== blocks.length;
+    event = { method: tokenOf(calendarLines(data).find(line => nameOf(line) === 'METHOD')), blocks, cut };
+    break;
+  }
+  // An update's original can name every guest, so a bounce's own report says whose it was.
+  let recipients = to.map(({ email: address }) => address ?? '');
+  if (status) {
+    const named = [...(await download(status)).matchAll(/^Final-Recipient:\s*rfc822;\s*<?([^\s>]+)>?/gim)].map(([, address]) => address);
+    if (named.length) recipients = named;
+  }
+  return { at: Date.parse(email.receivedAt), bounce, readable: calendars.length > 0, to: mailRoles(recipients), event };
+}
+
+async function runMail({ getSession, jmap, downloadBlob }) {
+  const [since = '', prefix = 'mcp-146 '] = process.argv.slice(3);
+  const sinceMs = /T.*(Z|[+-]\d\d:\d\d)$/i.test(since) ? Date.parse(since) : NaN;
+  if (Number.isNaN(sinceMs) || !/^mcp-146/i.test(prefix)) {
+    check('mail: given a start time ending in Z or an offset, and a prefix that starts with "mcp-146"', false, 'nothing was requested');
+    console.error(`      ${SCRIPT} mail 2026-12-25T22:15:00+11:00 "mcp-146 "`);
+    return;
+  }
+  const zone = process.env.FASTMAIL_TIMEZONE || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const seconds = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+  const span = `${seconds(sinceMs)} to ${seconds(Date.now())}`;
+  console.log(`Mail received ${span}; local times are in ${zone}`);
+
+  const session = await getSession();
+  const read = async (method, args) => {
+    if (!MAIL_READS.includes(method)) throw new MailReadError(`refusing ${method}: this phase only reads`);
+    const [name, result] = (await jmap(session, [[method, { accountId: session.accountId, ...args }, 'r']])).methodResponses[0];
+    if (name !== method) throw new MailReadError(`${method} answered the error ${/^\w+$/.exec(result?.type ?? '')?.[0] ?? '(unnamed)'}`);
+    return result;
+  };
+  const download = async part => (await downloadBlob(session, part.blobId, 'part', part.type)).toString('utf8');
+
+  const ids = new Set();
+  for (const words of [prefix.trim(), GUEST_DOMAIN, INVITE_DOMAIN]) {
+    // Stopped by a page with nothing new to this search: a server that ignored `position` would
+    // repeat one for ever.
+    const matched = new Set();
+    for (let position = 0; ;) {
+      const page = (await read('Email/query', {
+        filter: { text: words, after: seconds(sinceMs) }, sort: [{ property: 'receivedAt', isAscending: true }], position, limit: 100,
+      })).ids;
+      if (page.every(id => matched.has(id))) break;
+      page.forEach(id => matched.add(id));
+      position += page.length;
+    }
+    matched.forEach(id => ids.add(id));
+  }
+  const lag = 'A bounce can lag: run this again later before reading a missing message as none sent.';
+  if (!ids.size) {
+    console.log(`Nothing matches in that window, ${span}. Every folder was searched, with no mailbox filter; whether a`);
+    console.log(`text search finds a bare domain inside an address is not measured. ${lag}`);
+    return;
+  }
+
+  const messages = [];
+  const errors = [];
+  const all = [...ids];
+  for (let i = 0; i < all.length; i += 50) {
+    const { list } = await read('Email/get', { ids: all.slice(i, i + 50), properties: ['id', 'receivedAt', 'to', 'bodyStructure'] });
+    for (const email of list) {
+      try {
+        messages.push(await readMail({ read, download }, email, prefix));
+      } catch (err) {
+        errors.push(mailErrorText(err));
+      }
+    }
+  }
+  check('every matched message could be read', errors.length === 0, errors.length ? `${errors.length} could not: ${[...new Set(errors)].join('; ')}` : `${messages.length}`);
+
+  const found = messages.filter(({ event }) => event).sort((a, b) => a.at - b.at);
+  console.log('');
+  const byTitle = new Map();
+  const undescribed = [];
+  for (const { at, bounce, to, event: { method, blocks, cut } } of found) {
+    const way = bounce ? 'bounce' : 'direct';
+    try {
+      const occurrences = blocks.filter(isOccurrence).length;
+      const holds = `${blocks.some(block => !isOccurrence(block) && prop(block, 'RRULE')) ? 'the whole series' : 'no whole series'}, ` +
+        `${occurrences} single-occurrence block(s)${cut ? ', and the calendar part is cut off' : ''}`;
+      console.log(`${seconds(at)} (${clockIn(at, zone)} local) | ${way} | to ${to} | METHOD ${method} | ${holds} | ` +
+        blocks.map(block => describeMailBlock(block, prefix)).join(' '));
+    } catch (err) {
+      undescribed.push(mailErrorText(err));
+      continue;
+    }
+    for (const title of new Set(blocks.map(titleOf).filter(t => t.startsWith(prefix)))) {
+      byTitle.set(title, [...(byTitle.get(title) ?? []), { at, way, method, to }]);
+    }
+  }
+  check('every message with such a title could be described', undescribed.length === 0,
+    undescribed.length ? `${undescribed.length} could not, and are left out of the summary: ${[...new Set(undescribed)].join('; ')}` : `${found.length}`);
+  const others = messages.filter(({ event }) => !event);
+  console.log(`${others.length} other matches not printed (${others.filter(({ bounce, readable }) => bounce && !readable).length} of them bounces with no calendar part to read)`);
+  // One with a calendar part cut off, or a reply with no title, would otherwise pass for unrelated mail.
+  const invented = others.filter(({ bounce, to }) => bounce && to !== 'other').map(({ to }) => to);
+  console.log(`Of those, bounces from an invented address: ${[...new Set(invented)].sort().map(to => `${to} ${invented.filter(t => t === to).length}`).join(', ') || 'none'}`);
+
+  console.log('\nPer title (a message holding two titles is under both):');
+  for (const [title, sent] of byTitle) {
+    const methods = [...new Set(sent.map(({ method }) => method))].map(method => `${sent.filter(s => s.method === method).length} ${method}`);
+    const count = kind => sent.filter(({ way }) => way === kind).length;
+    console.log(`  ${shownTitle(title, prefix)}: ${count('bounce')} bounce(s), ${count('direct')} direct; ${methods.join(', ')}: ` +
+      sent.map(({ at, way, method, to }) => `${seconds(at)} ${way} ${method} to ${to}`).join('; '));
+  }
+  if (!byTitle.size) console.log('  none');
+  console.log(lag);
 }
 
 // --- cleanup ------------------------------------------------------------------------------
@@ -1516,9 +1710,11 @@ async function runCleanup() {
 }
 
 try {
-  await (MODE === 'create' ? runCreate() : MODE === 'cleanup' ? runCleanup() : runWrites());
+  // Imported here alone: jmaplib ends the process when there is no API token.
+  if (MODE === 'mail') await runMail(await import('./jmaplib.mjs'));
+  else await (MODE === 'create' ? runCreate() : MODE === 'cleanup' ? runCleanup() : runWrites());
 } catch (err) {
-  const message = err?.message ?? String(err);
+  const message = MODE === 'mail' ? mailErrorText(err) : err?.message ?? String(err);
   // The write phases print no id or href, and a failed read's message holds one.
   check(`${MODE} completed without throwing`, false, ['create', 'cleanup'].includes(MODE) ? redact(message) : publishable(message));
 }
