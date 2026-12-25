@@ -1972,6 +1972,14 @@ async function runRaw4(client, calendarUrl) {
 // --- raw5: which occurrences the expansion lists where two share a start, or one falls before its series
 
 const wholeDay = (name, date) => `${name};VALUE=DATE:${date.replaceAll('-', '')}`;
+/** What an expansion can give for a start, and the words for it: how the server returns an all-day
+ *  edited occurrence of a timed series is not recorded, so a date is looked for as a date-time too. */
+function startForms(start) {
+  const key = keyOf(start);
+  if (key.length > 8) return new Map([[key, 'a date-time']]);
+  return new Map([[key, 'a date'], [`${key}T000000Z`, 'a date-time, midnight UTC'], [`${key}T000000`, 'a date-time with no zone, midnight'],
+    [keyOf(`DTSTART;TZID=${RAW_ZONE}:${key}T000000`), 'a date-time, midnight in Sydney']]);
+}
 
 /**
  * Store one series with its edited occurrences, in the order given, and print what a GET holds and
@@ -1993,8 +2001,13 @@ async function measureListing(raw, name, { series, edits, window, asks }) {
     const { answer, blocks } = await raw.expand(record, daysFrom(...window));
     measured(`the server's expansion, ${window.join(' to ')}`, answer);
     for (const block of inOrder(blocks)) console.log(`  ${timesOf(block)}  ${shownLine(prop(block, 'SUMMARY') ?? 'SUMMARY:(none)')}`);
+    // Only an answer that holds this record's data can say an occurrence is not in it.
+    const isRead = /^a response with \d+ event/.test(answer);
     for (const [label, word, start] of asks) {
-      measured(`listed: ${label}`, yesNo(blocks.some(block => prop(block, 'SUMMARY') === titled(word) && keyOf(prop(block, 'DTSTART')) === keyOf(start))));
+      const forms = startForms(start);
+      const form = blocks.filter(block => prop(block, 'SUMMARY') === titled(word)).map(block => forms.get(keyOf(prop(block, 'DTSTART')))).find(Boolean);
+      measured(`listed: ${label}`, isRead ? yesNo(form) : `not measured, ${answer}`);
+      if (isRead && forms.size > 1) measured(`its start came back as`, form ?? 'none of the forms looked for');
     }
   } finally {
     // What this leaves, the end of the phase removes and reports.
