@@ -510,6 +510,48 @@ describe('fromOccurrence: an occurrence edited on its own, as in the web app', (
   });
 });
 
+describe('fromOccurrence: a move back onto dates the original still has, as in the web app', () => {
+  const DAYS = ['05', '06', '07', '08', '09', '10', '11', '12'].map(d => `202701${d}T090000`);
+  const daily = vevent(at('DTSTART', '20270105T090000'), 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=8', 'SUMMARY:x', 'SEQUENCE:0');
+  const day = (n: string) => `2027-01-${n}T09:00:00`;
+  const move = (block: string[][], start: string) => split(record(block), DAYS, { fromOccurrence: day('08'), start });
+
+  it('is taken, the original is cut by the occurrence named, and the dates both have are told', async () => {
+    for (const [to, both] of [['07', ['2027-01-07']], ['06', ['2027-01-06', '2027-01-07']]] as const) {
+      const { earlier, later, result, text } = await move([daily], day(to));
+      assert.deepEqual([ruleOf(earlier[0]), ruleOf(later[0])], ['FREQ=DAILY;COUNT=3', 'FREQ=DAILY;COUNT=5']);
+      assert.ok(later[0].includes(at('DTSTART', `202701${to}T090000`)));
+      assert.deepEqual(result.split?.bothOn, { count: both.length, first: [...both] });
+      assert.ok(text.includes(` Both series now have an occurrence on ${both.join(', ')}.`), text);
+      const plan = await makeServer(record([daily]), DAYS).client.planCalendarUpdate(UID, { fromOccurrence: day('08'), start: day(to) });
+      assert.deepEqual(plan.series?.from?.bothOn, result.split?.bothOn);
+    }
+  });
+
+  it('goes by what each series lists: deleted ones, moved ones, and no more than twenty by name', async () => {
+    const both = async (block: string[][], to: string) => (await move(block, day(to))).result.split?.bothOn?.first;
+    assert.deepEqual(await both([inserted(daily, at('EXDATE', '20270106T090000'))], '06'), ['2027-01-07']);
+    const away = vevent(at('RECURRENCE-ID', '20270106T090000'), at('DTSTART', '20270109T150000'), 'DURATION:PT1H', 'SUMMARY:x', 'SEQUENCE:0');
+    assert.deepEqual(await both([daily, away], '06'), ['2027-01-07', '2027-01-09']);
+    assert.equal(await both([daily], '09'), undefined, 'a move on shares none');
+    const long = swapped(daily, { 'RRULE:': 'RRULE:FREQ=DAILY;COUNT=60' });
+    const starts = Array.from({ length: 60 }, (_, i) => new Date(Date.UTC(2027, 0, 5 + i, 9)).toISOString().replace(/[-:]|\.\d{3}Z/g, ''));
+    const { text, result } = await split(record([long]), starts, { fromOccurrence: '2027-02-04T09:00:00', start: day('05') });
+    assert.deepEqual([result.split?.bothOn?.count, result.split?.bothOn?.first.length], [30, 20]);
+    assert.match(text, /, 2027-01-24, …and 10 more\./);
+  });
+
+  it('goes by the dates a listing shows', async () => {
+    // 09:00 in Los Angeles is the next day in Sydney.
+    const abroad = vevent('DTSTART;TZID=America/Los_Angeles:20270105T090000', 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=8', 'SUMMARY:x', 'SEQUENCE:0');
+    const { result } = await split(record([abroad], []), DAYS, { fromOccurrence: '2027-01-09T04:00:00', start: '2027-01-08T04:00:00' });
+    assert.deepEqual(result.split?.bothOn?.first, ['2027-01-08']);
+    const allDay = vevent('DTSTART;VALUE=DATE:20270105', 'RRULE:FREQ=DAILY;COUNT=8', 'SUMMARY:x', 'SEQUENCE:0');
+    const days = await split(record([allDay], []), DAYS.map(d => d.slice(0, 8)), { fromOccurrence: '2027-01-08', start: '2027-01-07' });
+    assert.deepEqual(days.result.split?.bothOn?.first, ['2027-01-07']);
+  });
+});
+
 describe('fromOccurrence: what is refused', () => {
   const rule = (value: string, block = SERIES) => record([swapped(block, { 'RRULE:': `RRULE:${value}` })]);
 

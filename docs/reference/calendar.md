@@ -542,6 +542,8 @@ The new series keeps an end date, or has the number of occurrences that were lef
 
 **An occurrence edited on its own keeps what it has of its own**, the one named included, and goes along as an edited occurrence of the new series, as [in the web app](../fastmail-action-availability.md#this-and-all-future-occurrences). With the one named renamed and moved to 14:00, a new title and time from there on reach the later ones, and that one keeps its title and its 14:00. The response names what it keeps of the values passed, and the `occurrence` that changes it on the new event id.
 
+**A `start` early enough puts the new series on dates the original still has.** That is taken, as in the web app, and the original still ends by the occurrence named, not by the new start. The response names the dates on which both then have an occurrence.
+
 **What is stored.** Each block of the original names the new series in a `RELATED-TO` line of type `NEXT`, and each block of the new one names the first series of the chain in one of type `FIRST`, as the web app writes them. A delete writes the `NEXT` too, under an id no record has. A series on the calendar's default reminders stays on them on both sides.
 
 **The response** gives the new series' event id, where the original now ends, and how many edited and deleted occurrences went along. A delete says where the series ends and how many went, and returns the whole record from before as `previousICalendar` in a second content item. The later occurrences come back with `series: true` and the old `recurrenceRule` (after a change, delete the new series too), though not the ones edited or deleted among them.

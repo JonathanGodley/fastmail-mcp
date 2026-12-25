@@ -2560,6 +2560,8 @@ interface FromOccurrence {
   remaining?: number;
   /** Set where that occurrence was edited on its own and a change passed does not reach it: what it keeps, and the start the new series has it under. */
   keeps?: { what: string[]; under: string };
+  /** The dates on which a move back leaves both series with an occurrence: how many, and the first of them. */
+  bothOn?: { count: number; first: string[] };
 }
 
 const newEventUid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}@fastmail-mcp`;
@@ -2727,6 +2729,36 @@ function keptByFirst(changed: string, fields: UpdateEventFields, { reminders, lo
     ...((fields.end !== undefined || shift.length) && ofOwn?.lengthMs !== ofSeries?.lengthMs ? ['length'] : []),
     ...(reminders && reminderState(own, login) !== reminderState(master, login) ? ['reminders'] : []),
   ];
+}
+
+/** The dates, as a listing shows them, on which both of two series have an occurrence, the first of them bounded. */
+function datesOnBoth(earlier: string, later: string, configuredZone: string): FromOccurrence['bothOn'] {
+  const shownDate = (ms: number) => utcDateOf(ms + zoneOffsetMsAt(ms, configuredZone));
+  const datesOf = (data: string, fromMs: number, toMs: number) => {
+    const { master, overrides } = wholeSeries(data) as RuledSeries;
+    const named = [...exclusionLines(master), ...overrides.flatMap(b => parseAllICalProperties(b, 'RECURRENCE-ID'))];
+    const gone = new Set(named.flatMap((line) => { const key = placedKey(line); return key ? [expandedMs(key)] : []; }));
+    const dates = new Set(overrides.map(b => shownStart(withItsDates(b), configuredZone).slice(0, 10)));
+    const steppable = steppableSeries([master], configuredZone);
+    if (steppable) {
+      const { rule, at } = steppable;
+      walk(rule, at, (wallMs) => {
+        if (wallMs > toMs) return true;
+        if (wallMs < fromMs) return false;
+        const ms = at.zone === undefined ? wallMs : resolveCalendarInstantMs(formatWallClockIso(wallMs), at.zone);
+        if (!gone.has(ms)) dates.add(at.zone === undefined ? utcDateOf(ms) : shownDate(ms));
+        return false;
+      });
+    }
+    return dates;
+  };
+  // A clock in the series' zone and the date a listing shows are at most two days apart.
+  const dayMs = (date: string) => Date.parse(date);
+  const start = dayMs(shownStart(extractVEventBlocks(later).find(b => !hasRecurrenceId(b))!, configuredZone).slice(0, 10));
+  const kept = datesOf(earlier, start - 2 * DAY_MS, Infinity);
+  const last = Math.max(...[...kept].map(dayMs).filter(ms => !Number.isNaN(ms)));
+  const both = [...datesOf(later, -Infinity, last + 3 * DAY_MS)].filter(date => kept.has(date)).sort();
+  return both.length ? { count: both.length, first: both.slice(0, LISTED_OCCURRENCES) } : undefined;
 }
 
 /** What a whole-series change says of itself, and what of it is in the plan alone. */
@@ -8130,13 +8162,17 @@ export const describeEnds = (ends: SeriesEnd) => ('count' in ends ? `after ${cou
 export const describeKeeps = ({ what }: NonNullable<FromOccurrence['keeps']>) =>
   `was edited on its own and keeps its own ${what.length > 1 ? `${what.slice(0, -1).join(', ')} and ` : ''}${what[what.length - 1]}`;
 
-function describeSplit({ at, newEventId, ends, parts, remaining, keeps }: NonNullable<UpdateCalendarEventResult['split']>): string {
+/** The dates on which both series have an occurrence. */
+export const describeBothOn = ({ count, first }: NonNullable<FromOccurrence['bothOn']>) => `${first.join(', ')}${count > first.length ? `, …and ${count - first.length} more` : ''}`;
+
+function describeSplit({ at, newEventId, ends, parts, remaining, keeps, bothOn }: NonNullable<UpdateCalendarEventResult['split']>): string {
   const went = describeDropped(parts);
   return `The occurrence of ${at} and every later one are now a series of their own, event ID "${newEventId}"${keeps ? '' : ', which has the change'}. `
     + (keeps ? `The later ones have the change. The one of ${at} ${describeKeeps(keeps)}. To change it, pass that event ID with occurrence "${keeps.under}". ` : '')
     + `The original series keeps the earlier ones and now ends ${describeEnds(ends)}.`
     + (remaining === undefined ? '' : ` The new series has the ${counted(remaining, 'occurrence')} that were left, deleted ones counted.`)
-    + (went === undefined ? '' : ` Moved to the new series: ${went}.`);
+    + (went === undefined ? '' : ` Moved to the new series: ${went}.`)
+    + (bothOn === undefined ? '' : ` Both series now have an occurrence on ${describeBothOn(bothOn)}.`);
 }
 
 function describeStoppedRepeating(stopped: UpdateCalendarEventResult['stoppedRepeating']): string {
@@ -9802,10 +9838,12 @@ export class CalDAVCalendarClient {
     const newEventId = newEventUid();
     const earlier = cut.earlierWith(newEventId);
     const kept = keptByFirst(change.data, fields, request, shift);
+    const bothOn = firstStart.before === firstStart.after ? undefined : datesOnBoth(earlier, change.data, configuredZone);
     const from: FromOccurrence = {
       ...cutAt,
       ...(remaining === undefined || (rule !== undefined && !passesStoredRule) ? {} : { remaining }),
       ...(kept.length ? { keeps: { what: kept, under: firstStart.after } } : {}),
+      ...(bothOn ? { bothOn } : {}),
     };
     if (dryRun) {
       return {

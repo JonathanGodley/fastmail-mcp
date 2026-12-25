@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -243,7 +243,7 @@ const laterOnesMove = ({ firstStart: { before, after }, from }: NonNullable<Writ
 /** What becomes of the series a write cuts in two (#146), and of the edited and deleted occurrences on the later side. */
 function cutFields({ series, unchanged }: WritePlan): Record<string, string | undefined> {
   if (!series?.from || unchanged) return {};
-  const { ends, parts, remaining, keeps } = series.from;
+  const { ends, parts, remaining, keeps, bothOn } = series.from;
   const { before, after } = series.firstStart;
   const isDelete = series.dropped !== undefined;
   return {
@@ -251,6 +251,7 @@ function cutFields({ series, unchanged }: WritePlan): Record<string, string | un
     '3_new_series': isDelete ? undefined : `the change goes to a new series${remaining === undefined ? '' : ` of the ${remaining} left`}`,
     '3_keeps': keeps && `this occurrence ${describeKeeps(keeps)}, and the later ones change`,
     '3_later_ones_move': laterOnesMove(series) ? `the series' start for this occurrence, ${shown(before)}, becomes ${shown(after)}, and the later ones move with it` : undefined,
+    '4_on_both_series': bothOn && `an occurrence on ${describeBothOn(bothOn)}`,
     '4_go_to_new_series': isDelete ? undefined : describeDropped(parts),
   };
 }

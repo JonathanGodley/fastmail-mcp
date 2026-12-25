@@ -731,7 +731,7 @@ describe('bulk and event details', () => {
       assert.match(counted['3_later_ones_move'], /becomes 2026-02-06, /);
       const plain = await show('update', input, { series: { firstStart: { before: at, after: '2026-02-06T12:00:00' }, from: cut } });
       assert.equal(plain['2_when'], `this occurrence and every later one, from ${at}, which moves to 2026-02-06T12:00:00`);
-      assert.ok(!('3_later_ones_move' in plain) && !('3_keeps' in plain));
+      assert.ok(!('3_later_ones_move' in plain) && !('3_keeps' in plain) && !('4_on_both_series' in plain));
       assert.equal(counted['3_original'], 'keeps the earlier occurrences and ends after 3 occurrences, deleted ones counted');
       assert.equal(counted['3_new_series'], 'the change goes to a new series of the 5 left');
       assert.equal(counted['3_becomes'], 'that occurrence and every later one become all-day');
@@ -740,11 +740,12 @@ describe('bulk and event details', () => {
       // One with a start of its own does not move with the series, which is said of the later ones.
       const own = await show('update', { ...input, start: '2026-02-05T09:00' }, { series: {
         firstStart: { before: at, after: '2026-02-05T09:00:00' },
-        from: { ...cut, now: '2026-02-05T14:00:00', keeps: { what: ['title', 'start'], under: '2026-02-05T09:00:00' } },
+        from: { ...cut, now: '2026-02-05T14:00:00', keeps: { what: ['title', 'start'], under: '2026-02-05T09:00:00' }, bothOn: { count: 22, first: ['2026-02-03', '2026-02-04'] } },
       } });
       assert.equal(own['2_when'], `this occurrence and every later one, from 2026-02-05T14:00:00, moved from ${at}`);
       assert.equal(own['3_keeps'], 'this occurrence was edited on its own and keeps its own title and start, and the later ones change');
       assert.equal(own['3_later_ones_move'], `the series' start for this occurrence, ${at}, becomes 2026-02-05T09:00:00, and the later ones move with it`);
+      assert.equal(own['4_on_both_series'], 'an occurrence on 2026-02-03, 2026-02-04, …and 20 more');
 
       const same = await show('update', input, { unchanged: { of: 'series' }, series: { firstStart: here, from: cut } });
       assert.deepEqual(Object.keys(keys(same)), ['1_change', '2_when', '3_no_change']);

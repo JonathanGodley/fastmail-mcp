@@ -515,7 +515,8 @@ input. `src/approval-preview.ts` puts them there
   date, and always gets an `ask`. Where the original then ends shows as `3_original`, the series a change
   makes as `3_new_series`, and the edited and deleted occurrences that go as `4_go_to_new_series`, or as
   `4_drops` on a delete. Where the occurrence named was edited on its own, `3_keeps` says what it keeps and
-  `3_later_ones_move` where the others go.
+  `3_later_ones_move` where the others go, and `4_on_both_series` names the dates a move back leaves both
+  series with an occurrence on.
   Making an event repeat shows `3_repeats` and follows the rule for any other update.
   A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
   event's own clock and its zone named, unless the value carries its own offset. A rule, times
