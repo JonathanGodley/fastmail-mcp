@@ -3,32 +3,84 @@
 // Whether a repeating event THIS server's create_calendar_event writes (#146) is stored by
 // Fastmail as sent, expanded by Fastmail's server to the occurrences asked for, and shown by the
 // Fastmail web app as its own series would be. The first two are checked here; the third is a
-// person looking at a screen, so the probe is two phases with that person in between, as
-// `server-authored-events.probe.mjs` is for single events.
+// person looking at a screen, so `create` and `cleanup` are two phases with that person in
+// between, as in `server-authored-events.probe.mjs`. Three phases between them measure what a
+// later write to a stored series does: `tool` changes single occurrences of the series `create`
+// made through update_calendar_event, `app` does so on two series made by hand in the web app,
+// and `raw` writes the probe's own records. Two more need only the calendar `create` minted:
+//
+//   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
+//           this server generated; and whether the request header `X-Cyrus-rewrite-usedefaultalerts: F`
+//           keeps a series on its calendar's default reminders when a PUT gives one occurrence its
+//           own. Needs the built server, which makes three of its events. Removes all it makes.
+//   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
+//           to look at in the web app and for later phases. Refuses to add a second of either.
+//
+// One phase stands apart, needing neither that calendar nor a build:
+//
+//   mail    READ-ONLY. What Fastmail mailed for repeating events a person made and changed in the
+//           web app, with guests at the invented `guests.invalid`, and for answers to the organiser
+//           of the `invite` phase, at `probe.invalid`: each such message bounces back. Reads the
+//           account's mail received since a given time and matching the title prefix or either
+//           domain, through one function that refuses any JMAP method but Email/query, Email/get
+//           and Email/parse, plus downloads of the matched messages' parts. Marks and moves
+//           nothing. A bounce can lag, so a message missing from a run is not proof that none went.
 //
 // Usage (via the token launcher; `npm run build` first):
 //
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs create  [calendarName]
-//   ... the operator opens the Fastmail web app and looks at the nine series ...
+//   ... the operator opens the Fastmail web app and looks at the nine series, and for `app` makes
+//   "MCP-146 app weekly" (timed, on the calendar's default reminders) and "MCP-146 app daily"
+//   (five times, the first occurrence then deleted with "This event only") in the same calendar ...
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs tool    [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs app     [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw     [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw2    [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
 //
-// `calendarName` defaults to "MCP series probe calendar" and must be the SAME in both phases.
+// `calendarName` defaults to "MCP series probe calendar" and must be the SAME in every phase.
+// `sinceISO` ends in Z or an offset (2026-12-25T22:15:00+11:00); `titlePrefix` defaults to "mcp-146 ",
+// and one that does not start with "mcp-146" is refused: it is all that parts test events from real mail.
 //
 // WHY THE FIXTURES PERSIST. A person has to view them, so `create` leaves them in place and only
-// `cleanup` removes them. Three never end, so an un-run `cleanup` leaves a calendar that repeats
-// for good. Only the reminders series can alert anyone, by pop-up: the other eight are made with an
-// empty reminder list, since one left out makes an event follow the calendar's default reminders.
+// `cleanup` removes them. Three never end (five with the invitations), so an un-run `cleanup`
+// leaves a calendar that repeats for good. Only the reminders series can alert anyone, by pop-up:
+// the other eight are made with an empty reminder list, since one left out makes an event follow
+// the calendar's default reminders, as the two made by hand do.
 //
-// NEVER TOUCH A COLLECTION IT DID NOT MINT. `cleanup` deletes whole collections, and a display
-// name cannot identify one: a target must carry the name AND a last path segment starting with
-// `mcp-146-`, which only `create` mints. `create` mints a fresh collection on every run, with no
-// fallback, and addresses its writes by that URL. Anything else is refused, non-zero.
+// NEVER TOUCH A COLLECTION IT DID NOT MINT. `cleanup` deletes collections, and a display name
+// cannot identify one: a target must carry the name AND sit directly in this account's calendar
+// home, under a last path segment starting with `mcp-146-`, which only `create` mints. `create`
+// mints a fresh collection on every run, with no fallback, and addresses its writes by that URL.
+// Anything else is refused, non-zero.
 //
-// NO PARTICIPANTS: an attendee makes the server send real mail (see the README).
+// MAIL: EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Only `invite` writes
+// participants (an attendee can make the server send real mail, see the README), and always with an
+// organiser at `.invalid`, never this account:
+//  - The PUT of a received invitation mailed nobody on 2026-12-17: README row of
+//    `calendar-schedule-agent.probe.mjs`, case A2, created with no scheduling header and deleted
+//    with `Schedule-Reply: F`, 0 bounces beside a control that bounced. That was a single event.
+//    `invite` sends `Scheduling-Enabled: F` as well, which Cyrus's source reads as no scheduling at
+//    all for the request.
+//  - `cleanup` DELETEs each event with `Schedule-Reply: F` (case A2 again) and
+//    `Scheduling-Enabled: F`, then the collection only once it reads as empty: deleting a
+//    collection that still holds an invitation declines it by mail (#271). The `cleanup` of a
+//    checkout older than the `invite` phase does just that: never run it once `invite` has run.
+//  - NEVER ANSWER OR DELETE an invitation in the web app, nor delete this calendar there: that
+//    mails the organiser, and the mail bounces back to this account.
 //
-// WHAT IS PRINTED, per series: the tool's response verbatim, the stored resource raw (REPORT, no
-// expand), the starts the server expanded it to, the checks, and what to look for in the web app.
-// Output redacts the account name and every email-shaped string.
+// WHAT `create` PRINTS, per series: the tool's response verbatim, the stored resource raw (REPORT,
+// no expand), the starts the server expanded it to, the checks, and what to look for in the web app.
+// Output redacts the account name, every email-shaped string, and every URL and href.
+//
+// WHAT `mail` PRINTS, per message whose event has a title with the prefix: when it was received,
+// bounce or direct, the recipient as a, b, organiser(.invalid) or other, and from its calendar part
+// METHOD and each event block's title, SEQUENCE, RECURRENCE-ID, STATUS, EXDATE and guest answers;
+// then a summary per title. Every other match is only counted, and of those the bounces from an
+// invented address by that address's label. Never an id, a mailbox, a subject
+// line, a name, an address or body text.
 
 import { makeChecker, mintedPath, text, jsonOf } from './probelib.mjs';
 import { createClient } from '../mcp-harness.mjs';
@@ -36,31 +88,41 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'invite', 'cleanup', 'mail'];
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
-  console.error(`      Run through: ${SCRIPT} <create|cleanup>`);
+  console.error(`      Run through: ${SCRIPT} <${MODES.join('|')}>`);
   process.exit(1);
 }
 
 const MODE = process.argv[2];
-if (MODE !== 'create' && MODE !== 'cleanup') {
-  console.error('FAIL  first argument must be "create" or "cleanup".');
-  console.error(`      ${SCRIPT} create  [calendarName]`);
-  console.error(`      ${SCRIPT} cleanup [calendarName]`);
+if (!MODES.includes(MODE)) {
+  console.error(`FAIL  first argument must be one of ${MODES.join(', ')}.`);
+  console.error(`      ${SCRIPT} <phase> [calendarName]`);
+  console.error(`      ${SCRIPT} mail <sinceISO> [titlePrefix]`);
   process.exit(1);
 }
 const CAL_NAME = process.argv[3] || 'MCP series probe calendar';
-const CLEANUP_COMMAND = `${SCRIPT} cleanup ${JSON.stringify(CAL_NAME)}`;
-
-const MINTED_PREFIX = 'mcp-146-';
-const { mintedSegment, isMinted } = mintedPath(MINTED_PREFIX);
+const printCleanupCommand = (print = console.log) => {
+  print(`  ${SCRIPT} cleanup ${JSON.stringify(CAL_NAME)}`);
+  print('  Once `invite` has run, use only a version of this probe that has that phase: the `cleanup` of an');
+  print('  older checkout deletes the calendar whole, which mails the invitations\' organiser.');
+};
 
 const ROOT = 'https://caldav.fastmail.com/dav/';
+const MINTED_PREFIX = 'mcp-146-';
+const { mintedSegment, isMintedUnder } = mintedPath(MINTED_PREFIX);
+// Set by discoverHome; until then nothing counts as minted, so no write can be made.
+let calendarHome;
+const isMinted = url => calendarHome !== undefined && isMintedUnder(url, ROOT, calendarHome);
+
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
 
-// An href can carry the address percent-encoded.
+// URLs and hrefs go whole, since their path segments are the server's. An address can be
+// percent-encoded.
 const redact = s => String(s)
+  .replace(/https?:\/\/[^\s"'<>]+/g, '<url>').replace(/\/dav\/[^\s"'<>]*/g, '<path>')
   .split(USERNAME).join('<account>')
   .split(encodeURIComponent(USERNAME)).join('<account>')
   .replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<email>');
@@ -81,7 +143,7 @@ async function dav(method, url, { body, headers = {} } = {}) {
     },
     body,
   });
-  return { status: res.status, statusText: res.statusText, text: await res.text() };
+  return { status: res.status, statusText: res.statusText, etag: res.headers.get('etag'), text: await res.text() };
 }
 
 const succeeded = res => res.status >= 200 && res.status < 300;
@@ -135,14 +197,27 @@ function calendarQuery(window) {
     `</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`;
 }
 
-async function discoverHome() {
+/** One property of this account's principal, as XML. */
+async function principalProperty(name) {
   const root = await davRead('PROPFIND', ROOT, PROPFIND(['d:current-user-principal']), '0');
   const principal = el(el(root, 'current-user-principal') ?? '', 'href');
   if (!principal) throw new Error('could not read current-user-principal');
-  const prin = await davRead('PROPFIND', abs(principal.trim()), PROPFIND(['c:calendar-home-set']), '0');
-  const home = el(el(prin, 'calendar-home-set') ?? '', 'href');
+  return el(await davRead('PROPFIND', abs(principal.trim()), PROPFIND([`c:${name}`]), '0'), name) ?? '';
+}
+
+async function discoverHome() {
+  const home = el(await principalProperty('calendar-home-set'), 'href');
   if (!home) throw new Error('could not read calendar-home-set');
-  return abs(home.trim());
+  calendarHome = abs(home.trim());
+  return calendarHome;
+}
+
+/** This account's own calendar address, as a mailto: URI. */
+async function ownAddress() {
+  const address = elAll(await principalProperty('calendar-user-address-set'), 'href')
+    .map(href => unescapeXml(href).trim()).find(href => /^mailto:/i.test(href));
+  if (!address) throw new Error('the principal lists no mailto: calendar address');
+  return address;
 }
 
 /** The calendar collections under the home that carry CAL_NAME, split by who made them. */
@@ -398,15 +473,14 @@ async function runCreate() {
     const fixtures = buildFixtures(zone);
 
     const homeUrl = await discoverHome();
-    console.log(`Calendar home: ${redact(homeUrl)}`);
     console.log(`Temporary calendar display name: ${JSON.stringify(CAL_NAME)}`);
 
     const { minted, foreign } = await collectionsNamed(homeUrl);
     if (foreign.length) {
       check('no collection outside this probe carries the display name', false,
         `a calendar named ${JSON.stringify(CAL_NAME)} exists and is not this probe's`);
-      console.error(`\nStopping: ${redact(foreign[0])} carries that display name, but its path does not`);
-      console.error(`start with "${MINTED_PREFIX}", so it is a real calendar. Nothing was written. Choose another name:`);
+      console.error(`\nStopping: ${foreign.length} calendar(s) of that name have a path this probe did not mint, so they are`);
+      console.error('real calendars. Nothing was written. Choose another name:');
       console.error(`  ${SCRIPT} create "MCP series probe calendar 2"`);
       return;
     }
@@ -430,7 +504,6 @@ async function runCreate() {
       console.error('\nStopping: this probe never writes into a calendar it did not mint. No event was written.');
       return;
     }
-    console.log(`  ${redact(calendarUrl)}`);
 
     const ATTEMPTS = 5;
     let visible = false;
@@ -447,9 +520,9 @@ async function runCreate() {
     console.log(`\n${'='.repeat(70)}`);
     check(`the collection holds exactly the ${fixtures.length} series this run wrote`,
       stored.length === fixtures.length, `found ${stored.length}`);
-    console.log('\nThe series are LEFT IN PLACE for viewing. When you are done, this deletes EVERY collection');
-    console.log('this probe has minted under this name:');
-    console.log(`  ${CLEANUP_COMMAND}`);
+    console.log('\nThe series are LEFT IN PLACE for viewing. When you are done, this empties and deletes EVERY');
+    console.log('collection this probe has minted under this name:');
+    printCleanupCommand();
   } finally {
     client.close();
   }
@@ -468,7 +541,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
     const resource = (await fetchResources(calendarUrl)).find(r => summaryOf(r.data) === title);
     check(`${title}: stored`, resource !== undefined);
     if (!resource) return;
-    console.log(`\nStored resource: ${redact(resource.href)}`);
+    console.log('\nStored resource:');
     console.log(indent(redact(resource.data)));
 
     const blocks = eventBlocks(resource.data);
@@ -507,15 +580,1107 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
+// --- tool, app, raw, raw2, invite: what a write to a stored series does ---------------------
+// Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
+// promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
+// Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
+// a URL outside a minted collection and turns scheduling off. The raw records are the probe's own
+// and, but for the invitations, go at the end of the phase, so each phase can be run again; `tool`
+// and `app` then take the next occurrence that has not been edited.
+
+const measured = (label, value) => console.log(`MEASURED ${label}: ${value}`);
+const yesNo = value => (value ? 'yes' : 'no');
+/** A promise of the tool on a series this server made; a measurement on one the web app made. */
+const report = (strict, label, ok, detail = '') =>
+  (strict ? check(label, ok, detail) : measured(label, yesNo(ok) + (detail && ` (${detail})`)));
+
+async function section(title, run) {
+  console.log(`\n${'='.repeat(70)}\n${title}\n${'-'.repeat(70)}`);
+  try {
+    return await run();
+  } catch (err) {
+    check(`${title}: ran to its end`, false, publishable(err?.message ?? String(err)));
+    return undefined;
+  }
+}
+
+/** A message without the ids and addresses in it: they are always quoted or a URL. */
+const publishable = message => redact(message)
+  .replace(/"[^"]*"/g, '"..."').replace(/\s+/g, ' ').slice(0, 1000);
+
+/** The one collection `create` minted under this name. With several, nothing says which holds the
+ *  series the operator made in the web app. */
+async function theCollection() {
+  const { minted } = await collectionsNamed(await discoverHome());
+  check(`exactly one collection minted by this probe is named ${JSON.stringify(CAL_NAME)}`, minted.length === 1, `found ${minted.length}`);
+  return minted.length === 1 ? minted[0] : undefined;
+}
+
+// --- reading a record: property lines, and the reminders apart from them
+
+const unfold = data => data.replace(/\r\n/g, '\n').replace(/\n[ \t]/g, '');
+const recordBlocks = data => [...unfold(data).matchAll(/^BEGIN:VEVENT\n([\s\S]*?)^END:VEVENT$/gm)].map(([, body]) => ({
+  lines: body.replace(/^BEGIN:VALARM\n[\s\S]*?^END:VALARM\n/gm, '').split('\n').filter(Boolean),
+  alarms: [...body.matchAll(/^BEGIN:VALARM\n([\s\S]*?)^END:VALARM$/gm)].map(([, alarm]) => alarm.split('\n').filter(Boolean)),
+}));
+const prop = (block, name) => linesNamed(block?.lines ?? [], name)[0];
+const valueOf = line => line?.slice(line.lastIndexOf(':') + 1);
+const nameOf = line => /^[\w.-]+/.exec(line)?.[0] ?? '(unnamed)';
+const triggersOf = block => (block?.alarms ?? []).map(alarm => valueOf(linesNamed(alarm, 'TRIGGER')[0]) ?? '(none)').sort();
+
+/** The names of the properties that differ between two sets of lines: `-` gone, `+` new. */
+function namesDiffering(from, to) {
+  const gone = [...from];
+  const added = to.filter((line) => {
+    const at = gone.indexOf(line);
+    if (at !== -1) gone.splice(at, 1);
+    return at === -1;
+  });
+  return [...new Set([...gone.map(line => `-${nameOf(line)}`), ...added.map(line => `+${nameOf(line)}`)])].sort().join(' ') || 'none';
+}
+const allLines = (block, ...except) => [
+  ...block.lines.filter(line => !except.includes(nameOf(line))),
+  ...block.alarms.flatMap(alarm => alarm.map(line => `VALARM.${line}`)),
+];
+
+const wallMs = value => Date.parse(`${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T` +
+  (value.length > 8 ? `${value.slice(9, 11)}:${value.slice(11, 13)}:${value.slice(13, 15)}Z` : '00:00:00Z'));
+/** A date line moved on its own clock. */
+const shiftLine = (line, ms) => {
+  const value = valueOf(line);
+  const moved = utcStamp(wallMs(value) + ms);
+  return line.slice(0, line.length - value.length) + (value.length === 8 ? moved.slice(0, 8) : moved.slice(0, value.length));
+};
+/** What a date line names: a date, or an instant in UTC. */
+function keyOf(line) {
+  if (line === undefined) return undefined;
+  const value = valueOf(line);
+  const zone = /;TZID="?([^":;]+)/.exec(line)?.[1];
+  return zone === undefined ? value : utcStamp(instantOf(new Date(wallMs(value)).toISOString().slice(0, 19), zone));
+}
+/** A key in the spelling the tools take. */
+const isoOf = key => new Date(wallMs(key)).toISOString().slice(0, key.length === 8 ? 10 : 19) + (key.length === 8 ? '' : 'Z');
+const formOf = line => (/;VALUE=DATE[;:]/.test(line) ? 'VALUE=DATE' : /;TZID=/.test(line) ? 'TZID' : line.endsWith('Z') ? 'UTC' : 'floating');
+
+/** The occurrence an expanded block is: only a series' unedited first one has no RECURRENCE-ID. */
+const shownKey = block => keyOf(prop(block, 'RECURRENCE-ID') ?? prop(block, 'DTSTART'));
+const byKey = blocks => new Map(blocks.map(block => [shownKey(block), block]));
+const editedKey = block => keyOf(prop(block, 'RECURRENCE-ID'));
+const seriesBlock = blocks => blocks.find(block => editedKey(block) === undefined);
+
+const pathOf = href => decodeURIComponent(new URL(href, ROOT).pathname);
+/** What a REPORT answered for one record. */
+function answerFor(xml, href) {
+  const response = elAll(xml, 'response').find(r => pathOf((el(r, 'href') ?? '').trim()) === pathOf(href));
+  if (response === undefined) return { answer: 'no response', blocks: [] };
+  const data = unescapeXml(el(response, 'calendar-data') ?? '');
+  const blocks = recordBlocks(data);
+  return { answer: data.trim() ? `a response with ${blocks.length} event(s)` : 'a response with no calendar data', blocks };
+}
+const expansionOf = async (calendarUrl, href, window) =>
+  answerFor(await davRead('REPORT', calendarUrl, calendarQuery(window), '1'), href);
+const recordAt = async (calendarUrl, href) =>
+  recordBlocks((await fetchResources(calendarUrl)).find(r => r.href === href)?.data ?? '');
+const seriesTitled = async (calendarUrl, title) =>
+  (await fetchResources(calendarUrl)).find(r => prop(seriesBlock(recordBlocks(r.data)), 'SUMMARY') === `SUMMARY:${title}`);
+
+// --- calling the tool
+
+/** The tool's own words in a rejection: the harness gives a JSON-RPC error as its JSON, which
+ *  escapes the quotes `publishable` pairs up. */
+function rejectionText(err) {
+  const message = err?.message ?? String(err);
+  try {
+    return JSON.parse(message.replace(/^JSON-RPC error: /, '')).message ?? message;
+  } catch {
+    return message;
+  }
+}
+
+async function callTool(client, name, args) {
+  try {
+    const res = await client.call(name, args);
+    return { failed: Boolean(res.isError), message: text(res) };
+  } catch (err) {
+    return { failed: true, message: rejectionText(err) };
+  }
+}
+
+function verdictOf({ failed, message }) {
+  if (!failed) return /^(Not confirmed|Not as asked)/.exec(message)?.[0] ?? (message.startsWith('Calendar event updated.') ? 'updated' : 'unrecognised');
+  if (message.includes('could not be changed as asked, because')) return 'undone';
+  if (message.includes('read as unchanged just afterwards')) return 'write error, series reads unchanged';
+  return message.includes('server returned') ? 'write refused by the calendar server' : 'refused';
+}
+
+const EXPANSION_DAYS = 200;
+
+/**
+ * Change one occurrence with update_calendar_event, then compare the stored record and the
+ * server's expansion with what they were. `occurrences` are the numbers to choose from, 0 the
+ * first; `change` gives the tool's arguments and the property lines they should leave.
+ */
+async function changeOne({ client, calendarUrl }, { label, title, stepDays, occurrences, strict, change }) {
+  const resource = await seriesTitled(calendarUrl, title);
+  if (!resource) {
+    report(strict, `${label}: the series is in the calendar`, false);
+    return undefined;
+  }
+  const { href } = resource;
+  const before = recordBlocks(resource.data);
+  const series = seriesBlock(before);
+  const startLine = prop(series, 'DTSTART');
+  const endLine = prop(series, 'DTEND');
+  const first = wallMs(valueOf(startLine));
+  const window = { startMs: first - 2 * DAY, endMs: first + EXPANSION_DAYS * DAY };
+  const shownBefore = byKey((await expansionOf(calendarUrl, href, window)).blocks);
+  const lineOf = (line, n) => shiftLine(line, n * stepDays * DAY);
+  const listed = occurrences.filter(n => shownBefore.has(keyOf(lineOf(startLine, n))));
+  const isEdited = n => before.some(block => editedKey(block) === keyOf(lineOf(startLine, n)));
+  const number = listed.find(n => !isEdited(n)) ?? listed.at(-1);
+  if (number === undefined) throw new Error('the server lists none of the occurrences to choose from');
+
+  const ownStart = lineOf(startLine, number);
+  const ownEnd = endLine && lineOf(endLine, number);
+  const key = keyOf(ownStart);
+  const existing = before.find(block => editedKey(block) === key);
+  const { args, lines = [], triggers } = change({ ownStart, ownEnd });
+  console.log(`Occurrence ${number + 1} of ${JSON.stringify(title)}${existing ? ', already edited on its own' : ''}: ${Object.keys(args).join(', ')}`);
+
+  const calledAt = utcStamp(Date.now());
+  const answer = await callTool(client, 'update_calendar_event', { eventId: abs(href), occurrence: isoOf(key), ...args });
+  const verdict = verdictOf(answer);
+  check(`${label}: the tool made the change`, verdict === 'updated', verdict === 'updated' ? verdict : `${verdict}: ${publishable(answer.message)}`);
+
+  const after = await recordAt(calendarUrl, href);
+  const shownAfter = byKey((await expansionOf(calendarUrl, href, window)).blocks);
+  const result = { href, number, key, before, after, shownBefore, shownAfter, verdict, message: answer.message };
+  if (verdict !== 'updated') {
+    const sameBlocks = before.length === after.length && before.every((block, i) => namesDiffering(allLines(block), allLines(after[i])) === 'none');
+    measured(`${label}: the stored record is as it was before the call`, yesNo(sameBlocks));
+    return result;
+  }
+
+  // The stored record.
+  const edited = after.find(block => editedKey(block) === key);
+  const holds = block => block !== undefined && lines.every(line => block.lines.includes(line)) &&
+    (triggers === undefined || triggersOf(block).join() === triggers.join());
+  report(strict, `${label}: the occurrence's own block holds the change`, holds(edited));
+  const source = existing?.lines ?? [
+    ...series.lines.filter(line => !['RRULE', 'EXDATE', 'DTSTART', 'DTEND'].includes(nameOf(line))),
+    ownStart, `RECURRENCE-ID${ownStart.slice('DTSTART'.length)}`, ...(ownEnd ? [ownEnd] : []),
+  ];
+  const stamps = ['DTSTAMP', 'LAST-MODIFIED', 'SEQUENCE'];
+  const expected = [...source.filter(line => !lines.some(changed => nameOf(changed) === nameOf(line))), ...lines]
+    .filter(line => !stamps.includes(nameOf(line)));
+  measured(`${label}: properties of that block other than ${stamps.join(', ')} that differ from the ${existing ? 'block it had' : 'series\' own'} with the change made`,
+    namesDiffering(expected, (edited?.lines ?? []).filter(line => !stamps.includes(nameOf(line)))));
+  measured(`${label}: reminders on that block`, `${(existing ?? series).alarms.length} before, ${edited?.alarms.length ?? 0} after`);
+
+  const others = blocks => blocks.filter(block => editedKey(block) !== key);
+  const [was, is] = [others(before), others(after)];
+  const changedNames = is.map((block) => {
+    const same = was.find(b => editedKey(b) === editedKey(block));
+    return same ? namesDiffering(allLines(same, 'SEQUENCE'), allLines(block, 'SEQUENCE')) : 'a new block';
+  }).filter(names => names !== 'none');
+  report(strict, `${label}: the record's ${was.length} other block(s) are unchanged apart from SEQUENCE`,
+    was.length === is.length && changedNames.length === 0, changedNames.join('; '));
+  const sequence = String(Math.max(0, ...before.map(block => Number(valueOf(prop(block, 'SEQUENCE')) ?? 0))) + 1);
+  report(strict, `${label}: every stored block has SEQUENCE one above the highest before`,
+    after.every(block => valueOf(prop(block, 'SEQUENCE')) === sequence));
+
+  // The expansion.
+  const shown = shownAfter.get(key);
+  const shownLines = lines.filter(line => !['DTSTART', 'DTEND'].includes(nameOf(line)));
+  const shownTimes = lines.filter(line => ['DTSTART', 'DTEND'].includes(nameOf(line)));
+  report(strict, `${label}: the server's expansion shows the change`, shown !== undefined &&
+    shownLines.every(line => shown.lines.includes(line)) && shownTimes.every(line => keyOf(prop(shown, nameOf(line))) === keyOf(line)) &&
+    (triggers === undefined || triggersOf(shown).join() === triggers.join()));
+  const shownNumber = valueOf(prop(shown, 'SEQUENCE'));
+  measured(`${label}: the expanded occurrence carries the raised SEQUENCE`, shownNumber === undefined ? 'no SEQUENCE at all' : yesNo(shownNumber === sequence));
+  const stamp = valueOf(prop(shown, 'DTSTAMP'));
+  measured(`${label}: the expanded occurrence carries this write's DTSTAMP`,
+    stamp === undefined ? 'no DTSTAMP at all' : yesNo(stamp === valueOf(prop(edited, 'DTSTAMP')) && stamp >= calledAt));
+  const moved = [...shownBefore].filter(([k, block]) => k !== key &&
+    (!shownAfter.has(k) || namesDiffering(allLines(block, 'SEQUENCE'), allLines(shownAfter.get(k), 'SEQUENCE')) !== 'none'));
+  report(strict, `${label}: every other expanded occurrence is unchanged apart from SEQUENCE`,
+    moved.length === 0 && shownAfter.size === shownBefore.size, `${shownBefore.size - 1} compared, ${moved.length} changed`);
+  return result;
+}
+
+/** get_calendar_event with `occurrence` against the title, times and location it should give. */
+async function readOne({ client, zone }, label, href, key, want) {
+  const answer = await callTool(client, 'get_calendar_event', { eventId: abs(href), occurrence: isoOf(key) });
+  if (answer.failed) {
+    check(label, false, publishable(answer.message));
+    return;
+  }
+  const event = jsonOf(answer.message);
+  const onClock = k => (k.length === 8 ? isoOf(k) : clockIn(wallMs(k), zone));
+  const wanted = { title: want.title, start: onClock(want.start), end: onClock(want.end), location: want.location };
+  const wrong = Object.keys(wanted).filter(name => event[name] !== wanted[name]);
+  check(label, wrong.length === 0, wrong.length ? `differs in ${wrong.join(', ')}` : 'title, start, end and location');
+}
+
+const between = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+const RUN = utcStamp(Date.now());
+const retitled = () => ({ args: { title: `MCP-146 changed ${RUN}` }, lines: [`SUMMARY:MCP-146 changed ${RUN}`] });
+// A pop-up, and not one any fixture or calendar default is likely to have already.
+const reminded = () => ({ args: { reminders: [{ amount: 47, unit: 'minutes' }], replaceReminders: true }, triggers: ['-PT47M'] });
+
+async function runTool(client, calendarUrl, zone) {
+  const context = { client, calendarUrl, zone };
+  const weekly = { title: 'MCP-146 weekly no end', stepDays: 7, strict: true };
+  // The second occurrence is never edited here: it is the unedited one read back below.
+  const free = between(2, 24);
+
+  const titled = await section('A1. A title on an occurrence in the middle', () =>
+    changeOne(context, { ...weekly, label: 'title', occurrences: free, change: retitled }));
+  const moved = await section('A2. A time move of another occurrence', () =>
+    changeOne(context, {
+      ...weekly, label: 'time move', occurrences: free,
+      change: ({ ownStart, ownEnd }) => {
+        const lines = [ownStart, ownEnd].map(line => shiftLine(line, 3 * 60 * 60 * 1000));
+        const [start, end] = lines.map(line => isoOf(keyOf(line)));
+        return { args: { start, end }, lines };
+      },
+    }));
+  if (titled) {
+    await section('A3. A second change to the occurrence A1 edited', () =>
+      changeOne(context, {
+        ...weekly, label: 'second change', occurrences: [titled.number],
+        change: () => ({ args: { location: `Room ${RUN}` }, lines: [`LOCATION:Room ${RUN}`] }),
+      }));
+  }
+  await section('A4. An occurrence of an all-day series', () =>
+    changeOne(context, { label: 'all-day', title: 'MCP-146 all-day weekly', stepDays: 7, strict: true, occurrences: between(1, 4), change: retitled }));
+  await section('A5. The reminders of one occurrence, in a series with its own', () =>
+    changeOne(context, { label: 'reminders', title: 'MCP-146 weekly reminders', stepDays: 7, strict: true, occurrences: free, change: reminded }));
+
+  await section('A6. get_calendar_event on one occurrence', async () => {
+    const resource = await seriesTitled(calendarUrl, weekly.title);
+    if (!resource) throw new Error('the weekly series is not in the calendar');
+    const series = seriesBlock(recordBlocks(resource.data));
+    const at = (name, n) => keyOf(shiftLine(prop(series, name), n * 7 * DAY));
+    const own = (n, more) => ({ title: weekly.title, start: at('DTSTART', n), end: at('DTEND', n), ...more });
+    await readOne(context, 'read: an unedited occurrence gives the series\' content at its own times', resource.href, at('DTSTART', 1), own(1));
+    if (titled) {
+      await readOne(context, 'read: the occurrence A1 and A3 edited gives its own content', resource.href, titled.key,
+        own(titled.number, { title: `MCP-146 changed ${RUN}`, location: `Room ${RUN}` }));
+    }
+    if (moved) {
+      const threeHoursOn = k => utcStamp(wallMs(k) + 3 * 60 * 60 * 1000);
+      await readOne(context, 'read: the occurrence A2 moved gives its new times', resource.href, moved.key,
+        { title: weekly.title, start: threeHoursOn(at('DTSTART', moved.number)), end: threeHoursOn(at('DTEND', moved.number)) });
+    }
+  });
+}
+
+// --- app: the same on series the Fastmail web app made, and what ends default reminders
+
+const flagOf = block => valueOf(prop(block, 'X-JMAP-USEDEFAULTALERTS')) ?? 'absent';
+const flagsOf = blocks => `series block ${flagOf(seriesBlock(blocks))}` +
+  blocks.filter(block => editedKey(block) !== undefined).map((block, i) => `, edited block ${i + 1} ${flagOf(block)}`).join('');
+const alarmsOf = blocks => blocks.map(({ alarms }) =>
+  `${alarms.length} (${alarms.filter(alarm => linesNamed(alarm, 'X-JMAP-DEFAULT-ALARM').length).length} marked as the calendar's default)`).join(', ');
+
+function describeFound(label, blocks) {
+  const series = seriesBlock(blocks);
+  measured(`${label}, as found: edited occurrences stored`, blocks.length - 1);
+  measured(`${label}, as found: default-reminders flag`, flagsOf(blocks));
+  measured(`${label}, as found: reminders per block`, alarmsOf(blocks));
+  measured(`${label}, as found: repeat rule`, prop(series, 'RRULE'));
+  const excluded = linesNamed(series.lines, 'EXDATE');
+  measured(`${label}, as found: exclusions`, excluded.length
+    ? excluded.map(line => `${formOf(line)}, ${valueOf(line).split(',').length} value(s)`).join('; ') : 'none');
+}
+
+/** D: what one occurrence's own reminder does to the default reminders of the rest. */
+function describeDefaults(label, { key, before, after, shownBefore, shownAfter }) {
+  measured(`${label}: default-reminders flag before`, flagsOf(before));
+  measured(`${label}: default-reminders flag after`, flagsOf(after));
+  measured(`${label}: reminders per stored block, before`, alarmsOf(before));
+  measured(`${label}: reminders per stored block, after`, alarmsOf(after));
+  const rest = [...shownBefore].filter(([k]) => k !== key);
+  const changed = rest.filter(([k, block]) => triggersOf(block).join() !== triggersOf(shownAfter.get(k)).join());
+  const count = shown => rest.reduce((sum, [k]) => sum + (shown.get(k)?.alarms.length ?? 0), 0);
+  measured(`${label}: other expanded occurrences whose reminders changed`,
+    `${changed.length} of ${rest.length} (${count(shownBefore)} reminders on them before, ${count(shownAfter)} after)`);
+}
+
+async function runApp(client, calendarUrl, zone) {
+  const context = { client, calendarUrl, zone };
+  let sawDefaultsEnd = false;
+  for (const { title, stepDays, titles, reminders } of [
+    { title: 'MCP-146 app weekly', stepDays: 7, titles: between(2, 24), reminders: between(2, 24) },
+    { title: 'MCP-146 app daily', stepDays: 1, titles: [1, 2], reminders: [3, 4] },
+  ]) {
+    const resource = await seriesTitled(calendarUrl, title);
+    if (!resource) {
+      console.log(`\nSKIP ${JSON.stringify(title)}: no series of that title is in the calendar`);
+      continue;
+    }
+    const blocks = recordBlocks(resource.data);
+    await section(`B. ${title}, before any change by this run`, async () => {
+      describeFound(title, blocks);
+      if (title !== 'MCP-146 app daily') return;
+      const start = prop(seriesBlock(blocks), 'DTSTART');
+      const excluded = linesNamed(seriesBlock(blocks).lines, 'EXDATE');
+      measured(`${title}: an exclusion equals the series' start, value and form`, yesNo(excluded.some(line => line.slice('EXDATE'.length) === start.slice('DTSTART'.length))));
+      measured(`${title}: an exclusion names the series' start, in any form`, yesNo(excluded.some(line => keyOf(line) === keyOf(start))));
+      const first = wallMs(valueOf(start));
+      const shown = await expansionOf(calendarUrl, resource.href, { startMs: first - 2 * DAY, endMs: first + 20 * DAY });
+      measured(`${title}: occurrences the server lists, by day counted from the stored start`,
+        shown.blocks.map(block => Math.round((wallMs(shownKey(block)) - wallMs(keyOf(start))) / DAY)).sort((a, b) => a - b).join(', '));
+      console.log('  (day 0 excluded means the start stayed; days counted from 0 with none excluded mean it moved)');
+    });
+    await section(`B. ${title}: a title on one occurrence`, () =>
+      changeOne(context, { label: `${title}, title`, title, stepDays, occurrences: titles, strict: false, change: retitled }));
+    const changed = await section(`B and D. ${title}: the reminders of one occurrence`, () =>
+      changeOne(context, { label: `${title}, reminders`, title, stepDays, occurrences: reminders, strict: false, change: reminded }));
+    if (changed?.verdict === 'updated') {
+      describeDefaults(`${title}, reminders`, changed);
+      measured(`${title}, reminders: the tool said the whole series stops following the defaults`, yesNo(changed.message.includes('no longer follows its calendar\'s default reminders')));
+      sawDefaultsEnd ||= flagOf(seriesBlock(changed.before)) === 'TRUE';
+    }
+  }
+  if (sawDefaultsEnd) return;
+
+  await withRawRecords(calendarUrl, async (raw) => {
+    await section('D. By raw write, since no series from the web app still followed the defaults', async () => {
+      const frame = FRAMES[0];
+      const sent = [...seriesLines(frame, 'default reminders'), DEFAULTS_FLAG];
+      const record = await raw.store('defaults', frame.definition, [sent]);
+      if (!record) return;
+      const stored = await raw.read(record);
+      const before = recordBlocks(stored.text);
+      const shownBefore = byKey((await raw.expand(record)).blocks);
+      // The second occurrence, copied from the stored series as the tool copies one.
+      const start = shiftLine(frame.start, 7 * DAY);
+      const own = [
+        ...seriesBlock(before).lines.filter(line => !['RRULE', 'DTSTART', 'DTEND', 'UID'].includes(nameOf(line))),
+        start, shiftLine(frame.end, 7 * DAY), `RECURRENCE-ID${start.slice('DTSTART'.length)}`,
+        'BEGIN:VALARM', `UID:${record.uid}-alarm`, 'TRIGGER;RELATED=START:-PT47M', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM',
+      ];
+      const added = ['BEGIN:VEVENT', `UID:${record.uid}`, ...own, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+      const put = await writeRaw('PUT', record.url, stored.text.replace(/END:VCALENDAR\s*$/, () => `${added}\r\n`), { 'If-Match': stored.etag ?? '*' });
+      measured('raw, defaults: the write that gives one occurrence its own reminder', accepted(put));
+      if (!succeeded(put)) return;
+      const after = recordBlocks((await raw.read(record)).text);
+      describeDefaults('raw, defaults', { key: keyOf(start), before, after, shownBefore, shownAfter: byKey((await raw.expand(record)).blocks) });
+    });
+  });
+}
+
+// --- raw: facts about writes and expansion, on the probe's own records
+
+const accepted = res => `${succeeded(res) ? 'accepted' : 'refused'}, ${outcomeOf(res)}`;
+const DEFAULTS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
+
+async function writeRaw(method, url, body, headers = {}) {
+  if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
+  return dav(method, url, {
+    body, headers: { ...(body === undefined ? {} : { 'Content-Type': 'text/calendar; charset=utf-8' }), 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F', ...headers },
+  });
+}
+
+const definitionOf = (tzid, standard, ...more) => ['BEGIN:VTIMEZONE', `TZID:${tzid}`, 'BEGIN:STANDARD', ...standard, 'END:STANDARD', ...more, 'END:VTIMEZONE'];
+const RAW_ZONE = 'Australia/Sydney';
+const RAW_ZONE_DEFINITION = definitionOf(RAW_ZONE,
+  ['DTSTART:19700405T030000', 'RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU', 'TZOFFSETFROM:+1100', 'TZOFFSETTO:+1000'],
+  'BEGIN:DAYLIGHT', 'DTSTART:19701004T020000', 'RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=1SU', 'TZOFFSETFROM:+1000', 'TZOFFSETTO:+1100', 'END:DAYLIGHT');
+
+// Three weeks out, so that a default reminder cannot fire before the record is removed.
+const RAW_DAY = addDays(msDate(Date.now()), 21).replaceAll('-', '');
+const RAW_NEXT_DAY = addDays(msDate(Date.now()), 22).replaceAll('-', '');
+const FRAMES = [
+  { name: 'zoned', start: `DTSTART;TZID=${RAW_ZONE}:${RAW_DAY}T090000`, end: `DTEND;TZID=${RAW_ZONE}:${RAW_DAY}T100000`, definition: RAW_ZONE_DEFINITION },
+  { name: 'all-day', start: `DTSTART;VALUE=DATE:${RAW_DAY}`, end: `DTEND;VALUE=DATE:${RAW_NEXT_DAY}`, definition: [] },
+  { name: 'UTC', start: `DTSTART:${RAW_DAY}T090000Z`, end: `DTEND:${RAW_DAY}T100000Z`, definition: [] },
+];
+/** Four occurrences, a week apart unless `frequency` says otherwise. */
+const seriesLines = ({ start, end }, title, frequency = 'WEEKLY') =>
+  [start, end, `RRULE:FREQ=${frequency};COUNT=4`, `SUMMARY:MCP-146 raw ${title}`];
+const exclusionOf = startLine => `EXDATE${startLine.slice('DTSTART'.length)}`;
+const RAW_WINDOW = { startMs: wallMs(RAW_DAY) - 3 * DAY, endMs: wallMs(RAW_DAY) + 45 * DAY };
+/** The window the one-occurrence tools read around a start: 14 hours either side. */
+const aroundKey = key => ({ startMs: wallMs(key) - 14 * 60 * 60 * 1000, endMs: wallMs(key) + ((key.length === 8 ? 24 : 0) + 14) * 60 * 60 * 1000 });
+
+/** Which of a raw series' four occurrences an expansion lists, by number. */
+function numbersShown(blocks, startLine, stepDays = 7) {
+  const keys = between(0, 3).map(n => keyOf(shiftLine(startLine, n * stepDays * DAY)));
+  return blocks.map(block => keys.indexOf(shownKey(block)) + 1 || 'one not of the series').sort().join(', ') || 'none';
+}
+
+const recordText = (uid, definition, blocks) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//fastmail-mcp//probe//EN', ...definition,
+  ...blocks.flatMap(lines => ['BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${RUN}`, ...lines, 'END:VEVENT']), 'END:VCALENDAR', ''].join('\r\n');
+
+/** Run with a store for the probe's own records, and remove each of them afterwards. */
+async function withRawRecords(calendarUrl, run) {
+  const urls = [];
+  const raw = {
+    /** Take a record made another way as one to remove. */
+    adopt(url) {
+      urls.push(url);
+      return { url };
+    },
+    /** PUT a new record of event blocks; undefined, having said so, when the server refuses it. */
+    async store(name, definition, blocks) {
+      const uid = `mcp-146-raw-${name}-${RUN}`.toLowerCase();
+      const url = new URL(`${uid}.ics`, calendarUrl).href;
+      const text = recordText(uid, definition, blocks);
+      urls.push(url);
+      const put = await writeRaw('PUT', url, text, { 'If-None-Match': '*' });
+      if (!succeeded(put)) {
+        measured(`raw, ${name}: the new record`, accepted(put));
+        return undefined;
+      }
+      return { url, uid, text, put };
+    },
+    async read({ url }) {
+      const res = await dav('GET', url);
+      if (!succeeded(res)) throw new Error(`GET of a record just written answered ${outcomeOf(res)}`);
+      return res;
+    },
+    expand: ({ url }, window = RAW_WINDOW) => expansionOf(calendarUrl, url, window),
+  };
+  try {
+    await run(raw);
+  } finally {
+    // Also those never adopted, because the read after their create failed or missed them.
+    const found = await rawRecordsLeft(calendarUrl).catch(() => []);
+    let refused = 0;
+    for (const url of new Set([...urls, ...found])) {
+      const res = await writeRaw('DELETE', url).catch(() => undefined);
+      if (!res || !(succeeded(res) || res.status === 404)) refused++;
+    }
+    const left = await rawRecordsLeft(calendarUrl).catch(() => undefined);
+    check('the probe\'s own raw records are removed', refused === 0 && left?.length === 0,
+      `${refused} delete(s) refused, ${left === undefined ? 'and the calendar could not be listed afterwards' : `${left.length} of this run's records left in the calendar`}`);
+  }
+}
+
+/** This run's own raw records in the calendar: by UID, or by title when this server made them. */
+const rawRecordsLeft = async calendarUrl => (await fetchResources(calendarUrl)).filter(({ data }) => {
+  const series = seriesBlock(recordBlocks(data));
+  const [uid, title] = ['UID', 'SUMMARY'].map(name => prop(series, name) ?? '');
+  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (title.startsWith('SUMMARY:MCP-146 raw2 ') && title.endsWith(RUN));
+}).map(({ href }) => abs(href));
+
+/** Two texts of a record compared: byte for byte, else the property names that differ. */
+function compareText(sent, got) {
+  if (sent === got) return 'the same text';
+  const lines = text => unfold(text).split('\n').filter(Boolean);
+  const names = namesDiffering(lines(sent), lines(got));
+  return names === 'none' ? 'the same lines, folded or ordered differently' : `differs in ${names}`;
+}
+
+async function measureWrites(raw, name, extra) {
+  const label = `C, ${name}`;
+  const record = await raw.store(`write-${extra.length ? 'flagged' : 'plain'}`, FRAMES[0].definition, [[...seriesLines(FRAMES[0], 'write'), ...extra]]);
+  if (!record) return;
+  measured(`${label}: the answer to a new record's PUT carries an ETag`, yesNo(record.put.etag));
+  const first = await raw.read(record);
+  measured(`${label}: a GET straight after returns`, compareText(record.text, first.text));
+  measured(`${label}: that GET carries an ETag`, yesNo(first.etag));
+  if (!first.etag) return;
+  if (record.put.etag) measured(`${label}: the two ETags are equal`, yesNo(record.put.etag === first.etag));
+
+  const changed = first.text.replace(/^SUMMARY:.*$/m, 'SUMMARY:MCP-146 raw write two');
+  const second = await writeRaw('PUT', record.url, changed, { 'If-Match': first.etag });
+  measured(`${label}: a second PUT with If-Match on the GET's ETag`, `${accepted(second)}, ETag in the answer: ${yesNo(second.etag)}`);
+  if (!succeeded(second)) return;
+  const held = await raw.read(record);
+  measured(`${label}: a GET after it returns`, compareText(changed, held.text));
+
+  // Before the restoring PUT, which may bring the first ETag back with the first text.
+  const stale = await writeRaw('PUT', record.url, first.text, { 'If-Match': first.etag });
+  measured(`${label}: a PUT with the first, now stale, ETag in If-Match`, accepted(stale));
+  if (succeeded(stale) || !held.etag) return;
+  const restoring = await writeRaw('PUT', record.url, first.text, { 'If-Match': held.etag });
+  measured(`${label}: a PUT of the earlier text with the current ETag`, accepted(restoring));
+  const restored = await raw.read(record);
+  measured(`${label}: a GET after it, against the earlier text`, compareText(first.text, restored.text));
+  measured(`${label}: the first ETag came back with the text`, yesNo(restored.etag === first.etag));
+}
+
+async function measureExclusions(raw) {
+  for (const frame of FRAMES) {
+    const label = `F, start excluded, ${frame.name}`;
+    const lines = seriesLines(frame, `start excluded ${frame.name}`);
+    const record = await raw.store(`first-${frame.name}`, frame.definition, [lines]);
+    if (!record) continue;
+    const before = await raw.expand(record);
+    const stored = await raw.read(record);
+    const exclusion = exclusionOf(frame.start);
+    const put = await writeRaw('PUT', record.url, stored.text.replace(/^RRULE:FREQ=WEEKLY;COUNT=4/m, `$&\r\n${exclusion}`), { 'If-Match': stored.etag ?? '*' });
+    measured(`${label}: the write`, accepted(put));
+    if (!succeeded(put)) continue;
+    measured(`${label}: the exclusion is stored as sent`, yesNo(linesNamed(seriesBlock(recordBlocks((await raw.read(record)).text)).lines, 'EXDATE').join() === exclusion));
+    const after = await raw.expand(record);
+    measured(`${label}: occurrences listed`, `${numbersShown(before.blocks, frame.start)} before, ${numbersShown(after.blocks, frame.start)} after`);
+    const later = blocks => blocks.map(block => prop(block, 'RECURRENCE-ID')).filter(Boolean).sort().join();
+    measured(`${label}: the later occurrences keep their RECURRENCE-ID lines`,
+      later(before.blocks) ? yesNo(later(before.blocks) === later(after.blocks)) : 'none to compare');
+    measured(`${label}: a window of 14 hours either side of the start answers`, (await raw.expand(record, aroundKey(keyOf(frame.start)))).answer);
+  }
+
+  const [zoned, allDay, utc] = FRAMES;
+  const nth = (frame, n) => shiftLine(frame.start, (n - 1) * 7 * DAY);
+  const list = `${exclusionOf(nth(zoned, 2))},${valueOf(nth(zoned, 3))}`;
+  const forms = [
+    ['zoned', zoned, 'occurrence 2, zone and clock', [exclusionOf(nth(zoned, 2))]],
+    ['zoned-utc', zoned, 'occurrence 2, as a UTC instant', [`EXDATE:${keyOf(nth(zoned, 2))}`]],
+    ['zoned-date', zoned, 'occurrence 2, as a date', [`EXDATE;VALUE=DATE:${valueOf(nth(zoned, 2)).slice(0, 8)}`]],
+    ['zoned-list', zoned, 'occurrences 2 and 3, on one line', [list]],
+    ['zoned-lines', zoned, 'occurrences 2 and 3, on two lines', [exclusionOf(nth(zoned, 2)), exclusionOf(nth(zoned, 3))]],
+    ['all-day', allDay, 'occurrence 2, as a date', [exclusionOf(nth(allDay, 2))]],
+    ['utc', utc, 'occurrence 2, as a UTC instant', [exclusionOf(nth(utc, 2))]],
+  ];
+  for (const [name, frame, what, exclusions] of forms) {
+    const record = await raw.store(`form-${name}`, frame.definition, [[...seriesLines(frame, `exclusion ${name}`), ...exclusions]]);
+    if (!record) continue;
+    measured(`F, exclusion form, ${frame.name} series, ${what}: occurrences listed of 4`, numbersShown((await raw.expand(record)).blocks, frame.start));
+  }
+}
+
+async function measureZoneDefinition(raw) {
+  // Ten hours behind UTC, which none of these zones is. The last is a name no server knows, the
+  // control: it shows whether a stored definition is read at all.
+  const definition = tzid => definitionOf(tzid, ['DTSTART:19700101T000000', 'TZOFFSETFROM:-1000', 'TZOFFSETTO:-1000']);
+  for (const [name, tzid, what] of [
+    ['known', 'Pacific/Kiritimati', 'a zone\'s own name'], ['alias', 'Australia/ACT', 'an alias of a zone'], ['unknown', 'Probe/Unlisted', 'an invented name'],
+  ]) {
+    const start = `DTSTART;TZID=${tzid}:${RAW_DAY}T090000`;
+    const record = await raw.store(`zone-${name}`, definition(tzid), [seriesLines({ start, end: start.replace('DTSTART', 'DTEND').replace(/T090000$/, 'T100000') }, `zone ${name}`)]);
+    if (!record) continue;
+    const label = `F, contradicting definition, ${what} (${tzid})`;
+    const stored = /^BEGIN:VTIMEZONE\n[\s\S]*?^END:VTIMEZONE$/m.exec(unfold((await raw.read(record)).text))?.[0].split('\n') ?? [];
+    measured(`${label}: properties of the stored definition that differ from the one sent`, namesDiffering(definition(tzid), stored));
+    const { answer, blocks } = await raw.expand(record);
+    const shown = keyOf(prop(blocks.find(block => prop(block, 'RECURRENCE-ID') === undefined), 'DTSTART'));
+    const clock = wallMs(`${RAW_DAY}T090000`);
+    const readings = new Map([[utcStamp(clock + 10 * 60 * 60 * 1000), 'the stored definition'], [utcStamp(clock), 'neither: the clock taken as UTC']]);
+    if (name !== 'unknown') readings.set(keyOf(start), 'the server\'s own data for that name');
+    measured(`${label}: the first occurrence is placed by`, shown === undefined ? `nothing to read, ${answer}` : readings.get(shown) ?? 'something else');
+  }
+}
+
+async function measureMoves(raw) {
+  const zoned = FRAMES[0];
+  const editedTo = (from, to) => [
+    `RECURRENCE-ID${from.slice('DTSTART'.length)}`, to, `DTEND${shiftLine(to, 60 * 60 * 1000).slice('DTSTART'.length)}`, 'SUMMARY:MCP-146 raw edited',
+  ];
+
+  const day = n => shiftLine(zoned.start, (n - 1) * DAY);
+  const collision = await raw.store('collision', zoned.definition, [seriesLines(zoned, 'collision', 'DAILY'), editedTo(day(2), day(3))]);
+  if (collision) {
+    const { blocks } = await raw.expand(collision);
+    const there = blocks.filter(block => keyOf(prop(block, 'DTSTART')) === keyOf(day(3)));
+    measured('E, occurrence 2 of a daily series moved onto occurrence 3: blocks the expansion lists at that instant', there.length);
+    measured('E: they are', there.map(block => (shownKey(block) === keyOf(day(2)) ? 'the moved occurrence 2'
+      : shownKey(block) === keyOf(day(3)) ? 'the series\' own occurrence 3' : 'something else')).join(' and ') || 'none');
+    measured('E: occurrences listed in all, by original start', numbersShown(blocks, zoned.start, 1));
+  }
+
+  const original = shiftLine(zoned.start, 7 * DAY);
+  const own = shiftLine(original, 3 * DAY);
+  const moved = await raw.store('moved', zoned.definition, [seriesLines(zoned, 'moved'), editedTo(original, own)]);
+  if (moved) {
+    for (const [where, line] of [['its own start', own], ['its original start', original]]) {
+      const { answer, blocks } = await raw.expand(moved, aroundKey(keyOf(line)));
+      measured(`F, an occurrence moved three days, a window on ${where}: it is listed`, `${yesNo(blocks.some(block => shownKey(block) === keyOf(original)))} (${answer})`);
+    }
+  }
+}
+
+async function measureSingleRecordExpansion(raw, calendarUrl) {
+  const record = await raw.store('single', FRAMES[0].definition, [seriesLines(FRAMES[0], 'single')]);
+  if (!record) return;
+  const keys = blocks => blocks.map(shownKey).sort().join();
+  const usual = await raw.expand(record);
+  const range = `start="${utcStamp(RAW_WINDOW.startMs)}" end="${utcStamp(RAW_WINDOW.endMs)}"`;
+  const spaces = 'xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:d="DAV:"';
+  const wanted = `<d:prop><d:getetag/><c:calendar-data><c:expand ${range}/></c:calendar-data></d:prop>`;
+  const uidQuery = timeRange => `<c:calendar-query ${spaces}>${wanted}<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">${timeRange}` +
+    `<c:prop-filter name="UID"><c:text-match match-type="equals">${record.uid}</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`;
+  for (const [what, body] of [
+    ['a multiget carrying expand', `<c:calendar-multiget ${spaces}>${wanted}<d:href>${escapeXml(new URL(record.url).pathname)}</d:href></c:calendar-multiget>`],
+    ['a query filtered to one UID, with a time range', uidQuery(`<c:time-range ${range}/>`)],
+    ['a query filtered to one UID, with no time range', uidQuery('')],
+  ]) {
+    const res = await dav('REPORT', calendarUrl, { body: `<?xml version="1.0" encoding="utf-8"?>\n${body}`, headers: { Depth: '1' } });
+    const { answer, blocks } = answerFor(res.text, record.url);
+    const expanded = blocks.length > 0 && blocks.every(block => prop(block, 'RRULE') === undefined);
+    measured(`F, ${what}`, `HTTP ${res.status}, ${elAll(res.text, 'response').length} record(s) answered, ${answer}, expanded: ${yesNo(expanded)}, ` +
+      `the same occurrences as the usual query: ${yesNo(blocks.length > 0 && keys(blocks) === keys(usual.blocks))}`);
+  }
+}
+
+async function runRaw(calendarUrl) {
+  await withRawRecords(calendarUrl, async (raw) => {
+    await section('C. A record without the default-reminders flag', () => measureWrites(raw, 'no flag', []));
+    await section('C. A record with the default-reminders flag', () => measureWrites(raw, 'flagged', [DEFAULTS_FLAG]));
+    await section('E and F. An edited occurrence away from its original start', () => measureMoves(raw));
+    await section('F. Exclusions', () => measureExclusions(raw));
+    await section('F. A stored time zone definition that contradicts the zone', () => measureZoneDefinition(raw));
+    await section('F. Expanding a single record', () => measureSingleRecordExpansion(raw, calendarUrl));
+  });
+}
+
+// --- raw2 and invite: what was sent beside what a GET then returned
+
+// The values of these, and of the parameters, are the event's own; any other can be one the server
+// assigned (X-JMAP-ID, a UID, X-JMAP-ATAG), so only its name is printed.
+const SHOWN_PROPERTIES = new Set(['VERSION', 'PRODID', 'CALSCALE', 'METHOD', 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID',
+  'SUMMARY', 'SEQUENCE', 'STATUS', 'TRANSP', 'CLASS', 'ORGANIZER', 'ATTENDEE', 'TRIGGER', 'ACTION', 'DESCRIPTION', 'X-JMAP-USEDEFAULTALERTS', 'X-JMAP-DEFAULT-ALARM']);
+const SHOWN_PARAMETERS = new Set(['TZID', 'VALUE', 'PARTSTAT', 'ROLE', 'RSVP', 'CUTYPE', 'RELATED', 'SCHEDULE-AGENT', 'SCHEDULE-STATUS']);
+
+/** A property line fit to print. `people` maps a lower-case address to who it is. */
+function shownLine(line, people = new Map()) {
+  const [, name, params, value] = /^([\w.-]+)((?:;[\w-]+=(?:"[^"]*"|[^";:])*)*):(.*)$/.exec(line) ?? [];
+  if (name === undefined) return `${nameOf(line)}: not printed, a line this probe cannot take apart`;
+  const kept = [...params.matchAll(/;([\w-]+)=((?:"[^"]*"|[^";:])*)/g)].map(([, key, given]) =>
+    `;${key}=${SHOWN_PARAMETERS.has(key) || (key === 'CN' && /^"?Probe (Organiser|Guest)"?$/.test(given)) ? given.replaceAll('"', '') : '<not printed>'}`).join('');
+  if (!SHOWN_PROPERTIES.has(name)) return `${name}${kept}:<not printed>`;
+  const shown = ['ORGANIZER', 'ATTENDEE'].includes(name)
+    ? people.get(value.replace(/^mailto:/i, '').toLowerCase()) ?? '<another address>' : publishable(value);
+  return `${name}${kept}:${shown}`;
+}
+
+/** Each property of one component, as sent and as returned. */
+function printLines(where, sent, got, people) {
+  console.log(`  ${where}`);
+  if (!sent.length) console.log('    (not sent: added by the server)');
+  if (!got.length) console.log('    (sent, and not returned)');
+  for (const name of new Set([...sent, ...got].map(nameOf))) {
+    const added = linesNamed(got, name);
+    const gone = linesNamed(sent, name).filter((line) => {
+      const at = added.indexOf(line);
+      if (at === -1) return true;
+      added.splice(at, 1);
+      console.log(`    sent ${shownLine(line, people)}  |  returned the same`);
+      return false;
+    });
+    for (let i = 0; i < Math.max(gone.length, added.length); i++) {
+      console.log(`    sent ${gone[i] === undefined ? 'nothing' : shownLine(gone[i], people)}  |  ` +
+        `returned ${added[i] === undefined ? 'nothing' : shownLine(added[i], people)}`);
+    }
+  }
+}
+
+const definitionsOf = data => [...unfold(data).matchAll(/^BEGIN:VTIMEZONE\n[\s\S]*?^END:VTIMEZONE$/gm)].map(([block]) => block.split('\n'));
+const calendarLines = data => unfold(data).replace(/^BEGIN:(VTIMEZONE|VEVENT)\n[\s\S]*?^END:\1\n/gm, '')
+  .split('\n').filter(line => line && !/^(BEGIN|END):VCALENDAR$/.test(line));
+
+/** Two texts of a record, component by component; time zone definitions are reported apart. */
+function printBeside(sent, got, people) {
+  printLines('VCALENDAR', calendarLines(sent), calendarLines(got), people);
+  const [sentBlocks, gotBlocks] = [recordBlocks(sent), recordBlocks(got)];
+  for (const key of new Set([...sentBlocks, ...gotBlocks].map(editedKey))) {
+    const [was, is] = [sentBlocks, gotBlocks].map(blocks => blocks.find(block => editedKey(block) === key));
+    const where = key === undefined ? 'VEVENT' : 'VEVENT, the edited occurrence';
+    printLines(where, was?.lines ?? [], is?.lines ?? [], people);
+    for (let i = 0; i < Math.max(was?.alarms.length ?? 0, is?.alarms.length ?? 0); i++) {
+      printLines(`${where}: VALARM ${i + 1}`, was?.alarms[i] ?? [], is?.alarms[i] ?? [], people);
+    }
+  }
+}
+
+const etagIn = put => measured('the PUT answer carries an ETag', yesNo(put.etag));
+
+async function measureSuppliedDefinition(raw, name, zone, rule) {
+  const start = `DTSTART;TZID=${zone}:${RAW_DAY}T090000`;
+  const record = await raw.store(`bare-${name}`, [], [[
+    start, `DTEND;TZID=${zone}:${RAW_DAY}T100000`, ...rule, `SUMMARY:MCP-146 raw2 ${name}`,
+  ]]);
+  if (!record) return;
+  etagIn(record.put);
+  const { text: got } = await raw.read(record);
+  printBeside(record.text, got);
+  const definitions = definitionsOf(got);
+  measured('sent with no VTIMEZONE; the record returned holds one', definitions.length ? `yes, ${definitions.length}, in full:` : 'no');
+  for (const line of definitions.flat()) console.log(`    ${publishable(line)}`);
+}
+
+/** A weekly series with no end made through create_calendar_event, on the calendar's default
+ *  reminders unless `reminders` says otherwise. */
+async function makeWithTool({ client, calendarUrl }, raw, title, more = {}) {
+  if (!isMinted(calendarUrl)) throw new Error('refusing a write outside a collection this probe minted');
+  const day = isoOf(RAW_DAY);
+  const answer = await callTool(client, 'create_calendar_event', {
+    calendarId: calendarUrl, title, start: `${day}T09:00:00`, end: `${day}T10:00:00`, timeZone: RAW_ZONE, recurrenceRule: { frequency: 'weekly' }, ...more,
+  });
+  check(`${title}: created through this server`, !answer.failed, answer.failed ? publishable(answer.message) : '');
+  // Looked for even after a failure, which can follow a write that landed.
+  const resource = await seriesTitled(calendarUrl, title);
+  if (!answer.failed) check(`${title}: found in the calendar`, resource !== undefined, resource ? '' : 'if it is there, `cleanup` removes it');
+  return resource && raw.adopt(abs(resource.href));
+}
+
+async function measureOwnDefinition(context, raw) {
+  const made = await makeWithTool(context, raw, `MCP-146 raw2 definition ${RUN}`, { reminders: [] });
+  if (!made) return;
+  const own = definitionsOf((await raw.read(made)).text);
+  const { start, end } = FRAMES[0];
+  // What this server's create path generates for a series with no end: from its start as far as the
+  // generator reaches (regenerateVTimezones in src/caldav-client.ts).
+  const { generateVTimezone, MAX_VTIMEZONE_SPAN_DAYS, MAX_SPAN_END_MS } = await import('../../dist/vtimezone.js');
+  const from = wallMs(keyOf(start));
+  const generated = unfold(generateVTimezone(RAW_ZONE, from, Math.min(from + MAX_VTIMEZONE_SPAN_DAYS * DAY, MAX_SPAN_END_MS - 1000))).split('\n');
+  const asGenerated = own.length === 1 && own[0].join('\n') === generated.join('\n');
+  measured('first write, by this server\'s create: the definition stored is the one it generated',
+    asGenerated ? `yes, ${generated.length} lines` : `no, already replaced or altered: ${own.length} stored, ` +
+      `against ${generated.length} generated lines${own.length === 1 ? `, differing in ${namesDiffering(generated, own[0])}` : ''}; stored, in full:`);
+  if (!asGenerated) for (const line of own.flat()) console.log(`    ${publishable(line)}`);
+  if (own.length !== 1) return;
+
+  const record = await raw.store('own-definition', own[0], [[start, end, 'RRULE:FREQ=WEEKLY', 'SUMMARY:MCP-146 raw2 own definition']]);
+  if (!record) return;
+  etagIn(record.put);
+  const { text: got } = await raw.read(record);
+  printBeside(record.text, got);
+  const stored = definitionsOf(got);
+  const kept = stored.length === 1 && stored[0].join('\n') === own[0].join('\n');
+  measured(`second write, a PUT of a new event with the definition the first write left stored (${asGenerated ? 'this server\'s own' : 'not this server\'s own'}): it is returned as sent`,
+    kept ? 'yes' : `no: ${stored.length} definition(s), in full:`);
+  if (!kept) for (const line of stored.flat()) console.log(`    ${publishable(line)}`);
+}
+
+async function measureFlagRewrite(context, raw, withHeader) {
+  const made = await makeWithTool(context, raw, `MCP-146 raw2 defaults ${withHeader ? 'header' : 'plain'} ${RUN}`);
+  if (!made) return;
+  const stored = await raw.read(made);
+  const before = recordBlocks(stored.text);
+  measured('the series as made: default-reminders flag, reminders per block', `${flagsOf(before)}; ${alarmsOf(before)}`);
+  const series = seriesBlock(before);
+  if (flagOf(series) !== 'TRUE' || !stored.etag) {
+    measured('the rest of this case', 'not run: the series does not follow default reminders, or its GET gave no ETag');
+    return;
+  }
+
+  const [start, end] = ['DTSTART', 'DTEND'].map(name => shiftLine(prop(series, name), 7 * DAY));
+  const added = [
+    'BEGIN:VEVENT',
+    ...series.lines.filter(line => !['RRULE', 'DTSTART', 'DTEND', 'X-JMAP-USEDEFAULTALERTS'].includes(nameOf(line))),
+    start, end, `RECURRENCE-ID${start.slice('DTSTART'.length)}`, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE',
+    'BEGIN:VALARM', `UID:mcp-146-raw2-alarm-${RUN}`, 'TRIGGER;RELATED=START:-PT47M', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR',
+  ].join('\r\n');
+  const sent = stored.text.replace(/END:VCALENDAR\s*$/, () => `${added}\r\n`);
+  const put = await writeRaw('PUT', made.url, sent, { 'If-Match': stored.etag, ...(withHeader ? { 'X-Cyrus-rewrite-usedefaultalerts': 'F' } : {}) });
+  measured(`the PUT adding an occurrence with its own reminder, ${withHeader ? 'with' : 'without'} the header`, accepted(put));
+  if (!succeeded(put)) return;
+  etagIn(put);
+  const { text: got } = await raw.read(made);
+  printBeside(sent, got);
+  measured('default-reminders flag, sent', flagsOf(recordBlocks(sent)));
+  measured('default-reminders flag, returned', flagsOf(recordBlocks(got)));
+  measured('reminders per block, sent', alarmsOf(recordBlocks(sent)));
+  measured('reminders per block, returned', alarmsOf(recordBlocks(got)));
+}
+
+async function runRaw2(client, calendarUrl) {
+  const context = { client, calendarUrl };
+  await withRawRecords(calendarUrl, async (raw) => {
+    for (const [letter, what, name, zone, rule] of [
+      ['a', 'weekly with no end', 'weekly', RAW_ZONE, ['RRULE:FREQ=WEEKLY']],
+      ['b', 'weekly, four times', 'count', RAW_ZONE, ['RRULE:FREQ=WEEKLY;COUNT=4']],
+      ['c', 'not repeating', 'single', RAW_ZONE, []],
+      ['d', 'weekly with no end', 'new-york', 'America/New_York', ['RRULE:FREQ=WEEKLY']],
+      ['e', 'weekly with no end', 'hong-kong', 'Asia/Hong_Kong', ['RRULE:FREQ=WEEKLY']],
+    ]) await section(`1${letter}. No definition sent: ${what}, ${zone}`, () => measureSuppliedDefinition(raw, name, zone, rule));
+    await section('1f. This server\'s own generated definition sent', () => measureOwnDefinition(context, raw));
+    await section('2. Default reminders, with X-Cyrus-rewrite-usedefaultalerts: F', () => measureFlagRewrite(context, raw, true));
+    await section('2. Default reminders, without the header', () => measureFlagRewrite(context, raw, false));
+  });
+}
+
+const INVITE_DOMAIN = 'probe.invalid';
+
+/** The two invitations, each a list of event blocks. The organiser is never this account, which
+ *  would make the server treat the guests as this account's to invite. */
+async function runInvite(calendarUrl) {
+  const me = await ownAddress();
+  const { start, end, definition } = FRAMES[0];
+  const on = (line, week) => shiftLine(line, week * 7 * DAY);
+  for (const [name, title, ownLines, edited] of [
+    ['weekly', 'mcp-146 invite weekly', [], false],
+    ['edited', 'mcp-146 invite edited', [exclusionOf(on(start, 1))], true],
+  ]) {
+    await section(title, async () => {
+      if (await seriesTitled(calendarUrl, title)) {
+        check(`${title}: not in the calendar yet`, false, 'one is there from an earlier run; nothing was written');
+        return;
+      }
+      const address = who => `mcp146-${who}-${name}-${RUN}@${INVITE_DOMAIN}`.toLowerCase();
+      const people = new Map([[address('org'), '<organiser>'], [address('guest'), '<other guest>'], [me.replace(/^mailto:/i, '').toLowerCase(), '<this account>']]);
+      const guests = [
+        'SEQUENCE:0',
+        `ORGANIZER;CN=Probe Organiser:mailto:${address('org')}`,
+        `ATTENDEE;CN=Probe Organiser;PARTSTAT=ACCEPTED;ROLE=CHAIR:mailto:${address('org')}`,
+        `ATTENDEE;CN=Probe Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:mailto:${address('guest')}`,
+        `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:${me}`,
+      ];
+      const blocks = [[start, end, 'RRULE:FREQ=WEEKLY', ...ownLines, `SUMMARY:${title}`, ...guests]];
+      if (edited) blocks.push([`RECURRENCE-ID${on(start, 2).slice('DTSTART'.length)}`, on(start, 2), on(end, 2), `SUMMARY:${title}, one occurrence`, ...guests]);
+
+      const uid = `mcp-146-invite-${name}-${RUN}`.toLowerCase();
+      const url = new URL(`${uid}.ics`, calendarUrl).href;
+      const sent = recordText(uid, definition, blocks);
+      const put = await writeRaw('PUT', url, sent, { 'If-None-Match': '*' });
+      check(`${title}: stored`, succeeded(put), outcomeOf(put));
+      if (!succeeded(put)) return;
+      etagIn(put);
+      const got = await dav('GET', url);
+      if (!succeeded(got)) throw new Error(`GET of a record just written answered ${outcomeOf(got)}`);
+      printBeside(sent, got.text, people);
+      const definitions = definitionsOf(got.text);
+      measured('the time zone definition returned is the one sent', yesNo(definitions.length === 1 && definitions[0].join('\n') === definition.join('\n')));
+      const first = valueOf(start);
+      console.log(`\nLook for in the client: ${humanDate(isoOf(first.slice(0, 8)))}, 09:00 to 10:00 in ${RAW_ZONE}, then weekly with no end` +
+        (edited ? '; nothing in the second week, and another title in the third' : ''));
+    });
+  }
+  console.log('\nThe invitations are LEFT IN PLACE. Do NOT answer or delete them, or delete this calendar, in the web');
+  console.log('app: that mails the organiser. This removes them, with everything else. It is expected to send no');
+  console.log('mail, as this phase is; neither was measured for a repeating invitation:');
+  printCleanupCommand();
+}
+
+/** `tool`, `app` and `raw2` need the built server; `raw` and `invite` do not. */
+async function runWrites() {
+  const calendarUrl = await theCollection();
+  if (calendarUrl === undefined) {
+    console.error('\nStopping: nothing was written.');
+    return;
+  }
+  if (MODE === 'raw') return runRaw(calendarUrl);
+  if (MODE === 'invite') return runInvite(calendarUrl);
+  const client = createClient({ env: process.env });
+  try {
+    await client.init();
+    const update = (await client.list()).tools.find(t => t.name === 'update_calendar_event');
+    const takesOccurrence = 'occurrence' in (update?.inputSchema?.properties ?? {});
+    // A build without the parameter would drop it and act on the whole series.
+    check('the built server\'s update_calendar_event takes occurrence', takesOccurrence, takesOccurrence ? '' : 'run `npm run build` first');
+    const zone = await configuredZoneOf(client);
+    if (!takesOccurrence || zone === undefined) {
+      console.error('\nStopping: nothing was written.');
+      return;
+    }
+    await { tool: runTool, app: runApp, raw2: runRaw2 }[MODE](client, calendarUrl, zone);
+  } finally {
+    client.close();
+  }
+}
+
+// --- mail: what Fastmail mailed for events a person changed in the web app -------------------
+
+const MAIL_READS = ['Email/query', 'Email/get', 'Email/parse'];
+const GUEST_DOMAIN = 'guests.invalid';
+
+/** An error whose message this probe wrote: any other can quote a response, so only its kind shows. */
+class MailReadError extends Error {}
+const mailErrorText = err => (err instanceof MailReadError ? err.message
+  : /^(session|download|JMAP|non-JSON response) \d+/.exec(err?.message ?? '')?.[0] ?? err?.name ?? 'an error');
+
+/** Who an address is; none is ever printed. */
+function mailRole(address) {
+  const bare = address.replace(/^mailto:/i, '').toLowerCase();
+  if (bare === `mcp146-a@${GUEST_DOMAIN}`) return 'a';
+  if (bare === `mcp146-b@${GUEST_DOMAIN}`) return 'b';
+  return bare.startsWith('mcp146-org-') && bare.endsWith(`@${INVITE_DOMAIN}`) ? 'organiser(.invalid)' : 'other';
+}
+const mailRoles = addresses => [...new Set(addresses.map(mailRole))].sort().join('+') || 'other';
+
+/** The value of a property line, which can hold colons, as can a quoted parameter. */
+const wholeValue = line => /^[\w.-]+(?:;[\w-]+=(?:"[^"]*"|[^";:])*)*:(.*)$/.exec(line ?? '')?.[1];
+/** A value that is a plain protocol word or number; anything else is not printed. */
+const tokenOf = line => (line === undefined ? 'none' : /^[\w-]+$/.exec(wholeValue(line) ?? '')?.[0] ?? '<not printed>');
+const titleOf = block => (wholeValue(prop(block, 'SUMMARY')) ?? '').replace(/\\([\\;,nN])/g, (_, c) => (/n/i.test(c) ? '\n' : c));
+const isOccurrence = block => prop(block, 'RECURRENCE-ID') !== undefined;
+const shownTitle = (title, prefix) => (title.startsWith(prefix) ? redact(title.replace(/\p{C}/gu, '?')) : '<not printed>');
+
+function describeMailBlock(block, prefix) {
+  const dates = name => linesNamed(block.lines, name).map(line => shownLine(line)).join(' ');
+  const answers = linesNamed(block.lines, 'ATTENDEE').map(line =>
+    `${mailRole(wholeValue(line) ?? '')} ${/;PARTSTAT=([\w-]+)/i.exec(line)?.[1] ?? 'no PARTSTAT'}`);
+  const kind = isOccurrence(block) ? 'one occurrence' : prop(block, 'RRULE') ? 'whole series (RRULE)' : 'an event with no RRULE';
+  return `[${[kind, `SUMMARY ${shownTitle(titleOf(block), prefix)}`, `SEQUENCE ${tokenOf(prop(block, 'SEQUENCE'))}`,
+    dates('RECURRENCE-ID'), `STATUS ${tokenOf(prop(block, 'STATUS'))}`, dates('EXDATE') || 'no EXDATE',
+    `guests: ${answers.join(', ') || 'none'}`].filter(Boolean).join(', ')}]`;
+}
+
+/** Every part of a message, with its type in lower case. */
+const mailParts = part => (part ? [{ ...part, type: (part.type ?? '').toLowerCase() }, ...(part.subParts ?? []).flatMap(mailParts)] : []);
+const isCalendarPart = ({ type }) => type === 'text/calendar' || type === 'application/ics';
+
+/** One matched message; `event` is undefined when no calendar part has a title with the prefix. */
+async function readMail({ read, download }, email, prefix) {
+  const parts = mailParts(email.bodyStructure);
+  const status = parts.find(({ type }) => type === 'message/delivery-status');
+  const bounce = status !== undefined || parts.some(({ type }) => type === 'multipart/report');
+  let calendars = parts.filter(isCalendarPart);
+  let to = email.to ?? [];
+  const original = parts.find(({ type }) => type === 'message/rfc822');
+  if (bounce && original) {
+    const parsed = (await read('Email/parse', { blobIds: [original.blobId], properties: ['to', 'bodyStructure'] })).parsed?.[original.blobId];
+    to = parsed?.to ?? [];
+    if (!calendars.length) calendars = mailParts(parsed?.bodyStructure).filter(isCalendarPart);
+  }
+
+  let event;
+  for (const part of calendars) {
+    const data = await download(part);
+    const blocks = recordBlocks(data);
+    if (!blocks.some(block => titleOf(block).startsWith(prefix))) continue;
+    const cut = (unfold(data).match(/^BEGIN:VEVENT$/gm) ?? []).length !== blocks.length;
+    event = { method: tokenOf(calendarLines(data).find(line => nameOf(line) === 'METHOD')), blocks, cut };
+    break;
+  }
+  // An update's original can name every guest, so a bounce's own report says whose it was.
+  let recipients = to.map(({ email: address }) => address ?? '');
+  if (status) {
+    const named = [...(await download(status)).matchAll(/^Final-Recipient:\s*rfc822;\s*<?([^\s>]+)>?/gim)].map(([, address]) => address);
+    if (named.length) recipients = named;
+  }
+  return { at: Date.parse(email.receivedAt), bounce, readable: calendars.length > 0, to: mailRoles(recipients), event };
+}
+
+async function runMail({ getSession, jmap, downloadBlob }) {
+  const [since = '', prefix = 'mcp-146 '] = process.argv.slice(3);
+  const sinceMs = /T.*(Z|[+-]\d\d:\d\d)$/i.test(since) ? Date.parse(since) : NaN;
+  if (Number.isNaN(sinceMs) || !/^mcp-146/i.test(prefix)) {
+    check('mail: given a start time ending in Z or an offset, and a prefix that starts with "mcp-146"', false, 'nothing was requested');
+    console.error(`      ${SCRIPT} mail 2026-12-25T22:15:00+11:00 "mcp-146 "`);
+    return;
+  }
+  const zone = process.env.FASTMAIL_TIMEZONE || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const seconds = ms => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+  const span = `${seconds(sinceMs)} to ${seconds(Date.now())}`;
+  console.log(`Mail received ${span}; local times are in ${zone}`);
+
+  const session = await getSession();
+  const read = async (method, args) => {
+    if (!MAIL_READS.includes(method)) throw new MailReadError(`refusing ${method}: this phase only reads`);
+    const [name, result] = (await jmap(session, [[method, { accountId: session.accountId, ...args }, 'r']])).methodResponses[0];
+    if (name !== method) throw new MailReadError(`${method} answered the error ${/^\w+$/.exec(result?.type ?? '')?.[0] ?? '(unnamed)'}`);
+    return result;
+  };
+  const download = async part => (await downloadBlob(session, part.blobId, 'part', part.type)).toString('utf8');
+
+  const ids = new Set();
+  for (const words of [prefix.trim(), GUEST_DOMAIN, INVITE_DOMAIN]) {
+    // Stopped by a page with nothing new to this search: a server that ignored `position` would
+    // repeat one for ever.
+    const matched = new Set();
+    for (let position = 0; ;) {
+      const page = (await read('Email/query', {
+        filter: { text: words, after: seconds(sinceMs) }, sort: [{ property: 'receivedAt', isAscending: true }], position, limit: 100,
+      })).ids;
+      if (page.every(id => matched.has(id))) break;
+      page.forEach(id => matched.add(id));
+      position += page.length;
+    }
+    matched.forEach(id => ids.add(id));
+  }
+  const lag = 'A bounce can lag: run this again later before reading a missing message as none sent.';
+  if (!ids.size) {
+    console.log(`Nothing matches in that window, ${span}. Every folder was searched, with no mailbox filter; whether a`);
+    console.log(`text search finds a bare domain inside an address is not measured. ${lag}`);
+    return;
+  }
+
+  const messages = [];
+  const errors = [];
+  const all = [...ids];
+  for (let i = 0; i < all.length; i += 50) {
+    const { list } = await read('Email/get', { ids: all.slice(i, i + 50), properties: ['id', 'receivedAt', 'to', 'bodyStructure'] });
+    for (const email of list) {
+      try {
+        messages.push(await readMail({ read, download }, email, prefix));
+      } catch (err) {
+        errors.push(mailErrorText(err));
+      }
+    }
+  }
+  check('every matched message could be read', errors.length === 0, errors.length ? `${errors.length} could not: ${[...new Set(errors)].join('; ')}` : `${messages.length}`);
+
+  const found = messages.filter(({ event }) => event).sort((a, b) => a.at - b.at);
+  console.log('');
+  const byTitle = new Map();
+  const undescribed = [];
+  for (const { at, bounce, to, event: { method, blocks, cut } } of found) {
+    const way = bounce ? 'bounce' : 'direct';
+    try {
+      const occurrences = blocks.filter(isOccurrence).length;
+      const holds = `${blocks.some(block => !isOccurrence(block) && prop(block, 'RRULE')) ? 'the whole series' : 'no whole series'}, ` +
+        `${occurrences} single-occurrence block(s)${cut ? ', and the calendar part is cut off' : ''}`;
+      console.log(`${seconds(at)} (${clockIn(at, zone)} local) | ${way} | to ${to} | METHOD ${method} | ${holds} | ` +
+        blocks.map(block => describeMailBlock(block, prefix)).join(' '));
+    } catch (err) {
+      undescribed.push(mailErrorText(err));
+      continue;
+    }
+    for (const title of new Set(blocks.map(titleOf).filter(t => t.startsWith(prefix)))) {
+      byTitle.set(title, [...(byTitle.get(title) ?? []), { at, way, method, to }]);
+    }
+  }
+  check('every message with such a title could be described', undescribed.length === 0,
+    undescribed.length ? `${undescribed.length} could not, and are left out of the summary: ${[...new Set(undescribed)].join('; ')}` : `${found.length}`);
+  const others = messages.filter(({ event }) => !event);
+  console.log(`${others.length} other matches not printed (${others.filter(({ bounce, readable }) => bounce && !readable).length} of them bounces with no calendar part to read)`);
+  // One with a calendar part cut off, or a reply with no title, would otherwise pass for unrelated mail.
+  const invented = others.filter(({ bounce, to }) => bounce && to !== 'other').map(({ to }) => to);
+  console.log(`Of those, bounces from an invented address: ${[...new Set(invented)].sort().map(to => `${to} ${invented.filter(t => t === to).length}`).join(', ') || 'none'}`);
+
+  console.log('\nPer title (a message holding two titles is under both):');
+  for (const [title, sent] of byTitle) {
+    const methods = [...new Set(sent.map(({ method }) => method))].map(method => `${sent.filter(s => s.method === method).length} ${method}`);
+    const count = kind => sent.filter(({ way }) => way === kind).length;
+    console.log(`  ${shownTitle(title, prefix)}: ${count('bounce')} bounce(s), ${count('direct')} direct; ${methods.join(', ')}: ` +
+      sent.map(({ at, way, method, to }) => `${seconds(at)} ${way} ${method} to ${to}`).join('; '));
+  }
+  if (!byTitle.size) console.log('  none');
+  console.log(lag);
+}
+
 // --- cleanup ------------------------------------------------------------------------------
+
+/** The URL of everything in a collection, whatever it holds. */
+async function membersOf(collectionUrl) {
+  const xml = await davRead('PROPFIND', collectionUrl, PROPFIND(['d:getetag']), '1');
+  const bare = href => pathOf(href).replace(/\/+$/, '');
+  const hrefs = elAll(xml, 'response').map(block => unescapeXml(el(block, 'href') ?? '').trim());
+  // The collection answers for itself, so a list without it was not read as this probe expects.
+  if (!hrefs.some(href => href && bare(href) === bare(collectionUrl))) throw new Error('the listing of the collection could not be read');
+  return hrefs.filter(href => bare(href) !== bare(collectionUrl)).map(abs);
+}
+
+/** Delete every event of a collection with scheduling off; true once it reads as empty. */
+async function emptyCollection(collectionUrl) {
+  try {
+    const members = await membersOf(collectionUrl);
+    let refused = 0;
+    for (const url of members) {
+      const res = await writeRaw('DELETE', url);
+      if (!(succeeded(res) || res.status === 404)) refused++;
+    }
+    check('every event was deleted on its own, scheduling off', refused === 0, `${members.length - refused} of ${members.length}`);
+    const left = (await membersOf(collectionUrl)).length;
+    check('the collection is empty before its own delete', left === 0, `${left} left`);
+    return left === 0;
+  } catch (err) {
+    check('the collection could be emptied', false, publishable(err?.message ?? String(err)));
+    return false;
+  }
+}
 
 async function runCleanup() {
   const homeUrl = await discoverHome();
-  console.log(`Calendar home: ${redact(homeUrl)}`);
   const { minted, foreign } = await collectionsNamed(homeUrl);
-  for (const url of foreign) {
-    console.error(`Not this probe's, left alone: ${redact(url)} (its path does not start with "${MINTED_PREFIX}")`);
-  }
+  if (foreign.length) console.error(`Left alone: ${foreign.length} calendar(s) of that name whose path this probe did not mint.`);
   if (!minted.length) {
     check(`a collection named ${JSON.stringify(CAL_NAME)} that this probe minted exists`, false,
       foreign.length ? 'the one of that name is not this probe\'s: refusing to delete it' : 'none carries that name');
@@ -523,15 +1688,19 @@ async function runCleanup() {
     return;
   }
 
-  for (const url of minted) {
-    console.log(`\n${redact(url)}`);
-    // Listing what goes is a courtesy: a failed read must not strand the collection.
+  for (const [i, url] of minted.entries()) {
+    console.log(`\nMinted collection ${i + 1} of ${minted.length}`);
+    // Listing the titles is a courtesy; what is deleted comes from emptyCollection's own listing.
     try {
       for (const r of await fetchResources(url)) console.log(`  - ${redact(summaryOf(r.data))}`);
     } catch (err) {
       check('its events could be listed', false, redact(err?.message ?? String(err)));
     }
-    const del = await dav('DELETE', url);
+    if (!await emptyCollection(url)) {
+      console.error('  The collection is left in place: deleting it with an invitation inside would mail a decline.');
+      continue;
+    }
+    const del = await writeRaw('DELETE', url.replace(/\/*$/, '/'));
     check('DELETE of the collection succeeded', succeeded(del), outcomeOf(del));
   }
 
@@ -541,16 +1710,20 @@ async function runCleanup() {
 }
 
 try {
-  await (MODE === 'create' ? runCreate() : runCleanup());
+  // Imported here alone: jmaplib ends the process when there is no API token.
+  if (MODE === 'mail') await runMail(await import('./jmaplib.mjs'));
+  else await (MODE === 'create' ? runCreate() : MODE === 'cleanup' ? runCleanup() : runWrites());
 } catch (err) {
-  check(`${MODE} completed without throwing`, false, redact(err?.message ?? String(err)));
+  const message = MODE === 'mail' ? mailErrorText(err) : err?.message ?? String(err);
+  // The write phases print no id or href, and a failed read's message holds one.
+  check(`${MODE} completed without throwing`, false, ['create', 'cleanup'].includes(MODE) ? redact(message) : publishable(message));
 }
 
 if (failures() > 0) {
   console.error(`\n${failures()} check(s) FAILED.`);
   if (minting) {
     console.error('Nothing was auto-deleted. Whatever was minted or written is removed by:');
-    console.error(`  ${CLEANUP_COMMAND}`);
+    printCleanupCommand(console.error);
   }
   process.exitCode = 1;
 }
