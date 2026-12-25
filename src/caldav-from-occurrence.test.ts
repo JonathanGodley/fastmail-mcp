@@ -222,6 +222,24 @@ describe('fromOccurrence: the two records a change leaves', () => {
     assert.deepEqual(result.split?.parts, { exclusions: 1, edited: 0 });
   });
 
+  it('an exclusion stored twice is counted once', async () => {
+    const twice = inserted(SERIES, at('EXDATE', '20270211T090000'));
+    assert.deepEqual((await split(record([twice]), THURSDAYS, { fromOccurrence: FOURTH, title })).result.split?.parts, { exclusions: 1, edited: 0 });
+  });
+
+  it('the new series is stamped as of the write, also by a change that raises no number', async () => {
+    const { later } = await split(EDITED, THURSDAYS, { fromOccurrence: FOURTH, transparency: 'free' });
+    for (const block of later) assert.deepEqual(block.filter(l => /^(DTSTAMP|LAST-MODIFIED)/.test(l)).sort(), ['DTSTAMP:now', 'LAST-MODIFIED:now']);
+  });
+
+  it('the edited occurrences of the new series are in an order the server lists all of them in', async () => {
+    // The first moves to the start the second has left, which the server lists only after the second.
+    const taker = vevent(at('RECURRENCE-ID', '20270204T090000'), at('DTSTART', '20270218T090000'), 'DURATION:PT1H', 'SUMMARY:Taker', 'SEQUENCE:3');
+    const leaver = vevent(at('RECURRENCE-ID', '20270218T090000'), at('DTSTART', '20270219T090000'), 'DURATION:PT1H', 'SUMMARY:Leaver', 'SEQUENCE:3');
+    const { later } = await split(record([SERIES, taker, leaver]), THURSDAYS, { fromOccurrence: FOURTH, title });
+    assert.deepEqual(later.slice(1).map(b => b.find(l => l.startsWith('SUMMARY'))), ['SUMMARY:Leaver', 'SUMMARY:Taker']);
+  });
+
   it('the occurrence named may itself be edited, and stays so in the new series', async () => {
     const chosen = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270130T140000'), 'DURATION:PT1H', 'SUMMARY:Planning', 'LOCATION:Room 2', 'SEQUENCE:3');
     const { later, result } = await split(record([SERIES, chosen]), THURSDAYS, { fromOccurrence: FOURTH, title });
@@ -305,6 +323,11 @@ describe('fromOccurrence: where the original series ends', () => {
     const third = vevent(at('RECURRENCE-ID', '20270121T090000'), at('DTSTART', '20270122T150000'), 'DURATION:PT1H', 'SUMMARY:Moved', 'SEQUENCE:3');
     const { blocks } = await cut(record([until, third]), THURSDAYS, FOURTH);
     assert.equal(ruleOf(blocks[0]), 'FREQ=WEEKLY;UNTIL=20270120T220000Z');
+  });
+
+  it('an exclusion that is only a date does not count a timed previous occurrence as deleted', async () => {
+    const dated = inserted(rule(PLAIN, 'FREQ=WEEKLY;UNTIL=20270225T125959Z'), 'EXDATE;VALUE=DATE:20270121');
+    assert.equal((await cutAt(dated, THURSDAYS, FOURTH))[0], 'FREQ=WEEKLY;UNTIL=20270120T220000Z');
   });
 
   it('a previous occurrence that daylight saving skips is still in the series', async () => {
@@ -431,6 +454,9 @@ describe('fromOccurrence: values the event already has', () => {
   it('nor does what a read of an edited one shows, though the series has other values', async () => {
     const chosen = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270130T140000'), 'DURATION:PT2H', 'SUMMARY:Offsite', 'SEQUENCE:3');
     await unchanged(record([SERIES, chosen]), { title: 'Offsite', start: '2027-01-30T14:00:00', end: '2027-01-30T16:00:00' }, 'occurrence');
+    // So does a new repeat rule beside values it has.
+    const daily = await makeServer(record([SERIES, chosen]), THURSDAYS).client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, title: 'Offsite', recurrenceRule: { frequency: 'daily' } });
+    assert.deepEqual([daily.unchanged, daily.split !== undefined], [undefined, true]);
     // One value it does not have makes it a change, and the others then reach the later ones too.
     const { later } = await split(record([SERIES, chosen]), THURSDAYS, { fromOccurrence: FOURTH, title: 'Offsite', location: 'Hall' });
     assert.ok(later[0].includes('SUMMARY:Offsite') && later[0].includes('LOCATION:Hall'));
@@ -475,9 +501,10 @@ describe('fromOccurrence: what is refused', () => {
   it('one with none left before it', async () => {
     const gone = inserted(SERIES, at('EXDATE', '20270107T090000'), at('EXDATE', '20270114T090000'));
     await refuses(record([gone]), THURSDAYS, FOURTH, /every occurrence before that one has been deleted\. To (change|delete) every occurrence left, pass series: true in place of fromOccurrence/);
-    // An edited one stands in for its own, wherever it now is.
-    const cutOk = await cut(record([inserted(SERIES, at('EXDATE', '20270107T090000')), EARLIER]), THURSDAYS, FOURTH);
-    assert.equal(cutOk.blocks.length, 2);
+    // An edited one is left, though its own start is excluded too.
+    const { client } = makeServer(record([gone, EARLIER]), THURSDAYS);
+    const result = await client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: FOURTH }).catch((err: Error) => err);
+    assert.ok(!(result instanceof Error), String(result));
   });
 
   it('a rule this server could not make, or that ends before it starts', async () => {
