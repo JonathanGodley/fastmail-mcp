@@ -531,9 +531,12 @@ further step.
 | `DTSTART;VALUE=DATE:20260827` + `DTEND;VALUE=DATE:20260828` | `Thursday, August 27, 2026` |
 | `DTSTART;VALUE=DATE:20260828` + `DTEND;VALUE=DATE:20260831` (an **exclusive** end) | `Friday, August 28, 2026 – Sunday, August 30, 2026 (3 days)` |
 
-Note that all four end with `DTEND`. This server never writes the `DURATION` form, though the client
-writes it on some resources and this server's parser reads both — see "Storage serialisation varies
-by path" above.
+Note that all four end with `DTEND`, the only form `create_calendar_event` writes. The client writes
+`DURATION` on some resources, and this server's parser reads both — see "Storage serialisation varies
+by path" above. `update_calendar_event` with `occurrence` can write `DURATION` too (read from this
+server's code and tests, not measured): the block it adds for one occurrence keeps the length of a
+series stored with one, and gets a length in place of an end that no clock in its zone names, such as
+one in the second pass of an hour that daylight saving repeats.
 
 **A bare `TZID` with no `VTIMEZONE` renders exactly as one of the client's own events does.** The
 client's own timed events are stored with a `VTIMEZONE` that Cyrus's JMAP→iCalendar converter adds
