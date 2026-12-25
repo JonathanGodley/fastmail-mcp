@@ -1280,7 +1280,7 @@ describe('one occurrence at a time daylight saving skips', () => {
     assert.equal((await makeServer(record([NIGHTLY]), SUNDAYS).client.deleteCalendarEvent(UID, '2027-10-10T02:30:00')).occurrence?.writtenAs, undefined);
   });
 
-  it('is found where the gap is half an hour, and where it runs into the next date', async () => {
+  {
     for (const [zone, clock, starts, shown] of [
       ['Australia/Lord_Howe', '021500', ['20270926', '20271003'], '2027-10-02T15:45:00Z'],
       ['America/Santiago', '003000', ['20270829', '20270905'], '2027-09-05T04:30:00Z'],
@@ -1288,10 +1288,12 @@ describe('one occurrence at a time daylight saving skips', () => {
       ['America/Nuuk', '233000', ['20270320', '20270327'], '2027-03-28T01:30:00Z'],
     ] as Array<[string, string, string[], string]>) {
       const series = vevent(`DTSTART;TZID=${zone}:${starts[0]}T${clock}`, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Backup', 'SEQUENCE:3');
-      const { blocks } = await change(record([series], []), starts.map(d => `${d}T${clock}`), { occurrence: shown, title: 'x' });
-      assert.deepEqual(times(blocks[1]).slice(0, 2), [`RECURRENCE-ID;TZID=${zone}:${starts[1]}T${clock}`, `DTSTART;TZID=${zone}:${starts[1]}T${clock}`], zone);
+      it(`is found where the clocks of ${zone} skip it`, async () => {
+        const { blocks } = await change(record([series], []), starts.map(d => `${d}T${clock}`), { occurrence: shown, title: 'x' });
+        assert.deepEqual(times(blocks[1]).slice(0, 2), [`RECURRENCE-ID;TZID=${zone}:${starts[1]}T${clock}`, `DTSTART;TZID=${zone}:${starts[1]}T${clock}`]);
+      });
     }
-  });
+  }
 
   it('one that is really at another time of day is still not changed', async () => {
     const odd = [...SUNDAYS, '20271010T033000'];
