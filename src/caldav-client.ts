@@ -3,7 +3,7 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 // Caller-fixable input must throw coerce.ts's tagged InvalidInputError, which the CallTool
 // boundary maps to InvalidParams; a plain Error surfaces as InternalError. See
 // docs/conventions.md.
-import { InvalidInputError, PathAccessError, coerceBool, coerceStringArrayStrict, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson, relativeDateResolutions } from './coerce.js';
+import { InvalidInputError, PathAccessError, coerceBool, coerceStringArrayStrict, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone as testTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson, relativeDateResolutions } from './coerce.js';
 import type { RelativeDateResolution } from './coerce.js';
 import { trimEnd } from './trim-end.js';
 import { foldICalLine } from './ical-fold.js';
@@ -19,6 +19,20 @@ import type { CalendarReminder, StoredReminder } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
 
 export { findValueBoundary };
+
+const usableTimezones = new Map<string, boolean>();
+
+/** `isUsableTimezone` remembered: each answer builds a formatter, and a record can name one zone on thousands of lines. */
+function isUsableTimezone(zone: string): boolean {
+  let usable = usableTimezones.get(zone);
+  if (usable === undefined) {
+    usable = testTimezone(zone);
+    // Zone names come from stored text, so how many are kept is bounded.
+    if (usableTimezones.size >= 1000) usableTimezones.clear();
+    usableTimezones.set(zone, usable);
+  }
+  return usable;
+}
 
 export interface CalDAVConfig {
   username: string;

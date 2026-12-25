@@ -675,3 +675,27 @@ describe('the plan of a whole-series write, for the approval prompt', () => {
     await assert.rejects(() => makeServer(EDITED).client.planCalendarDelete(UID, undefined), /so the call must say which part/);
   });
 });
+
+describe('what a whole-series write says and refuses', () => {
+  const start = '2027-01-07T11:00:00';
+  const until = (value: string) => swapped(SERIES, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${value}` });
+  const planOf = (stored: string, fields: UpdateEventFields) => accepted(makeServer(stored).client.planCalendarUpdate(UID, { series: true, ...fields }));
+
+  it('works out a zone once, however many occurrences were edited', async () => {
+    const formatters = async (edited: number) => {
+      const others = Array.from({ length: edited }, (_, i) => {
+        const date = new Date(Date.UTC(2027, 0, 8 + i)).toISOString().slice(0, 10).replace(/-/g, '');
+        return vevent(at('RECURRENCE-ID', `${date}T090000`), at('DTSTART', `${date}T090000`), 'DURATION:PT1H', 'SUMMARY:Planning', 'SEQUENCE:3');
+      });
+      const counted = mock.method(Intl, 'DateTimeFormat');
+      try {
+        await planOf(record([swapped(SERIES, { RRULE: 'RRULE:FREQ=DAILY', EXDATE: undefined }), ...others]), { start, title });
+        return counted.mock.callCount();
+      } finally {
+        counted.mock.restore();
+      }
+    };
+    await formatters(1);
+    assert.ok(await formatters(60) < 60, 'fewer than one for each edited occurrence');
+  });
+});
