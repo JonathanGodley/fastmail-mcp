@@ -1817,25 +1817,33 @@ function hiddenStarts(blocks: string[], series: SteppableSeries | undefined, con
 }
 
 /**
- * Refuses a change of the series' times after which the server would not list an edited
+ * Refuses a change of the series' times or rule after which the server would not list an edited
  * occurrence, or one of the rule's behind it; every read here goes by what it lists. Both lists
  * hold the record's blocks in its own order, before the change and after it.
  */
-function refuseSharedStarts(before: string[], after: string[], configuredZone: string, refuse: (reason: string) => InvalidInputError): void {
+function refuseSharedStarts(before: string[], after: string[], by: 'move' | 'rule', configuredZone: string, refuse: (reason: string) => InvalidInputError): void {
   const series = steppableSeries(after, configuredZone);
   const [hidden] = hiddenStarts(after, series, configuredZone);
   if (!hidden) return;
   const { at, why } = hidden;
   const of = `the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(before[at], 'RECURRENCE-ID')[0], configuredZone).time}`;
   if (why === 'unchecked') {
-    const unchecked = 'so whether the move would leave it and another occurrence on one start cannot be checked';
+    const unchecked = `so whether the ${by === 'move' ? 'move' : 'new rule'} would leave it and another occurrence on one start cannot be checked`;
     throw refuse(series || ruleEnded(after, configuredZone) ? `the start of ${of} cannot be placed among the series' occurrences, ${unchecked}`
       : `its repeat rule is not one this server can step through, and ${of} has a start of its own, ${unchecked}`);
+  }
+  // A write to one occurrence is refused while it hides another, or is hidden, so only the web app can part the two.
+  const already = hiddenStarts(before, steppableSeries(before, configuredZone), configuredZone).find(was => was.at === at && was.why !== 'unchecked');
+  if (already) {
+    throw refuse(`${of}, which starts at ${shownStart(before[at], configuredZone)}, ${already.why === 'shared'
+      ? 'already has the same start as another occurrence, and the calendar server shows only one of the two'
+      : 'is already not shown by the calendar server, because another edited occurrence, stored after it, was moved from there'}. `
+      + 'Give it another start in Fastmail first');
   }
   throw refuse(`${of}, which would then start at ${shownStart(after[at], configuredZone)}, ${why === 'shared'
     ? 'would have the same start as another occurrence, and the calendar server shows only one of the two'
     : 'would be where another edited occurrence, stored after it, was moved from, and the calendar server would not show it'}. `
-    + 'Give that occurrence another start first, with occurrence in place of series, or move the series to another time');
+    + `Give that occurrence another start first, with occurrence in place of series, or ${by === 'move' ? 'move the series to another time' : 'pass another recurrenceRule'}`);
 }
 
 /**
@@ -1975,7 +1983,8 @@ function planWholeSeries(
   };
 
   const next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(b)));
-  if (moves) refuseSharedStarts(blocks, next, configuredZone, refuse);
+  const rulesDiffer = rule !== undefined && linesState(block, 'RRULE', ruleState).join() !== linesState(master, 'RRULE', ruleState).join();
+  if (moves || rulesDiffer) refuseSharedStarts(blocks, next, moves ? 'move' : 'rule', configuredZone, refuse);
   const raises = endsRepeat || next.some((b, i) => raisesNumber(blocks[i], b));
   const unchanged = !raises && next.every((b, i) => quietState(b, login) === quietState(blocks[i], login));
   const now = raises ? icalNow() : undefined;
