@@ -1353,11 +1353,12 @@ function skippedClock(line: string): { clock: string; zone: string; ms: number }
 /** Whether two date lines are on one clock: both dates, both floating, both UTC, or in one zone however it is spelled. */
 const onOneClock = (a: DatePropertyFrame, b: DatePropertyFrame) => a.frame === b.frame && (a.frame !== 'zoned' || zoneNamesEqual(a.tzid!, b.tzid!));
 
-/** The clock of the series at `line`, moved by `byMs`; undefined where there is none. */
+/** The clock of the series at `line`, moved by `byMs`; undefined where there is none, before the move or after it, in the years a date can be written for. */
 function shiftedClock(line: string, series: DatePropertyFrame, byMs: number): string | undefined {
   const wallMs = seriesWallMs(line, series);
-  const iso = wallMs === undefined ? undefined : formatWallClockIso(wallMs + byMs);
-  return iso === undefined || !WALL_CLOCK_ISO_RE.test(iso) || iso.startsWith('0000') ? undefined : iso;
+  if (wallMs === undefined) return undefined;
+  const [was, is] = [wallMs, wallMs + byMs].map(formatWallClockIso);
+  return [was, is].every(iso => WALL_CLOCK_ISO_RE.test(iso) && !iso.startsWith('0000')) ? is : undefined;
 }
 
 /** The value of `line` once the series' clock has moved by `byMs`, in the form it is stored in; undefined where there is none. */

@@ -550,6 +550,16 @@ describe('fromOccurrence: a move back onto dates the original still has, as in t
     const days = await split(record([allDay], []), DAYS.map(d => d.slice(0, 8)), { fromOccurrence: '2027-01-08', start: '2027-01-07' });
     assert.deepEqual(days.result.split?.bothOn?.first, ['2027-01-07']);
   });
+
+  it('is refused, as a move on is, where a deleted occurrence is past the last year its date can be written in', async () => {
+    const far = record([inserted(daily, 'EXDATE:99991231T235959Z')]);
+    for (const start of [day('10'), day('06')]) {
+      const { client, log } = makeServer(far, DAYS);
+      const outcome = await client.updateCalendarEvent(UID, { fromOccurrence: day('08'), start }).then(() => 'accepted', (err: Error) => err.message);
+      assert.match(outcome, /a deleted or edited occurrence of it is stored in a form that cannot be moved with the series\. Nothing was changed\.$/, start);
+      assert.deepEqual(log, []);
+    }
+  });
 });
 
 describe('fromOccurrence: what is refused', () => {

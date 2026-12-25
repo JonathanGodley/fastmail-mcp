@@ -1395,12 +1395,22 @@ describe('update_calendar_event series: between all-day and timed', () => {
     const allDay = vevent(day('DTSTART', '20270105'), 'DURATION:P1D', 'RRULE:FREQ=DAILY;COUNT=9', 'SEQUENCE:3');
     const inUtc = vevent('DTSTART:20270104T220000Z', 'DURATION:PT1H', 'RRULE:FREQ=DAILY;UNTIL=20270112T220000Z', 'SEQUENCE:3');
     const NAME = /a deleted or edited occurrence of it is stored in a form that cannot be moved with the series/;
-    const changes = [{ start: '2027-01-05' }, { start: '2027-01-05T10:00:00' }, { start: '2027-01-06T09:00:00', moveSeriesTo: true }, { start: '2027-01-06', moveSeriesTo: true }, { start: '2027-02-06T09:00:00', moveSeriesTo: true }];
+    const changes = [{ start: '2027-01-05' }, { start: '2027-01-05T10:00:00' }, { start: '2027-01-06T09:00:00', moveSeriesTo: true }, { start: '2027-01-06', moveSeriesTo: true }, { start: '2027-02-06T09:00:00', moveSeriesTo: true },
+      { start: '2027-01-03T09:00:00', moveSeriesTo: true }, { start: '2027-01-03', moveSeriesTo: true }];
     const ruleChange = { recurrenceRule: { frequency: 'weekly' } };
 
     it('is refused where an edited occurrence is named by two dates or an unreadable one', async () => {
       for (const named of [at('RECURRENCE-ID', '20270107T090000,20270108T090000'), at('RECURRENCE-ID', 'soon'), 'RECURRENCE-ID:']) {
         for (const change of changes) await refusesAll(record([daily, vevent(named, at('DTSTART', '20270108T090000'), 'SEQUENCE:3')]), change, NAME);
+      }
+    });
+
+    it('is refused, back as well as on, where a deleted occurrence is past the last year its date can be written in', async () => {
+      for (const start of ['2027-01-06T09:00:00', '2027-01-03T09:00:00']) {
+        const { client, puts } = makeServer(record([inserted(daily, 'EXDATE:99991231T235959Z')]));
+        const outcome = await client.updateCalendarEvent(UID, { series: true, moveSeriesTo: true, start }).then(() => 'accepted', (err: Error) => err.message);
+        assert.match(outcome, NAME, start);
+        assert.equal(puts.length, 0);
       }
     });
 
