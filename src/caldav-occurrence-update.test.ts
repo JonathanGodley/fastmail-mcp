@@ -663,6 +663,12 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
       /^An occurrence of a repeating event cannot end at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pass another end\.$/);
   });
 
+  it('a date beside a time, whose occurrences have no length', async () => {
+    const mixed = vevent(`DTSTART;TZID=${SYDNEY}:20270107T090000`, 'DTEND;VALUE=DATE:20270108', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning');
+    await refuses(record([mixed]), THURSDAYS, { occurrence: FOURTH, title },
+      /^This event starts on a time and ends on a date, so it has no length for a repeating event to keep\. Change the series first, passing both start and end with series: true\. Nothing was changed\.$/);
+  });
+
   it('the series the one-occurrence delete refuses for what they are', async () => {
     const as = (start: string, ...lines: string[]) => vevent(start, 'DURATION:PT1H', 'SUMMARY:Planning', ...lines);
     const RULE = 'RRULE:FREQ=WEEKLY';

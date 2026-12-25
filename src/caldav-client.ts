@@ -1330,10 +1330,26 @@ function ruleEndingWithItsDay(line: string, series: DatePropertyFrame): string |
   return line.replace(/([;:]UNTIL=)[^;]*/i, (_, name: string) => `${name}${end}`);
 }
 
+/** What each side of a block that starts on a date and ends at a time, or the reverse, is; else undefined. */
+function mixedForms(block: string): { start: string; end: string } | undefined {
+  const [start, end] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(block, name)[0]);
+  if (start === undefined || end === undefined) return undefined;
+  const [from, to] = [start, end].map(line => (describeDateProperty(line).frame === 'date' ? 'a date' : 'a time'));
+  return from === to ? undefined : { start: from, end: to };
+}
+
+/** Refuses a block from whose sides no length can be worked out, `advice` saying what to do about it. */
+function refuseMixedForms(block: string, what: 'This event' | 'An edited occurrence of this event', advice?: string): void {
+  const mixed = mixedForms(block);
+  if (!mixed) return;
+  throw new InvalidInputError(`${what} starts on ${mixed.start} and ends on ${mixed.end}, so it has no length for a repeating event to keep. `
+    + `${advice ?? `Pass both start and end, as ${mixed.start === 'a date' ? 'dates' : 'times'}`}. Nothing was changed.`);
+}
+
 /** The start and the elapsed length of an event block, a date or a floating clock counted as UTC. */
 function blockTimes(block: string): { startMs: number; lengthMs: number } | undefined {
   const line = parseAllICalProperties(block, 'DTSTART')[0];
-  if (line === undefined) return undefined;
+  if (line === undefined || mixedForms(block)) return undefined;
   const d = describeDateProperty(line);
   const key = readOccurrenceKey(line);
   const startMs = d.frame === 'floating' ? seriesWallMs(line, d) : key?.kind === 'date' ? msFromICalDateTime(`${key.date}T000000`) : key?.ms;
@@ -1376,20 +1392,18 @@ function durationLine(lengthMs: number, allDay: boolean): string {
 const withLinesOf = (block: string, from: string, name: string) =>
   parseAllICalProperties(from, name).slice(0, 1).reduce((out, line) => replaceICalProperty(out, name, foldICalLine(line, detectLineEnding(block))), block);
 
-/** `block` with its length set, in place of any end or length it states. */
+/** `block`, one event block and not a whole record, with its length set in place of every end or length it states. */
 function withLength(block: string, lengthMs: number): string {
   const line = durationLine(lengthMs, startsOnADate(block));
   if (!hasICalProperty(block, 'DTEND')) return replaceICalProperty(block, 'DURATION', line);
-  return replaceICalProperty(removeAllICalProperties(block, 'DURATION'), 'DTEND', line);
+  return removeAllICalProperties(replaceICalProperty(removeAllICalProperties(block, 'DURATION'), 'DTEND', line), 'DTEND');
 }
 
 /** Refuses to change one side of a block whose end is stored in another zone than its start, which a length cannot carry. */
 function refuseTwoZones(block: string, what: 'This event' | 'An edited occurrence of this event'): void {
   const [start, end] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(block, name)[0]);
-  if (start === undefined || end === undefined || zoneState(start) === zoneState(end)) return;
+  if (start === undefined || end === undefined || zoneState(start) === zoneState(end) || mixedForms(block)) return;
   const [from, to] = [start, end].map(line => describeDateProperty(line));
-  // A date beside a time is refused as two forms, not as two zones.
-  if (from.frame === 'date' || to.frame === 'date') return;
   const named = (d: DatePropertyFrame) => (d.frame === 'floating' ? 'no time zone' : `"${d.frame === 'utc' ? 'UTC' : describeUntrustedAt(d.tzid, ZONE_ECHO_LIMIT)}"`);
   throw new InvalidInputError(`${what} starts in ${from.frame === 'floating' ? '' : 'time zone '}${named(from)} and ends in ${named(to)}, `
     + 'and a repeating event keeps a length, which cannot carry the second zone. Make this change in Fastmail. Nothing was changed.');
@@ -1676,7 +1690,10 @@ function planWholeSeries(
     if (byMs !== 0) out = mapICalProperties(out, 'RECURRENCE-ID', moved);
     if (movesToo) out = mapICalProperties(out, 'DTSTART', moved);
     const takesLength = lengthMs !== undefined && followsLength(edited);
-    if (takesLength || movesToo) refuseTwoZones(edited, 'An edited occurrence of this event');
+    if (takesLength || movesToo) {
+      refuseMixedForms(edited, 'An edited occurrence of this event', 'Change that occurrence first, passing both start and end');
+      refuseTwoZones(edited, 'An edited occurrence of this event');
+    }
     if (takesLength || (movesToo && hasICalProperty(edited, 'DTEND'))) {
       if (!own) throw refuse('an edited occurrence of it has a start or an end that cannot be read');
       out = withLength(out, takesLength ? lengthMs : own.lengthMs);
@@ -1842,6 +1859,8 @@ interface ProvenOccurrence {
   currentStart: OccurrenceKey;
   /** The server's expansion around both, by `occurrenceMapKey`. */
   shown: Map<string, string>;
+  /** The series' own block, as stored. */
+  master: string;
 }
 
 /**
@@ -3965,7 +3984,10 @@ function writeSeriesTimes(
   const storedEnd = parseAllICalProperties(vevent, 'DTEND')[0];
   const storedLength = blockTimes(vevent)?.lengthMs;
   const givesNone = start === undefined && end === undefined;
-  if ((givesNone && ofSeries === 'new-series') || (!givesNone && (start === undefined || end === undefined))) refuseTwoZones(vevent, 'This event');
+  if ((givesNone && ofSeries === 'new-series') || (!givesNone && (start === undefined || end === undefined))) {
+    refuseMixedForms(vevent, 'This event');
+    refuseTwoZones(vevent, 'This event');
+  }
   const asItWas = ofSeries === 'new-series' && storedEnd !== undefined ? { sides: [], lengthMs: storedLength } : { sides: [] };
   if (givesNone) return asItWas;
   if (end === undefined && storedEnd !== undefined) {
@@ -7111,7 +7133,8 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
     const times = writeSeriesTimes(originalVevent, fields.start, fields.end, callerZone, configuredZone, lineEnding, ofSeries);
     written = times.sides;
     if (times.startLine !== undefined) data = replaceICalProperty(data, 'DTSTART', times.startLine);
-    if (times.lengthMs !== undefined) data = withLength(data, times.lengthMs);
+    const { lengthMs } = times;
+    if (lengthMs !== undefined) data = editVEvents(data, (block, index) => (index === 0 ? withLength(block, lengthMs) : block));
   } else if (givesTimes) {
     written = writeUpdatedTimes(originalVevent, fields.start, fields.end, callerZone, configuredZone, lineEnding);
     for (const side of written) {
@@ -8058,7 +8081,7 @@ export class CalDAVCalendarClient {
     let crossing: string | undefined;
     if (rule) {
       const vevent = extractVEvent(data)!;
-      refuseStoredSeriesTimes(vevent, startSide || endSide ? undefined : parseAllICalProperties(originalVevent, 'DTEND')[0]);
+      refuseStoredSeriesTimes(vevent, startSide || fields.end !== undefined ? undefined : parseAllICalProperties(originalVevent, 'DTEND')[0]);
       crossing = crossingLength(vevent);
       const start = seriesStart(describeDateProperty(parseAllICalProperties(vevent, 'DTSTART')[0] ?? 'DTSTART:'));
       // Before the rule there was nothing to exclude, so a stray exclusion is not one of its occurrences.
@@ -8381,9 +8404,10 @@ export class CalDAVCalendarClient {
       if (editedAt !== undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and the calendar server does not list it');
       throw notAnOccurrence(action, title, named);
     }
+    const master = blocks.find(b => !hasRecurrenceId(b))!;
     const block = editedAt !== undefined ? blocks[editedAt]
-      : occurrenceBlock(blocks.find(b => !hasRecurrenceId(b))!, resolved, expandedBlock, configuredZone);
-    return { named, resolved, series, editedAt, block, currentStart, shown: around.shown };
+      : occurrenceBlock(master, resolved, expandedBlock, configuredZone);
+    return { named, resolved, series, editedAt, master, block, currentStart, shown: around.shown };
   }
 
   /**
@@ -8474,6 +8498,7 @@ export class CalDAVCalendarClient {
 
     const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone);
     const { resolved, editedAt, currentStart } = proven;
+    if (editedAt === undefined) refuseMixedForms(proven.master, 'This event', 'Change the series first, passing both start and end with series: true');
     const patched = patchEventFields(proven.block, fields, configuredZone, 'occurrence');
     const { startSide, endSide, lineEnding } = patched;
     let { data: block } = patched;

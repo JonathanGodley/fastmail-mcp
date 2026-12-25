@@ -404,6 +404,30 @@ describe('update_calendar_event series: a move', () => {
       await refusesAll(crossing, { end: '2027-04-05T01:00:00' }, /the end passed is on another date/);
     });
 
+    it('is not worked out of a date beside a time', async () => {
+      const mixed = (block: string[], day: string) => swapped(block, { DURATION: `DTEND;VALUE=DATE:${day}` });
+      const series = (from: string, to: string) => new RegExp(`^This event starts on ${from} and ends on ${to}, so it has no length for a repeating event to keep\\. Pass both start and end, as ${from === 'a date' ? 'dates' : 'times'}\\. Nothing was changed\\.$`);
+      const stored = record([mixed(SERIES, '20270108')]);
+      const day = record([vevent('DTSTART;VALUE=DATE:20270117', at('DTEND', '20270118T100000'), 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3')]);
+      await refusesAll(stored, { start: '2027-01-07T11:00:00' }, series('a time', 'a date'));
+      await refusesAll(stored, { end: '2027-01-07T11:00:00' }, series('a time', 'a date'));
+      await refusesAll(day, { start: '2027-01-18', moveSeriesTo: true }, series('a date', 'a time'));
+      const both = await changeAll(stored, { start: '2027-01-07T11:00:00', end: '2027-01-07T12:00:00' });
+      assert.deepEqual(lengths(both.blocks), [['DURATION:PT1H']]);
+      assert.deepEqual(both.result.series?.length, { before: 'an unreadable length', after: '1 hour' });
+      await changeAll(stored, { title });
+      await refusesAll(record([SERIES, mixed(FOLLOWER, '20270129')]), { start: '2027-01-07T11:00:00' },
+        /^An edited occurrence of this event starts on a time and ends on a date, so it has no length for a repeating event to keep\. Change that occurrence first, passing both start and end\. Nothing was changed\.$/);
+      const once = record([swapped(SINGLE, { DTEND: 'DTEND;VALUE=DATE:20270108' })]);
+      await refuses(once, { recurrenceRule: { frequency: 'weekly' } }, series('a time', 'a date'));
+      await refuses(once, { recurrenceRule: { frequency: 'weekly' }, start: '2027-01-07T11:00:00' }, series('a time', 'a date'));
+    });
+
+    it('takes every stored end away', async () => {
+      const twice = inserted(swapped(SERIES, { DURATION: at('DTEND', '20270107T100000') }), at('DTEND', '20270107T113000'));
+      assert.deepEqual(lengths((await changeAll(record([twice]), { start: '2027-01-07T11:00:00' })).blocks), [['DURATION:PT1H']]);
+    });
+
     it('is refused where one side of a block with two zones would change, and takes both sides', async () => {
       const zones = /^This event starts in time zone "Australia\/Sydney" and ends in "Asia\/Tokyo", and a repeating event keeps a length, which cannot carry the second zone\. Make this change in Fastmail\. Nothing was changed\.$/;
       const stored = record([flight(SERIES, '20270107')]);
@@ -754,6 +778,19 @@ describe('update_calendar_event: making an event repeat', () => {
   it('an all-day event, and one whose times change in the same call', async () => {
     const day = vevent('DTSTART;VALUE=DATE:20270117', 'DTEND;VALUE=DATE:20270118', 'SEQUENCE:3');
     assert.ok((await change(record([day], []), { recurrenceRule: { frequency: 'monthly', until: '2027-06-30' } })).blocks[0].includes('RRULE:FREQ=MONTHLY;UNTIL=20270630T000000Z'));
+    const days = (...end: string[]) => record([vevent('DTSTART;VALUE=DATE:20270105', ...end, 'SEQUENCE:3')], []);
+    const cases: Array<[string, UpdateEventFields, string]> = [
+      [days('DTEND;VALUE=DATE:20270106'), {}, 'DURATION:P1D'], [days('DTEND;VALUE=DATE:20270107'), {}, 'DURATION:P2D'],
+      [days('DTEND;VALUE=DATE:20270106'), { start: '2027-01-05', end: '2027-01-08' }, 'DURATION:P3D'],
+      [days('DURATION:P2D'), { end: '2027-01-09' }, 'DURATION:P4D'], [days(), { end: '2027-01-07' }, 'DURATION:P2D'],
+      [days('DTEND;VALUE=DATE:20270107'), { start: '2027-01-12' }, 'DURATION:P2D'],
+      [record([SINGLE]), { start: '2027-01-05', end: '2027-01-06' }, 'DURATION:P1D'],
+      [days('DTEND;VALUE=DATE:20270106'), { start: '2027-01-05T09:00:00', end: '2027-01-06T10:00:00' }, 'DURATION:PT25H'],
+    ];
+    for (const [stored, fields, length] of cases) {
+      const { blocks } = await change(stored, { recurrenceRule: { frequency: 'weekly' }, ...fields });
+      assert.deepEqual(blocks[0].filter(l => /^(DTEND|DURATION)/.test(l)), [length], JSON.stringify(fields));
+    }
     const moved = await change(record([SINGLE]), { recurrenceRule: { frequency: 'weekly', byDay: ['friday'] }, start: '2027-01-08T09:00:00', end: '2027-01-08T10:00:00' });
     assert.ok(moved.blocks[0].includes('RRULE:FREQ=WEEKLY') && moved.blocks[0].includes(at('DTSTART', '20270108T090000')));
   });
@@ -766,6 +803,11 @@ describe('update_calendar_event: making an event repeat', () => {
     const stored = (from: string, to: string) => record([vevent(at('DTSTART', from), at('DTEND', to), 'SEQUENCE:3')]);
     await refuses(stored('20271003T023000', '20271003T050000'), { recurrenceRule }, /^A repeating event cannot start at "2027-10-03T02:30:00", as this one is stored: daylight saving skips/);
     await refuses(stored('20271003T010000', '20271003T023000'), { recurrenceRule }, /^A repeating event cannot end at "2027-10-03T02:30:00", as this one is stored: daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pass another end too\. Nothing was changed\.$/);
+    // A passed end is judged itself, though it names the moment the skipped one is read as.
+    const night = stored('20271002T230000', '20271003T023000');
+    const kept = await change(night, { recurrenceRule, end: '2027-10-03T03:30:00' });
+    assert.ok(kept.blocks[0].includes('DURATION:PT3H30M'));
+    await refuses(night, { recurrenceRule, start: '2027-10-02T23:00:00' }, /^A repeating event cannot end at "2027-10-03T02:30:00", as this one is stored/);
     await refuses(record([SINGLE]), { recurrenceRule, start: '2027-10-03T02:30:00', end: '2027-10-03T05:00:00' }, /^A repeating event cannot start at "2027-10-03T02:30:00": /);
     await refuses(record([SINGLE]), { recurrenceRule: { frequency: 'hourly' } }, /recurrenceRule\.frequency must be/);
     await refuses(record([SINGLE]), { recurrenceRule: { frequency: 'yearly', count: 200 } }, /runs for more than 36600 days/);
