@@ -11,7 +11,7 @@ import { foldICalLine } from './ical-fold.js';
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
 import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './vtimezone.js';
-import { SeriesTooLongError, lastOccurrence, menuRuleProblem } from './recurrence-step.js';
+import { SeriesTooLongError, lastOccurrence, menuRuleProblem, occurrencePosition } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
 import { assertReminderForms, classifyAlarm, coerceReminders, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
@@ -992,6 +992,13 @@ function expandedStart(block: string): OccurrenceKey | undefined {
   return { kind: 'instant', ms: msFromICalDateTime(parseICalValue(block, 'DTSTART')!.trim()) };
 }
 
+/** `readOccurrenceKey`, with a clock that has no zone read as the server's expansion gives it: as that clock in UTC. */
+function placedKey(line: string): OccurrenceKey | undefined {
+  const { frame, value } = describeDateProperty(line);
+  if (frame !== 'floating') return readOccurrenceKey(line);
+  return storedParamFault(line) === undefined && /^\d{8}T\d{6}$/.test(value) ? { kind: 'instant', ms: msFromICalDateTime(value) } : undefined;
+}
+
 /** Why an expansion that repeats an occurrence cannot be used. */
 const OCCURRENCE_TWICE = 'the answer holds one occurrence more than once';
 
@@ -1640,6 +1647,40 @@ function refuseSeriesMove(
 }
 
 /**
+ * Refuses a move of the series after which an edited occurrence and another one would start
+ * together, since the server's expansion, and so every read here, gives only one of them. Both
+ * lists hold the record's blocks in its own order, before the move and after it.
+ */
+function refuseSharedStarts(before: string[], after: string[], configuredZone: string, refuse: (reason: string) => InvalidInputError): void {
+  const named = (block: string) => parseAllICalProperties(block, 'RECURRENCE-ID')[0];
+  const edited = after.flatMap((block, i) => {
+    if (!hasRecurrenceId(block)) return [];
+    const start = isDayStoredAsClock(block) ? expandedStart(block) : placedKey(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:');
+    return [{ block, start, name: placedKey(named(block)), of: `the edited occurrence of ${classifyWrittenLine(named(before[i]), configuredZone).time}` }];
+  });
+  // One where the series puts it stands in for the rule's own occurrence there.
+  const moved = edited.filter(({ start, name }) => !start || !name || !sameOccurrence(start, name));
+  if (moved.length === 0) return;
+  const unchecked = 'so whether the move would leave it and another occurrence on one start cannot be checked';
+  const series = steppableSeries(after, configuredZone);
+  if (!series) throw refuse(`its repeat rule is not one this server can step through, and ${moved[0].of} has a start of its own, ${unchecked}`);
+
+  const { master, rule, at } = series;
+  const starts = edited.map(({ start }) => start && occurrenceMapKey(start));
+  const replaced = new Set([...edited.map(({ name }) => name), ...exclusionLines(master).map(placedKey)].map(key => key && occurrenceMapKey(key)));
+  for (const { block, start, of } of moved) {
+    const asWritten = start && (start.kind === 'date' ? formatICalDate(start.date)! : `${formatWallClockIso(start.ms)}${at.zone === undefined ? '' : 'Z'}`);
+    const onRule = asWritten === undefined ? 'limit' : occurrencePosition(rule, at, asWritten).kind;
+    if (!start || onRule === 'limit') throw refuse(`the start of ${of} cannot be placed among the series' occurrences, ${unchecked}`);
+    const key = occurrenceMapKey(start);
+    if (starts.filter(other => other === key).length > 1 || (onRule === 'position' && !replaced.has(key))) {
+      throw refuse(`${of}, which would then start at ${shownStart(block, configuredZone)}, would have the same start as another occurrence, and the calendar server shows only one of the two. `
+        + 'Give that occurrence another start first, with occurrence in place of series, or move the series to another time');
+    }
+  }
+}
+
+/**
  * The whole end state of a change to every occurrence, as the web app leaves it
  * (docs/fastmail-action-availability.md, "Editing a whole series"; none of it is assumed to be
  * the server's doing): a field reaches each edited occurrence whose value equalled the series'
@@ -1751,6 +1792,7 @@ function planWholeSeries(
 
   const blocks = extractVEventBlocks(stored);
   const next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(b)));
+  if (byMs !== 0) refuseSharedStarts(blocks, next, configuredZone, refuse);
   const raises = endsRepeat || next.some((b, i) => raisesNumber(blocks[i], b));
   const unchanged = !raises && next.every((b, i) => quietState(b, login) === quietState(blocks[i], login));
   const now = raises ? icalNow() : undefined;

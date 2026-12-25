@@ -628,6 +628,65 @@ describe('update_calendar_event series: a move that is refused', () => {
     }
   });
 
+  describe('two occurrences left on one start', () => {
+    /** The occurrence of 11 February, edited to start at `clock`. */
+    const ownAt = (clock: string) => swapped(OWN, { DTSTART: at('DTSTART', clock) });
+    const shares = (named: string, starts: string) => new RegExp(`the edited occurrence of ${named}, which would then start at ${starts}, would have the same start as another occurrence, and the calendar server shows only one of the two\\. `
+      + 'Give that occurrence another start first, with occurrence in place of series, or move the series to another time\\. Nothing was changed\\.$');
+
+    it('an edited one and one of the rule, whichever date it is on', async () => {
+      const stored = record([SERIES, ownAt('20270218T110000')]);
+      await refusesAll(stored, { start }, shares('2027-02-11T09:00:00', '2027-02-18T11:00:00'));
+      await refusesAll(record([SERIES, ownAt('20270107T110000')]), { start }, shares('2027-02-11T09:00:00', '2027-01-07T11:00:00'));
+      const date = { start: '2027-01-08T09:00:00', moveSeriesTo: true };
+      await refusesAll(record([SERIES, ownAt('20270219T090000')]), date, shares('2027-02-11T09:00:00', '2027-02-19T09:00:00'));
+      // Another time, another date, and the date the edited one itself then stands for.
+      for (const clock of ['20270218T110100', '20270219T110000', '20270211T110000']) await changeAll(record([SERIES, ownAt(clock)]), { start });
+      await changeAll(stored, { title });
+      await changeAll(stored, { start: '2027-01-07T09:00:00', title });
+    });
+
+    it('unless the other one is deleted, edited to another start or past the end of the rule', async () => {
+      const own = ownAt('20270121T110000');
+      await changeAll(record([SERIES, own]), { start });
+      await changeAll(record([SERIES, ownAt('20270128T110000'), swapped(FOLLOWER, { DTSTART: at('DTSTART', '20270129T080000') })]), { start });
+      const ended = swapped(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;UNTIL=20270212T125959Z' });
+      await changeAll(record([ended, ownAt('20270218T110000')]), { start });
+      await refusesAll(record([ended, ownAt('20270204T110000')]), { start }, shares('2027-02-11T09:00:00', '2027-02-04T11:00:00'));
+    });
+
+    it('two edited ones, the one that moves with the series included', async () => {
+      const moved = ownAt('20270128T110000');
+      await refusesAll(record([SERIES, FOLLOWER, moved]), { start }, shares('2027-02-11T09:00:00', '2027-01-28T11:00:00'));
+    });
+
+    it('on an all-day and a floating series too', async () => {
+      const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
+      const allDay = vevent(day('DTSTART', '20270117'), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
+      const onDay = (value: string) => vevent(day('RECURRENCE-ID', '20270124'), day('DTSTART', value), 'DURATION:P1D', 'SEQUENCE:3');
+      const move = { start: '2027-01-18', moveSeriesTo: true };
+      await refusesAll(record([allDay, onDay('20270201')], []), move, shares('2027-01-24', '2027-02-01'));
+      await changeAll(record([allDay, onDay('20270202')], []), move);
+      const floating = vevent('DTSTART:20270107T090000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
+      const floats = (clock: string) => vevent('RECURRENCE-ID:20270114T090000', `DTSTART:${clock}`, 'DURATION:PT1H', 'SEQUENCE:3');
+      await refusesAll(record([floating, floats('20270121T110000')], []), { start }, shares('2027-01-14T09:00:00', '2027-01-21T11:00:00'));
+      await changeAll(record([floating, floats('20270121T100000')], []), { start });
+    });
+
+    it('is not checked, and so refused, where the rule or a start cannot be read for it', async () => {
+      const cannot = /its repeat rule is not one this server can step through, and the edited occurrence of 2027-02-11T09:00:00 has a start of its own, so whether the move would leave it and another occurrence on one start cannot be checked\. Nothing was changed\.$/;
+      const sundays = swapped(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;WKST=SU' });
+      await refusesAll(record([sundays, FOLLOWER, OWN]), { start }, cannot);
+      await changeAll(record([sundays, FOLLOWER]), { start });
+      await changeAll(record([sundays, OWN]), { title });
+      await changeAll(record([sundays, OWN]), { start, recurrenceRule: { frequency: 'weekly' } });
+      const unplaced = /the start of the edited occurrence of 2027-02-11T09:00:00 cannot be placed among the series' occurrences, so whether the move would leave it and another occurrence on one start cannot be checked\. Nothing was changed\.$/;
+      await refusesAll(record([SERIES, swapped(OWN, { DTSTART: 'DTSTART;TZID=Nowhere/Land:20270211T093000' })]), { start }, unplaced);
+      // Past the most dates this server steps a daily rule through.
+      await refusesAll(record([swapped(SERIES, { RRULE: 'RRULE:FREQ=DAILY' }), ownAt('22270211T093000')]), { start }, unplaced);
+    });
+  });
+
   it('times create refuses for a series', async () => {
     // 3 October 2027: Sydney skips 02:00 to 03:00. 4 April 2027: it has them twice.
     const spring = record([swapped(SERIES, { DTSTART: at('DTSTART', '20271003T090000'), EXDATE: undefined })]);
