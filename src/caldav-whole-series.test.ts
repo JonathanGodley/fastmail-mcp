@@ -1147,6 +1147,9 @@ describe('update_calendar_event series: between all-day and timed', () => {
       const { blocks: partway, result } = await changeAll(inUtc('20270104T220000Z', 'FREQ=DAILY;UNTIL=20270108T210000Z'), { start: '2027-01-05' });
       assert.equal(ruleOf(partway), 'RRULE:FREQ=DAILY;UNTIL=20270109T000000Z');
       assert.match(said(result), /The rule still ends on 2027-01-09, up to which it now gives 5 occurrences, not 4\./);
+      // The occurrence on another date counts for the end where it is deleted.
+      const { blocks: deleted } = await changeAll(inUtc('20270304T133000Z', 'FREQ=WEEKLY;UNTIL=20270408T133000Z', 'EXDATE:20270408T133000Z'), { start: '2027-03-05' });
+      assert.equal(ruleOf(deleted), 'RRULE:FREQ=WEEKLY;UNTIL=20270409T000000Z');
     });
 
     it('does not say the rule still ends on a date its end was moved to', async () => {
@@ -1158,6 +1161,67 @@ describe('update_calendar_event series: between all-day and timed', () => {
       assert.ok(said(result).includes(` ${fewer}.`), said(result));
       const plan = await accepted(makeServer(thrice).client.planCalendarUpdate(UID, { series: true, ...change }));
       assert.equal(describeMoveEffects(plan.series!).fewer, fewer);
+    });
+
+    const inZone = async <T>(zone: string, run: () => Promise<T>) => {
+      setDefaultTimezone(zone);
+      try { return await run(); } finally { setDefaultTimezone(SYDNEY); }
+    };
+
+    it('says there are later ones on another date only where there can be', async () => {
+      // 23:30 on Sundays in Sao Paulo, and 00:30 on Mondays in the summers up to the last one its clocks changed in.
+      const { result } = await inZone('America/Sao_Paulo', () => changeAll(inUtc('20181001T023000Z', 'FREQ=WEEKLY'), { start: '2018-09-30' }));
+      assert.match(said(result), / 15 occurrences are now on another date than list_calendar_events showed: the one of 2018-11-05 at 2018-11-04, .*the one of 2019-02-11 at 2019-02-10\./);
+      assert.doesNotMatch(said(result), /At least|later ones/);
+      // With an end too far off to reach, the same clocks leave none later and Sydney's do.
+      const { result: far } = await inZone('America/Sao_Paulo', () => changeAll(inUtc('20181001T023000Z', 'FREQ=DAILY;UNTIL=22000101T023000Z'), { start: '2018-09-30' }));
+      assert.doesNotMatch(said(far), /At least|later ones/);
+      const { result: on } = await changeAll(inUtc('20270321T130000Z', 'FREQ=DAILY;UNTIL=22000101T130000Z'), { start: '2027-03-22' });
+      assert.match(said(on), / At least \d+ occurrences are now on another date .*, …and \d+ more, …and later ones\./);
+      // A yearly one, whose date is before the change in some years only.
+      const { result: yearly } = await changeAll(inUtc('20270403T133000Z', 'FREQ=YEARLY'), { start: '2027-04-04' });
+      assert.match(said(yearly), / At least 20 occurrences are now on another date .*, …and later ones\./);
+      // A year earlier there are 33 of them: deletions leave one more than are listed, then as many.
+      for (const [deleted, atLeast] of [[12, true], [13, undefined]] as const) {
+        const exclusions = Array.from({ length: deleted }, (_, i) => `EXDATE:${new Date(Date.UTC(2017, 9, 16 + 7 * i)).toISOString().slice(0, 10).replaceAll('-', '')}T023000Z`);
+        const { result: some } = await inZone('America/Sao_Paulo', () => changeAll(inUtc('20171002T023000Z', 'FREQ=WEEKLY', ...exclusions), { start: '2017-10-01' }));
+        const { count, atLeast: more, first } = some.series!.switched!.otherDates!;
+        assert.deepEqual([count, more, first.length], [20, atLeast, 20]);
+      }
+    });
+
+    it('lists the first 20 a moved rule gives, and none that it does not', async () => {
+      const fridays = record([
+        vevent('DTSTART:20270326T040000Z', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;BYDAY=FR,MO', 'SEQUENCE:3', 'EXDATE:20270426T040000Z', 'EXDATE:20270712T040000Z'),
+      ], []);
+      const { blocks, result } = await inZone('America/New_York', () => changeAll(fridays, { start: '2027-04-05', moveSeriesTo: true }));
+      const { count, atLeast, first } = result.series!.switched!.otherDates!;
+      assert.deepEqual([count, atLeast, first.length], [20, true, 20]);
+      const days = ruleOf(blocks)!.match(/BYDAY=(.*)/)![1].split(',');
+      for (const { start } of first) assert.ok(days.includes(['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][new Date(start).getUTCDay()]), `${start} is not on ${days.join()}`);
+    });
+
+    it('says the same where the series\' own rule is passed back, and only what a new rule gives', async () => {
+      const weekly = inUtc('20270304T133000Z', 'FREQ=WEEKLY');
+      const { result: alone } = await changeAll(weekly, { start: '2027-03-05' });
+      const { blocks, result } = await changeAll(weekly, { start: '2027-03-05', recurrenceRule: { frequency: 'weekly' } });
+      assert.equal(ruleOf(blocks), 'RRULE:FREQ=WEEKLY');
+      assert.equal(alone.series!.switched!.otherDates!.count, 20);
+      assert.deepEqual(result.series!.switched!.otherDates, alone.series!.switched!.otherDates);
+      const other = async (rule: object) => (await changeAll(weekly, { start: '2027-03-05', recurrenceRule: rule })).result.series!.switched!.otherDates;
+      assert.equal(await other({ frequency: 'weekly', count: 5 }), undefined);
+      const one = { count: 1, first: [{ of: '2027-04-08', start: '2027-04-09' }] };
+      assert.deepEqual(await other({ frequency: 'weekly', count: 6 }), one);
+      // Only the ones there were can be on another date, however long the new rule goes on.
+      const six = inUtc('20270304T133000Z', 'FREQ=WEEKLY;COUNT=6');
+      assert.deepEqual((await changeAll(six, { start: '2027-03-05', recurrenceRule: { frequency: 'weekly' } })).result.series!.switched!.otherDates, one);
+    });
+
+    it('counts an edited occurrence that follows the series among those on another date, not one with its own start', async () => {
+      const retitled = vevent('RECURRENCE-ID:20270404T130000Z', 'DTSTART:20270404T130000Z', 'DURATION:PT1H', 'SUMMARY:Review', 'SEQUENCE:3');
+      const own = vevent('RECURRENCE-ID:20270411T130000Z', 'DTSTART:20270413T010000Z', 'DURATION:PT1H', 'SEQUENCE:3');
+      const { result } = await changeAll(record([vevent('DTSTART:20270321T130000Z', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=5', 'SEQUENCE:3'), retitled, own], []), { start: '2027-03-22' });
+      assert.deepEqual(result.series!.switched!.otherDates, { count: 2, first: [{ of: '2027-04-04', start: '2027-04-05' }, { of: '2027-04-18', start: '2027-04-19' }] });
     });
 
     it('at every hour of the day and on both sides of a daylight saving change, keeps its number and says every date that differs', async () => {

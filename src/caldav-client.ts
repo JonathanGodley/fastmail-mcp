@@ -1818,28 +1818,56 @@ function readStartClockMs(block: string, refuse: (reason: string) => InvalidInpu
 
 const utcDateOf = (ms: number) => formatWallClockIso(ms).slice(0, 10);
 
+/** The date a listing shows a start stored in UTC on. */
+const listedDate = (ms: number, configuredZone: string) => utcDateOf(ms + zoneOffsetMsAt(ms, configuredZone));
+
 /**
- * The occurrences of a series stored in UTC that a listing shows on another date than the one
- * they have once it is all-day: it takes the first one's date from the configured zone and keeps
- * its rule, and on the other side of a daylight saving change that zone can put the same UTC time
- * on the day beside it. `byMs` takes a UTC start to its new date. Those in `skip` are left out of
- * `off`, but count for `isAnyOff`. `last` is the new date of the rule's last occurrence.
+ * The date of the last occurrence of a series stored in UTC once it is all-day, where any of its
+ * occurrences, a deleted one included, is then on another date than a listing showed: by the date
+ * a listing gave the end, one could go or come in. It takes the first one's date from the
+ * configured zone and keeps its rule, and across a daylight saving change that zone can put the
+ * same UTC time on the day beside it. `byMs` takes a UTC start to its new date.
  */
-function datesOffListing({ rule, at }: SteppableSeries, byMs: number, skip: Set<number>, configuredZone: string) {
-  const isEndless = rule.count === undefined && rule.until === undefined;
-  const off: Array<{ ms: number; listed: string }> = [];
-  let isAnyOff = false;
+function endOnNewDates({ rule, at }: SteppableSeries, byMs: number, configuredZone: string): string | undefined {
   let last: string | undefined;
+  let isAnyOff = false;
   const outcome = walk(rule, at, (ms) => {
     last = utcDateOf(ms + byMs);
-    const listed = utcDateOf(ms + zoneOffsetMsAt(ms, configuredZone));
-    if (listed !== last) {
-      isAnyOff = true;
-      if (!skip.has(ms)) off.push({ ms, listed });
-    }
-    return isEndless && off.length === LISTED_OCCURRENCES;
+    isAnyOff ||= listedDate(ms, configuredZone) !== last;
+    return false;
   });
-  return { off, isAnyOff, isWhole: outcome === 'ended', last: outcome === 'ended' ? last : undefined };
+  return isAnyOff && outcome === 'ended' ? last : undefined;
+}
+
+/**
+ * The occurrences `endOnNewDates` is about, of the series as it `was` and as it is `now`: those
+ * `now` gives, less the ones in `skip`. `by` takes a UTC start to its new date, `shown` without the
+ * days the call moves the series by and `all` with them.
+ */
+function datesOffListing(was: SteppableSeries, now: SteppableSeries, by: { shown: number; all: number }, skip: Set<number>, configuredZone: string): OtherDates | undefined {
+  const isEndless = [was, now].every(({ rule }) => rule.count === undefined && rule.until === undefined);
+  const given = new Set<number>();
+  let reachedMs = -Infinity;
+  const nowOutcome = walk(now.rule, now.at, (ms) => { given.add(reachedMs = ms); return false; });
+  const first: OtherDates['first'] = [];
+  let [count, sinceOff] = [0, 0];
+  let hasMore = false;
+  const outcome = walk(was.rule, was.at, (ms) => {
+    const isMs = ms + by.all;
+    if (isMs > reachedMs) return true;
+    sinceOff++;
+    const of = listedDate(ms, configuredZone);
+    if (of === utcDateOf(ms + by.shown)) return false;
+    sinceOff = 0;
+    if (skip.has(ms) || !given.has(isMs)) return false;
+    hasMore = isEndless && count === LISTED_OCCURRENCES;
+    if (hasMore) return true;
+    if (++count <= LISTED_OCCURRENCES) first.push({ of, start: utcDateOf(isMs) });
+    return false;
+  });
+  // Too far on to step further: clocks that still change do so every year, and a year is at most 366 steps.
+  if (outcome === 'limit' || (outcome === 'stopped' && nowOutcome === 'limit')) hasMore ||= sinceOff < 366;
+  return count === 0 ? undefined : { count, ...(hasMore ? { atLeast: true as const } : {}), first };
 }
 
 /**
@@ -2245,7 +2273,7 @@ function planWholeSeries(
   let byMs = 0;
   let isMoved = false;
   let datedRule = storedRule;
-  let offListing: ReturnType<typeof datesOffListing> | undefined;
+  let listed: SteppableSeries | undefined;
   if (givesTimes && !endsRepeat) {
     byMs = clockMs(block) - clockMs(master);
     const ofOtherKind = rezones ? overrides.find(edited => startsOnADate(edited) !== startsOnADate(master)) : undefined;
@@ -2259,16 +2287,12 @@ function planWholeSeries(
     if ((byMs !== 0 || rezones) && !rule && !keepsStartTime(storedRule)) {
       throw refuse('its repeat rule sets times of day of its own, or cannot be read, so moving its start would not move every occurrence');
     }
+    if (dated !== master) listed = steppable;
     if (dated !== master && !rule && storedRule) {
       datedRule = steppable || dateOf(dated) === dateOf(master) ? ruleOnShownDates(storedRule, dateOf(master), dateOf(dated)) : undefined;
       if (datedRule === undefined) {
         throw refuse(`its repeat rule goes by the dates in UTC, where the first occurrence is on ${dateOf(master)}, not ${dateOf(dated)} as list_calendar_events shows it, `
           + 'and this server cannot work out one rule for the dates listed. Pass recurrenceRule too, with the whole rule the series is to have');
-      }
-      if (steppable) {
-        const named = [...exclusionLines(master), ...overrides.filter(hasOwnStart).flatMap(edited => parseAllICalProperties(edited, 'RECURRENCE-ID'))];
-        const skip = new Set(named.flatMap((line) => { const key = placedKey(line); return key ? [expandedMs(key)] : []; }));
-        offListing = datesOffListing(steppable, Date.parse(dateOf(dated)) - clockMs(master), skip, configuredZone);
       }
     }
   }
@@ -2300,8 +2324,9 @@ function planWholeSeries(
 
   let dropped: DroppedParts | undefined;
   let ruleEnd: SeriesShift['ruleEnd'];
-  // By the date a listing gave the end, the last occurrence could go or another come in.
-  const lastDate = offListing?.isAnyOff && storedRule?.until !== undefined ? offListing.last : undefined;
+  /** From a start in UTC to the date it is on once all-day, before any move. */
+  const toDateMs = listed ? Date.parse(dateOf(dated)) - clockMs(master) : 0;
+  const lastDate = listed && !rule && listed.rule.until !== undefined ? endOnNewDates(listed, toDateMs, configuredZone) : undefined;
   let movedRule: DateMove['rule'];
   if (endsRepeat) {
     const firstWas = firstOccurrenceWas(series, frame);
@@ -2431,20 +2456,18 @@ function planWholeSeries(
     const midnight = edited.filter(e => e.isMidnight);
     const redated = edited.filter(e => e.isRedated);
     const shownAs = (list: typeof edited) => list.map(({ of, start }) => ({ of, start }));
-    // A move can leave a rule that does not give one of them.
-    const steps = offListing?.off.length ? steppableSeries([block], configuredZone) : undefined;
-    const gives = steps && occurrencesAt(steps.rule, steps.at, (offListing?.off ?? []).map(({ ms }) => ms + byMs));
-    const off = (offListing?.off ?? []).filter(({ ms }) => gives?.(ms + byMs) !== 'none');
+    const now = listed && steppableSeries([block], configuredZone);
+    // One deleted is on no date, and one with a start of its own is told among the edited ones.
+    const named = [...exclusionLines(master), ...overrides.filter(hasOwnStart).flatMap(b => parseAllICalProperties(b, 'RECURRENCE-ID'))];
+    const skip = new Set(named.flatMap((line) => { const key = placedKey(line); return key ? [expandedMs(key)] : []; }));
+    const otherDates = listed && now && datesOffListing(listed, now, { shown: toDateMs, all: byMs }, skip, configuredZone);
     switched = {
       to, from: shownStart(master, configuredZone), transparency,
       ...(!isGiven && blocks.some(b => readTransparency(b) !== transparency) ? { byDefault: true } : {}),
       ...(edited.length ? { edited: shownAs(edited) } : {}), ...(midnight.length ? { midnight: midnight.map(({ of, clock }) => ({ of, start: clock })) } : {}),
       ...(newFrame.tzid !== undefined && !zoneNamesEqual(newFrame.tzid, configuredZone) ? { zone: newFrame.tzid } : {}),
       ...(redated.length ? { redated: shownAs(redated) } : {}),
-      ...(off.length ? { otherDates: {
-        count: off.length, ...(offListing?.isWhole ? {} : { atLeast: true as const }), ...(isMoved ? { isMoved: true as const } : {}),
-        first: off.slice(0, LISTED_OCCURRENCES).map(({ ms, listed }) => ({ of: listed, start: utcDateOf(ms + byMs) })),
-      } } : {}),
+      ...(otherDates ? { otherDates: { ...otherDates, ...(isMoved ? { isMoved: true as const } : {}) } } : {}),
       ...(movedRule && !isMoved ? { rule: movedRule } : {}),
     };
   }
