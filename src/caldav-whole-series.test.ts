@@ -1433,4 +1433,37 @@ describe('a series that starts at a time daylight saving skips', () => {
     const single = await change(record([SINGLE]), { start: SKIPPED, end: '2027-10-03T04:30:00' });
     assert.ok(single.blocks[0].includes(at('DTSTART', '20271003T033000')));
   });
+
+  it('a stored end that is not after when a skipped start really falls is refused, never kept as no length', async () => {
+    const recurrenceRule = { frequency: 'weekly' };
+    const refusal = (end: string) => new RegExp(`^The stored end "${end}" cannot be kept: daylight saving skips the stored start "2027-10-03T02:30:00" that day in time zone "Australia/Sydney", `
+      + 'so the event really starts at 2027-10-03T03:30:00 there, and that end is not after it\\. Pass end too\\. Nothing was changed\\.$');
+    for (const clock of ['030000', '033000']) {
+      const held = record([vevent(at('DTSTART', '20271003T023000'), at('DTEND', `20271003T${clock}`), 'SEQUENCE:3')]);
+      const end = refusal(`2027-10-03T${clock.slice(0, 2)}:${clock.slice(2, 4)}:00`);
+      await refuses(held, { recurrenceRule }, end);
+      await refuses(held, { recurrenceRule, start: '2027-10-04T09:00:00' }, end);
+      const given = await change(held, { recurrenceRule, end: '2027-10-03T04:00:00' });
+      assert.deepEqual(times(given.blocks[0]), [at('DTSTART', '20271003T023000'), 'DURATION:PT30M']);
+      await refusesAll(record([swapped(startingAt('023000'), { DURATION: at('DTEND', `20271003T${clock}`) })]), { start: '2027-10-03T09:00:00' }, end);
+    }
+  });
+
+  it('no length is told where the event has none', async () => {
+    for (const lines of [[], ['DURATION:PT0S']]) {
+      const { result } = await change(record([vevent(at('DTSTART', '20271003T023000'), ...lines, 'SEQUENCE:3')]), { recurrenceRule: { frequency: 'weekly' } });
+      assert.match(said(result), startText);
+      assert.doesNotMatch(said(result), /Each occurrence lasts/);
+    }
+  });
+
+  it('a new rule alone on such a series says when the start falls, in the plan and the result', async () => {
+    const recurrenceRule = { frequency: 'daily' };
+    const { result } = await changeAll(record([startingAt('023000')]), { recurrenceRule });
+    assert.match(said(result), startText);
+    assert.deepEqual(await planned(record([startingAt('023000')]), { series: true, recurrenceRule }), TOLD);
+    assert.equal(await planned(record([startingAt('023000')]), { series: true, recurrenceRule: { frequency: 'weekly' } }), undefined, 'the rule it has');
+    assert.equal(await planned(record([startingAt('090000')]), { series: true, recurrenceRule }), undefined);
+    assert.equal((await changeAll(record([startingAt('090000')]), { recurrenceRule })).result.start, undefined);
+  });
 });

@@ -1456,7 +1456,7 @@ function refuseTwoZones(block: string, what: 'This event' | 'An edited occurrenc
 function describeFixedLength(block: string): string | undefined {
   const start = describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:');
   const times = blockTimes(block);
-  if (start.frame !== 'zoned' || !times || !isUsableTimezone(start.tzid!)) return undefined;
+  if (start.frame !== 'zoned' || !times || times.lengthMs <= 0 || !isUsableTimezone(start.tzid!)) return undefined;
   const offsetAt = (ms: number) => zoneOffsetMsAt(ms, start.tzid);
   const isSkipped = skippedClock(parseAllICalProperties(block, 'DTSTART')[0]) !== undefined;
   if (!isSkipped && offsetAt(times.startMs) === offsetAt(times.startMs + times.lengthMs)) return undefined;
@@ -4077,6 +4077,15 @@ function writeUpdatedTimes(
   return sides;
 }
 
+/** Refuses to keep a stored end not after the time a skipped stored start really falls, which would leave no length. */
+function refuseEndBeforeSkippedStart(storedStart: string | undefined, storedEnd: string | undefined): void {
+  const skipped = storedStart === undefined ? undefined : skippedClock(storedStart);
+  const end = storedEnd === undefined ? undefined : readOccurrenceKey(storedEnd);
+  if (!skipped || end?.kind !== 'instant' || end.ms > skipped.ms) return;
+  throw new InvalidInputError(`The stored end "${formatICalDate(describeDateProperty(storedEnd!).value)}" cannot be kept: daylight saving skips the stored start "${skipped.clock}" that day in time zone `
+    + `"${describeUntrustedAt(skipped.zone, ZONE_ECHO_LIMIT)}", so the event really starts at ${plainClockIn(skipped.ms, skipped.zone)} there, and that end is not after it. Pass end too. Nothing was changed.`);
+}
+
 /**
  * New times on a block of a repeating event (#146), which is stored as a start and a length, the
  * time that really passes between the start and the end given. A start alone keeps the length, an
@@ -4094,6 +4103,7 @@ function writeSeriesTimes(
     refuseMixedForms(vevent, 'This event');
     refuseTwoZones(vevent, 'This event');
   }
+  if (end === undefined && !(givesNone && ofSeries !== 'new-series')) refuseEndBeforeSkippedStart(storedStart, storedEnd);
   const asItWas = ofSeries === 'new-series' && storedEnd !== undefined ? { sides: [], lengthMs: storedLength } : { sides: [] };
   if (givesNone) return asItWas;
   if (end === undefined && storedEnd !== undefined) {
@@ -8453,6 +8463,8 @@ export class CalDAVCalendarClient {
     const { data, startSide, endSide, firstStart, dropped, reminderOutcome, reminderChanges, length, ruleEnd, lengthNote } = change;
     const shift: SeriesShift = { ...(length ? { length } : {}), ...(ruleEnd ? { ruleEnd } : {}) };
     const eventUid = ownUid(obj) || eventId;
+    // A new rule repeats the stored start, at another time than a read shows where that is skipped.
+    const startLine = startSide?.formatted.line ?? (rule && !change.unchanged ? parseAllICalProperties(series.master, 'DTSTART')[0] : undefined);
     if (dryRun) {
       const start = parseAllICalProperties(series.master, 'DTSTART')[0];
       return {
@@ -8460,7 +8472,7 @@ export class CalDAVCalendarClient {
         plan: {
           ...NO_ONE_MAILED,
           ...(change.unchanged ? { unchanged: { of: 'series' as const } } : {}),
-          ...(startSide && !endsRepeat ? toldSkippedStart(startSide.formatted.line, configuredZone) : {}),
+          ...(endsRepeat ? {} : toldSkippedStart(startLine, configuredZone)),
           series: { firstStart, ...(endsRepeat ? { stopsRepeating: true as const } : {}), ...(dropped ? { dropped } : {}), ...shift },
           ...(rule ? { repeats: ruleOnClockOf(rule, (start && seriesStart(describeDateProperty(start)).zone) ?? configuredZone, configuredZone) } : {}),
           ...(reminderChanges ? { reminders: reminderChanges } : {}),
@@ -8477,7 +8489,7 @@ export class CalDAVCalendarClient {
     }
     return {
       eventId: eventUid,
-      start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
+      start: startLine !== undefined && (startSide || skippedClock(startLine)) ? classifyWrittenLine(startLine, configuredZone) : undefined,
       end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       ...(length || ruleEnd ? { series: shift } : {}),
