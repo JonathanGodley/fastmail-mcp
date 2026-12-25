@@ -4,7 +4,7 @@ import {
   MAX_VTIMEZONE_SPAN_DAYS, abbreviationFormatterCacheSize, bisectTransition, findTransitions, generateVTimezone, yearlyZoneRule,
   type YearlyChange, type ZoneRule,
 } from './vtimezone.js';
-import { InvalidInputError, utcMsFromComponents, zoneOffsetMsAt } from './coerce.js';
+import { InvalidInputError, resolveCalendarInstantMs, utcMsFromComponents, zoneOffsetMsAt } from './coerce.js';
 
 function utc(iso: string): number {
   return Date.parse(iso);
@@ -74,39 +74,33 @@ describe('generateVTimezone', () => {
     assert.equal(lines[lines.length - 1], 'END:VTIMEZONE');
   });
 
-  it('emits the DAYLIGHT onset for Australia/Sydney crossing the October transition', () => {
-    const block = generateVTimezone(
-      'Australia/Sydney',
-      utc('2026-09-20T00:00:00+10:00'),
-      utc('2026-10-20T00:00:00+11:00'),
-    );
-    const daylight = observances(block).find(o => o.kind === 'DAYLIGHT' && o.dtstart === '20261004T020000');
+  // The definitions that list their changes are tested on New York around 2007, when its dates
+  // changed: before the first change under the new dates, no yearly rule covers a span there.
+  it('emits the DAYLIGHT onset for America/New_York crossing the March 2007 transition', () => {
+    const block = generateVTimezone('America/New_York', utc('2007-03-01T00:00:00-05:00'), utc('2007-04-01T00:00:00-04:00'));
+    const daylight = observances(block).find(o => o.kind === 'DAYLIGHT' && o.dtstart === '20070311T020000');
     assert.ok(daylight, block);
-    assert.equal(daylight!.from, '+1000');
-    assert.equal(daylight!.to, '+1100');
+    assert.equal(daylight!.from, '-0500');
+    assert.equal(daylight!.to, '-0400');
   });
 
-  it('detects a transition even when the span itself is under a day — an overnight event straddling the October transition', () => {
+  it('detects a transition even when the span itself is under a day — an overnight event straddling the March transition', () => {
     // A sub-day span, unlike the month-wide spans the other transition tests use: the day loop
     // never samples inside it, so this pins the tail check that catches the transition anyway.
     const block = generateVTimezone(
-      'Australia/Sydney',
-      utc('2026-10-03T23:00:00+10:00'),
-      utc('2026-10-04T05:00:00+11:00'),
+      'America/New_York',
+      utc('2007-03-10T23:00:00-05:00'),
+      utc('2007-03-11T05:00:00-04:00'),
     );
     const obs = observances(block);
     assert.equal(obs.length, 2, block);
-    assert.ok(obs.some(o => o.kind === 'STANDARD' && o.to === '+1000'), block);
-    assert.ok(obs.some(o => o.kind === 'DAYLIGHT' && o.to === '+1100'), block);
+    assert.ok(obs.some(o => o.kind === 'STANDARD' && o.to === '-0500'), block);
+    assert.ok(obs.some(o => o.kind === 'DAYLIGHT' && o.dtstart === '20070311T020000' && o.to === '-0400'), block);
   });
 
-  it('emits the STANDARD onset for America/New_York crossing the November fall-back', () => {
-    const block = generateVTimezone(
-      'America/New_York',
-      utc('2026-10-20T00:00:00-04:00'),
-      utc('2026-11-15T00:00:00-05:00'),
-    );
-    const standard = observances(block).find(o => o.kind === 'STANDARD' && o.dtstart === '20261101T020000');
+  it('emits the STANDARD onset for America/New_York crossing the October 2006 fall-back', () => {
+    const block = generateVTimezone('America/New_York', utc('2006-10-20T00:00:00-04:00'), utc('2007-03-20T00:00:00-04:00'));
+    const standard = observances(block).find(o => o.kind === 'STANDARD' && o.dtstart === '20061029T020000');
     assert.ok(standard, block);
     assert.equal(standard!.from, '-0400');
     assert.equal(standard!.to, '-0500');
@@ -136,7 +130,7 @@ describe('generateVTimezone', () => {
     const from = utc('2026-10-03T17:00:00Z');
     const to = utc('2026-10-05T17:00:00Z');
     assert.equal(findTransitions('Australia/Sydney', from, to).length, 0);
-    const block = generateVTimezone('Australia/Sydney', from, to);
+    const block = generateVTimezone('America/New_York', utc('2007-02-01T17:00:00Z'), utc('2007-02-03T17:00:00Z'));
     assert.equal(observances(block).length, 1, block);
   });
 
@@ -150,15 +144,15 @@ describe('generateVTimezone', () => {
 
   it('emits the STANDARD onset for Europe/London crossing the October clock change, offset +0000/+0100', () => {
     const block = generateVTimezone('Europe/London', utc('2026-10-01T00:00:00+01:00'), utc('2026-11-01T00:00:00+00:00'));
-    const standard = observances(block).find(o => o.kind === 'STANDARD' && o.dtstart === '20261025T020000');
+    const standard = observances(block).find(o => o.kind === 'STANDARD' && o.dtstart === '19961027T020000');
     assert.ok(standard, block);
     assert.equal(standard!.from, '+0100');
     assert.equal(standard!.to, '+0000');
   });
 
-  it('yields exactly one observance for a span that crosses no transition', () => {
+  it('yields both parts of a yearly rule for a span that crosses no transition', () => {
     const block = generateVTimezone('Australia/Sydney', utc('2026-11-01T00:00:00+11:00'), utc('2026-11-02T00:00:00+11:00'));
-    assert.equal(observances(block).length, 1);
+    assert.deepEqual(observances(block).map(o => o.kind), ['STANDARD', 'DAYLIGHT']);
   });
 
   it('sets TZUNTIL to the span end, in UTC', () => {
@@ -204,14 +198,15 @@ describe('generateVTimezone', () => {
   });
 
   it('labels a lone observance DAYLIGHT when it is the higher of the two offsets a prior transition set up, even with no transition IN the span', () => {
-    // January is peak daylight saving in Sydney (+1100), reached by the October transition
-    // outside this span. Classifying by `to`-offsets alone sees one distinct value here and
-    // calls the zone fixed-offset, mislabelling this DAYLIGHT observance STANDARD.
-    const block = generateVTimezone('Australia/Sydney', utc('2027-01-05T00:00:00+11:00'), utc('2027-01-06T00:00:00+11:00'));
+    // New York went to daylight saving on 6 January 1974, outside this span. Classifying by
+    // `to`-offsets alone sees one distinct value here and calls the zone fixed-offset,
+    // mislabelling this DAYLIGHT observance STANDARD.
+    const block = generateVTimezone('America/New_York', utc('1974-02-01T00:00:00-04:00'), utc('1974-02-02T00:00:00-04:00'));
     const obs = observances(block);
     assert.equal(obs.length, 1, block);
+    assert.equal(obs[0].dtstart, '19740106T020000');
     assert.equal(obs[0].kind, 'DAYLIGHT');
-    assert.equal(obs[0].to, '+1100');
+    assert.equal(obs[0].to, '-0400');
   });
 
   it('labels every Pacific/Apia observance STANDARD across its 2011 date-line move, the three-or-more-offsets labelling limit (#166)', () => {
@@ -338,29 +333,25 @@ describe('generateVTimezone', () => {
     assert.notEqual(obs[0].name, obs[1].name, block);
   });
 
-  it('pins the initial observance\'s DTSTART for a Sydney span entirely after the April 2026 fallback', () => {
+  it('pins the initial observance\'s DTSTART for a New York span entirely after the October 2006 fallback', () => {
     // A span with no transition of its own still has to find the RIGHT prior onset by scanning
     // backwards — this pins that onset to the exact date/offsets rather than just its count.
-    const block = generateVTimezone('Australia/Sydney', utc('2026-04-10T00:00:00+10:00'), utc('2026-04-11T00:00:00+10:00'));
+    const block = generateVTimezone('America/New_York', utc('2006-11-10T00:00:00-05:00'), utc('2007-03-20T00:00:00-04:00'));
     const obs = observances(block);
-    assert.equal(obs.length, 1, block);
-    assert.equal(obs[0].dtstart, '20260405T030000', block);
-    assert.equal(obs[0].from, '+1100');
-    assert.equal(obs[0].to, '+1000');
+    assert.equal(obs.length, 2, block);
+    assert.equal(obs[0].dtstart, '20061029T020000', block);
+    assert.equal(obs[0].from, '-0400');
+    assert.equal(obs[0].to, '-0500');
   });
 
-  it('finds both transitions in a six-month span crossing Sydney\'s April and October changes', () => {
-    const block = generateVTimezone('Australia/Sydney', utc('2026-04-01T00:00:00+11:00'), utc('2026-10-05T01:00:00+11:00'));
-    const obs = observances(block);
-    assert.equal(obs.length, 3, block); // in-force-at-start, April fallback, October springforward
-    const april = obs.find(o => o.dtstart === '20260405T030000');
-    const october = obs.find(o => o.dtstart === '20261004T020000');
-    assert.ok(april, block);
-    assert.equal(april!.from, '+1100');
-    assert.equal(april!.to, '+1000');
-    assert.ok(october, block);
-    assert.equal(october!.from, '+1000');
-    assert.equal(october!.to, '+1100');
+  it('finds both transitions in a five-month span crossing New York\'s October 2006 and March 2007 changes', () => {
+    const block = generateVTimezone('America/New_York', utc('2006-10-20T00:00:00-04:00'), utc('2007-03-20T00:00:00-04:00'));
+    // In force at the start, October fallback, March springforward.
+    assert.deepEqual(observances(block).map(o => [o.kind, o.dtstart, o.from, o.to]), [
+      ['DAYLIGHT', '20060402T020000', '-0500', '-0400'],
+      ['STANDARD', '20061029T020000', '-0400', '-0500'],
+      ['DAYLIGHT', '20070311T020000', '-0500', '-0400'],
+    ]);
   });
 
   it('formats Africa/Monrovia\'s pre-1972 -00:44:30 offset with seconds, per the utc-offset ABNF', () => {
@@ -457,31 +448,10 @@ describe('yearlyZoneRule', () => {
     return wrong === undefined ? undefined : new Date(wrong).toISOString();
   }
 
-  const YEAR_MS = 366 * DAY_MS;
   const FROM = utc('2027-01-01T00:00:00Z');
   const CENTURY_ON = FROM + MAX_VTIMEZONE_SPAN_DAYS * DAY_MS;
   const change = (month: number, weekday: number, firstDay: number, hour: number, from: number, to: number) =>
     ({ month, weekday, firstDay, wallSecond: hour * 3600, fromOffsetMs: from * HOUR_MS, toOffsetMs: to * HOUR_MS });
-
-  // A century's scan costs a quarter of a second a zone, so each rule is read from one year and
-  // then held against the runtime for the whole century. Where it does not last, the century must
-  // have no rule at all, or one that holds.
-  it('gives the runtime\'s own offsets, for a year and for a century, in every zone the runtime knows', t => {
-    const counts = { fixed: 0, yearly: 0 };
-    const none: string[] = [];
-    for (const zone of Intl.supportedValuesOf('timeZone')) {
-      let rule = yearlyZoneRule(zone, FROM, FROM + YEAR_MS);
-      if (rule) assert.equal(firstDisagreement(zone, rule, FROM, FROM + YEAR_MS), undefined, `${zone}, one year`);
-      if (!rule || firstDisagreement(zone, rule, FROM, CENTURY_ON) !== undefined) {
-        rule = yearlyZoneRule(zone, FROM, CENTURY_ON);
-        if (rule) assert.equal(firstDisagreement(zone, rule, FROM, CENTURY_ON), undefined, `${zone}, a century`);
-      }
-      if (rule) counts[rule.changes ? 'yearly' : 'fixed']++;
-      else none.push(zone);
-    }
-    t.diagnostic(`fixed ${counts.fixed}, yearly ${counts.yearly}, no rule ${none.length}: ${none.join(', ')}`);
-    assert.ok(counts.fixed > 200 && counts.yearly > 80, JSON.stringify(counts));
-  });
 
   for (const [zone, ...changes] of [
     ['Australia/Sydney', change(4, 0, 1, 3, 11, 10), change(10, 0, 1, 2, 10, 11)],
@@ -546,5 +516,183 @@ describe('yearlyZoneRule', () => {
     const start = utc('9999-12-30T00:00:00Z');
     const rule = yearlyZoneRule('Australia/Sydney', start, start + DAY_MS);
     assert.deepEqual(rule, { changes: [change(4, 0, 1, 3, 11, 10), change(10, 0, 1, 2, 10, 11)] });
+  });
+});
+
+describe('the definition written for a zone with a rule', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const WEEKDAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+  // A weekly hour from 9:00 on Monday 11 January 2027 in the zone, as the web app's were made.
+  const nine = (zone: string) => resolveCalendarInstantMs('2027-01-11T09:00:00', zone);
+  const century = (start: number) => start + MAX_VTIMEZONE_SPAN_DAYS * DAY_MS;
+  const forever = (zone: string, start = nine(zone)) => generateVTimezone(zone, start, century(start), '\r\n', true);
+
+  const offsetMs = (text: string) => {
+    const [, sign, h, m, s] = /^([+-])(\d\d)(\d\d)(\d\d)?$/.exec(text)!;
+    return (sign === '-' ? -1 : 1) * (Number(h) * 3600 + Number(m) * 60 + Number(s ?? 0)) * 1000;
+  };
+  const clockMs = (text: string) => utc(text.replace(/^(....)(..)(..T..)(..)(..)$/, '$1-$2-$3:$4:$5Z'));
+
+  /**
+   * What a definition says, read from its text alone: every change up to `toMs`, each date its
+   * rule allows found by trying every day of the month.
+   */
+  function changesWritten(definition: string, toMs: number): Array<{ ms: number; from: number; to: number }> {
+    const changes: Array<{ ms: number; from: number; to: number }> = [];
+    for (const [, body] of unfold(definition).join('\n').matchAll(/BEGIN:(?:STANDARD|DAYLIGHT)\n([^]*?)\nEND:/g)) {
+      const of = (name: string) => new RegExp(`^${name}:(.*)$`, 'm').exec(body)?.[1];
+      const [start, from, to] = [clockMs(of('DTSTART')!), offsetMs(of('TZOFFSETFROM')!), offsetMs(of('TZOFFSETTO')!)];
+      changes.push({ ms: start - from, from, to });
+      const rule = of('RRULE');
+      if (!rule) continue;
+      const parts = Object.fromEntries(rule.split(';').map(part => part.split('=')));
+      const { FREQ, BYMONTH, BYDAY, BYMONTHDAY, ...other } = parts;
+      assert.deepEqual([FREQ, other], ['YEARLY', {}]);
+      const [, nth, weekday] = /^(-?\d)?(..)$/.exec(BYDAY)!;
+      assert.notEqual(nth === undefined, BYMONTHDAY === undefined, rule);
+      for (let year = new Date(start).getUTCFullYear(); year <= new Date(toMs).getUTCFullYear() + 1; year++) {
+        const length = new Date(Date.UTC(year, Number(BYMONTH), 0)).getUTCDate();
+        const days = Array.from({ length }, (_, i) => i + 1)
+          .filter(d => WEEKDAYS[new Date(Date.UTC(year, Number(BYMONTH) - 1, d)).getUTCDay()] === weekday);
+        const day = nth ? days.at(Number(nth) < 0 ? Number(nth) : Number(nth) - 1)! : days.find(d => BYMONTHDAY.split(',').includes(String(d)))!;
+        const ms = Date.UTC(year, Number(BYMONTH) - 1, day) + start % DAY_MS;
+        // RFC 5545 counts DTSTART as the first; a rule that misses it would add a change.
+        if (year === new Date(start).getUTCFullYear()) assert.equal(ms, start, rule);
+        else changes.push({ ms: ms - from, from, to });
+      }
+    }
+    return changes.sort((a, b) => a.ms - b.ms);
+  }
+
+  /** The first instant, from the definition's first change to `toMs`, where it and the runtime disagree. */
+  function firstWrong(zone: string, definition: string, toMs: number): string | undefined {
+    const changes = changesWritten(definition, toMs);
+    const samples: number[] = [];
+    for (let ms = changes[0].ms; ms < toMs; ms += 7 * DAY_MS) samples.push(ms);
+    for (const { ms } of changes) samples.push(ms - 1000, ms);
+    let next = 0;
+    const wrong = samples.filter(ms => ms >= changes[0].ms && ms <= toMs).sort((a, b) => a - b).find(ms => {
+      while (next < changes.length && changes[next].ms <= ms) next++;
+      return changes[next - 1].to !== zoneOffsetMsAt(ms, zone);
+    });
+    return wrong === undefined ? undefined : new Date(wrong).toISOString();
+  }
+
+  // Each definition is written for one year and then held against the runtime for a century, as a
+  // century's scan takes a quarter of a second a zone. Where it does not last, the one written for
+  // the century must.
+  it('gives the runtime\'s own offsets from its first date to the end of a century, in every zone', t => {
+    const counts = { fixed: 0, yearly: 0 };
+    const lists: string[] = [];
+    for (const zone of Intl.supportedValuesOf('timeZone')) {
+      const start = nine(zone);
+      const end = century(start);
+      let definition = generateVTimezone(zone, start, start + 366 * DAY_MS);
+      assert.ok(changesWritten(definition, start)[0].ms <= start, `${zone} starts too late`);
+      assert.equal(firstWrong(zone, definition, start + 366 * DAY_MS), undefined, `${zone}, one year`);
+      if (!definition.includes('X-LIC-LOCATION:') || firstWrong(zone, definition, end) !== undefined) {
+        definition = forever(zone);
+        assert.equal(firstWrong(zone, definition, end), undefined, `${zone}, a century`);
+      }
+      if (!definition.includes('X-LIC-LOCATION:')) lists.push(zone);
+      else counts[definition.includes('RRULE') ? 'yearly' : 'fixed']++;
+    }
+    t.diagnostic(`fixed ${counts.fixed}, yearly ${counts.yearly}, listed ${lists.length}: ${lists.join(', ')}`);
+    assert.ok(counts.fixed > 200 && counts.yearly > 80, JSON.stringify(counts));
+  });
+
+  const part = (kind: string, from: string, to: string, start: string, rule?: string) =>
+    [`BEGIN:${kind}`, 'TZNAME:n', `TZOFFSETFROM:${from}`, `TZOFFSETTO:${to}`, `DTSTART:${start}`, ...(rule ? [`RRULE:FREQ=YEARLY;${rule}`] : []), `END:${kind}`];
+  const block = (zone: string, parts: string[][], until?: string) =>
+    ['BEGIN:VTIMEZONE', `TZID:${zone}`, `X-LIC-LOCATION:${zone}`, ...(until ? [`TZUNTIL:${until}`] : []), ...parts.flat(), 'END:VTIMEZONE'];
+  const unnamed = (definition: string) => unfold(definition).map(line => line.replace(/^TZNAME:.+/, 'TZNAME:n'));
+
+  // The web app's own blocks, read 2026-12-25, but for its LAST-MODIFIED line, the names, and the
+  // start dates marked: there the app starts one part in a year whose other change differed.
+  const SYDNEY = [part('STANDARD', '+1100', '+1000', '20080406T030000', 'BYMONTH=4;BYDAY=1SU'), part('DAYLIGHT', '+1000', '+1100', '20081005T020000', 'BYMONTH=10;BYDAY=1SU')];
+  const BLOCKS: Array<[string, string[][]]> = [
+    ['Australia/Sydney', SYDNEY],
+    ['America/New_York', [part('DAYLIGHT', '-0500', '-0400', '20070311T020000', 'BYMONTH=3;BYDAY=2SU'), part('STANDARD', '-0400', '-0500', '20071104T020000', 'BYMONTH=11;BYDAY=1SU')]],
+    // The app's DAYLIGHT part starts on 29 March 1981.
+    ['Europe/London', [part('DAYLIGHT', '+0000', '+0100', '19960331T010000', 'BYMONTH=3;BYDAY=-1SU'), part('STANDARD', '+0100', '+0000', '19961027T020000', 'BYMONTH=10;BYDAY=-1SU')]],
+    ['Asia/Hong_Kong', [part('STANDARD', '+0800', '+0800', '20270111T090000')]],
+    // The app's STANDARD part starts on 7 April 2019.
+    ['America/Santiago', [part('STANDARD', '-0300', '-0400', '20230402T000000', 'BYMONTH=4;BYMONTHDAY=2,3,4,5,6,7,8;BYDAY=SU'),
+      part('DAYLIGHT', '-0400', '-0300', '20230903T000000', 'BYMONTH=9;BYMONTHDAY=2,3,4,5,6,7,8;BYDAY=SU')]],
+    ['Asia/Jerusalem', [part('DAYLIGHT', '+0200', '+0300', '20130329T020000', 'BYMONTH=3;BYMONTHDAY=23,24,25,26,27,28,29;BYDAY=FR'),
+      part('STANDARD', '+0300', '+0200', '20131027T020000', 'BYMONTH=10;BYDAY=-1SU')]],
+    ['America/Nuuk', [part('DAYLIGHT', '-0200', '-0100', '20240330T230000', 'BYMONTH=3;BYMONTHDAY=24,25,26,27,28,29,30;BYDAY=SA'),
+      part('STANDARD', '-0100', '-0200', '20241027T000000', 'BYMONTH=10;BYDAY=-1SU')]],
+  ];
+  for (const [zone, parts] of BLOCKS) {
+    it(`writes the web app's block for a series in ${zone} with no end`, () => {
+      const expected = block(zone, parts);
+      assert.equal(firstWrong(zone, expected.join('\r\n'), century(nine(zone))), undefined, 'the runtime follows another rule');
+      assert.deepEqual(unnamed(forever(zone)), expected);
+    });
+  }
+
+  it('bounds the same block where the event ends', () => {
+    const start = nine('Australia/Sydney');
+    assert.deepEqual(unnamed(generateVTimezone('Australia/Sydney', start, start + 60 * 60 * 1000)), block('Australia/Sydney', SYDNEY, '20270110T230000Z'));
+    const hongKong = nine('Asia/Hong_Kong');
+    assert.deepEqual(unnamed(generateVTimezone('Asia/Hong_Kong', hongKong, hongKong + 60 * 60 * 1000)),
+      block('Asia/Hong_Kong', [part('STANDARD', '+0800', '+0800', '20270111T090000')], '20270111T020000Z'));
+  });
+
+  it('lists the changes one by one, with an end, where no rule holds for the whole span', () => {
+    // The United States changed its dates in 2007.
+    const start = utc('2005-01-10T14:00:00Z');
+    const definition = forever('America/New_York', start);
+    assert.equal(changesWritten(definition, century(start)).length, unfold(definition).filter(l => l.startsWith('DTSTART:')).length);
+    assert.match(definition, /\r\nTZUNTIL:2105/);
+    assert.doesNotMatch(definition, /RRULE|X-LIC-LOCATION/);
+    assert.equal(firstWrong('America/New_York', definition, century(start)), undefined);
+  });
+
+  it('lists the change in force where the rule has not yet made one', () => {
+    // On 1 February 2007 the winter time in force had begun under the old dates.
+    const start = utc('2007-02-01T14:00:00Z');
+    const definition = generateVTimezone('America/New_York', start, start + 1000);
+    assert.deepEqual(observances(definition).map(o => o.dtstart), ['20061029T020000']);
+    assert.doesNotMatch(definition, /RRULE/);
+  });
+
+  it('lists the change in force where others come between it and the rule', () => {
+    // On 1 July 2015 Morocco was in the break it took from daylight saving for Ramadan. The changes
+    // after that day fit two yearly dates, and the October one did come in 2014, but not in force.
+    const start = utc('2015-07-01T12:00:00Z');
+    const definition = generateVTimezone('Africa/Casablanca', start, start + 1000);
+    assert.deepEqual(observances(definition).map(o => o.dtstart), ['20150614T030000']);
+    assert.doesNotMatch(definition, /RRULE/);
+  });
+
+  it('starts a rule in 1970 at the earliest, and no more than a century before the event', () => {
+    const starts = (zone: string, iso: string) => observances(generateVTimezone(zone, utc(iso), utc(iso) + 1000)).map(o => o.dtstart.slice(0, 4));
+    assert.deepEqual(starts('America/New_York', '2300-06-01T00:00:00Z'), ['2200', '2200']);
+    // New York kept these dates from 1967 to 1973.
+    assert.equal(findTransitions('America/New_York', utc('1967-02-01T00:00:00Z'), utc('1973-12-01T00:00:00Z')).length, 14);
+    assert.deepEqual(starts('America/New_York', '1972-06-01T00:00:00Z'), ['1970', '1970']);
+  });
+
+  it('writes no year past 9999 for a zone whose clock is already there', () => {
+    const start = utc('9999-12-31T20:00:00Z');
+    assert.deepEqual(observances(generateVTimezone('Asia/Tokyo', start, start + 1000)).map(o => o.dtstart), ['99981231T050000']);
+  });
+
+  it('names a part by its abbreviation where some English locale of the runtime has one, else by its offset', () => {
+    const LOCALES = ['en-US', 'en-AU', 'en-GB', 'en-HK', 'en-IN', 'en-IE', 'en-ZA', 'en-NZ', 'en-CA'];
+    const nameIn = (locale: string, zone: string, ms: number) =>
+      new Intl.DateTimeFormat(locale, { timeZone: zone, timeZoneName: 'short' }).formatToParts(ms).find(p => p.type === 'timeZoneName')!.value;
+    const expected = (zone: string, ms: number) =>
+      LOCALES.map(l => nameIn(l, zone, ms)).find(n => /^[A-Za-z]+$/.test(n)) ?? nameIn('en-US', zone, ms);
+    for (const [zone] of BLOCKS) {
+      const start = nine(zone);
+      // Two days on, the change has been made on every clock.
+      for (const o of observances(generateVTimezone(zone, start, start + 1000))) {
+        assert.equal(o.name, expected(zone, clockMs(o.dtstart) + 2 * DAY_MS), zone);
+      }
+    }
+    assert.match(observances(forever('America/Santiago'))[0].name, /^GMT/);
   });
 });

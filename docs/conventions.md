@@ -2306,15 +2306,29 @@ data to generate a replacement from, its existing block (if any) is left exactly
 than stripped; (3) on a record that repeats (#146), `regenerateVTimezones` covers every block of
 the record: the series block and each edited occurrence, each in its own zones, to the last
 occurrence of a rule `src/recurrence-step.ts` can step (what the web app's repeat menu can
-write). A rule with no end, or one the stepper cannot take, is covered for
-`MAX_VTIMEZONE_SPAN_DAYS`, a century, from the record's earliest start, or to the end of the year
-9999 if that comes first; the observances are written one by one and do not repeat, so after that
-another client reads the event, and any edited occurrence dated later, an hour out for part of the
-year. A stored definition with no `TZUNTIL`, the web app's own form for such a series, is left
-alone and assumed not to run out: only that line is looked for, not whether the definition's own
-yearly rules end or it has none. A menu rule whose end lies past either limit is refused
+write), or to its `UNTIL` plus the event's length. For a rule with no end, or one the stepper
+cannot take, the definition has no `TZUNTIL`. In a zone with no yearly rule (below) it instead lists
+the changes for `MAX_VTIMEZONE_SPAN_DAYS`, a century, from the record's earliest start, or to the
+end of the year 9999 if that comes first; after that another client reads the event, and any edited
+occurrence dated later, an hour out for part of the year. A stored definition with no `TZUNTIL`,
+the form the web app and this server both write for such a series, is left alone and assumed not
+to run out: only that line is looked for, not whether the definition's own yearly rules end, it
+has none, or an occurrence now comes before its first change. A menu rule whose end lies past either limit is refused
 with `SeriesTooLongError`, or treated as having no end where the caller says it was already
 stored. A record carrying `RDATE` is refused outright.
+
+**The form of a definition is the web app's** (measured 2026-12-25, #146): one part for each half of
+the year with a yearly `RRULE`, or a single part from the event's start for a zone that keeps one
+offset. It is written where the runtime's own changes across the span are exactly those of one
+yearly rule. Elsewhere (a span across a change of rule, or a zone such as Africa/Cairo whose change
+no weekday-of-month rule gives) each change is listed on its own. Three things differ from the app's block:
+
+- there is no `LAST-MODIFIED`, which is the stamp of the app's server's zone data;
+- both parts start in the first year from which the two together give the runtime's offsets, no
+  earlier than 1970 and no more than a century before the event. The app dates each part by its own
+  history, so in Europe/London its summer part starts in 1981 and its winter one in 1996;
+- `TZNAME` is the abbreviation some English locale of the runtime has, and otherwise an offset such as
+  `GMT-3`, where the app stores a literal `%z`.
 
 ### A calendar window's DAY is a local day
 

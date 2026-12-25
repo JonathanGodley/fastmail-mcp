@@ -7977,7 +7977,6 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
     const blocks = [...written.matchAll(/BEGIN:VTIMEZONE[\s\S]*?END:VTIMEZONE/g)].map(m => m[0]);
     assert.equal(blocks.length, 1, written);
     assert.ok(blocks[0].includes('TZID:Europe/Rome'), written);
-    assert.equal((blocks[0].match(/BEGIN:(?:STANDARD|DAYLIGHT)/g) || []).length, 1, written);
     assert.ok(blocks[0].includes('TZUNTIL:20260320T060000Z'), written);
   });
 
@@ -9703,8 +9702,7 @@ describe('VTIMEZONE embedding (#166)', () => {
     it('computes the span from BOTH DTSTART and DTEND, not just one, when they straddle a DST transition', () => {
       // Sydney's own 2026 October transition (STANDARD +1000 -> DAYLIGHT +1100 at
       // 2026-10-04T02:00 local, per src/vtimezone.test.ts). DTSTART sits before it, DTEND
-      // after: using only one end's instant for both the lookback start and the TZUNTIL would
-      // yield a single observance and the wrong TZUNTIL. BEGIN:VEVENT is deliberately the
+      // after: using only one end's instant would yield the wrong TZUNTIL. BEGIN:VEVENT is deliberately the
       // second line, so the "no VEVENT found" fallback position (append at the very end) is
       // distinguishable from the real one even when the real index is small.
       const dtstart = 'DTSTART;TZID=Australia/Sydney:20261003T010000';
@@ -10097,7 +10095,6 @@ describe('VTIMEZONE embedding (#166)', () => {
       ].join('\r\n');
       const result = regenerateVTimezones(data, '\r\n');
       const block = (result.match(/BEGIN:VTIMEZONE[\s\S]*?END:VTIMEZONE/) ?? [''])[0];
-      assert.equal((block.match(/BEGIN:(?:STANDARD|DAYLIGHT)/g) || []).length, 1, block);
       assert.ok(block.includes('TZUNTIL:20261002T153000Z'), block);
     });
 
@@ -10110,7 +10107,6 @@ describe('VTIMEZONE embedding (#166)', () => {
       ].join('\r\n');
       const result = regenerateVTimezones(data, '\r\n');
       const block = (result.match(/BEGIN:VTIMEZONE[\s\S]*?END:VTIMEZONE/) ?? [''])[0];
-      assert.equal((block.match(/BEGIN:(?:STANDARD|DAYLIGHT)/g) || []).length, 1, block);
       assert.ok(block.includes('TZUNTIL:20261002T150000Z'), block);
     });
 
@@ -10263,7 +10259,6 @@ describe('VTIMEZONE embedding (#166)', () => {
       const result = regenerateVTimezones(data, '\r\n');
       const blocks = [...result.matchAll(/BEGIN:VTIMEZONE[\s\S]*?END:VTIMEZONE/g)].map(m => m[0]);
       assert.equal(blocks.length, 1, result);
-      assert.equal((blocks[0].match(/BEGIN:(?:STANDARD|DAYLIGHT)/g) || []).length, 1, result);
       assert.ok(blocks[0].includes('TZUNTIL:20260320T070000Z'), result);
     });
 

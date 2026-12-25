@@ -63,12 +63,17 @@ const ORGANISED = [
 const GUESTS = [{ email: 'guest@example.com', name: 'Guest' }];
 
 describe('create_calendar_event without a repeat rule', () => {
-  const definition = (tzid: string, until: string, kind: string, start: string, from: string, to: string) => [
-    'BEGIN:VTIMEZONE', `TZID:${tzid}`, `TZUNTIL:${until}`, `BEGIN:${kind}`, `DTSTART:${start}`,
-    `TZOFFSETFROM:${from}`, `TZOFFSETTO:${to}`, 'TZNAME:n', `END:${kind}`, 'END:VTIMEZONE',
+  const definition = (tzid: string, until: string, ...parts: Array<[string, string, string, string, string]>) => [
+    'BEGIN:VTIMEZONE', `TZID:${tzid}`, `X-LIC-LOCATION:${tzid}`, `TZUNTIL:${until}`,
+    ...parts.flatMap(([kind, from, to, start, rule]) => [
+      `BEGIN:${kind}`, 'TZNAME:n', `TZOFFSETFROM:${from}`, `TZOFFSETTO:${to}`, `DTSTART:${start}`, `RRULE:FREQ=YEARLY;${rule}`, `END:${kind}`,
+    ]),
+    'END:VTIMEZONE',
   ];
-  const SYDNEY = definition('Australia/Sydney', '20270101T230000Z', 'DAYLIGHT', '20261004T020000', '+1000', '+1100');
-  const NEW_YORK = definition('America/New_York', '20270102T150000Z', 'STANDARD', '20261101T020000', '-0400', '-0500');
+  const SYDNEY = definition('Australia/Sydney', '20270101T230000Z',
+    ['STANDARD', '+1100', '+1000', '20080406T030000', 'BYMONTH=4;BYDAY=1SU'], ['DAYLIGHT', '+1000', '+1100', '20081005T020000', 'BYMONTH=10;BYDAY=1SU']);
+  const NEW_YORK = definition('America/New_York', '20270102T150000Z',
+    ['DAYLIGHT', '-0500', '-0400', '20070311T020000', 'BYMONTH=3;BYDAY=2SU'], ['STANDARD', '-0400', '-0500', '20071104T020000', 'BYMONTH=11;BYDAY=1SU']);
   const cases: Array<[string, Partial<CreateFields>, CreateFields, string[]]> = [
     ['timed', {}, TIMED, [...SYDNEY, ...block(...NINE, 'SUMMARY:Planning', DEFAULTS_FLAG)]],
     ['timed, a rule passed as null', { recurrenceRule: null }, TIMED, [...SYDNEY, ...block(...NINE, 'SUMMARY:Planning', DEFAULTS_FLAG)]],
@@ -197,11 +202,15 @@ describe('create_calendar_event with a repeat rule', () => {
   });
 
   it('writes a time zone definition that covers the whole series', async () => {
-    const ends = async (recurrenceRule: unknown) => definitionEnds((await created({ recurrenceRule })).lines);
+    const ends = async (recurrenceRule: unknown, fields: Partial<CreateFields> = {}) => definitionEnds((await created({ ...fields, recurrenceRule })).lines);
     assert.deepEqual(await ends({ frequency: 'weekly', count: 20 }), ['20270515T000000Z']);
-    assert.deepEqual(await ends({ frequency: 'weekly', until: '2027-05-15' }), ['20270515T000000Z']);
-    // 36,600 days from the first start.
-    assert.deepEqual(await ends({ frequency: 'weekly' }), ['21270318T220000Z']);
+    // An hour after the last second of the day.
+    assert.deepEqual(await ends({ frequency: 'weekly', until: '2027-05-15' }), ['20270515T145959Z']);
+    const { lines } = await created({ recurrenceRule: { frequency: 'weekly' } });
+    assert.deepEqual(definitionEnds(lines), []);
+    assert.equal(lines.filter(l => l.startsWith('RRULE:FREQ=YEARLY;')).length, 2);
+    // New York's dates changed in 2007, so its changes are listed, for 36,600 days from the first start.
+    assert.deepEqual(await ends({ frequency: 'weekly' }, { ...NEW_YORK, start: '2005-01-10T09:00:00', end: '2005-01-10T10:00:00' }), ['21050327T140000Z']);
   });
 
   it('says only what it says for a single event', async () => {
