@@ -463,8 +463,8 @@ input. `src/approval-preview.ts` puts them there
 - **A failed lookup still asks.** The prompt then carries one fixed sentence saying so, and the
   tool accepts that sentence only word for word, because it is the one field it cannot check.
 - **A calendar create or update that mails nobody gets the fields and no decision**
-  ([#296](https://github.com/JonathanGodley/fastmail-mcp/issues/296)), an update of a whole series
-  aside (below), which leaves the call
+  ([#296](https://github.com/JonathanGodley/fastmail-mcp/issues/296)), an update of a whole series,
+  or of an occurrence and every later one, aside (below), which leaves the call
   to the client's own rules: it runs if the tool is allowed and prompts, fields shown, if it
   is not. Every other answer says `ask`. "Mails nobody" is read from the write's plan, not from
   the worded fields: a create with no guest listed, with `notify` false, or whose listed
@@ -511,6 +511,10 @@ input. `src/approval-preview.ts` puts them there
   Starts that more than one occurrence then has show as `4_shared_starts`, for one occurrence too.
   A new length shows as `3_length`, with how many edited occurrences keep their own, and an `until` a move rewrites as `3_repeat_end`, each before and
   after, and a delete of a series create could not make again says so as `5_cannot_be_remade`.
+  A write with `fromOccurrence` (#146) says "this occurrence and every later one" in `2_when`, with the
+  date, and always gets an `ask`. Where the original then ends shows as `3_original`, the series a change
+  makes as `3_new_series`, and the edited and deleted occurrences that go as `4_go_to_new_series`, or as
+  `4_drops` on a delete.
   Making an event repeat shows `3_repeats` and follows the rule for any other update.
   A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
   event's own clock and its zone named, unless the value carries its own offset. A rule, times

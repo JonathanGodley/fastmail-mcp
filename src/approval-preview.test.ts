@@ -704,7 +704,54 @@ describe('bulk and event details', () => {
       assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00');
       assert.equal(shown['4_drops'], '3 edited occurrences');
       assert.ok(!('3_repeats' in shown));
-      assert.deepEqual(asked, [['e1', true, 'true', undefined]]);
+      assert.deepEqual(asked, [['e1', true, 'true', undefined, undefined]]);
+    });
+
+    it('fromOccurrence says this and every later one, with the date, and what stays, moves and goes', async () => {
+      asked.length = 0;
+      const at = '2026-02-05T12:00:00';
+      const cut = { at, ends: { until: '2026-02-04T12:00:00' }, parts: { exclusions: 1, edited: 2 } };
+      const here = { before: at, after: at };
+      const keys = (shown: Record<string, unknown>) => Object.fromEntries(Object.entries(shown).filter(([key]) => /^[1-4]_/.test(key)));
+      const input = { fromOccurrence: at, title: 'x' };
+      const called = await preview('update_calendar_event', { eventId: 'e1', ...input }, from({ series: { firstStart: here, from: cut } }));
+      assert.deepEqual(keys(called.updatedInput), {
+        '1_change': 'Lunch', '2_when': `this occurrence and every later one, from ${at}`,
+        '3_original': 'keeps the earlier occurrences and ends on 2026-02-04T12:00:00', '3_new_series': 'the change goes to a new series',
+        '4_go_to_new_series': '2 edited occurrences and 1 exclusion for deleted occurrences',
+      });
+      assert.equal(called.permissionDecision, 'ask');
+      assert.equal((asked[0] as [string, { fromOccurrence?: unknown }])[1].fromOccurrence, at);
+
+      const counted = await show('update', { ...input, start: '2026-02-06' }, { series: {
+        firstStart: { before: at, after: '2026-02-06' }, from: { ...cut, ends: { count: 3 }, remaining: 5, now: '2026-02-07T12:00:00' },
+        switched: { to: 'all-day', from: at, transparency: 'free' },
+      } });
+      assert.equal(counted['2_when'], `this occurrence and every later one, from 2026-02-07T12:00:00, moved from ${at}, which moves to 2026-02-06`);
+      assert.equal(counted['3_original'], 'keeps the earlier occurrences and ends after 3 occurrences, deleted ones counted');
+      assert.equal(counted['3_new_series'], 'the change goes to a new series of the 5 left');
+      assert.equal(counted['3_becomes'], 'that occurrence and every later one become all-day');
+      assert.equal(counted['3_free_busy'], 'free, for all of them');
+
+      const same = await show('update', input, { unchanged: { of: 'series' }, series: { firstStart: here, from: cut } });
+      assert.deepEqual(Object.keys(keys(same)), ['1_change', '2_when', '3_no_change']);
+
+      asked.length = 0;
+      const dropped = await preview('delete_calendar_event', { eventId: 'e1', fromOccurrence: at }, from({ series: { firstStart: here, from: cut, dropped: cut.parts } }));
+      assert.deepEqual(keys(dropped.updatedInput), {
+        '1_delete': 'Lunch', '2_when': `this occurrence and every later one, from ${at}`,
+        '3_original': 'keeps the earlier occurrences and ends on 2026-02-04T12:00:00', '4_drops': '2 edited occurrences and 1 exclusion for deleted occurrences',
+      });
+      assert.equal(dropped.permissionDecision, 'ask');
+      assert.deepEqual(asked, [['e1', undefined, undefined, undefined, at]]);
+
+      for (const verb of ['update', 'delete'] as const) {
+        const unplanned = await show(verb, input, new Error('no such occurrence'));
+        assert.equal(unplanned['2_when'], `this occurrence and every later one, from ${at}`);
+        assert.match(unplanned['3_email'], /^cannot tell/);
+        await show(verb, { ...input, occurrence: at }, new Error('both'));
+      }
+      assert.equal(asked.length, 5, 'a delete naming occurrence too is planned, so that it is refused');
     });
 
     it('one that could not be planned, or names two scopes, still says every occurrence and that it cannot tell', async () => {
