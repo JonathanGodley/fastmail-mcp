@@ -282,7 +282,6 @@ describe('a create\'s approval states its repeat rule', () => {
     try {
       for (const [rule, input, refusal] of [
         [{ frequency: 'monthly', count: 6 }, at('2029-04-01T02:30:00+10:00', '2029-04-01T03:30:00+10:00'), /in the hour that repeats/],
-        [daily, at('2027-10-03T02:30:00', '2027-10-03T04:00:00'), /daylight saving skips that time/],
         [daily, at('2027-10-03T01:00:00', '2027-10-03T02:30:00'), /cannot end at '2027-10-03T02:30:00'/],
         [{ frequency: 'daily', count: 36_601 }, at('2027-01-02T09:00:00', '2027-01-02T10:00:00'), /more than 36600 days/],
         [{ frequency: 'weekly' }, at('0001-01-06T09:00:00', '0001-01-06T10:00:00'), /3 January of year 2/],
@@ -298,17 +297,21 @@ describe('a create\'s approval states its repeat rule', () => {
       setDefaultTimezone('Europe/London');
     }
   });
-  it('shows a skipped start that is moved to the end as that, beside the guests', async () => {
+  it('says when a skipped start really falls, and leaves an end no later than that to the write', async () => {
     const input = { ...event, start: '2027-10-03T02:00:00', participants: ['sam@example.com'] };
     setDefaultTimezone('Australia/Sydney');
     try {
       for (const times of [{ end: '2027-10-03T03:00:00' }, { end: '2027-10-03T02:30:00', timeZone: 'Australia/Lord_Howe' }]) {
         const out = await shown({ frequency: 'weekly', count: 10 }, { ...input, ...times });
-        assert.match(out.updatedInput['3_refused'] ?? '', /^A repeating event cannot start at '2027-10-03T02:00:00': daylight saving skips/);
+        assert.equal(out.updatedInput['3_refused'], undefined);
+        assert.equal(out.updatedInput['3_repeats'], undefined);
         assert.equal(out.updatedInput['2_will_email'], 'sam@example.com');
         assert.equal(out.permissionDecision, 'ask');
       }
-      const misshapen = await shown('often', { ...input, end: '2027-10-03T03:00:00' });
+      const taken = await shown({ frequency: 'weekly' }, { ...input, end: '2027-10-03T04:00:00' });
+      assert.equal(taken.updatedInput['3_starts'], '2027-10-03T03:00:00, because daylight saving skips 02:00 that day in Australia/Sydney; the others start at 02:00 there');
+      assert.equal(taken.updatedInput['3_repeats'], 'weekly, with no end');
+      const misshapen = await shown('often', { ...input, end: '2027-10-03T04:00:00' });
       assert.match(misshapen.updatedInput['3_refused'] ?? '', /^recurrenceRule must be an object/);
     } finally {
       setDefaultTimezone('Europe/London');
@@ -617,6 +620,15 @@ describe('bulk and event details', () => {
     const shown = (await preview('delete_calendar_event', { eventId: 'e1', occurrence: '2026-02-05T12:00' })).updatedInput;
     assert.equal(shown['1_delete'], 'one occurrence of Lunch');
     assert.equal(shown['2_when'], '2026-02-05T12:00');
+  });
+
+  it('says when a new start daylight saving skips really falls, and what the other occurrences do', async () => {
+    const skippedStart = { falls: '2027-10-03T03:30:00', clock: '2027-10-03T02:30:00', zone: 'Australia/Sydney' };
+    const starts = async (plan: Partial<WritePlan>) => (await preview('update_calendar_event', { eventId: 'e1' }, {
+      ...sources(), calendar: () => ({ ...sources().calendar(), planCalendarUpdate: async () => ({ ...NOTHING_PLANNED, skippedStart, ...plan }) }),
+    })).updatedInput['3_starts'];
+    assert.equal(await starts({ occurrence: { on: '2027-10-10T09:00:00', title: '' } }), '2027-10-03T03:30:00, because daylight saving skips 02:30 that day in Australia/Sydney');
+    assert.equal(await starts({ series: { firstStart: { before: 'a', after: 'a' } } }), '2027-10-03T03:30:00, because daylight saving skips 02:30 that day in Australia/Sydney; the others start at 02:30 there');
   });
 
   it('states the scope and date when one occurrence is changed, planned from the call\'s own arguments', async () => {

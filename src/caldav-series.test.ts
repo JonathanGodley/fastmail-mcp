@@ -294,6 +294,9 @@ describe('seriesEndMs', () => {
     assert.equal(end(master, editedTo('20270601T090000')), at('2027-06-01T11:00:00'));
     assert.equal(end(editedTo('20270601T090000'), master), at('2027-06-01T11:00:00'));
     assert.equal(end(master, editedTo('20270101T090000')), at('2027-03-12T10:00:00'));
+    // All-day, though it is stored as a clock with no zone.
+    assert.equal(end(vevent('DTSTART;VALUE=DATE:20270310', 'RRULE:FREQ=DAILY;COUNT=3'), vevent('RECURRENCE-ID;VALUE=DATE:20270311',
+      'DTSTART:20270601T133000', 'DURATION:PT1H', 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE')), at('2027-06-02'));
   });
 
   it('never comes for a rule with no end, outside the menu or past the step limit, whatever was edited', () => {

@@ -504,6 +504,7 @@ input. `src/approval-preview.ts` puts them there
   `3_no_change`, for one occurrence too. A new repeat rule shows as `3_repeats`, and so does taking the
   rule off; that and a delete count the exclusions and edited occurrences that go, as `4_drops`, and
   `4_event_left` says when the event left is a first occurrence that had been deleted or edited.
+  A start of a repeating event, or of one occurrence, that daylight saving skips shows as `3_starts`, with when it really falls.
   A new length shows as `3_length`, with how many edited occurrences keep their own, and an `until` a move rewrites as `3_repeat_end`, each before and
   after, and a delete of a series create could not make again says so as `5_cannot_be_remade`.
   Making an event repeat shows `3_repeats` and follows the rule for any other update.
@@ -2089,7 +2090,9 @@ the same one-multiget-per-calendar read that settles `isRecurring` (`readStoredR
 override whose `RECURRENCE-ID` names the same occurrence (a floating one compared on its clock),
 else the `RDATE` value that produced it, else the master. A floating start, and a floating
 `RECURRENCE-ID`, drops its `Z` and keeps the clock, because the expansion relabels a floating
-time as UTC without shifting it. `calendar-window-frames.probe.mjs` measures that relabel for a
+time as UTC without shifting it. One kind of floating start is not shown as a clock: an edited
+occurrence of an all-day series that carries `SHOW-WITHOUT-TIME`, which is read as all-day on its
+clock's date (`isDayStoredAsClock`, #146). `calendar-window-frames.probe.mjs` measures that relabel for a
 one-off, for each occurrence of a floating series, for an override's start and for its
 `RECURRENCE-ID`: each comes back as its stored clock with `Z` appended. The row is then judged, sorted and shown on that clock in the configured zone.
 The expanded end is on the start's frame (`get_mydtend`, imap/ical_support.c), so it follows
@@ -2186,8 +2189,12 @@ instant (both carry `Z`/an offset, or the other is stored in UTC); beside a wall
 refused, since the pair would otherwise be in two forms. On update, a stored UTC side whose
 rewrite would land in that second pass keeps the pair in UTC. A write moves a skipped clock
 forward and its refusals say so, but a plain `occurrence` in the gap is refused: read forward, it
-would name the next occurrence. A repeating event's start is refused there too, new or moved, and so is the new start
-of one occurrence; both refuse a start in the second pass and an end in the gap. An end in the
+would name the next occurrence. A repeating event's start, or one occurrence's new one, is stored
+in the gap as given, because every other occurrence has that clock (`settleSeriesClock`). It is
+refused only where the zone it is read in is not the one it is stored in. The server's expansion
+puts such an occurrence at 03:30 (measured), so that is what a read shows and what `occurrence`
+takes; the series' own clock is what is stored for it (`seriesClockAt`). Both refuse a start in
+the second pass and an end in the gap. An end in the
 second pass is taken, because a repeating event is stored with the time that passes, not with an
 end (#146).
 

@@ -314,7 +314,6 @@ it('recurrenceRuleLine names a start it cannot read', () => {
 
 describe('a repeating event the write refuses is refused by newSeriesRule in the same words', () => {
   const SECOND_PASS = /^A repeating event cannot start in the hour that repeats when daylight saving ends, and start ".*" falls in its second pass in time zone "Australia\/Sydney"\. Pick another time\.$/;
-  const SKIPPED = /^A repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pick another time\.$/;
   const SKIPPED_END = /^A repeating event cannot end at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pass another end\.$/;
   const late = { start: '2027-04-04T02:30:00+10:00', end: '2027-04-04T03:30:00+10:00' };
   const skipped = { start: '2027-10-03T02:30:00', end: '2027-10-03T04:00:00' };
@@ -322,10 +321,9 @@ describe('a repeating event the write refuses is refused by newSeriesRule in the
     ['a start in the second pass, monthly', { start: '2029-04-01T02:30:00+10:00', end: '2029-04-01T03:30:00+10:00' }, { frequency: 'monthly', count: 6 }, SECOND_PASS],
     ['a start in the second pass, weekly', late, { frequency: 'weekly', byDay: ['saturday', 'sunday'], count: 4 }, SECOND_PASS],
     ['both in the second pass, until that day', { start: late.start, end: '2027-04-04T02:45:00+10:00' }, { frequency: 'daily', until: '2027-04-04' }, SECOND_PASS],
-    ['a start in the skipped hour, counted', skipped, { frequency: 'daily', count: 3 }, SKIPPED],
-    ['a start in the skipped hour, until', skipped, { frequency: 'weekly', until: '2027-10-10T02:30:00' }, SKIPPED],
-    ['a start in the skipped hour, moved to the end', { start: '2027-10-03T02:00:00', end: '2027-10-03T03:00:00' }, { frequency: 'weekly', count: 10 }, /^A repeating event cannot start at "2027-10-03T02:00:00": daylight saving skips/],
-    ['a start in a skipped half hour, moved to the end', { timeZone: 'Australia/Lord_Howe', start: '2027-10-03T02:00:00', end: '2027-10-03T02:30:00' }, { frequency: 'weekly' }, /daylight saving skips .* "Australia\/Lord_Howe"/],
+    ['an end when a skipped start really falls', { start: skipped.start, end: '2027-10-03T03:30:00' }, { frequency: 'daily', count: 3 },
+      /^end must be later than start.*start "2027-10-03T02:30:00" \(no such clock in time zone "Australia\/Sydney", which skips it when daylight saving starts, so it falls at 2027-10-03T03:30:00 there; read as 2027-10-03T03:30:00 in time zone "Australia\/Sydney"\)/],
+    ['an end when a start in a skipped half hour really falls', { timeZone: 'Australia/Lord_Howe', start: '2027-10-03T02:00:00', end: '2027-10-03T02:30:00' }, { frequency: 'weekly' }, /^end must be later than start.*so it falls at 2027-10-03T02:30:00 there/],
     ['an end in the skipped hour', { start: '2027-10-03T01:30:00', end: '2027-10-03T02:30:00' }, { frequency: 'weekly', count: 10 }, SKIPPED_END],
     ['a last end out of reach', {}, { frequency: 'daily', count: 36_601 }, /runs for more than 36600 days/],
     ['a start too early for a time zone definition', { start: '0001-01-06T09:00:00', end: '0001-01-06T10:00:00' }, { frequency: 'weekly' }, /must start on or after 3 January of year 2/],
@@ -349,7 +347,7 @@ describe('a repeating event the write refuses is refused by newSeriesRule in the
       assert.throws(() => newSeriesRule(event), { message: refusal });
     });
   }
-  it('while a single event at a skipped time is still moved forward, and a series may start in the first pass', async () => {
+  it('a single event at a skipped time is still moved forward, and a series may start in the first pass', async () => {
     assert.ok((await created(skipped)).lines.includes('DTSTART;TZID=Australia/Sydney:20271003T033000'));
     const first = await created({ start: '2027-04-04T02:30:00', end: '2027-04-04T02:45:00', recurrenceRule: { frequency: 'daily' } });
     assert.ok(first.lines.includes('DTSTART;TZID=Australia/Sydney:20270404T023000'));
@@ -416,5 +414,42 @@ describe('recurrenceRuleLine for a floating series', () => {
     assert.equal(event.floating, true);
     assert.deepEqual(event.recurrenceRule, { frequency: 'daily', until: '2027-02-07T23:59:59' });
     assert.equal(recurrenceRuleLine(event.recurrenceRule!, at), rule);
+  });
+});
+
+describe('a repeating event whose start daylight saving skips', () => {
+  const timesOf = (event: string[]) => event.filter(l => /^(DTSTART|DTEND|DURATION)/.test(l));
+  const lasts = (length: string) => ` Each occurrence lasts ${length}: daylight saving skips the start of the first one, which falls later that day, so others can end at another clock time.`;
+
+  it('is stored as the time given, and lasts from when it really falls', async () => {
+    const cases: Array<[Partial<CreateFields>, string[], string]> = [
+      [{ start: '2027-10-03T02:30:00', end: '2027-10-03T04:30:00' }, ['DTSTART;TZID=Australia/Sydney:20271003T023000', 'DURATION:PT1H'],
+        ` Start 2027-10-03T03:30:00 (written in zone "Australia/Sydney" as 2027-10-03T02:30:00); end 2027-10-03T04:30:00 (written in zone "Australia/Sydney").${lasts('1 hour')}`],
+      [{ start: '2027-10-03T02:00:00', end: '2027-10-03T02:45:00', timeZone: 'Australia/Lord_Howe' }, ['DTSTART;TZID=Australia/Lord_Howe:20271003T020000', 'DURATION:PT15M'],
+        ` Start 2027-10-03T01:30:00 (written in zone "Australia/Lord_Howe" as 2027-10-03T02:00:00); end 2027-10-03T01:45:00 (written in zone "Australia/Lord_Howe" as 2027-10-03T02:45:00).${lasts('15 minutes')}`],
+      [{ start: '2027-03-14T02:30:00', end: '2027-03-14T04:30:00', timeZone: 'America/New_York' }, ['DTSTART;TZID=America/New_York:20270314T023000', 'DURATION:PT1H'],
+        ` Start 2027-03-14T18:30:00 (written in zone "America/New_York" as 2027-03-14T02:30:00); end 2027-03-14T19:30:00 (written in zone "America/New_York" as 2027-03-14T04:30:00).${lasts('1 hour')}`],
+    ];
+    for (const [fields, times, said] of cases) {
+      const { event, result } = await created({ ...fields, recurrenceRule: { frequency: 'weekly' } });
+      assert.deepEqual(timesOf(event), times);
+      assert.equal(describeCreateCalendarEventResult(result), said);
+    }
+  });
+
+  it('is read back at the time it falls at, and its rule and definition are as for any other start', async () => {
+    const { client, event, data, result } = await created({ start: '2027-10-03T02:30:00', end: '2027-10-03T04:30:00', recurrenceRule: { frequency: 'weekly', until: '2027-10-17T02:30:00' } });
+    const read = (await client.getCalendarEventById(result.eventId)).event;
+    assert.deepEqual([read.start, read.end], ['2027-10-03T03:30:00', '2027-10-03T04:30:00']);
+    assert.ok(event.includes('RRULE:FREQ=WEEKLY;UNTIL=20271016T153000Z'), event.join('\n'));
+    const plain = await created({ start: '2027-10-03T03:30:00', end: '2027-10-03T04:30:00', recurrenceRule: { frequency: 'weekly', until: '2027-10-17T02:30:00' } });
+    const definition = (text: string) => text.split('BEGIN:VEVENT')[0];
+    assert.equal(definition(data), definition(plain.data));
+  });
+
+  it('is told to the approval preview with the time it really falls at', () => {
+    const planned = (fields: object) => newSeriesRule({ ...TIMED, end: '2027-10-03T04:30:00', recurrenceRule: { frequency: 'weekly' }, ...fields })?.skippedStart;
+    assert.deepEqual(planned({ start: '2027-10-03T02:30:00' }), { falls: '2027-10-03T03:30:00', clock: '2027-10-03T02:30:00', zone: 'Australia/Sydney' });
+    assert.equal(planned({ start: '2027-10-03T03:30:00' }), undefined);
   });
 });

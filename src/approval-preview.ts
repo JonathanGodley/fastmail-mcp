@@ -8,7 +8,7 @@ import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
 import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEventLeft, describeNoChange, describeOwnLengths, newSeriesRule, newTimesRefused } from './caldav-client.js';
-import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
+import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
 import { memoCallState } from './memo.js';
@@ -235,11 +235,19 @@ const seriesWhen = ({ before, after }: { before: string; after: string }) =>
 
 const becomes = (change: { before: string; after: string } | undefined) => change && `${shown(change.before)}, which becomes ${shown(change.after)}`;
 
+/** When a start daylight saving skips really falls (#146), and what the rest of the series does. */
+const startWords = ({ falls, clock, zone }: SkippedStart, isOneOccurrence: boolean) => {
+  const time = clock.slice(11).replace(/:00$/, '');
+  return `${falls}, because daylight saving skips ${time} that day in ${zone}${isOneOccurrence ? '' : `; the others start at ${time} there`}`;
+};
+
 /** What a write does to the repeat (#146): the rule it sets, and what it does away with. */
-function repeatFields({ series, repeats, unchanged }: WritePlan): Record<string, string | undefined> {
+function repeatFields(plan: WritePlan): Record<string, string | undefined> {
+  const { series, repeats, unchanged, skippedStart } = plan;
   return {
     '3_no_change': unchanged && `nothing will be written: ${shown(describeNoChange(unchanged), REFUSAL_MAX)}`,
     '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats && repeatWords(repeats.rule, repeats.untilZone),
+    '3_starts': skippedStart && startWords(skippedStart, plan.occurrence !== undefined),
     '3_length': series?.length && [becomes(series.length), series.length.keepOwn && describeOwnLengths(series.length.keepOwn)].filter(Boolean).join('; '),
     '3_repeat_end': becomes(series?.ruleEnd),
     '4_drops': series?.dropped && describeDropped(series.dropped),
@@ -356,6 +364,7 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Built
     // Times that are wrong without a rule too get no `ask`, with one or without.
     const series = newTimesRefused(args) ? undefined : newSeriesRule(args);
     if (series) fields['3_repeats'] = repeatWords(series.rule, series.untilZone);
+    if (series?.skippedStart) fields['3_starts'] = startWords(series.skippedStart, false);
     const reminders = coerceReminders(args.reminders);
     // A date-only start is the one spelling create makes an all-day event from.
     const allDay = /^\d{4}-\d{2}-\d{2}$/.test(String(args.start).trim());

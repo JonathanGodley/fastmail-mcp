@@ -631,7 +631,6 @@ describe('update_calendar_event series: a move that is refused', () => {
   it('times create refuses for a series', async () => {
     // 3 October 2027: Sydney skips 02:00 to 03:00. 4 April 2027: it has them twice.
     const spring = record([swapped(SERIES, { DTSTART: at('DTSTART', '20271003T090000'), EXDATE: undefined })]);
-    await refusesAll(spring, { start: '2027-10-03T02:30:00' }, /^A repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips/);
     await refusesAll(spring, { start: '2027-10-03T01:00:00', end: '2027-10-03T02:30:00' }, /^A repeating event cannot end at "2027-10-03T02:30:00": daylight saving skips/);
     const autumn = record([swapped(SERIES, { DTSTART: at('DTSTART', '20270404T090000'), EXDATE: undefined })]);
     await refusesAll(autumn, { start: '2027-04-04T02:30:00+10:00' }, /^A repeating event cannot start in the hour that repeats/);
@@ -823,14 +822,12 @@ describe('update_calendar_event: making an event repeat', () => {
     const passed = await change(utc, { recurrenceRule, start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' });
     assert.ok(passed.blocks[0].includes(at('DTSTART', '20270107T090000')));
     const stored = (from: string, to: string) => record([vevent(at('DTSTART', from), at('DTEND', to), 'SEQUENCE:3')]);
-    await refuses(stored('20271003T023000', '20271003T050000'), { recurrenceRule }, /^A repeating event cannot start at "2027-10-03T02:30:00", as this one is stored: daylight saving skips/);
     await refuses(stored('20271003T010000', '20271003T023000'), { recurrenceRule }, /^A repeating event cannot end at "2027-10-03T02:30:00", as this one is stored: daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pass another end too\. Nothing was changed\.$/);
     // A passed end is judged itself, though it names the moment the skipped one is read as.
     const night = stored('20271002T230000', '20271003T023000');
     const kept = await change(night, { recurrenceRule, end: '2027-10-03T03:30:00' });
     assert.ok(kept.blocks[0].includes('DURATION:PT3H30M'));
     await refuses(night, { recurrenceRule, start: '2027-10-02T23:00:00' }, /^A repeating event cannot end at "2027-10-03T02:30:00", as this one is stored/);
-    await refuses(record([SINGLE]), { recurrenceRule, start: '2027-10-03T02:30:00', end: '2027-10-03T05:00:00' }, /^A repeating event cannot start at "2027-10-03T02:30:00": /);
     await refuses(record([SINGLE]), { recurrenceRule: { frequency: 'hourly' } }, /recurrenceRule\.frequency must be/);
     await refuses(record([SINGLE]), { recurrenceRule: { frequency: 'yearly', count: 200 } }, /runs for more than 36600 days/);
   });
@@ -1198,7 +1195,7 @@ describe('what a whole-series write says and refuses', () => {
   it('a series whose times create refuses is not called remakeable, before the delete or after', async () => {
     const plain = { EXDATE: undefined };
     const cases: Array<[string, string[], boolean]> = [
-      ['a skipped start', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20271003T023000') }), false],
+      ['a skipped start', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20271003T023000') }), true],
       ['a crossing', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20271003T013000'), DURATION: at('DTEND', '20271003T043000') }), true],
       ['a crossing stored as a length', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20271003T013000'), DURATION: 'DURATION:PT2H' }), true],
       ['an end in the second pass', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20270404T013000'), DURATION: 'DURATION:PT2H' }), true],
@@ -1332,5 +1329,155 @@ describe('what a whole-series write says and refuses', () => {
     };
     await formatters(1);
     assert.ok(await formatters(60) < 60, 'fewer than one for each edited occurrence');
+  });
+});
+
+describe('a whole all-day series with an edited occurrence stored as a clock with no zone', () => {
+  const alarm = (trigger: string) => ['BEGIN:VALARM', 'UID:alarm-1', `TRIGGER;RELATED=START:${trigger}`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+  const CAMP = vevent('DTSTART;VALUE=DATE:20270201', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Camp', 'TRANSP:TRANSPARENT', 'SEQUENCE:3');
+  const edited = (clock = '20270208T133000', length = 'P1D', ...more: string[]) =>
+    vevent('RECURRENCE-ID;VALUE=DATE:20270208', `DTSTART:${clock}`, `DURATION:${length}`, 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE', 'SUMMARY:Camp', 'TRANSP:TRANSPARENT', 'SEQUENCE:3', ...more);
+
+  it('a move of the dates changes only which occurrence it is, midnight included', async () => {
+    for (const clock of ['20270208T133000', '20270208T000000']) {
+      const { blocks, data } = await changeAll(record([CAMP, edited(clock)], []), { start: '2027-02-03', moveSeriesTo: true });
+      assert.deepEqual(sorted(blocks), sorted([changed(CAMP, { DTSTART: 'DTSTART;VALUE=DATE:20270203' }), changed(edited(clock), { RECURRENCE: 'RECURRENCE-ID;VALUE=DATE:20270210' })]));
+      assert.ok(!data.includes('VTIMEZONE'), 'nothing in it is in a time zone');
+    }
+  });
+
+  it('it takes a new title and length where it had the series\' own', async () => {
+    const [, block] = (await changeAll(record([CAMP, edited()], []), { title, start: '2027-02-01', end: '2027-02-03' })).blocks;
+    assert.deepEqual([...block].sort(), [...changed(edited(), { DURATION: 'DURATION:P2D', SUMMARY: 'SUMMARY:New' })].sort());
+    const own = await changeAll(record([CAMP, edited('20270208T133000', 'PT2H')], []), { start: '2027-02-01', end: '2027-02-03' });
+    assert.ok(own.blocks[1].includes('DURATION:PT2H'));
+    assert.equal(own.result.series?.length?.keepOwn, 1);
+  });
+
+  it('a stored copy without its mark, which would show a time, is not confirmed', async () => {
+    const { client } = makeServer(record([CAMP, edited()], []), undefined, (land, sent) => { land(sent!.replace(/^SHOW-WITHOUT-TIME.*\r\n/m, '')); return { status: 204 }; });
+    assert.match((await accepted(client.updateCalendarEvent(UID, { series: true, title }))).unconfirmed?.failure ?? '', /^Not confirmed/);
+  });
+
+  it('it takes new reminders where its own go off at the series\' day and clock', async () => {
+    const triggers = (block: string[]) => block.filter(l => l.startsWith('TRIGGER')).map(l => l.split(':')[1]);
+    const run = async (own: string) => (await changeAll(record([inserted(CAMP, ...alarm('-PT15H')), edited('20270208T133000', 'P1D', ...alarm(own))], []),
+      { reminders: [{ daysBefore: 0, at: '08:00' }] as any, replaceReminders: true })).blocks.map(triggers);
+    assert.deepEqual(await run('-PT28H30M'), [['PT8H'], ['-PT5H30M']]);
+    assert.deepEqual(await run('-PT15H'), [['PT8H'], ['-PT15H']]);
+  });
+});
+
+describe('a series that starts at a time daylight saving skips', () => {
+  // 3 October 2027: Sydney skips 02:00 to 03:00, so a start at 02:30 falls at 03:30.
+  const SKIPPED = '2027-10-03T02:30:00';
+  const FALLS = '2027-10-03T03:30:00';
+  const startingAt = (clock: string) => swapped(SERIES, { DTSTART: at('DTSTART', `20271003T${clock}`), EXDATE: at('EXDATE', `20271010T${clock}`) });
+  const times = (block: string[]) => block.filter(l => /^(DTSTART|DTEND|DURATION)/.test(l));
+  const startText = /Start 2027-10-03T03:30:00 \(written in zone "Australia\/Sydney" as 2027-10-03T02:30:00\)/;
+  const said = (result: Parameters<typeof updateCalendarEventContent>[0]) => updateCalendarEventContent(result, '')[0].text;
+  const planned = async (stored: string, fields: UpdateEventFields) => (await accepted(makeServer(stored).client.planCalendarUpdate(UID, fields))).skippedStart;
+  const TOLD = { falls: FALLS, clock: SKIPPED, zone: SYDNEY };
+
+  it('a new start there is stored as given, whatever it was, and shown where it falls', async () => {
+    // From 03:30 it is the same moment that day and another time on every other.
+    for (const from of ['090000', '033000']) {
+      const { blocks, result } = await changeAll(record([startingAt(from)]), { start: SKIPPED });
+      assert.deepEqual(blocks[0].filter(l => /^(DTSTART|DURATION|EXDATE)/.test(l)), [at('DTSTART', '20271003T023000'), 'DURATION:PT1H', at('EXDATE', '20271010T023000')], from);
+      assert.match(said(result), startText);
+      assert.deepEqual(await planned(record([startingAt(from)]), { series: true, start: SKIPPED }), TOLD);
+    }
+  });
+
+  it('its end is judged by when it really falls', async () => {
+    const { blocks } = await changeAll(record([startingAt('090000')]), { start: SKIPPED, end: '2027-10-03T04:30:00' });
+    assert.deepEqual(times(blocks[0]), [at('DTSTART', '20271003T023000'), 'DURATION:PT1H']);
+    await refusesAll(record([startingAt('090000')]), { start: SKIPPED, end: FALLS }, /^end must be later than start.*so it falls at 2027-10-03T03:30:00 there/);
+  });
+
+  it('the start a read shows is the one stored, and keeps it', async () => {
+    const stored = record([startingAt('023000')]);
+    for (const start of [SKIPPED, FALLS]) {
+      const { client, puts } = makeServer(stored);
+      assert.deepEqual((await accepted(client.updateCalendarEvent(UID, { series: true, start }))).unchanged, { of: 'series' });
+      assert.equal(puts.length, 0);
+    }
+    const { blocks } = await changeAll(stored, { start: FALLS, end: '2027-10-03T05:30:00' });
+    assert.deepEqual(times(blocks[0]), [at('DTSTART', '20271003T023000'), 'DURATION:PT2H']);
+    const elsewhere = await changeAll(stored, { start: '2027-10-03T09:00:00' });
+    assert.deepEqual(times(elsewhere.blocks[0]), [at('DTSTART', '20271003T090000'), 'DURATION:PT1H']);
+    assert.equal(await planned(stored, { series: true, title }), undefined, 'the call gives no start');
+  });
+
+  it('a start skipped in one zone and stored in another is refused, and the zone to give it in is named', async () => {
+    const inZone = (line: string) => record([swapped(SERIES, { DTSTART: line, EXDATE: undefined })], []);
+    await refusesAll(inZone('DTSTART;TZID=Asia/Tokyo:20271003T090000'), { start: SKIPPED },
+      /^A repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney", and the start is stored in time zone "Asia\/Tokyo"\. Give the times passed on that zone's clock, with timeZone: "Asia\/Tokyo"\.$/);
+    await refusesAll(inZone('DTSTART:20271003T000000Z'), { start: SKIPPED }, /, and the start is stored in time zone "UTC"\. Give the times passed on that zone's clock, with timeZone: "UTC"\.$/);
+    await refusesAll(inZone('DTSTART:20271003T090000'), { start: SKIPPED, timeZone: SYDNEY }, /, and the start is stored with no time zone\. Give the times passed with no timeZone\.$/);
+  });
+
+  it('an event made to repeat keeps such a start, passed or stored, and says when it falls', async () => {
+    const recurrenceRule = { frequency: 'weekly' };
+    const given = await change(record([SINGLE]), { recurrenceRule, start: SKIPPED, end: '2027-10-03T04:30:00' });
+    assert.deepEqual(times(given.blocks[0]), [at('DTSTART', '20271003T023000'), 'DURATION:PT1H']);
+    assert.match(said(given.result), startText);
+    assert.deepEqual(await planned(record([SINGLE]), { recurrenceRule, start: SKIPPED, end: '2027-10-03T04:30:00' }), TOLD);
+    const held = record([vevent(at('DTSTART', '20271003T023000'), at('DTEND', '20271003T050000'), 'SEQUENCE:3')]);
+    const kept = await change(held, { recurrenceRule });
+    assert.deepEqual(times(kept.blocks[0]), [at('DTSTART', '20271003T023000'), 'DURATION:PT1H30M']);
+    assert.match(said(kept.result), startText);
+    assert.deepEqual(await planned(held, { recurrenceRule }), TOLD);
+    assert.equal(await planned(record([SINGLE]), { recurrenceRule }), undefined);
+    // Without a rule the start is moved forward, as it always was.
+    const single = await change(record([SINGLE]), { start: SKIPPED, end: '2027-10-03T04:30:00' });
+    assert.ok(single.blocks[0].includes(at('DTSTART', '20271003T033000')));
+  });
+
+  it('a stored end that is not after when a skipped start really falls is refused, never kept as no length', async () => {
+    const recurrenceRule = { frequency: 'weekly' };
+    const refusal = (end: string) => new RegExp(`^The stored end "${end}" cannot be kept: daylight saving skips the stored start "2027-10-03T02:30:00" that day in time zone "Australia/Sydney", `
+      + 'so the event really starts at 2027-10-03T03:30:00 there, and that end is not after it\\. Pass end too\\. Nothing was changed\\.$');
+    for (const clock of ['030000', '033000']) {
+      const held = record([vevent(at('DTSTART', '20271003T023000'), at('DTEND', `20271003T${clock}`), 'SEQUENCE:3')]);
+      const end = refusal(`2027-10-03T${clock.slice(0, 2)}:${clock.slice(2, 4)}:00`);
+      await refuses(held, { recurrenceRule }, end);
+      await refuses(held, { recurrenceRule, start: '2027-10-04T09:00:00' }, end);
+      const given = await change(held, { recurrenceRule, end: '2027-10-03T04:00:00' });
+      assert.deepEqual(times(given.blocks[0]), [at('DTSTART', '20271003T023000'), 'DURATION:PT30M']);
+      await refusesAll(record([swapped(startingAt('023000'), { DURATION: at('DTEND', `20271003T${clock}`) })]), { start: '2027-10-03T09:00:00' }, end);
+    }
+  });
+
+  it('the start a read shows is still no change on a series with such an end, alone or beside another field', async () => {
+    for (const clock of ['030000', '033000']) {
+      const stored = record([swapped(startingAt('023000'), { DURATION: at('DTEND', `20271003T${clock}`) })]);
+      for (const start of [FALLS, SKIPPED]) {
+        const { client, puts } = makeServer(stored);
+        assert.deepEqual((await accepted(client.updateCalendarEvent(UID, { series: true, start }))).unchanged, { of: 'series' }, `${clock} ${start}`);
+        assert.equal(puts.length, 0);
+        const { blocks } = await changeAll(stored, { start, title });
+        assert.deepEqual(times(blocks[0]), [at('DTSTART', '20271003T023000'), at('DTEND', `20271003T${clock}`)]);
+        assert.ok(blocks[0].includes(`SUMMARY:${title}`));
+      }
+    }
+  });
+
+  it('no length is told where the event has none', async () => {
+    for (const lines of [[], ['DURATION:PT0S']]) {
+      const { result } = await change(record([vevent(at('DTSTART', '20271003T023000'), ...lines, 'SEQUENCE:3')]), { recurrenceRule: { frequency: 'weekly' } });
+      assert.match(said(result), startText);
+      assert.doesNotMatch(said(result), /Each occurrence lasts/);
+    }
+  });
+
+  it('a new rule alone on such a series says when the start falls, in the plan and the result', async () => {
+    const recurrenceRule = { frequency: 'daily' };
+    const { result } = await changeAll(record([startingAt('023000')]), { recurrenceRule });
+    assert.match(said(result), startText);
+    assert.deepEqual(await planned(record([startingAt('023000')]), { series: true, recurrenceRule }), TOLD);
+    assert.equal(await planned(record([startingAt('023000')]), { series: true, recurrenceRule: { frequency: 'weekly' } }), undefined, 'the rule it has');
+    assert.equal(await planned(record([startingAt('090000')]), { series: true, recurrenceRule }), undefined);
+    assert.equal((await changeAll(record([startingAt('090000')]), { recurrenceRule })).result.start, undefined);
   });
 });
