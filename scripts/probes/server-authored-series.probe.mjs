@@ -16,7 +16,8 @@
 //
 // WHY THE FIXTURES PERSIST. A person has to view them, so `create` leaves them in place and only
 // `cleanup` removes them. Three never end, so an un-run `cleanup` leaves a calendar that repeats
-// for good, one series of it with pop-up reminders.
+// for good. Only the reminders series can alert anyone, by pop-up: the other eight are made with an
+// empty reminder list, since one left out makes an event follow the calendar's default reminders.
 //
 // NEVER TOUCH A COLLECTION IT DID NOT MINT. `cleanup` deletes whole collections, and a display
 // name cannot identify one: a target must carry the name AND a last path segment starting with
@@ -71,8 +72,8 @@ const { check, failures } = makeChecker();
 async function dav(method, url, { body, headers = {} } = {}) {
   const res = await fetch(url, {
     method,
-    // A redirected DELETE would land on a URL the path test never saw.
-    redirect: method === 'DELETE' ? 'manual' : 'follow',
+    // A redirected write would land on a URL the path test never saw.
+    redirect: method === 'PROPFIND' || method === 'REPORT' ? 'follow' : 'manual',
     headers: {
       Authorization: AUTH,
       ...(body !== undefined ? { 'Content-Type': 'text/xml;charset=UTF-8' } : {}),
@@ -82,6 +83,10 @@ async function dav(method, url, { body, headers = {} } = {}) {
   });
   return { status: res.status, statusText: res.statusText, text: await res.text() };
 }
+
+const succeeded = res => res.status >= 200 && res.status < 300;
+const outcomeOf = res => `HTTP ${res.status} ${res.statusText}` +
+  (res.status >= 300 && res.status < 400 ? ', a redirect, which this probe never follows on a write' : '');
 
 /** A PROPFIND or REPORT, which must answer 207: any other answer would read as "nothing there". */
 async function davRead(method, url, body, depth) {
@@ -309,7 +314,7 @@ function buildFixtures(zone, now = Date.now()) {
   ].map(fixture => {
     const { start, timeZone = zone } = fixture.args;
     const clock = start.slice(10);
-    return { ...fixture, zone: timeZone, starts: fixture.dates.map(date => date + clock) };
+    return { ...fixture, args: { reminders: [], ...fixture.args }, zone: timeZone, starts: fixture.dates.map(date => date + clock) };
   });
 }
 // --- end of the fixtures --------------------------------------------------------------------
@@ -353,8 +358,16 @@ async function configuredZoneOf(client) {
   // A build without the parameter ignores it, and would write nine single events.
   check('the built server\'s create_calendar_event takes recurrenceRule', 'recurrenceRule' in properties,
     'recurrenceRule' in properties ? '' : 'run `npm run build` first');
-  const zone = /configured zone \(([^)]+)\)/.exec(properties.timeZone?.description ?? '')?.[1];
-  check('the server reports its configured zone', zone !== undefined, zone);
+  // The name can be followed by a note in brackets of its own.
+  const zone = /configured zone \(([^\s)]+)/.exec(properties.timeZone?.description ?? '')?.[1];
+  try {
+    if (zone === undefined) throw new Error('none found in the timeZone description');
+    clockIn(Date.now(), zone);
+    check('the server reports a configured zone this probe can use', true, zone);
+  } catch (err) {
+    check('the server reports a configured zone this probe can use', false, err.message);
+    return undefined;
+  }
   return 'recurrenceRule' in properties ? zone : undefined;
 }
 
@@ -381,6 +394,9 @@ async function runCreate() {
       console.error('\nStopping: nothing was written.');
       return;
     }
+    // Before anything is minted, so that a fixture that cannot be built leaves nothing behind.
+    const fixtures = buildFixtures(zone);
+
     const homeUrl = await discoverHome();
     console.log(`Calendar home: ${redact(homeUrl)}`);
     console.log(`Temporary calendar display name: ${JSON.stringify(CAL_NAME)}`);
@@ -408,9 +424,8 @@ async function runCreate() {
         `<c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>` +
         `</d:prop></d:set></c:mkcalendar>`,
     });
-    const made = mk.status >= 200 && mk.status < 300;
-    check('MKCALENDAR created the temporary collection', made, `HTTP ${mk.status} ${mk.statusText}`);
-    if (!made) {
+    check('MKCALENDAR created the temporary collection', succeeded(mk), outcomeOf(mk));
+    if (!succeeded(mk)) {
       // Terminal: any existing calendar used instead would be one `cleanup` must not delete.
       console.error('\nStopping: this probe never writes into a calendar it did not mint. No event was written.');
       return;
@@ -426,7 +441,6 @@ async function runCreate() {
     check('the freshly minted collection is listed by list_calendars', visible);
     if (!visible) return;
 
-    const fixtures = buildFixtures(zone);
     for (const fixture of fixtures) await runFixture(client, calendarUrl, fixture, zone);
 
     const stored = await fetchResources(calendarUrl);
@@ -468,10 +482,11 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
     const storedStart = linesNamed(blocks[0], 'DTSTART')[0];
     check(`${title}: the stored start is the one expected`, storedStart === wantedStart,
       `expected ${wantedStart}, stored ${storedStart ?? 'none'}`);
-    if (args.reminders) {
-      const alarms = resource.data.match(/^BEGIN:VALARM$/gm)?.length ?? 0;
-      check(`${title}: every reminder is stored`, alarms === args.reminders.length, `${alarms} of ${args.reminders.length}`);
-    }
+    const alarms = (resource.data.replace(/\n[ \t]/g, '').match(/^BEGIN:VALARM$[\s\S]*?^END:VALARM$/gm) ?? [])
+      .map(alarm => /^ACTION[;:].*$/m.exec(alarm)?.[0] ?? '(no ACTION)');
+    check(`${title}: ${args.reminders.length} reminder(s) stored, each a pop-up`,
+      alarms.length === args.reminders.length && alarms.every(action => action === 'ACTION:DISPLAY'),
+      `stored ${alarms.join(', ') || 'none'}`);
 
     const window = expansionWindow(fixture);
     const expanded = (await fetchResources(calendarUrl, window)).find(r => r.href === resource.href);
@@ -517,7 +532,7 @@ async function runCleanup() {
       check('its events could be listed', false, redact(err?.message ?? String(err)));
     }
     const del = await dav('DELETE', url);
-    check('DELETE of the collection succeeded', del.status >= 200 && del.status < 300, `HTTP ${del.status} ${del.statusText}`);
+    check('DELETE of the collection succeeded', succeeded(del), outcomeOf(del));
   }
 
   const left = (await collectionsNamed(homeUrl)).minted;

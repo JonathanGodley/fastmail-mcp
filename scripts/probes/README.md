@@ -70,7 +70,7 @@ failure.
   Those two **leave their fixtures in the account between their
   two phases**, because a human has to open the Fastmail client and look at them, which
   cannot happen inside a script run. The `create` phase writes four events, or nine
-  repeating ones (three with no end, one of those with pop-up reminders), into a
+  repeating ones (three with no end; only the reminders one can alert, by pop-up), into a
   temporary collection and exits with them in place; the `cleanup` phase deletes those
   collections whole, taking every event inside them in one request. Nothing else sweeps
   them, so a `create` that is never followed by a `cleanup` leaves a stray calendar
@@ -152,4 +152,5 @@ and clear them by hand if you care.
 
 `jmaplib.mjs` is a minimal raw-JMAP helper (session, Email/set, blob upload,
 tiny PNG generator) used to build fixtures outside the server under test.
-`probelib.mjs` holds the shared check harness and response parsing.
+`probelib.mjs` holds the shared check harness, response parsing, and the path test that decides
+which calendar collections the two `server-authored-*` probes may write into or delete.
