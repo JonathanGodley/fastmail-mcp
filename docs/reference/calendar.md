@@ -425,6 +425,18 @@ The response and the approval prompt give the first start and the rule before an
 - The rule may give fewer occurrences up to an `until` that did not move.
 - A start after `until` is taken. The calendar server then lists no occurrence of the series but edited ones, while the bare id still reads it and Fastmail shows it once, on the new date. Moving it to another date again needs a `recurrenceRule`, and for `notify` it has ended when its first occurrence has.
 
+#### Putting a series in another time zone
+
+`timeZone` beside both `start` and `end`, given as clock times in the new zone, puts the whole series there ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)); with only one of them it still says only how to read it. A floating series is given a zone the same way.
+
+- Every occurrence, exclusion and original start keeps its clock time, now in the new zone, moved by whatever the same call changes of the time or date. So 9:00 in Sydney becomes 9:00 in New York.
+- An edited occurrence with a time of its own in the old zone keeps that clock time in the new one. One in a third zone keeps its start and its zone.
+- The day `until` is on stays, and it becomes the last second of that day in the new zone.
+- The start is on another date, and needs `moveSeriesTo`, only where its clock in the new zone is on another date than its clock in the old one.
+- The response and the approval prompt give the old and the new zone, the first start before and after, a changed `until`, and each edited occurrence that starts at another time than it did, with its new start on the configured clock.
+
+Refused: a series stored in UTC, and a timed series with an all-day edited occurrence, neither of which the web app can make; a rule that sets its own times of day; and a change that would [leave two occurrences on one start](#changing-or-deleting-a-whole-series). An update cannot take the zone off a series.
+
 **`recurrenceRule`** replaces the whole repeat rule, and takes what [create takes](#making-a-repeating-event), checked against the start the series is left with. Deleted and edited occurrences stay as stored, so an edited one on a date the new rule leaves out still shows. A series whose stored rule create could not make can still be changed in every field except its times where the rule sets times of day of its own.
 
 **`clearFields: ["recurrenceRule"]`** with `series: true` stops the event repeating. One event is left, at the first occurrence's start; every other occurrence, exclusion and edited occurrence goes. The response counts what was dropped and returns the record from before, raw, as `previousICalendar`. The event left is the series' own first occurrence, as the web app leaves it ([measured](../fastmail-action-availability.md#editing-a-whole-series)): one that had been deleted comes back, and one that had been edited loses the edit. The response says so, and says when an exclusion or edited occurrence that cannot be read leaves that unknown.
@@ -439,7 +451,7 @@ Refused, with nothing written:
 
 - A series with a guest or another person's organizer line anywhere in the record, more than one organizer on a block, or attendees but no organizer; and `participants` beside `series`.
 - A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE`, an `EXRULE` or an edited occurrence stored with `RANGE=THISANDFUTURE`.
-- A change of the time zone a side of the series is stored in, or between all-day and timed, except on the one event left when the repeat is taken off. `timeZone` says how to read the new times.
+- A change between all-day and timed, except on the one event left when the repeat is taken off; and a new time with `Z` or an offset on a floating series.
 - A new start where the rule sets its own times of day (`BYHOUR` and the like, or a rule finer than daily) or cannot be read, or where an exclusion or an edited occurrence's original start cannot be moved with it.
 - On an update, a stored `SEQUENCE` that is not a whole number that can go up by one within the format's range (2147483647), even where the change would not raise it.
 - A new start or end in the hours [a new series](#making-a-repeating-event) cannot have them, and a series too long for a time zone definition.

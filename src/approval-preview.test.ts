@@ -732,6 +732,13 @@ describe('bulk and event details', () => {
       for (const key of ['3_length', '3_repeat_end', '5_cannot_be_remade']) assert.ok(!(key in plain), key);
     });
 
+    it('states a new time zone and the edited occurrences it puts at another time', async () => {
+      const zone = { before: 'floating', after: 'America/New_York', from: '2026-01-15T12:00:00', retimed: [{ of: '2026-02-05T12:00:00', start: '2026-02-06T04:00:00' }] };
+      const changed = await show('update', { series: true, timeZone: 'America/New_York' }, { series: { firstStart, zone } });
+      assert.equal(changed['3_time_zone'], 'floating, which becomes America/New_York');
+      assert.equal(changed['4_edited_times'], '1 edited occurrence now starts at another time: the one of 2026-02-05T12:00:00 at 2026-02-06T04:00:00');
+    });
+
     it('states what moving a series to another date does beside moving it', async () => {
       const move = { from: '2026-01-15T12:00:00', rule: { before: 'monthly on the 3rd Thursday', after: 'weekly on Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday' },
         undeleted: ['2026-02-05T12:00:00'], extra: 1, fewer: { before: 6, after: 5, until: '2026-03-01T23:59:59' } };

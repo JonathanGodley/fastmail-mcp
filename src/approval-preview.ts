@@ -244,14 +244,16 @@ const startWords = ({ falls, clock, zone }: SkippedStart, isOneOccurrence: boole
 /** What a write does to the repeat (#146): the rule it sets, and what it does away with. */
 function repeatFields(plan: WritePlan): Record<string, string | undefined> {
   const { series, repeats, unchanged, skippedStart } = plan;
-  const { undeleted, extra, fewer, pastEnd } = describeMoveEffects(series ?? {});
+  const { retimed, undeleted, extra, fewer, pastEnd } = describeMoveEffects(series ?? {});
   return {
     '3_no_change': unchanged && `nothing will be written: ${shown(describeNoChange(unchanged), REFUSAL_MAX)}`,
     '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats ? repeatWords(repeats.rule, repeats.untilZone) : becomes(series?.move?.rule),
     '3_starts': skippedStart && startWords(skippedStart, plan.occurrence !== undefined),
+    '3_time_zone': becomes(series?.zone),
     '3_length': series?.length && [becomes(series.length), series.length.keepOwn && describeOwnLengths(series.length.keepOwn)].filter(Boolean).join('; '),
     '3_repeat_end': becomes(series?.ruleEnd),
     '4_after_the_end': pastEnd,
+    '4_edited_times': retimed,
     '4_fewer': fewer,
     '4_no_longer_deleted': undeleted,
     '4_extra': extra,
