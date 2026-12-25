@@ -1748,8 +1748,8 @@ function startClockMs(block: string): number | undefined {
 
 /** What a move to another date did to the occurrences beside moving them; both lists hold the record's blocks, in its order. */
 function describeDateMove(before: string[], after: string[], keepsRule: boolean, configuredZone: string): Omit<DateMove, 'from' | 'rule'> {
-  const [old, now] = [before, after].map(blocks => steppableSeries(blocks, configuredZone));
   const master = (blocks: string[]) => blocks.find(block => !hasRecurrenceId(block))!;
+  const [old, now] = [before, after].map(blocks => steppableSeries([master(blocks)], configuredZone));
   if (!now) return {};
   const last = lastOccurrence(now.rule, now.at);
   const dayOf = (key: OccurrenceKey, { at }: SteppableSeries) => (key.kind === 'date' ? formatICalDate(key.date)!
@@ -1813,17 +1813,25 @@ interface HiddenStart {
  * record's order, which clears the start it was made from and takes its own. The rule's own
  * occurrences go where nothing is held. That the blocks' order counts is measured
  * (docs/fastmail-action-availability.md, "Two occurrences at one start"); the rest is the Cyrus source's.
+ * The blocks are those of a record `wholeSeries` accepts.
  */
-function hiddenStarts(blocks: string[], series: SteppableSeries | undefined, configuredZone: string): HiddenStart[] {
+function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
   const placed = (key: OccurrenceKey | undefined) => key && expandedMs(key);
-  const edited = blocks.flatMap((block, at) => (!hasRecurrenceId(block) ? []
-    : [{ at, start: placed(expandedStart(block, true)), name: placed(placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0])) }]));
+  const edited = blocks.flatMap((block, at) => {
+    const named = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
+    if (named === undefined) return [];
+    const name = placed(placedKey(named));
+    // Placing a start costs a zone conversion, which one written as the name is does not need.
+    const isNamed = parseAllICalProperties(block, 'DTSTART')[0]?.slice('DTSTART'.length) === named.slice('RECURRENCE-ID'.length);
+    return [{ at, start: isNamed ? name : placed(expandedStart(block, true)), name }];
+  });
   // One where the series puts it stands in for the rule's own occurrence there.
   const moved = edited.filter(({ start, name }) => start === undefined || start !== name);
   if (moved.length === 0) return [];
   const master = blocks.find(block => !hasRecurrenceId(block))!;
+  const { steppable: series, isEnded } = seriesSteps([master], configuredZone);
   // Past the rule's end the first start is the one occurrence there is, which Fastmail shows and the server does not.
-  const onlyStart = !series && ruleEnded(blocks, configuredZone) ? placed(placedKey(parseAllICalProperties(master, 'DTSTART')[0])) : undefined;
+  const onlyStart = !series && isEnded ? placed(placedKey(parseAllICalProperties(master, 'DTSTART')[0])) : undefined;
   const given = series ? occurrencesAt(series.rule, series.at, moved.flatMap(({ start }) => start ?? []))
     : (start: number) => (onlyStart === undefined ? 'limit' : start === onlyStart ? 'occurrence' : 'none');
 
@@ -1852,18 +1860,18 @@ function hiddenStarts(blocks: string[], series: SteppableSeries | undefined, con
  * hold the record's blocks in its own order, before the change and after it.
  */
 function refuseSharedStarts(before: string[], after: string[], by: 'move' | 'rule', configuredZone: string, refuse: (reason: string) => InvalidInputError): void {
-  const series = steppableSeries(after, configuredZone);
-  const [hidden] = hiddenStarts(after, series, configuredZone);
+  const [hidden] = hiddenStarts(after, configuredZone);
   if (!hidden) return;
   const { at, why } = hidden;
   const of = `the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(before[at], 'RECURRENCE-ID')[0], configuredZone).time}`;
   if (why === 'unchecked') {
     const unchecked = `so whether the ${by === 'move' ? 'move' : 'new rule'} would leave it and another occurrence on one start cannot be checked`;
-    throw refuse(series || ruleEnded(after, configuredZone) ? `the start of ${of} cannot be placed among the series' occurrences, ${unchecked}`
+    const { steppable, isEnded } = seriesSteps(after, configuredZone);
+    throw refuse(steppable || isEnded ? `the start of ${of} cannot be placed among the series' occurrences, ${unchecked}`
       : `its repeat rule is not one this server can step through, and ${of} has a start of its own, ${unchecked}`);
   }
   // A write to one occurrence is refused while it hides another, or is hidden, so only the web app can part the two.
-  const already = hiddenStarts(before, steppableSeries(before, configuredZone), configuredZone).find(was => was.at === at && was.why !== 'unchecked');
+  const already = hiddenStarts(before, configuredZone).find(was => was.at === at && was.why !== 'unchecked');
   if (already) {
     throw refuse(`${of}, which starts at ${shownStart(before[at], configuredZone)}, ${already.why === 'shared'
       ? 'already has the same start as another occurrence, and the calendar server shows only one of the two'
@@ -1918,7 +1926,8 @@ function planWholeSeries(
       throw refuse(`the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(allDay, 'RECURRENCE-ID')[0], configuredZone).time} is all-day, `
         + 'and this server does not change the time zone of a series that has such an occurrence. Make this change in Fastmail');
     }
-    const follows = rule || steppableSeries(blocks, configuredZone) ? 'follows' : ruleEnded(blocks, configuredZone) ? 'ended' : 'outside';
+    const { steppable, isEnded } = seriesSteps([master], configuredZone);
+    const follows = rule || steppable ? 'follows' : isEnded ? 'ended' : 'outside';
     isMoved = refuseSeriesMove(master, block, frame, { start: !!startSide, end: !!endSide }, follows, request.moveSeriesTo, configuredZone, refuse);
     if ((byMs !== 0 || rezones) && !rule && !keepsStartTime(storedRule)) {
       throw refuse('its repeat rule sets times of day of its own, or cannot be read, so moving its start would not move every occurrence');
@@ -1928,7 +1937,7 @@ function planWholeSeries(
 
   const shownRule = (b: string) => parseRecurrenceRule(parseICalValue(b, 'RRULE')?.trim() ?? '', configuredZone, (b === master ? frame : newFrame).frame);
   // A rule left ending before its start, which no new one may, is still no change when passed back.
-  if (rule && !moves && ruleEnded(blocks, configuredZone) && sameRule(rule, shownRule(master) ?? { frequency: '' })) rule = undefined;
+  if (rule && !moves && ruleEnded([master], configuredZone) && sameRule(rule, shownRule(master) ?? { frequency: '' })) rule = undefined;
 
   let dropped: DroppedParts | undefined;
   let ruleEnd: SeriesShift['ruleEnd'];
@@ -2026,7 +2035,7 @@ function planWholeSeries(
   if (endsRepeat) data = withoutVEvents(data, hasRecurrenceId);
   if (givesTimes || rule || endsRepeat) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, rule ? 'refuse' : 'as-forever'));
   const firstStart = { before: shownStart(master, configuredZone), after: shownStart(block, configuredZone) };
-  const isPastEnd = moves && ruleEnded(next, configuredZone);
+  const isPastEnd = moves && ruleEnded([block], configuredZone);
   const retimed = !rezones ? [] : blocks.flatMap((b, i) => {
     if (!hasRecurrenceId(b)) return [];
     const [was, is] = [shownStart(b, configuredZone), shownStart(next[i], configuredZone)];
@@ -4837,10 +4846,11 @@ export function regenerateVTimezones(icalData: string, lineEnding: string, overl
   let capped = hasRule && overlongRule === 'as-forever';
   let endless = false;
   // Occurrences of an all-day, floating or UTC series need no definition; its edited ones may.
+  const steps = hasRule && masterFrame && referencedZoneTzids([masterFrame]).size > 0 ? seriesSteps(vevents, masterFrame.tzid!) : undefined;
   // A rule that ends before its start leaves only that start, which `instants` holds.
-  if (hasRule && masterFrame && referencedZoneTzids([masterFrame]).size > 0 && !ruleEnded(vevents, masterFrame.tzid!)) {
-    const zone = masterFrame.tzid!;
-    const series = steppableSeries(vevents, zone);
+  if (steps && !steps.isEnded) {
+    const zone = masterFrame!.tzid!;
+    const series = steps.steppable;
     const last = series && lastOccurrence(series.rule, series.at);
     const lastEndMs = last?.kind === 'last' ? occurrenceEndMs(series!.master, last.start, zone) : undefined;
     const overlong = last?.kind === 'limit' || (lastEndMs !== undefined && lastEndMs > reachMs);
@@ -6615,14 +6625,21 @@ interface SteppableSeries {
  * cannot be read. `floatingZone` is the zone a floating or all-day series is read in.
  */
 function steppableSeries(vevents: string[], floatingZone: string): SteppableSeries | undefined {
+  return seriesSteps(vevents, floatingZone).steppable;
+}
+
+/** `steppableSeries` and `ruleEnded` together, for reading every block of the record once. */
+function seriesSteps(vevents: string[], floatingZone: string): { steppable?: SteppableSeries; isEnded: boolean } {
   const series = seriesOfOneRule(vevents, floatingZone);
-  return series && !menuRuleProblem(series.rule, series.at) ? series : undefined;
+  return {
+    steppable: series && !menuRuleProblem(series.rule, series.at) ? series : undefined,
+    isEnded: series !== undefined && endsBeforeStart(series.rule, series.at),
+  };
 }
 
 /** Whether a record is a series whose rule ends before its start, as a move of the start past that end leaves one. */
 function ruleEnded(vevents: string[], floatingZone: string): boolean {
-  const series = seriesOfOneRule(vevents, floatingZone);
-  return series !== undefined && endsBeforeStart(series.rule, series.at);
+  return seriesSteps(vevents, floatingZone).isEnded;
 }
 
 /** `steppableSeries` for any rule that can be read, one outside the menu included. */
@@ -6674,8 +6691,9 @@ function occurrenceEndMs(master: string, start: string, configuredZone: string):
 export function seriesEndMs(icalData: string, configuredZone: string): number | undefined {
   const vevents = extractVEventBlocks(icalData);
   const ends = vevents.map(vevent => veventEnd(withItsDates(vevent), configuredZone, 0).endMs);
-  if (vevents.some(vevent => ['RRULE', 'RDATE'].some(name => hasICalProperty(vevent, name))) && !ruleEnded(vevents, configuredZone)) {
-    const series = steppableSeries(vevents, configuredZone);
+  const repeats = vevents.some(vevent => ['RRULE', 'RDATE'].some(name => hasICalProperty(vevent, name)));
+  const { steppable: series, isEnded } = repeats ? seriesSteps(vevents, configuredZone) : { steppable: undefined, isEnded: true };
+  if (!isEnded) {
     const last = series && lastOccurrence(series.rule, series.at);
     if (last?.kind !== 'last') return undefined;
     ends.push(occurrenceEndMs(series!.master, last.start, configuredZone));
