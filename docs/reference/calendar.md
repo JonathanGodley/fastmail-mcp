@@ -187,7 +187,7 @@ What is stored is what the web app stores for the same choice ([measured](../fas
 
 #### How a repeating event's length is stored
 
-A repeating event is stored as a start and a length (`DURATION`), never an end, as the web app stores it. The length is the time that passes from `start` to `end`: hours, minutes and seconds (`PT5H`, `PT2H30M`), or whole days for an all-day event (`P1D`). A timed length of a day or more stays in hours (`PT24H`), which is derived, not measured, since `P1D` is a calendar day of 23 or 25 hours across a daylight-saving change.
+A repeating event is stored as a start and a length (`DURATION`), never an end, as the web app stores it. The length is the time that passes from `start` to `end`: hours, minutes and seconds (`PT5H`, `PT2H30M`), or whole days for an all-day event (`P1D`). A timed length of a day or more stays in hours (`PT24H`), as in the web app ([measured](../fastmail-action-availability.md#lengths-and-hours-the-clocks-skip-or-repeat) for 26 hours), since `P1D` is a calendar day of 23 or 25 hours across a daylight-saving change.
 
 - Every occurrence lasts that long. Where the first one runs across a daylight-saving change, or starts at a time daylight saving skips, the others can end at another clock time than the one you gave; the response says so and gives the length.
 - Changing `start` alone keeps the length, and changing `end` alone sets it from the stored start. For one occurrence, a `start` alone that turns a timed event into an all-day one, or the reverse, is refused: pass `end` as well.
@@ -280,7 +280,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 
 **Changing the reminders of an event that follows its calendar's defaults ends that.** The server stops supplying the defaults to that event, its reminders become the ones stored on it, and the response says so. No tool here puts an event back on its calendar's defaults; do that in Fastmail. On a repeating event this is judged for each event block by itself: a change to one occurrence ends the defaults for that occurrence alone, and one with `series: true` for the series and for each edited occurrence that takes the new reminders. A list equal to the reminders already there changes nothing, and neither does a change to other fields.
 
-A reminder change leaves `SEQUENCE` alone on an event that does not repeat; on a repeating one see [The number and the stamps](#the-number-and-the-stamps). On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests for a change to reminders alone is not measured, and `notify: false` rules it out.
+A reminder change leaves `SEQUENCE` alone on an event that does not repeat; on a repeating one see [The number and the stamps](#the-number-and-the-stamps). On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests when this server changes reminders alone is not measured (the web app's own change to a series' reminders [mailed no one that was seen](../fastmail-action-availability.md#a-series-with-guests)), and `notify: false` rules it out.
 
 ## One `eventId` can name more than one record
 
@@ -372,11 +372,11 @@ After a write to one occurrence or to a whole series, every block of the record 
 | Change | `SEQUENCE` | |
 | --- | --- | --- |
 | Whole series: title, description, location, length, time, date, rule, or the repeat taken off | raised | |
-| Whole series: only reminders, only free/busy, or only those two | not raised | both together, and either on a series with no edited occurrence, inferred |
+| Whole series: only reminders, only free/busy, or only those two | not raised | both together, and free/busy on a series with no edited occurrence, inferred |
 | Making an event repeat | raised | |
 | One occurrence, the first time any one occurrence of the series is changed (none is stored as edited or deleted) | raised, whatever the change | the rule is inferred from the cases measured |
-| One occurrence not edited before, after that | not raised | measured for a title |
-| One occurrence edited before: any field but reminders and free/busy | raised | measured for a title |
+| One occurrence not edited before, after that | not raised | measured for a title and for a start |
+| One occurrence edited before: any field but reminders and free/busy | raised | measured for a title and for a location |
 | One occurrence edited before: only reminders or free/busy | not raised | measured for reminders |
 
 A change is judged by its value, not by what the call names: the title an event already has, passed beside a new reminder, is a change of reminders. Where the series, or the one occurrence, already has every value passed, nothing is written and the response says so. An edited occurrence may still hold another value than the series. `timeZone` beside `start` or `end` alone only says how to read it, so an occurrence given the time it has in another zone stays in its own, which the response names. Deleting one occurrence leaves the number alone.
