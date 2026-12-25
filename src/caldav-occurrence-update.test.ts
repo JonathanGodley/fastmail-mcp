@@ -1330,6 +1330,16 @@ describe('one occurrence at a time daylight saving skips', () => {
     assert.equal(putCount(dav), 1);
   });
 
+  it('a delete is not refused because two others fall at one time near it', async () => {
+    const series = vevent(`DTSTART;TZID=${SYDNEY}:20271001T123000`, 'DURATION:PT30M', 'RRULE:FREQ=DAILY;COUNT=24;BYHOUR=2,3,12', 'SUMMARY:Backup', 'SEQUENCE:3');
+    const starts = ['20271001T123000', ...['02', '03', '04'].flatMap(d => ['02', '03', '12'].map(h => `202710${d}T${h}3000`))];
+    const shows = (blocks: string[][]) => blocks.flatMap(b => (b.includes('DTSTART:20271002T163000Z') ? [b, b] : [b]));
+    const { client, dav } = makeServer(record([series]), starts, { shows });
+    const { occurrence } = await accepted(client.deleteCalendarEvent(UID, '2027-10-03T12:30:00'));
+    assert.equal(occurrence?.failure, undefined);
+    assert.ok((putObject(dav).calendarObject.data as string).includes(`EXDATE;TZID=${SYDNEY}:20271003T123000`));
+  });
+
   it('a new start there is stored as given, and shown where it falls', async () => {
     const { blocks, result } = await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-10-03T02:30:00' });
     assert.equal(result.unconfirmed, undefined);

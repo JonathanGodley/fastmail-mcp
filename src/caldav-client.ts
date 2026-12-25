@@ -9283,7 +9283,7 @@ export class CalDAVCalendarClient {
     const before = await expanded(resolved.target);
     if ('unusable' in before) throw unusableExpansion('delete', title, named, before.unusable);
     // An exclusion could not say which of two at one moment it takes away.
-    if ('blocks' in before && new Set(before.blocks.map(block => occurrenceMapKey(expandedOccurrenceKey(block)!))).size !== before.blocks.length) {
+    if ('blocks' in before && before.blocks.filter(block => sameOccurrence(expandedOccurrenceKey(block), resolved.target)).length > 1) {
       throw unusableExpansion('delete', title, named, OCCURRENCE_TWICE);
     }
     if ('absent' in before || !expandedHoldsOccurrence(before.blocks, resolved.target)) {
