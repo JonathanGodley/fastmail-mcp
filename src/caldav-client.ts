@@ -1525,17 +1525,24 @@ function refuseTwoZones(block: string, what: 'This event' | 'An edited occurrenc
     + 'and a repeating event keeps a length, which cannot carry the second zone. Make this change in Fastmail. Nothing was changed.');
 }
 
+/** Whether daylight saving skips a block's start that day, or the block runs across a change of its clocks; undefined where neither. */
+function clockChangeIn(block: string): 'skipped start' | 'across' | undefined {
+  const line = parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:';
+  const { frame, tzid } = describeDateProperty(line);
+  const times = blockTimes(block);
+  if (frame !== 'zoned' || !times || times.lengthMs < 0 || !isUsableTimezone(tzid!)) return undefined;
+  if (skippedClock(line) !== undefined) return 'skipped start';
+  return zoneOffsetMsAt(times.startMs, tzid) === zoneOffsetMsAt(times.startMs + times.lengthMs, tzid) ? undefined : 'across';
+}
+
 /** How long each occurrence lasts, as a result says it, where the first one's end is at another clock time than the others'; else undefined. */
 function describeFixedLength(block: string): string | undefined {
-  const start = describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:');
-  const times = blockTimes(block);
-  if (start.frame !== 'zoned' || !times || times.lengthMs <= 0 || !isUsableTimezone(start.tzid!)) return undefined;
-  const offsetAt = (ms: number) => zoneOffsetMsAt(ms, start.tzid);
-  const isSkipped = skippedClock(parseAllICalProperties(block, 'DTSTART')[0]) !== undefined;
-  if (!isSkipped && offsetAt(times.startMs) === offsetAt(times.startMs + times.lengthMs)) return undefined;
-  const [hours, minutes, seconds] = lengthParts(times.lengthMs);
+  const change = clockChangeIn(block);
+  const lengthMs = blockTimes(block)?.lengthMs;
+  if (change === undefined || !lengthMs) return undefined;
+  const [hours, minutes, seconds] = lengthParts(lengthMs);
   const lasts = ([[hours, 'hour'], [minutes, 'minute'], [seconds, 'second']] as const).filter(([n]) => n).map(([n, unit]) => counted(n, unit)).join(' ');
-  return `Each occurrence lasts ${lasts}: ${isSkipped ? 'daylight saving skips the start of the first one, which falls later that day' : 'the first one runs across a daylight-saving change'}, so others can end at another clock time.`;
+  return `Each occurrence lasts ${lasts}: ${change === 'skipped start' ? 'daylight saving skips the start of the first one, which falls later that day' : 'the first one runs across a daylight-saving change'}, so others can end at another clock time.`;
 }
 
 /** The text fields a whole-series change carries to an edited occurrence, by property. */
@@ -2676,7 +2683,7 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, resolved:
       block = replaceICalProperty(block, 'DTEND', fold(frame === 'date' ? `DTEND;VALUE=DATE:${icalUtc(endsAt).slice(0, 8)}`
         : isFloating ? `DTEND:${icalUtc(endsAt).slice(0, -1)}` : timedEndLine(endLine, targetMs, endsAt)));
       // Here an end would give the later ones another length, so it is a length, as a changed start of a series has.
-      if (zoneState(startLine) === zoneState(endLine) && describeFixedLength(block) !== undefined) block = withLength(block, endsAt - targetMs);
+      if (zoneState(startLine) === zoneState(endLine) && clockChangeIn(block) !== undefined) block = withLength(block, endsAt - targetMs);
     }
     if (remaining !== undefined) block = mapICalProperties(block, 'RRULE', line => ruleLineEnding(line, `COUNT=${remaining}`));
     block = withExclusions(block, isLater);

@@ -377,6 +377,21 @@ describe('fromOccurrence: where the original series ends', () => {
     assert.deepEqual(times(eventBlocks(whole.puts[0].calendarObject.data as string)[0]), wanted);
   });
 
+  it('one with no length has that stored too where daylight saving skips the first start', async () => {
+    const times = (block: string[]) => block.filter(l => /^(DTSTART|DTEND|DURATION)/.test(l));
+    const empty = vevent(at('DTSTART', '20270915T023000'), at('DTEND', '20270915T023000'), 'RRULE:FREQ=DAILY;INTERVAL=3', 'SUMMARY:Backup', 'SEQUENCE:3');
+    const starts = ['0915', '0918', '0921', '0924', '0927', '0930', '1003', '1006'].map(d => `2027${d}T023000`);
+    const { later } = await split(record([empty]), starts, { fromOccurrence: '2027-10-03T03:30:00', title });
+    assert.deepEqual(times(later[0]), [at('DTSTART', '20271003T023000'), 'DURATION:PT0S']);
+  });
+
+  it('an end in another zone than the start stays an end where daylight saving skips the first start', async () => {
+    const abroad = vevent(at('DTSTART', '20270915T023000'), 'DTEND;TZID=Asia/Tokyo:20270915T023000', 'RRULE:FREQ=DAILY;INTERVAL=3', 'SUMMARY:Backup', 'SEQUENCE:3');
+    const starts = ['0915', '0918', '0921', '0924', '0927', '0930', '1003', '1006'].map(d => `2027${d}T023000`);
+    const { later } = await split(record([abroad]), starts, { fromOccurrence: '2027-10-03T03:30:00', title });
+    assert.deepEqual(later[0].filter(l => /^(DTSTART|DTEND|DURATION)/.test(l)), [at('DTSTART', '20271003T023000'), 'DTEND;TZID=Asia/Tokyo:20271003T023000']);
+  });
+
   it('an end stored as an end moves with the start, in the form it had', async () => {
     const times = async (block: string[], starts: string[], from: string, definition?: string[]) =>
       (await split(record([block], definition), starts, { fromOccurrence: from, title })).later[0].filter(l => /^(DTSTART|DTEND|DURATION)/.test(l));
