@@ -1,7 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateVTimezone, findTransitions, bisectTransition, abbreviationFormatterCacheSize } from './vtimezone.js';
-import { InvalidInputError, utcMsFromComponents } from './coerce.js';
+import {
+  MAX_VTIMEZONE_SPAN_DAYS, abbreviationFormatterCacheSize, bisectTransition, findTransitions, generateVTimezone, yearlyZoneRule,
+  type YearlyChange, type ZoneRule,
+} from './vtimezone.js';
+import { InvalidInputError, utcMsFromComponents, zoneOffsetMsAt } from './coerce.js';
 
 function utc(iso: string): number {
   return Date.parse(iso);
@@ -408,5 +411,140 @@ describe('bisectTransition', () => {
       () => bisectTransition('Australia/Sydney', wholeSecondMs - 3600000, wholeSecondMs + 3600000 + 0.7, lowOffsetMs),
       /Timezone transition bisection requires whole-second bounds\./,
     );
+  });
+});
+
+describe('yearlyZoneRule', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const HOUR_MS = 60 * 60 * 1000;
+
+  /**
+   * The offset a rule gives at each instant, worked out here from the rule alone: every date a
+   * change can fall on is tried, so nothing is shared with the arithmetic under test.
+   */
+  function offsetsByRule(rule: ZoneRule, fromMs: number, toMs: number): { onsets: number[]; at: (ms: number) => number } {
+    if (rule.changes === undefined) return { onsets: [], at: () => rule.offsetMs };
+    const all: Array<{ ms: number; before: number; after: number }> = [];
+    for (let year = new Date(fromMs).getUTCFullYear() - 2; year <= new Date(toMs).getUTCFullYear() + 1; year++) {
+      for (const change of rule.changes) {
+        const days = [0, 1, 2, 3, 4, 5, 6].map(n => new Date(Date.UTC(year, change.month - 1, change.firstDay + n)))
+          .filter(d => d.getUTCDay() === change.weekday);
+        assert.equal(days.length, 1);
+        assert.equal(days[0].getUTCMonth(), change.month - 1);
+        all.push({ ms: days[0].getTime() + change.wallSecond * 1000 - change.fromOffsetMs, before: change.fromOffsetMs, after: change.toOffsetMs });
+      }
+    }
+    all.sort((a, b) => a.ms - b.ms);
+    all.slice(1).forEach((change, i) => assert.equal(change.before, all[i].after));
+    let next = 0;
+    return {
+      onsets: all.map(change => change.ms).filter(ms => ms > fromMs && ms <= toMs),
+      // Asked in ascending order only.
+      at: ms => {
+        while (next < all.length && all[next].ms <= ms) next++;
+        return all[next - 1].after;
+      },
+    };
+  }
+
+  /** The first instant at which the rule and the runtime disagree. */
+  function firstDisagreement(zone: string, rule: ZoneRule, fromMs: number, toMs: number): string | undefined {
+    const { onsets, at } = offsetsByRule(rule, fromMs, toMs);
+    const samples = [fromMs, toMs];
+    for (let ms = fromMs; ms < toMs; ms += 7 * DAY_MS) samples.push(ms);
+    for (const ms of onsets) samples.push(ms - 1000, ms);
+    const wrong = samples.sort((a, b) => a - b).find(ms => at(ms) !== zoneOffsetMsAt(ms, zone));
+    return wrong === undefined ? undefined : new Date(wrong).toISOString();
+  }
+
+  const YEAR_MS = 366 * DAY_MS;
+  const FROM = utc('2027-01-01T00:00:00Z');
+  const CENTURY_ON = FROM + MAX_VTIMEZONE_SPAN_DAYS * DAY_MS;
+  const change = (month: number, weekday: number, firstDay: number, hour: number, from: number, to: number) =>
+    ({ month, weekday, firstDay, wallSecond: hour * 3600, fromOffsetMs: from * HOUR_MS, toOffsetMs: to * HOUR_MS });
+
+  // A century's scan costs a quarter of a second a zone, so each rule is read from one year and
+  // then held against the runtime for the whole century. Where it does not last, the century must
+  // have no rule at all, or one that holds.
+  it('gives the runtime\'s own offsets, for a year and for a century, in every zone the runtime knows', t => {
+    const counts = { fixed: 0, yearly: 0 };
+    const none: string[] = [];
+    for (const zone of Intl.supportedValuesOf('timeZone')) {
+      let rule = yearlyZoneRule(zone, FROM, FROM + YEAR_MS);
+      if (rule) assert.equal(firstDisagreement(zone, rule, FROM, FROM + YEAR_MS), undefined, `${zone}, one year`);
+      if (!rule || firstDisagreement(zone, rule, FROM, CENTURY_ON) !== undefined) {
+        rule = yearlyZoneRule(zone, FROM, CENTURY_ON);
+        if (rule) assert.equal(firstDisagreement(zone, rule, FROM, CENTURY_ON), undefined, `${zone}, a century`);
+      }
+      if (rule) counts[rule.changes ? 'yearly' : 'fixed']++;
+      else none.push(zone);
+    }
+    t.diagnostic(`fixed ${counts.fixed}, yearly ${counts.yearly}, no rule ${none.length}: ${none.join(', ')}`);
+    assert.ok(counts.fixed > 200 && counts.yearly > 80, JSON.stringify(counts));
+  });
+
+  for (const [zone, ...changes] of [
+    ['Australia/Sydney', change(4, 0, 1, 3, 11, 10), change(10, 0, 1, 2, 10, 11)],
+    ['America/New_York', change(3, 0, 8, 2, -5, -4), change(11, 0, 1, 2, -4, -5)],
+    ['Europe/London', change(3, 0, 25, 1, 0, 1), change(10, 0, 25, 2, 1, 0)],
+  ] as Array<[string, YearlyChange, YearlyChange]>) {
+    it(`reads the same rule for ${zone} from an hour as from a century`, () => {
+      assert.equal(firstDisagreement(zone, { changes }, FROM, CENTURY_ON), undefined, 'the runtime follows another rule');
+      assert.deepEqual(yearlyZoneRule(zone, FROM, FROM + HOUR_MS), { changes });
+      assert.deepEqual(yearlyZoneRule(zone, FROM, CENTURY_ON), { changes });
+    });
+  }
+
+  it('reads one offset for a zone that never changes', () => {
+    assert.deepEqual(yearlyZoneRule('Asia/Hong_Kong', FROM, CENTURY_ON), { offsetMs: 8 * HOUR_MS });
+  });
+
+  it('finds the rule of a span that ends before the rule changes, and none for one that crosses the change', () => {
+    // The United States moved from April and October to March and November in 2007.
+    const NEW_YORK = 'America/New_York';
+    const old: ZoneRule = { changes: [change(4, 0, 1, 2, -5, -4), change(10, 0, 25, 2, -4, -5)] };
+    const [start, lastDay] = [utc('2000-01-01T00:00:00Z'), utc('2006-12-31T00:00:00Z')];
+    assert.equal(firstDisagreement(NEW_YORK, old, start, lastDay), undefined, 'the runtime follows another rule');
+    assert.deepEqual(yearlyZoneRule(NEW_YORK, start, lastDay), old);
+    assert.equal(yearlyZoneRule(NEW_YORK, start, utc('2007-03-11T07:00:00Z')), null);
+    assert.deepEqual(yearlyZoneRule(NEW_YORK, start, utc('2007-03-11T06:59:59Z')), old);
+  });
+
+  it('takes the last week of the month where a short span leaves the seven days open', () => {
+    // On the 30th and the 29th of October, before the rule changed in 2007.
+    const rule = yearlyZoneRule('America/New_York', utc('2005-01-01T00:00:00Z'), utc('2006-12-31T00:00:00Z'));
+    assert.deepEqual(rule, { changes: [change(4, 0, 1, 2, -5, -4), change(10, 0, 25, 2, -4, -5)] });
+  });
+
+  it('finds none where the changes only look alike: another month, no way back, or another offset', () => {
+    const dates = (zone: string, from: string, to: string) =>
+      findTransitions(zone, utc(from), utc(to)).map(x => new Date(x.utcMs + x.fromOffsetMs).toISOString().slice(0, 10));
+    // Sydney's daylight saving began on 27 August for the 2000 Olympics.
+    const olympics = ['1999-01-01T00:00:00Z', '2001-01-01T00:00:00Z'] as const;
+    assert.deepEqual(dates('Australia/Sydney', ...olympics), ['1999-03-28', '1999-10-31', '2000-03-26', '2000-08-27']);
+    assert.equal(yearlyZoneRule('Australia/Sydney', utc(olympics[0]), utc(olympics[1])), null);
+    // Apia moved across the date line in the middle of its daylight saving, from -10 to +14 and then +13.
+    const dateLine = ['2011-10-01T00:00:00Z', '2012-05-01T00:00:00Z'] as const;
+    assert.equal(dates('Pacific/Apia', ...dateLine).length, 2);
+    assert.equal(yearlyZoneRule('Pacific/Apia', utc(dateLine[0]), utc(dateLine[1])), null);
+    // Inuvik changed on its usual day in April 1979, but by two hours and for good.
+    const twoHours = ['1977-01-01T00:00:00Z', '1979-06-01T00:00:00Z'] as const;
+    assert.deepEqual(dates('America/Inuvik', ...twoHours), ['1977-04-24', '1977-10-30', '1978-04-30', '1978-10-29', '1979-04-29']);
+    assert.equal(yearlyZoneRule('America/Inuvik', utc(twoHours[0]), utc(twoHours[1])), null);
+  });
+
+  it('finds none for a change made once, or one that moves with the lunar year', () => {
+    assert.equal(findTransitions('Europe/Moscow', utc('2014-06-01T00:00:00Z'), utc('2015-06-01T00:00:00Z')).length, 1);
+    assert.equal(yearlyZoneRule('Europe/Moscow', utc('2014-06-01T00:00:00Z'), utc('2015-06-01T00:00:00Z')), null);
+    // Past years, which a later release of the zone data does not rewrite.
+    const [start, end] = [utc('2013-01-01T00:00:00Z'), utc('2018-01-01T00:00:00Z')];
+    assert.ok(findTransitions('Africa/Casablanca', start, end).length > 10);
+    assert.equal(yearlyZoneRule('Africa/Casablanca', start, end), null);
+  });
+
+  it('reads a rule at the end of the year 9999', () => {
+    const start = utc('9999-12-30T00:00:00Z');
+    const rule = yearlyZoneRule('Australia/Sydney', start, start + DAY_MS);
+    assert.deepEqual(rule, { changes: [change(4, 0, 1, 3, 11, 10), change(10, 0, 1, 2, 10, 11)] });
   });
 });

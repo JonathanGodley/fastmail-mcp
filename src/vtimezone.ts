@@ -131,6 +131,90 @@ export function bisectTransition(zone: string, lowMs: number, highMs: number, lo
   return highSec * SECOND_MS;
 }
 
+/**
+ * One offset change that comes every year: on the `weekday` (0 is Sunday) that falls in the seven
+ * days from `firstDay` of `month` (1 to 12), at `wallSecond` seconds past midnight on the clock
+ * running until then.
+ */
+export interface YearlyChange {
+  month: number;
+  weekday: number;
+  firstDay: number;
+  wallSecond: number;
+  fromOffsetMs: number;
+  toOffsetMs: number;
+}
+
+/** What a zone does over a span: one offset throughout, or the same two changes every year. */
+export type ZoneRule = { offsetMs: number; changes?: undefined } | { changes: [YearlyChange, YearlyChange] };
+
+// Within 12 years a date falls on every weekday, so a yearly change shows its whole seven days.
+const RULE_SIGHT_MS = 12 * LOOKBACK_MS;
+
+/**
+ * The rule `zone` follows across the span, or null where its changes there are not the same two
+ * every year. The years after the span are read too: they show the rule of a span too short to
+ * hold a year's changes, and tell apart rules that agree inside it. One that stops holding after
+ * the span still answers for it.
+ *
+ * Not used by `generateVTimezone` yet: how the web app spells such a rule in a stored definition
+ * has not been measured (#146).
+ */
+export function yearlyZoneRule(zone: string, spanStartUtcMs: number, spanEndUtcMs: number): ZoneRule | null {
+  const sightMs = spanEndUtcMs + RULE_SIGHT_MS;
+  const seen = findTransitions(zone, spanStartUtcMs, sightMs);
+  if (seen.length === 0) return { offsetMs: zoneOffsetMsAt(spanStartUtcMs, zone) };
+  const inSpan = seen.filter(t => t.utcMs <= spanEndUtcMs).length;
+  for (let count = seen.length; count >= inSpan; count--) {
+    const toMs = count === seen.length ? sightMs : seen[count].utcMs - SECOND_MS;
+    const changes = yearlyChangesOf(seen.slice(0, count), spanStartUtcMs, toMs);
+    if (changes) return { changes };
+  }
+  return null;
+}
+
+/** The two yearly changes that give exactly `transitions` between `fromMs` and `toMs`, or null. */
+function yearlyChangesOf(transitions: Transition[], fromMs: number, toMs: number): [YearlyChange, YearlyChange] | null {
+  if (transitions.length < 2) return null;
+  const first = yearlyChangeOf(transitions.filter((_, i) => i % 2 === 0));
+  const second = yearlyChangeOf(transitions.filter((_, i) => i % 2 === 1));
+  if (!first || !second || first.fromOffsetMs !== second.toOffsetMs) return null;
+
+  const onsets: Transition[] = [];
+  const lastYear = new Date(toMs).getUTCFullYear() + 1;
+  for (let year = new Date(fromMs).getUTCFullYear() - 1; year <= lastYear; year++) {
+    onsets.push(yearlyOnset(first, year), yearlyOnset(second, year));
+  }
+  const given = onsets.filter(o => o.utcMs > fromMs && o.utcMs <= toMs).sort((a, b) => a.utcMs - b.utcMs);
+  const same = given.length === transitions.length &&
+    given.every((o, i) => o.utcMs === transitions[i].utcMs && o.toOffsetMs === transitions[i].toOffsetMs);
+  return same ? [first, second] : null;
+}
+
+/** The yearly change every one of `transitions` is an instance of, or null. */
+function yearlyChangeOf(transitions: Transition[]): YearlyChange | null {
+  const { fromOffsetMs, toOffsetMs } = transitions[0];
+  const clocks = transitions.map(t => new Date(t.utcMs + fromOffsetMs));
+  const month = clocks[0].getUTCMonth() + 1;
+  const days = clocks.map(c => c.getUTCDate());
+  // Measured in a common year, so the last week of a leap February fits no rule.
+  const lastWeek = new Date(Date.UTC(2001, month, 0)).getUTCDate() - 6;
+  const earliest = Math.max(1, Math.max(...days) - 6);
+  const latest = Math.min(lastWeek, Math.min(...days));
+  if (earliest > latest) return null;
+  // Too few years to show all seven days: take the first to fourth, or the last, of its weekday.
+  const firstDay = [1, 8, 15, 22, lastWeek].find(day => day >= earliest && day <= latest) ?? earliest;
+  const wallSecond = clocks[0].getUTCHours() * 3600 + clocks[0].getUTCMinutes() * 60 + clocks[0].getUTCSeconds();
+  return { month, weekday: clocks[0].getUTCDay(), firstDay, wallSecond, fromOffsetMs, toOffsetMs };
+}
+
+function yearlyOnset(change: YearlyChange, year: number): Transition {
+  const firstMs = utcMsFromComponents(year, change.month, change.firstDay, 0, 0, 0);
+  const daysOn = (change.weekday - new Date(firstMs).getUTCDay() + 7) % 7;
+  const { fromOffsetMs, toOffsetMs } = change;
+  return { utcMs: firstMs + daysOn * DAY_MS + change.wallSecond * SECOND_MS - fromOffsetMs, fromOffsetMs, toOffsetMs };
+}
+
 function pad(n: number, width = 2): string {
   return String(n).padStart(width, '0');
 }
