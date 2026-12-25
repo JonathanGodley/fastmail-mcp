@@ -7,7 +7,14 @@
 // between, as in `server-authored-events.probe.mjs`. Three phases between them measure what a
 // later write to a stored series does: `tool` changes single occurrences of the series `create`
 // made through update_calendar_event, `app` does so on two series made by hand in the web app,
-// and `raw` writes the probe's own records.
+// and `raw` writes the probe's own records. Two more need only the calendar `create` minted:
+//
+//   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
+//           this server generated; and whether the request header `X-Cyrus-rewrite-usedefaultalerts: F`
+//           keeps a series on its calendar's default reminders when a PUT gives one occurrence its
+//           own. Needs the built server, which makes three of its events. Removes all it makes.
+//   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
+//           to look at in the web app and for later phases. Refuses to add a second of either.
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -18,13 +25,15 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs tool    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs app     [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw     [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw2    [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
 //
 // `calendarName` defaults to "MCP series probe calendar" and must be the SAME in every phase.
 //
 // WHY THE FIXTURES PERSIST. A person has to view them, so `create` leaves them in place and only
-// `cleanup` removes them. Three never end, so an un-run `cleanup` leaves a calendar that repeats
-// for good. Only the reminders series can alert anyone, by pop-up: the other eight are made with an
+// `cleanup` removes them. Three never end (five with the invitations), so an un-run `cleanup`
+// leaves a calendar that repeats for good. Only the reminders series can alert anyone, by pop-up: the other eight are made with an
 // empty reminder list, since one left out makes an event follow the calendar's default reminders,
 // as the two made by hand do.
 //
@@ -33,7 +42,18 @@
 // `mcp-146-`, which only `create` mints. `create` mints a fresh collection on every run, with no
 // fallback, and addresses its writes by that URL. Anything else is refused, non-zero.
 //
-// NO PARTICIPANTS: an attendee makes the server send real mail (see the README).
+// NO MAIL. Only `invite` writes participants (an attendee can make the server send real mail, see
+// the README), and always with an organiser at `.invalid`, never this account:
+//  - The PUT of a received invitation mailed nobody on 2026-12-17: README row of
+//    `calendar-schedule-agent.probe.mjs`, case A2, created with no scheduling header and deleted
+//    with `Schedule-Reply: F`, 0 bounces beside a control that bounced. That was a single event; a
+//    repeating one is not measured. `invite` sends `Scheduling-Enabled: F` as well, which Cyrus's
+//    source reads as no scheduling at all for the request.
+//  - `cleanup` DELETEs each event with `Schedule-Reply: F` (case A2 again) and
+//    `Scheduling-Enabled: F`, then the collection only once it reads as empty: deleting a
+//    collection that still holds an invitation declines it by mail (#271).
+//  - NEVER ANSWER OR DELETE an invitation in the web app, nor delete this calendar there: that
+//    mails the organiser, and the mail bounces back to this account.
 //
 // WHAT `create` PRINTS, per series: the tool's response verbatim, the stored resource raw (REPORT,
 // no expand), the starts the server expanded it to, the checks, and what to look for in the web app.
@@ -45,7 +65,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'cleanup'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'invite', 'cleanup'];
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
@@ -144,14 +164,26 @@ function calendarQuery(window) {
     `</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`;
 }
 
-async function discoverHome() {
+/** One property of this account's principal, as XML. */
+async function principalProperty(name) {
   const root = await davRead('PROPFIND', ROOT, PROPFIND(['d:current-user-principal']), '0');
   const principal = el(el(root, 'current-user-principal') ?? '', 'href');
   if (!principal) throw new Error('could not read current-user-principal');
-  const prin = await davRead('PROPFIND', abs(principal.trim()), PROPFIND(['c:calendar-home-set']), '0');
-  const home = el(el(prin, 'calendar-home-set') ?? '', 'href');
+  return el(await davRead('PROPFIND', abs(principal.trim()), PROPFIND([`c:${name}`]), '0'), name) ?? '';
+}
+
+async function discoverHome() {
+  const home = el(await principalProperty('calendar-home-set'), 'href');
   if (!home) throw new Error('could not read calendar-home-set');
   return abs(home.trim());
+}
+
+/** This account's own calendar address, as a mailto: URI. */
+async function ownAddress() {
+  const address = elAll(await principalProperty('calendar-user-address-set'), 'href')
+    .map(href => unescapeXml(href).trim()).find(href => /^mailto:/i.test(href));
+  if (!address) throw new Error('the principal lists no mailto: calendar address');
+  return address;
 }
 
 /** The calendar collections under the home that carry CAL_NAME, split by who made them. */
@@ -456,8 +488,8 @@ async function runCreate() {
     console.log(`\n${'='.repeat(70)}`);
     check(`the collection holds exactly the ${fixtures.length} series this run wrote`,
       stored.length === fixtures.length, `found ${stored.length}`);
-    console.log('\nThe series are LEFT IN PLACE for viewing. When you are done, this deletes EVERY collection');
-    console.log('this probe has minted under this name:');
+    console.log('\nThe series are LEFT IN PLACE for viewing. When you are done, this empties and deletes EVERY');
+    console.log('collection this probe has minted under this name:');
     console.log(`  ${CLEANUP_COMMAND}`);
   } finally {
     client.close();
@@ -516,13 +548,13 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw: what a write to a stored series does -----------------------------------
+// --- tool, app, raw, raw2, invite: what a write to a stored series does ---------------------
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
-// promises; a MEASURED line is a fact about Fastmail and never fails. Neither prints an id, an
-// href or an etag. Every raw write goes through `writeRaw`, which refuses a URL outside a minted
-// collection and turns scheduling off. The raw records are the probe's own and go at the end of
-// the phase, so each phase can be run again; `tool` and `app` then take the next occurrence that
-// has not been edited.
+// promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
+// Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
+// a URL outside a minted collection and turns scheduling off. The raw records are the probe's own
+// and, but for the invitations, go at the end of the phase, so each phase can be run again; `tool`
+// and `app` then take the next occurrence that has not been edited.
 
 const measured = (label, value) => console.log(`MEASURED ${label}: ${value}`);
 const yesNo = value => (value ? 'yes' : 'no');
@@ -948,16 +980,23 @@ function numbersShown(blocks, startLine, stepDays = 7) {
   return blocks.map(block => keys.indexOf(shownKey(block)) + 1 || 'one not of the series').sort().join(', ') || 'none';
 }
 
+const recordText = (uid, definition, blocks) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//fastmail-mcp//probe//EN', ...definition,
+  ...blocks.flatMap(lines => ['BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${RUN}`, ...lines, 'END:VEVENT']), 'END:VCALENDAR', ''].join('\r\n');
+
 /** Run with a store for the probe's own records, and remove each of them afterwards. */
 async function withRawRecords(calendarUrl, run) {
   const urls = [];
   const raw = {
+    /** Take a record made another way as one to remove. */
+    adopt(url) {
+      urls.push(url);
+      return { url };
+    },
     /** PUT a new record of event blocks; undefined, having said so, when the server refuses it. */
     async store(name, definition, blocks) {
       const uid = `mcp-146-raw-${name}-${RUN}`.toLowerCase();
       const url = new URL(`${uid}.ics`, calendarUrl).href;
-      const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//fastmail-mcp//probe//EN', ...definition,
-        ...blocks.flatMap(lines => ['BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${RUN}`, ...lines, 'END:VEVENT']), 'END:VCALENDAR', ''].join('\r\n');
+      const text = recordText(uid, definition, blocks);
       urls.push(url);
       const put = await writeRaw('PUT', url, text, { 'If-None-Match': '*' });
       if (!succeeded(put)) {
@@ -1146,7 +1185,217 @@ async function runRaw(calendarUrl) {
   });
 }
 
-/** `tool` and `app` need the built server; `raw` does not. */
+// --- raw2 and invite: what was sent beside what a GET then returned
+
+// The values of these, and of the parameters, are the event's own; any other can be one the server
+// assigned (X-JMAP-ID, a UID, X-JMAP-ATAG), so only its name is printed.
+const SHOWN_PROPERTIES = new Set(['VERSION', 'PRODID', 'CALSCALE', 'METHOD', 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID',
+  'SUMMARY', 'SEQUENCE', 'STATUS', 'TRANSP', 'CLASS', 'ORGANIZER', 'ATTENDEE', 'TRIGGER', 'ACTION', 'DESCRIPTION', 'X-JMAP-USEDEFAULTALERTS', 'X-JMAP-DEFAULT-ALARM']);
+const SHOWN_PARAMETERS = new Set(['TZID', 'VALUE', 'PARTSTAT', 'ROLE', 'RSVP', 'CUTYPE', 'RELATED', 'SCHEDULE-AGENT', 'SCHEDULE-STATUS']);
+
+/** A property line fit to print. `people` maps a lower-case address to who it is. */
+function shownLine(line, people = new Map()) {
+  const [, name, params, value] = /^([\w.-]+)((?:;[\w-]+=(?:"[^"]*"|[^";:])*)*):(.*)$/.exec(line) ?? [];
+  if (name === undefined) return `${nameOf(line)}: not printed, a line this probe cannot take apart`;
+  const kept = [...params.matchAll(/;([\w-]+)=((?:"[^"]*"|[^";:])*)/g)].map(([, key, given]) =>
+    `;${key}=${SHOWN_PARAMETERS.has(key) || (key === 'CN' && /^"?Probe (Organiser|Guest)"?$/.test(given)) ? given.replaceAll('"', '') : '<not printed>'}`).join('');
+  if (!SHOWN_PROPERTIES.has(name)) return `${name}${kept}:<not printed>`;
+  const shown = ['ORGANIZER', 'ATTENDEE'].includes(name)
+    ? people.get(value.replace(/^mailto:/i, '').toLowerCase()) ?? '<another address>' : publishable(value);
+  return `${name}${kept}:${shown}`;
+}
+
+/** Each property of one component, as sent and as returned. */
+function printLines(where, sent, got, people) {
+  console.log(`  ${where}`);
+  if (!sent.length) console.log('    (not sent: added by the server)');
+  if (!got.length) console.log('    (sent, and not returned)');
+  for (const name of new Set([...sent, ...got].map(nameOf))) {
+    const added = linesNamed(got, name);
+    const gone = linesNamed(sent, name).filter((line) => {
+      const at = added.indexOf(line);
+      if (at === -1) return true;
+      added.splice(at, 1);
+      console.log(`    sent ${shownLine(line, people)}  |  returned the same`);
+      return false;
+    });
+    for (let i = 0; i < Math.max(gone.length, added.length); i++) {
+      console.log(`    sent ${gone[i] === undefined ? 'nothing' : shownLine(gone[i], people)}  |  ` +
+        `returned ${added[i] === undefined ? 'nothing' : shownLine(added[i], people)}`);
+    }
+  }
+}
+
+const definitionsOf = data => [...unfold(data).matchAll(/^BEGIN:VTIMEZONE\n[\s\S]*?^END:VTIMEZONE$/gm)].map(([block]) => block.split('\n'));
+const calendarLines = data => unfold(data).replace(/^BEGIN:(VTIMEZONE|VEVENT)\n[\s\S]*?^END:\1\n/gm, '')
+  .split('\n').filter(line => line && !/^(BEGIN|END):VCALENDAR$/.test(line));
+
+/** Two texts of a record, component by component; time zone definitions are reported apart. */
+function printBeside(sent, got, people) {
+  printLines('VCALENDAR', calendarLines(sent), calendarLines(got), people);
+  const [sentBlocks, gotBlocks] = [recordBlocks(sent), recordBlocks(got)];
+  for (const key of new Set([...sentBlocks, ...gotBlocks].map(editedKey))) {
+    const [was, is] = [sentBlocks, gotBlocks].map(blocks => blocks.find(block => editedKey(block) === key));
+    const where = key === undefined ? 'VEVENT' : 'VEVENT, the edited occurrence';
+    printLines(where, was?.lines ?? [], is?.lines ?? [], people);
+    for (let i = 0; i < Math.max(was?.alarms.length ?? 0, is?.alarms.length ?? 0); i++) {
+      printLines(`${where}: VALARM ${i + 1}`, was?.alarms[i] ?? [], is?.alarms[i] ?? [], people);
+    }
+  }
+}
+
+const etagIn = put => measured('the PUT answer carries an ETag', yesNo(put.etag));
+
+async function measureSuppliedDefinition(raw, name, zone, rule) {
+  const start = `DTSTART;TZID=${zone}:${RAW_DAY}T090000`;
+  const record = await raw.store(`bare-${name}`, [], [[
+    start, `DTEND;TZID=${zone}:${RAW_DAY}T100000`, ...rule, `SUMMARY:MCP-146 raw2 ${name}`,
+  ]]);
+  if (!record) return;
+  etagIn(record.put);
+  const { text: got } = await raw.read(record);
+  printBeside(record.text, got);
+  const definitions = definitionsOf(got);
+  measured('sent with no VTIMEZONE; the record returned holds one', definitions.length ? `yes, ${definitions.length}, in full:` : 'no');
+  for (const line of definitions.flat()) console.log(`    ${publishable(line)}`);
+}
+
+/** A weekly series with no end made through create_calendar_event, on the calendar's default
+ *  reminders unless `reminders` says otherwise. */
+async function makeWithTool({ client, calendarUrl }, raw, title, more = {}) {
+  if (!isMinted(calendarUrl)) throw new Error('refusing a write outside a collection this probe minted');
+  const day = isoOf(RAW_DAY);
+  const answer = await callTool(client, 'create_calendar_event', {
+    calendarId: calendarUrl, title, start: `${day}T09:00:00`, end: `${day}T10:00:00`, timeZone: RAW_ZONE, recurrenceRule: { frequency: 'weekly' }, ...more,
+  });
+  check(`${title}: created through this server`, !answer.failed, answer.failed ? publishable(answer.message) : '');
+  // Looked for even after a failure, which can follow a write that landed.
+  const resource = await seriesTitled(calendarUrl, title);
+  if (!answer.failed) check(`${title}: found in the calendar`, resource !== undefined, resource ? '' : 'if it is there, `cleanup` removes it');
+  return resource && raw.adopt(abs(resource.href));
+}
+
+async function measureOwnDefinition(context, raw) {
+  const made = await makeWithTool(context, raw, `MCP-146 raw2 definition ${RUN}`, { reminders: [] });
+  if (!made) return;
+  const own = definitionsOf((await raw.read(made)).text);
+  measured('definitions stored with the event this server made', own.length);
+  if (own.length !== 1) return;
+  // Fastmail's stored definitions carry both; src/vtimezone.ts writes neither.
+  const marks = lines => ['LAST-MODIFIED', 'X-LIC-LOCATION'].filter(name => linesNamed(lines, name).length).join(' and ') || 'neither';
+  measured('of LAST-MODIFIED and X-LIC-LOCATION, that definition carries', `${marks(own[0])} (either one: already replaced when this server wrote it)`);
+
+  const { start, end } = FRAMES[0];
+  const record = await raw.store('own-definition', own[0], [[start, end, 'RRULE:FREQ=WEEKLY', 'SUMMARY:MCP-146 raw2 own definition']]);
+  if (!record) return;
+  etagIn(record.put);
+  const { text: got } = await raw.read(record);
+  printBeside(record.text, got);
+  const stored = definitionsOf(got);
+  const kept = stored.length === 1 && stored[0].join('\n') === own[0].join('\n');
+  measured('the definition returned', kept ? `the one sent, ${own[0].length} lines` : `not the one sent: ${stored.length} definition(s), in full:`);
+  if (!kept) for (const line of stored.flat()) console.log(`    ${publishable(line)}`);
+}
+
+async function measureFlagRewrite(context, raw, withHeader) {
+  const made = await makeWithTool(context, raw, `MCP-146 raw2 defaults ${withHeader ? 'header' : 'plain'} ${RUN}`);
+  if (!made) return;
+  const stored = await raw.read(made);
+  const before = recordBlocks(stored.text);
+  measured('the series as made: default-reminders flag, reminders per block', `${flagsOf(before)}; ${alarmsOf(before)}`);
+  const series = seriesBlock(before);
+  if (flagOf(series) !== 'TRUE' || !stored.etag) {
+    measured('the rest of this case', 'not run: the series does not follow default reminders, or its GET gave no ETag');
+    return;
+  }
+
+  const [start, end] = ['DTSTART', 'DTEND'].map(name => shiftLine(prop(series, name), 7 * DAY));
+  const added = [
+    'BEGIN:VEVENT',
+    ...series.lines.filter(line => !['RRULE', 'DTSTART', 'DTEND', 'X-JMAP-USEDEFAULTALERTS'].includes(nameOf(line))),
+    start, end, `RECURRENCE-ID${start.slice('DTSTART'.length)}`, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE',
+    'BEGIN:VALARM', `UID:mcp-146-raw2-alarm-${RUN}`, 'TRIGGER;RELATED=START:-PT47M', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR',
+  ].join('\r\n');
+  const sent = stored.text.replace(/END:VCALENDAR\s*$/, () => `${added}\r\n`);
+  const put = await writeRaw('PUT', made.url, sent, { 'If-Match': stored.etag, ...(withHeader ? { 'X-Cyrus-rewrite-usedefaultalerts': 'F' } : {}) });
+  measured(`the PUT adding an occurrence with its own reminder, ${withHeader ? 'with' : 'without'} the header`, accepted(put));
+  if (!succeeded(put)) return;
+  etagIn(put);
+  const { text: got } = await raw.read(made);
+  printBeside(sent, got);
+  measured('default-reminders flag, sent', flagsOf(recordBlocks(sent)));
+  measured('default-reminders flag, returned', flagsOf(recordBlocks(got)));
+  measured('reminders per block, sent', alarmsOf(recordBlocks(sent)));
+  measured('reminders per block, returned', alarmsOf(recordBlocks(got)));
+}
+
+async function runRaw2(client, calendarUrl) {
+  const context = { client, calendarUrl };
+  await withRawRecords(calendarUrl, async (raw) => {
+    for (const [letter, what, name, zone, rule] of [
+      ['a', 'weekly with no end', 'weekly', RAW_ZONE, ['RRULE:FREQ=WEEKLY']],
+      ['b', 'weekly, four times', 'count', RAW_ZONE, ['RRULE:FREQ=WEEKLY;COUNT=4']],
+      ['c', 'not repeating', 'single', RAW_ZONE, []],
+      ['d', 'weekly with no end', 'new-york', 'America/New_York', ['RRULE:FREQ=WEEKLY']],
+      ['e', 'weekly with no end', 'hong-kong', 'Asia/Hong_Kong', ['RRULE:FREQ=WEEKLY']],
+    ]) await section(`1${letter}. No definition sent: ${what}, ${zone}`, () => measureSuppliedDefinition(raw, name, zone, rule));
+    await section('1f. This server\'s own generated definition sent', () => measureOwnDefinition(context, raw));
+    await section('2. Default reminders, with X-Cyrus-rewrite-usedefaultalerts: F', () => measureFlagRewrite(context, raw, true));
+    await section('2. Default reminders, without the header', () => measureFlagRewrite(context, raw, false));
+  });
+}
+
+/** The two invitations, each a list of event blocks. The organiser is never this account, which
+ *  would make the server treat the guests as this account's to invite. */
+async function runInvite(calendarUrl) {
+  const me = await ownAddress();
+  const { start, end, definition } = FRAMES[0];
+  const on = (line, week) => shiftLine(line, week * 7 * DAY);
+  for (const [name, title, ownLines, edited] of [
+    ['weekly', 'mcp-146 invite weekly', [], false],
+    ['edited', 'mcp-146 invite edited', [exclusionOf(on(start, 1))], true],
+  ]) {
+    await section(title, async () => {
+      if (await seriesTitled(calendarUrl, title)) {
+        check(`${title}: not in the calendar yet`, false, 'one is there from an earlier run; nothing was written');
+        return;
+      }
+      const address = who => `mcp146-${who}-${name}-${RUN}@probe.invalid`.toLowerCase();
+      const people = new Map([[address('org'), '<organiser>'], [address('guest'), '<other guest>'], [me.replace(/^mailto:/i, '').toLowerCase(), '<this account>']]);
+      const guests = [
+        'SEQUENCE:0',
+        `ORGANIZER;CN=Probe Organiser:mailto:${address('org')}`,
+        `ATTENDEE;CN=Probe Organiser;PARTSTAT=ACCEPTED;ROLE=CHAIR:mailto:${address('org')}`,
+        `ATTENDEE;CN=Probe Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:mailto:${address('guest')}`,
+        `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:${me}`,
+      ];
+      const blocks = [[start, end, 'RRULE:FREQ=WEEKLY', ...ownLines, `SUMMARY:${title}`, ...guests]];
+      if (edited) blocks.push([`RECURRENCE-ID${on(start, 2).slice('DTSTART'.length)}`, on(start, 2), on(end, 2), `SUMMARY:${title}, one occurrence`, ...guests]);
+
+      const uid = `mcp-146-invite-${name}-${RUN}`.toLowerCase();
+      const url = new URL(`${uid}.ics`, calendarUrl).href;
+      const sent = recordText(uid, definition, blocks);
+      const put = await writeRaw('PUT', url, sent, { 'If-None-Match': '*' });
+      check(`${title}: stored`, succeeded(put), outcomeOf(put));
+      if (!succeeded(put)) return;
+      etagIn(put);
+      const got = await dav('GET', url);
+      if (!succeeded(got)) throw new Error(`GET of a record just written answered ${outcomeOf(got)}`);
+      printBeside(sent, got.text, people);
+      const definitions = definitionsOf(got.text);
+      measured('the time zone definition returned is the one sent', yesNo(definitions.length === 1 && definitions[0].join('\n') === definition.join('\n')));
+      const first = valueOf(start);
+      console.log(`\nLook for in the client: ${humanDate(isoOf(first.slice(0, 8)))}, 09:00 to 10:00 in ${RAW_ZONE}, then weekly with no end` +
+        (edited ? '; nothing in the second week, and another title in the third' : ''));
+    });
+  }
+  console.log('\nThe invitations are LEFT IN PLACE. Do NOT answer or delete them, or delete this calendar, in the web');
+  console.log('app: that mails the organiser. This removes them, with everything else, and mails nobody:');
+  console.log(`  ${CLEANUP_COMMAND}`);
+}
+
+/** `tool`, `app` and `raw2` need the built server; `raw` and `invite` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -1154,6 +1403,7 @@ async function runWrites() {
     return;
   }
   if (MODE === 'raw') return runRaw(calendarUrl);
+  if (MODE === 'invite') return runInvite(calendarUrl);
   const client = createClient({ env: process.env });
   try {
     await client.init();
@@ -1166,13 +1416,42 @@ async function runWrites() {
       console.error('\nStopping: nothing was written.');
       return;
     }
-    await (MODE === 'tool' ? runTool : runApp)(client, calendarUrl, zone);
+    await { tool: runTool, app: runApp, raw2: runRaw2 }[MODE](client, calendarUrl, zone);
   } finally {
     client.close();
   }
 }
 
 // --- cleanup ------------------------------------------------------------------------------
+
+/** The URL of everything in a collection, whatever it holds. */
+async function membersOf(collectionUrl) {
+  const xml = await davRead('PROPFIND', collectionUrl, PROPFIND(['d:getetag']), '1');
+  const bare = href => pathOf(href).replace(/\/+$/, '');
+  const hrefs = elAll(xml, 'response').map(block => unescapeXml(el(block, 'href') ?? '').trim());
+  // The collection answers for itself, so a list without it was not read as this probe expects.
+  if (!hrefs.some(href => href && bare(href) === bare(collectionUrl))) throw new Error('the listing of the collection could not be read');
+  return hrefs.filter(href => bare(href) !== bare(collectionUrl)).map(abs);
+}
+
+/** Delete every event of a collection with scheduling off; true once it reads as empty. */
+async function emptyCollection(collectionUrl) {
+  try {
+    const members = await membersOf(collectionUrl);
+    let refused = 0;
+    for (const url of members) {
+      const res = await writeRaw('DELETE', url);
+      if (!(succeeded(res) || res.status === 404)) refused++;
+    }
+    check('every event was deleted on its own, scheduling off', refused === 0, `${members.length - refused} of ${members.length}`);
+    const left = (await membersOf(collectionUrl)).length;
+    check('the collection is empty before its own delete', left === 0, `${left} left`);
+    return left === 0;
+  } catch (err) {
+    check('the collection could be emptied', false, publishable(err?.message ?? String(err)));
+    return false;
+  }
+}
 
 async function runCleanup() {
   const homeUrl = await discoverHome();
@@ -1190,13 +1469,17 @@ async function runCleanup() {
 
   for (const url of minted) {
     console.log(`\n${redact(url)}`);
-    // Listing what goes is a courtesy: a failed read must not strand the collection.
+    // Listing the titles is a courtesy; what is deleted comes from emptyCollection's own listing.
     try {
       for (const r of await fetchResources(url)) console.log(`  - ${redact(summaryOf(r.data))}`);
     } catch (err) {
       check('its events could be listed', false, redact(err?.message ?? String(err)));
     }
-    const del = await dav('DELETE', url);
+    if (!await emptyCollection(url)) {
+      console.error('  The collection is left in place: deleting it with an invitation inside would mail a decline.');
+      continue;
+    }
+    const del = await writeRaw('DELETE', url.replace(/\/*$/, '/'));
     check('DELETE of the collection succeeded', succeeded(del), outcomeOf(del));
   }
 
@@ -1210,7 +1493,7 @@ try {
 } catch (err) {
   const message = err?.message ?? String(err);
   // The write phases print no id or href, and a failed read's message holds one.
-  check(`${MODE} completed without throwing`, false, ['tool', 'app', 'raw'].includes(MODE) ? publishable(message) : redact(message));
+  check(`${MODE} completed without throwing`, false, ['create', 'cleanup'].includes(MODE) ? redact(message) : publishable(message));
 }
 
 if (failures() > 0) {
