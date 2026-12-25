@@ -19,12 +19,12 @@
 // One phase stands apart, needing neither that calendar nor a build:
 //
 //   mail    READ-ONLY. What Fastmail mailed for repeating events a person made and changed in the
-//           web app, with guests at the invented `guests.invalid`: each such message bounces back.
-//           Reads the account's mail received since a given time and matching the title prefix or
-//           that domain, through one function that refuses any JMAP method but Email/query,
-//           Email/get and Email/parse, plus downloads of the matched messages' parts. Marks and
-//           moves nothing. A reply to an organiser at `probe.invalid` is found only by the title
-//           prefix. A bounce can lag, so a message missing from a run is not proof that none went.
+//           web app, with guests at the invented `guests.invalid`, and for answers to the organiser
+//           of the `invite` phase, at `probe.invalid`: each such message bounces back. Reads the
+//           account's mail received since a given time and matching the title prefix or either
+//           domain, through one function that refuses any JMAP method but Email/query, Email/get
+//           and Email/parse, plus downloads of the matched messages' parts. Marks and moves
+//           nothing. A bounce can lag, so a message missing from a run is not proof that none went.
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -1394,6 +1394,8 @@ async function runRaw2(client, calendarUrl) {
   });
 }
 
+const INVITE_DOMAIN = 'probe.invalid';
+
 /** The two invitations, each a list of event blocks. The organiser is never this account, which
  *  would make the server treat the guests as this account's to invite. */
 async function runInvite(calendarUrl) {
@@ -1409,7 +1411,7 @@ async function runInvite(calendarUrl) {
         check(`${title}: not in the calendar yet`, false, 'one is there from an earlier run; nothing was written');
         return;
       }
-      const address = who => `mcp146-${who}-${name}-${RUN}@probe.invalid`.toLowerCase();
+      const address = who => `mcp146-${who}-${name}-${RUN}@${INVITE_DOMAIN}`.toLowerCase();
       const people = new Map([[address('org'), '<organiser>'], [address('guest'), '<other guest>'], [me.replace(/^mailto:/i, '').toLowerCase(), '<this account>']]);
       const guests = [
         'SEQUENCE:0',
@@ -1486,7 +1488,7 @@ function mailRole(address) {
   const bare = address.replace(/^mailto:/i, '').toLowerCase();
   if (bare === `mcp146-a@${GUEST_DOMAIN}`) return 'a';
   if (bare === `mcp146-b@${GUEST_DOMAIN}`) return 'b';
-  return /^mcp146-org-[^@]*@probe\.invalid$/.test(bare) ? 'organiser(.invalid)' : 'other';
+  return bare.startsWith('mcp146-org-') && bare.endsWith(`@${INVITE_DOMAIN}`) ? 'organiser(.invalid)' : 'other';
 }
 const mailRoles = addresses => [...new Set(addresses.map(mailRole))].sort().join('+') || 'other';
 
@@ -1565,7 +1567,7 @@ async function runMail({ getSession, jmap, downloadBlob }) {
   const download = async part => (await downloadBlob(session, part.blobId, 'part', part.type)).toString('utf8');
 
   const ids = new Set();
-  for (const words of [prefix.trim(), GUEST_DOMAIN]) {
+  for (const words of [prefix.trim(), GUEST_DOMAIN, INVITE_DOMAIN]) {
     for (let position = 0; ;) {
       const page = (await read('Email/query', {
         filter: { text: words, after: seconds(sinceMs) }, sort: [{ property: 'receivedAt', isAscending: true }], position, limit: 100,
