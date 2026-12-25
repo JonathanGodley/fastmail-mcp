@@ -457,7 +457,7 @@ const CALENDAR_OCCURRENCE_DESC =
   `pass that occurrence's \`recurrenceId\` from list_calendar_events, or for the first occurrence, whose row has none, the row's \`start\`. Spellings: a date (YYYY-MM-DD) for an all-day series and only for one, a Z or offset instant, or a time with no Z/offset read on the ${CONFIGURED_TIMEZONE} clock, as list_calendar_events shows it. One the calendar server does not list for the series, a deleted one included, is refused. null reads as omitted.`;
 
 // What a write to a repeating event does with values it already has (#146).
-const CALENDAR_NO_CHANGE_DESC = ' Where nothing passed differs from what is stored, nothing is written and the response says so.';
+const CALENDAR_NO_CHANGE_DESC = ' Where it already has every value passed, nothing is written and the response says so.';
 
 // How a write says which part of a repeating event it is for (#146); `writeScope` in caldav-client.ts.
 const CALENDAR_SCOPE_DESC =

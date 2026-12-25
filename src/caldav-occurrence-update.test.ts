@@ -402,8 +402,19 @@ describe('update_calendar_event occurrence: what is stored', () => {
     ];
     for (const [series, starts, fields] of cases) {
       const { client, dav } = makeServer(record([series]), starts);
-      assert.equal((await accepted(client.updateCalendarEvent(UID, fields))).unchanged, true, JSON.stringify(fields));
+      assert.deepEqual((await accepted(client.updateCalendarEvent(UID, fields))).unchanged, { of: 'occurrence' }, JSON.stringify(fields));
       assert.equal(putCount(dav), 0);
+    }
+    // Another zone named for one side only reads it, so the result says which zone stays.
+    for (const [series, starts, zone, fields] of [
+      [flight, THURSDAYS, SYDNEY, { occurrence: FOURTH }], [utc, ['20270107T220000Z', '20270114T220000Z'], 'UTC', { occurrence: '2027-01-14T22:00:00Z' }],
+    ] as const) {
+      const start = zone === 'UTC' ? '2027-01-15T07:00:00' : '2027-01-28T07:00:00';
+      const single = series === flight ? without(flight, 'DTEND') : [...series];
+      const { client } = makeServer(record([single]), [...starts]);
+      const result = await accepted(client.updateCalendarEvent(UID, { ...fields, start, timeZone: 'Asia/Tokyo' }));
+      assert.deepEqual(result.unchanged, { of: 'occurrence', keptZone: zone });
+      assert.equal(updateCalendarEventContent(result, '')[0].text, `Nothing was written: this occurrence already has every value passed. It is still stored in time zone "${zone}"; to store it in another, pass both start and end with timeZone. Event ID: "${UID}"`);
     }
     // Naming a zone for both puts them in it.
     const moved = await change(record([flight]), THURSDAYS, { occurrence: FOURTH, start: '2027-01-28T07:00:00', end: '2027-01-28T17:00:00', timeZone: 'Asia/Tokyo' });
@@ -430,10 +441,10 @@ describe('update_calendar_event occurrence: what is stored', () => {
       const { client, dav } = makeServer(record(blocks), THURSDAYS);
       const result = await accepted(client.updateCalendarEvent(UID, { occurrence: FOURTH, ...fields }));
       assert.equal(putCount(dav), 0, JSON.stringify(fields));
-      assert.deepEqual(result, { eventId: UID, unchanged: true, brokenCollections: undefined });
-      assert.equal(updateCalendarEventContent(result, ' NOTE')[0].text, `Nothing was written: everything passed is already what is stored. Event ID: "${UID}" NOTE`);
+      assert.deepEqual(result, { eventId: UID, unchanged: { of: 'occurrence' }, brokenCollections: undefined });
+      assert.equal(updateCalendarEventContent(result, ' NOTE')[0].text, `Nothing was written: this occurrence already has every value passed. Event ID: "${UID}" NOTE`);
       const plan = await accepted(client.planCalendarUpdate(UID, { occurrence: FOURTH, ...fields }));
-      assert.equal(plan.unchanged, true);
+      assert.deepEqual(plan.unchanged, { of: 'occurrence' });
       assert.ok(plan.occurrence);
     }
   });

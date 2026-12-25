@@ -663,10 +663,10 @@ describe('bulk and event details', () => {
     });
 
     it('says that a call in which nothing differs will write nothing', async () => {
-      const shown = await show('update', { series: true, title: 'x' }, { unchanged: true, series: { firstStart: { before: firstStart.before, after: firstStart.before } } });
-      assert.equal(shown['3_no_change'], 'everything passed is already what is stored, so nothing will be written');
-      const one = await show('update', { occurrence: '2026-01-15T12:00', title: 'x' }, { unchanged: true, occurrence: { on: '2026-01-15T12:00:00', title: 'Lunch' } });
-      assert.equal(one['3_no_change'], shown['3_no_change']);
+      const shown = await show('update', { series: true, title: 'x' }, { unchanged: { of: 'series' }, series: { firstStart: { before: firstStart.before, after: firstStart.before } } });
+      assert.equal(shown['3_no_change'], 'nothing will be written: the series already has every value passed');
+      const one = await show('update', { occurrence: '2026-01-15T12:00', title: 'x' }, { unchanged: { of: 'occurrence', keptZone: 'UTC' }, occurrence: { on: '2026-01-15T12:00:00', title: 'Lunch' } });
+      assert.equal(one['3_no_change'], 'nothing will be written: this occurrence already has every value passed. It is still stored in time zone \'UTC\'; to store it in another, pass both start and end with timeZone');
       assert.ok(!('3_no_change' in await show('update', { series: true, title: 'x' }, { series: { firstStart } })));
     });
 

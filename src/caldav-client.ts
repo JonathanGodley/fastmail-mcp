@@ -1425,9 +1425,9 @@ const SERIES_TEXT_FIELDS: Array<[field: 'title' | 'description' | 'location' | '
   ['title', 'SUMMARY'], ['description', 'DESCRIPTION'], ['location', 'LOCATION'], ['transparency', 'TRANSP'],
 ];
 
-/** A field's value as two blocks are compared on it: absent and empty are one, and free/busy is what it means. */
+/** A field's value as it is stored: absent and empty are one, and free/busy is what it means. */
 const fieldValue = (block: string, property: string) => (property === 'TRANSP' ? readTransparency(block)
-  : unescapeICalText(parseICalValue(block, property) ?? '').trim());
+  : unescapeICalText(parseICalValue(block, property) ?? ''));
 
 /**
  * A block's reminders in a form two blocks are compared on. `ownOnly` leaves out the alarms the
@@ -1663,7 +1663,7 @@ function planWholeSeries(
   const oldReminders = reminders && reminderState(master, login);
   if (reminders) {
     ({ data: block, outcome: reminderOutcome, changes: reminderChanges } = patchBlockReminders(master, block, reminders, request.replaceReminders, login, lineEnding));
-    if (reminderOutcome) reminderOutcome.of = 'series';
+    if (reminderOutcome && !endsRepeat) reminderOutcome.of = 'series';
   }
 
   const lengthMs = givesTimes && !sameLength(master, block) ? blockTimes(block)?.lengthMs : undefined;
@@ -1675,7 +1675,7 @@ function planWholeSeries(
     let out = edited;
     for (const [field, property] of SERIES_TEXT_FIELDS) {
       if (fields[field] === undefined && !cleared.has(field)) continue;
-      if (fieldValue(edited, property) !== fieldValue(master, property) || fieldValue(block, property) === fieldValue(master, property)) continue;
+      if (fieldValue(edited, property).trim() !== fieldValue(master, property).trim() || fieldValue(block, property) === fieldValue(master, property)) continue;
       const line = parseAllICalProperties(block, property)[0];
       out = replaceICalProperty(out, property, line === undefined ? null : fold(line));
     }
@@ -6041,6 +6041,13 @@ export interface CreateCalendarEventResult {
   brokenCollections?: BrokenCollections;
 }
 
+/** What of a repeating event already has every value a call passes. */
+interface NoChange {
+  of: 'series' | 'occurrence';
+  /** The zone one side is stored in, where the call read that side in another. */
+  keptZone?: string;
+}
+
 export interface UpdateCalendarEventResult {
   eventId: string;
   /** Present only when this call actually wrote (touched) that side. */
@@ -6052,8 +6059,8 @@ export interface UpdateCalendarEventResult {
   reminders?: ReminderOutcome;
   /** Set, and nothing written, on a dry run. */
   plan?: WritePlan;
-  /** Set, and nothing written, where nothing passed for a repeating event differs from what is stored (#146). */
-  unchanged?: true;
+  /** Set, and nothing written, where the series or occurrence named already has every value passed (#146). */
+  unchanged?: NoChange;
   /** Set when a change to one occurrence landed but was not shown to have done what was asked, or one to a whole series could not be shown to have landed (#146). */
   unconfirmed?: {
     /** The sentence that leads the result, starting `Not confirmed:` or `Not as asked:`. */
@@ -6581,8 +6588,8 @@ export interface WritePlan {
     /** The write is a delete of a series create_calendar_event would not make again. */
     notRemakeable?: true;
   } & SeriesShift;
-  /** Nothing passed for a repeating event differs from what is stored, so the call will write nothing. */
-  unchanged?: true;
+  /** The call will write nothing. */
+  unchanged?: NoChange;
   /** The repeat rule the call sets, a time in `until` on the event's own clock, in `untilZone`. */
   repeats?: { rule: CalendarRecurrenceRule; untilZone?: string };
 }
@@ -6908,6 +6915,10 @@ export function describeEventLeft({ firstWas }: DroppedParts, is: 'is' | 'was'):
   }[firstWas];
 }
 
+/** Why a call writes nothing. An edited occurrence may still hold another value than the series does. */
+export const describeNoChange = ({ of, keptZone }: NoChange) => `${of === 'series' ? 'the series' : 'this occurrence'} already has every value passed`
+  + (keptZone === undefined ? '' : `. It is still stored in time zone "${describeUntrustedAt(keptZone, ZONE_ECHO_LIMIT)}"; to store it in another, pass both start and end with timeZone`);
+
 /** How many edited occurrences a new series length does not reach. */
 export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrence')} ${n === 1 ? 'keeps its' : 'keep their'} own length`;
 
@@ -6944,7 +6955,7 @@ export function updateCalendarEventContent(
   result: UpdateCalendarEventResult,
   brokenNote: string,
 ): Array<{ type: 'text'; text: string }> {
-  const text = `${result.unconfirmed?.failure ?? (result.unchanged ? 'Nothing was written: everything passed is already what is stored.' : 'Calendar event updated.')} Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${brokenNote}`;
+  const text = `${result.unconfirmed?.failure ?? (result.unchanged ? `Nothing was written: ${describeNoChange(result.unchanged)}.` : 'Calendar event updated.')} Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${brokenNote}`;
   const removed = result.reminders?.removed ?? [];
   const before = result.unconfirmed ?? result.stoppedRepeating;
   const extra = {
@@ -8304,7 +8315,7 @@ export class CalDAVCalendarClient {
         eventId: eventUid,
         plan: {
           ...NO_ONE_MAILED,
-          ...(change.unchanged ? { unchanged: true as const } : {}),
+          ...(change.unchanged ? { unchanged: { of: 'series' as const } } : {}),
           series: { firstStart, ...(endsRepeat ? { stopsRepeating: true as const } : {}), ...(dropped ? { dropped } : {}), ...shift },
           ...(rule ? { repeats: ruleOnClockOf(rule, (start && seriesStart(describeDateProperty(start)).zone) ?? configuredZone, configuredZone) } : {}),
           ...(reminderChanges ? { reminders: reminderChanges } : {}),
@@ -8312,7 +8323,7 @@ export class CalDAVCalendarClient {
       };
     }
 
-    if (change.unchanged) return { eventId: eventUid, unchanged: true, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    if (change.unchanged) return { eventId: eventUid, unchanged: { of: 'series' }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
 
     const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), previousICalendar, data,
       () => client.updateCalendarObject({ calendarObject: { ...obj, data }, headers: { ...SUPPRESS_SCHEDULING, ...KEEP_DEFAULT_REMINDERS } }));
@@ -8522,8 +8533,13 @@ export class CalDAVCalendarClient {
     };
     const isMainChange = raisesNumber(proven.block, block);
     if (!isMainChange && quietState(proven.block, username) === quietState(block, username)) {
-      return dryRun ? { eventId: eventUid, plan: { ...planned, unchanged: true } }
-        : { eventId: eventUid, unchanged: true, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+      const stored = describeDateProperty(parseAllICalProperties(proven.block, 'DTSTART')[0]);
+      const storedZone = stored.frame === 'utc' ? 'UTC' : stored.tzid;
+      const readsOneSide = fields.timeZone !== undefined && (fields.start === undefined) !== (fields.end === undefined);
+      const isKept = readsOneSide && storedZone !== undefined && !zoneNamesEqual(storedZone, validateCallerTimezone(fields.timeZone)!);
+      const unchanged: NoChange = { of: 'occurrence', ...(isKept ? { keptZone: storedZone } : {}) };
+      return dryRun ? { eventId: eventUid, plan: { ...planned, unchanged } }
+        : { eventId: eventUid, unchanged, brokenCollections: asBrokenCollectionsField(brokenCollections) };
     }
 
     const stored = extractVEventBlocks(previousICalendar);

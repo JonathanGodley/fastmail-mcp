@@ -374,7 +374,7 @@ After a write to one occurrence or to a whole series, every block of the record 
 | One occurrence edited before: any field but reminders and free/busy | raised | measured for a title |
 | One occurrence edited before: only reminders or free/busy | not raised | measured for reminders |
 
-A change is judged by its value, not by what the call names: the title an event already has, passed beside a new reminder, is a change of reminders. A call in which nothing differs from what is stored writes nothing and says so. Deleting one occurrence leaves the number alone.
+A change is judged by its value, not by what the call names: the title an event already has, passed beside a new reminder, is a change of reminders. Where the series, or the one occurrence, already has every value passed, nothing is written and the response says so. An edited occurrence may still hold another value than the series. `timeZone` beside `start` or `end` alone only says how to read it, so an occurrence given the time it has in another zone stays in its own, which the response names. Deleting one occurrence leaves the number alone.
 
 A write that raises the number stamps every block with its own time (`DTSTAMP` and `LAST-MODIFIED`). One that does not raise it leaves the stamps as they are, and a new block takes the series' own, as in the web app.
 

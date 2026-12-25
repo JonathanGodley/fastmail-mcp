@@ -289,11 +289,19 @@ describe('update_calendar_event series: a field change', () => {
       const { client, puts } = makeServer(stored);
       const result = await accepted(client.updateCalendarEvent(UID, { series: true, ...fields }));
       assert.equal(puts.length, 0, JSON.stringify(fields));
-      assert.deepEqual(result, { eventId: UID, unchanged: true, brokenCollections: undefined });
+      assert.deepEqual(result, { eventId: UID, unchanged: { of: 'series' }, brokenCollections: undefined });
       const plan = await accepted(client.planCalendarUpdate(UID, { series: true, ...fields }));
-      assert.equal(plan.unchanged, true, JSON.stringify(fields));
+      assert.deepEqual(plan.unchanged, { of: 'series' }, JSON.stringify(fields));
       assert.ok(plan.series);
+      // Said of the series: OWN has another title.
+      assert.match(updateCalendarEventContent(result, '')[0].text, /^Nothing was written: the series already has every value passed\. Event ID:/);
     }
+  });
+
+  it('a description\'s stored trailing space is a difference, and is taken off', async () => {
+    const spaced = [SERIES, FOLLOWER, OWN].map(b => inserted(b, 'DESCRIPTION:Bring notes '));
+    const { blocks } = await changeAll(record(spaced), { description: 'Bring notes' });
+    assert.deepEqual(blocks.map(b => b.filter(l => l.startsWith('DESCRIPTION:B'))), Array(3).fill(['DESCRIPTION:Bring notes']));
   });
 
   it('a stored timestamp is replaced, not added to', async () => {
@@ -687,6 +695,20 @@ describe('update_calendar_event series: the repeat rule', () => {
       assert.match(updateCalendarEventContent(written.result, '')[0].text, said);
       assert.equal((await accepted(makeServer(record(blocks)).client.planCalendarUpdate(UID, { series: true, clearFields }))).series?.dropped?.firstWas, firstWas);
     }
+  });
+
+  it('beside a repeat taken off, new reminders are said to end the defaults of the one event left', async () => {
+    const { result } = await changeAll(record([inserted(SERIES, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE')]), { clearFields: ['recurrenceRule'], reminders: [], replaceReminders: true });
+    assert.match(updateCalendarEventContent(result, '')[0].text, / The event no longer follows its calendar's default reminders: /);
+  });
+
+  it('beside a repeat taken off, an end in the second pass of a repeated hour is refused with a clock start, as on any single event', async () => {
+    // Sydney has 02:00 to 03:00 twice on 4 April 2027.
+    const times = { start: '2027-04-04T01:30:00', end: '2027-04-04T02:30:00+10:00' };
+    const single = makeServer(record([SINGLE]));
+    const refusal = await single.client.updateCalendarEvent(UID, times).then(() => 'accepted', (err: Error) => err.message);
+    assert.match(refusal, /second pass|repeat/);
+    await assert.rejects(() => makeServer(EDITED).client.updateCalendarEvent(UID, { series: true, clearFields: ['recurrenceRule'], ...times }), { message: refusal });
   });
 
   it('beside a repeat taken off, a change is made as on an event that does not repeat', async () => {
