@@ -668,10 +668,8 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, notify: true, clearFields: [] }, /Nothing to change on that occurrence/);
   });
 
-  it('a new start in an hour daylight saving skips, or a start in the second pass of one it repeats, or an end in a skipped one', async () => {
+  it('a new start in the second pass of an hour daylight saving repeats, or an end in one it skips', async () => {
     // Sydney repeats 02:00 to 03:00 on 4 April 2027 and skips it on 3 October.
-    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-10-03T02:30:00' },
-      /An occurrence of a repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"/);
     await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-04-04T02:30:00+10:00', end: '2027-04-04T04:00:00+10:00' },
       /An occurrence of a repeating event cannot start in the hour that repeats when daylight saving ends, and start "2027-04-04T02:30:00\+10:00" falls in its second pass/);
     await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-10-03T01:00:00', end: '2027-10-03T02:30:00' },
@@ -1189,5 +1187,98 @@ describe('an edited occurrence of an all-day series stored as a clock with no zo
     const other = await change(stored(moved), DAYS, { occurrence: '2027-02-15', start: '2027-02-10' });
     assert.equal(other.result.unconfirmed, undefined);
     await refuses(stored(edited('DURATION:PT2H', 'DTSTART:20270210T000000')), DAYS, { occurrence: '2027-02-15', start: '2027-02-10' }, /another occurrence of the series starts then/);
+  });
+});
+
+describe('one occurrence at a time daylight saving skips', () => {
+  // Sundays at 02:30. Sydney goes from 02:00 to 03:00 on 3 October 2027, so that one falls at 03:30.
+  const NIGHTLY = vevent(`DTSTART;TZID=${SYDNEY}:20270926T023000`, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Backup', 'TRANSP:OPAQUE', 'SEQUENCE:3');
+  const SUNDAYS = ['20270926', '20271003', '20271010', '20271017'].map(d => `${d}T023000`);
+  const FALLS = '2027-10-03T03:30:00';
+  const NAMED = [`RECURRENCE-ID;TZID=${SYDNEY}:20271003T023000`, `DTSTART;TZID=${SYDNEY}:20271003T023000`, 'DURATION:PT1H'];
+  const times = (block: string[]) => block.filter(l => /^(DTSTART|DTEND|DURATION|RECURRENCE-ID)/.test(l));
+  const said = (result: Parameters<typeof updateCalendarEventContent>[0]) => updateCalendarEventContent(result, '')[0].text;
+
+  it('is found by the time the listing shows, and stored by the series\' own clock', async () => {
+    const { blocks, result } = await change(record([NIGHTLY]), SUNDAYS, { occurrence: FALLS, title: 'Backup, full' });
+    assert.equal(result.unconfirmed, undefined);
+    assert.deepEqual(times(blocks[1]), NAMED);
+    const { event } = await accepted(makeServer(record([NIGHTLY]), SUNDAYS).client.getCalendarEventById(UID, FALLS));
+    assert.deepEqual([event.start, event.end], [FALLS, '2027-10-03T04:30:00']);
+    // Its own instant finds it too; the clock the zone skips names nothing.
+    await change(record([NIGHTLY]), SUNDAYS, { occurrence: '2027-10-02T16:30:00Z', title: 'x' });
+    await refuses(record([NIGHTLY]), SUNDAYS, { occurrence: '2027-10-03T02:30:00', title: 'x' }, /that clock does not exist in the configured time zone/);
+    // The plan names it as the listing does.
+    assert.deepEqual((await makeServer(record([NIGHTLY]), SUNDAYS).client.planCalendarUpdate(UID, { occurrence: FALLS, title: 'x' })).occurrence, { on: FALLS, title: 'Backup' });
+  });
+
+  it('is found again once it is edited, and passing back what is shown changes nothing', async () => {
+    const edited = vevent(...NAMED, 'SUMMARY:Backup, full', 'TRANSP:OPAQUE', 'SEQUENCE:3');
+    const { blocks } = await change(record([NIGHTLY, edited]), SUNDAYS, { occurrence: FALLS, location: 'Rack 2' });
+    assert.equal(blocks.length, 2);
+    assert.deepEqual(times(blocks[1]), NAMED);
+    for (const start of [FALLS, '2027-10-03T02:30:00']) {
+      const { client, dav } = makeServer(record([NIGHTLY]), SUNDAYS);
+      assert.deepEqual((await accepted(client.updateCalendarEvent(UID, { occurrence: FALLS, start }))).unchanged, { of: 'occurrence' }, start);
+      assert.equal(putCount(dav), 0);
+    }
+    const longer = await change(record([NIGHTLY]), SUNDAYS, { occurrence: FALLS, start: FALLS, end: '2027-10-03T05:30:00' });
+    assert.deepEqual(times(longer.blocks[1]), [...NAMED.slice(0, 2), 'DURATION:PT2H']);
+  });
+
+  it('is deleted by the series\' own clock, and the result says where it falls and what was written', async () => {
+    const { client, dav } = makeServer(record([NIGHTLY]), SUNDAYS);
+    const { occurrence } = await accepted(client.deleteCalendarEvent(UID, FALLS));
+    assert.ok((putObject(dav).calendarObject.data as string).includes(`EXDATE;TZID=${SYDNEY}:20271003T023000`));
+    assert.equal(occurrence?.failure, undefined);
+    assert.deepEqual([occurrence?.excluded, occurrence?.writtenAs], [FALLS, '2027-10-03T02:30:00']);
+    // Any other occurrence reads as it always has.
+    assert.equal((await makeServer(record([NIGHTLY]), SUNDAYS).client.deleteCalendarEvent(UID, '2027-10-10T02:30:00')).occurrence?.writtenAs, undefined);
+  });
+
+  it('is found where the gap is half an hour, and where it runs into the next date', async () => {
+    for (const [zone, clock, starts, shown] of [
+      ['Australia/Lord_Howe', '021500', ['20270926', '20271003'], '2027-10-02T15:45:00Z'],
+      ['America/Santiago', '003000', ['20270829', '20270905'], '2027-09-05T04:30:00Z'],
+      // Nuuk skips 23:00 to midnight on 27 March 2027.
+      ['America/Nuuk', '233000', ['20270320', '20270327'], '2027-03-28T01:30:00Z'],
+    ] as Array<[string, string, string[], string]>) {
+      const series = vevent(`DTSTART;TZID=${zone}:${starts[0]}T${clock}`, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Backup', 'SEQUENCE:3');
+      const { blocks } = await change(record([series], []), starts.map(d => `${d}T${clock}`), { occurrence: shown, title: 'x' });
+      assert.deepEqual(times(blocks[1]).slice(0, 2), [`RECURRENCE-ID;TZID=${zone}:${starts[1]}T${clock}`, `DTSTART;TZID=${zone}:${starts[1]}T${clock}`], zone);
+    }
+  });
+
+  it('one that is really at another time of day is still not changed', async () => {
+    const odd = [...SUNDAYS, '20271010T033000'];
+    await refuses(record([NIGHTLY]), odd, { occurrence: '2027-10-10T03:30:00', title: 'x' }, /is not at the series' own start time of day/);
+  });
+
+  it('a new start there is stored as given, and shown where it falls', async () => {
+    const { blocks, result } = await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-10-03T02:30:00' });
+    assert.equal(result.unconfirmed, undefined);
+    assert.deepEqual(times(blocks[1]), [`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20271003T023000`, 'DURATION:PT1H']);
+    assert.match(said(result), /Start 2027-10-03T03:30:00 \(written in zone "Australia\/Sydney" as 2027-10-03T02:30:00\)\./);
+    const { client } = makeServer(record([SERIES]), THURSDAYS);
+    assert.deepEqual((await client.planCalendarUpdate(UID, { occurrence: FOURTH, start: '2027-10-03T02:30:00' })).skippedStart,
+      { falls: FALLS, clock: '2027-10-03T02:30:00', zone: SYDNEY });
+    assert.equal((await client.planCalendarUpdate(UID, { occurrence: FOURTH, start: FALLS })).skippedStart, undefined);
+    assert.equal((await makeServer(record([NIGHTLY]), SUNDAYS).client.planCalendarUpdate(UID, { occurrence: FALLS, title: 'x' })).skippedStart, undefined, 'the call gives no start');
+  });
+
+  it('its end is judged by when it really falls', async () => {
+    const start = '2027-10-03T02:30:00';
+    const { blocks } = await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start, end: '2027-10-03T04:30:00' });
+    assert.ok(blocks[1].includes('DURATION:PT1H'));
+    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start, end: FALLS }, /^end must be later than start.*so it falls at 2027-10-03T03:30:00 there/);
+  });
+
+  it('a new start skipped in one zone and stored in another is refused, and the zone to give it in is named', async () => {
+    const tokyo = vevent('DTSTART;TZID=Asia/Tokyo:20270107T090000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
+    const occurrence = '2027-01-28T09:00:00+09:00';
+    await refuses(record([tokyo], []), THURSDAYS, { occurrence, start: '2027-10-03T02:30:00' },
+      /^An occurrence of a repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney", and the start is stored in time zone "Asia\/Tokyo"\. Give the times passed on that zone's clock, with timeZone: "Asia\/Tokyo"\.$/);
+    const asked = await change(record([tokyo], []), THURSDAYS, { occurrence, start: '2027-10-03T01:30:00', timeZone: 'Asia/Tokyo' });
+    assert.ok(asked.blocks[1].includes('DTSTART;TZID=Asia/Tokyo:20271003T013000'));
   });
 });
