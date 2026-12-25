@@ -10,7 +10,7 @@ import { foldICalLine } from './ical-fold.js';
 // A calendar window interprets local dates in the same zone the rest of the server displays,
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
-import { MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './vtimezone.js';
+import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './vtimezone.js';
 import { SeriesTooLongError, lastOccurrence, menuRuleProblem } from './recurrence-step.js';
 import type { SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
@@ -3212,13 +3212,14 @@ function veventZoneInstants(vevent: string, startLabel: string): number[] {
  * the FINAL values, and before `removeOrphanedVTimezones`.
  *
  * On a record that repeats (#146), a definition with no TZUNTIL is left as it is: that is how the
- * web app writes one, and it does not run out. One that is generated reaches the last occurrence,
- * or, when there is none to reach (a rule with no end, or one the stepper cannot take), the
- * generator's longest span.
+ * web app writes one, and it is assumed not to run out; whether its own rules end is not checked.
+ * One that is generated reaches the last occurrence, or, when there is none to reach (a rule with
+ * no end, or one the stepper cannot take), as far as the generator can write: its longest span,
+ * or the year 9999. An edited occurrence past that is not covered.
  *
  * `overlongRule` says what to do with a menu rule whose end lies past that span. `refuse` throws
  * `SeriesTooLongError`, for a rule the caller passed; `as-forever` treats it as having no end, for
- * a rule already stored, so that it does not block an unrelated change.
+ * a rule already stored, so that neither it nor a far edited occurrence blocks an unrelated change.
  */
 export function regenerateVTimezones(icalData: string, lineEnding: string, overlongRule: 'refuse' | 'as-forever' = 'refuse'): string {
   const vevents = extractVEventBlocks(icalData);
@@ -3238,18 +3239,22 @@ export function regenerateVTimezones(icalData: string, lineEnding: string, overl
   const master = vevents.find(vevent => !hasRecurrenceId(vevent));
   const masterStart = parseAllICalProperties(master ?? '', 'DTSTART')[0];
   const masterFrame = masterStart === undefined ? undefined : describeDateProperty(masterStart);
+  // Measured from the earliest start, which an edited occurrence can put before the series' own.
+  const earliestMs = Math.min(...instants);
+  const longestEndMs = earliestMs + MAX_VTIMEZONE_SPAN_DAYS * 24 * 60 * 60 * 1000;
+  const reachMs = Math.min(longestEndMs, MAX_SPAN_END_MS - 1000);
+  let capped = hasRule && overlongRule === 'as-forever';
   // Occurrences of an all-day, floating or UTC series need no definition; its edited ones may.
   if (hasRule && masterFrame && referencedZoneTzids([masterFrame]).size > 0) {
     const zone = masterFrame.tzid!;
-    // Measured from the earliest start, which an edited occurrence can put before the series' own.
-    const earliestMs = Math.min(...instants);
-    const maxSpanMs = MAX_VTIMEZONE_SPAN_DAYS * 24 * 60 * 60 * 1000;
     const series = steppableSeries(vevents, zone);
     const last = series && lastOccurrence(series.rule, series.at);
     const lastEndMs = last?.kind === 'last' ? occurrenceEndMs(series!.master, last.start, zone) : undefined;
-    const overlong = last?.kind === 'limit' || (lastEndMs !== undefined && lastEndMs - earliestMs > maxSpanMs);
-    if (overlong && overlongRule === 'refuse') throw new SeriesTooLongError();
-    instants.push(lastEndMs === undefined || overlong ? earliestMs + maxSpanMs : lastEndMs);
+    const overlong = last?.kind === 'limit' || (lastEndMs !== undefined && lastEndMs > reachMs);
+    if (overlong && overlongRule === 'refuse') throw new SeriesTooLongError(longestEndMs > reachMs ? 'year' : 'span');
+    const endless = lastEndMs === undefined || overlong;
+    if (endless) capped = true;
+    instants.push(endless ? reachMs : lastEndMs);
   }
 
   if (hasRule || vevents.length > 1) {
@@ -3261,8 +3266,10 @@ export function regenerateVTimezones(icalData: string, lineEnding: string, overl
     });
   }
 
-  const spanMinMs = Math.min(...instants);
-  const spanMaxMs = Math.max(...instants);
+  const latestMs = Math.max(...instants);
+  const spanMaxMs = capped ? Math.min(latestMs, reachMs) : latestMs;
+  // A start in the last hours of 9999 can fall past the cap, in UTC.
+  const spanMinMs = Math.min(earliestMs, spanMaxMs);
 
   let result = icalData;
   for (const tzid of zoneTzids) {

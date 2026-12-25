@@ -121,9 +121,42 @@ describe('regenerateVTimezones on a record that repeats', () => {
       }, rule);
       assert.deepEqual(ends(data, 'as-forever'), forever, rule);
     }
+    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;COUNT=9')), 'as-forever'), [[SYDNEY, stamp(at('2027-05-05T10:00:00'))]]);
     // 36,600 days is 5,228 weeks and 4 days.
     assert.equal(ends(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;COUNT=5229'))).length, 1);
     assert.throws(() => regenerateVTimezones(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;COUNT=5230')), '\r\n'), SeriesTooLongError);
+  });
+
+  it('caps a rule treated as endless at the longest span, leaving a later edited occurrence uncovered', () => {
+    const far = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:21400310T090000`, `DTSTART;TZID=${SYDNEY}:21400310T090000`, 'DURATION:PT1H');
+    const capped = [[SYDNEY, stamp(at('2027-03-10T09:00:00') + CENTURY_MS)]];
+    const forever = record(vevent(...NINE, 'RRULE:FREQ=YEARLY'), far);
+    assert.deepEqual(ends(forever), capped);
+    assert.deepEqual(ends(forever, 'as-forever'), capped);
+    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=YEARLY;COUNT=200'), far), 'as-forever'), capped);
+    // A stored rule that ends in reach is still not blocked by an edited occurrence that does not.
+    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=YEARLY;COUNT=2'), far), 'as-forever'), capped);
+  });
+
+  it('caps a rule treated as endless at the last second of the year 9999', () => {
+    const from = (year: string, rule: string) => record(vevent(`DTSTART;TZID=${SYDNEY}:${year}0310T090000`, 'DURATION:PT1H', `RRULE:${rule}`));
+    const capped = [[SYDNEY, '99991231T235959Z']];
+    assert.deepEqual(ends(from('9950', 'FREQ=WEEKLY')), capped);
+    assert.deepEqual(ends(from('9950', 'FREQ=WEEKLY'), 'as-forever'), capped);
+    assert.deepEqual(ends(from('9990', 'FREQ=YEARLY;COUNT=20'), 'as-forever'), capped);
+    // 23:00 on 31 December in New York is already the year 10000 in UTC.
+    assert.deepEqual(ends(record(vevent('DTSTART;TZID=America/New_York:99991231T230000', 'RRULE:FREQ=DAILY'))), [['America/New_York', '99991231T235959Z']]);
+  });
+
+  it('says so when it is the year 9999 that a menu rule runs past', () => {
+    const start = `DTSTART;TZID=${SYDNEY}:99900310T090000`;
+    for (const lines of [[start, 'RRULE:FREQ=YEARLY;COUNT=20'], [start, `DTEND;TZID=${SYDNEY}:99910110T090000`, 'RRULE:FREQ=YEARLY;COUNT=10']]) {
+      assert.throws(() => regenerateVTimezones(record(vevent(...lines)), '\r\n'), (err: Error) => {
+        assert.ok(err instanceof SeriesTooLongError);
+        assert.equal(err.message, 'This repeating event has an end, but runs past the year 9999, the last this server can write. Give it fewer occurrences or an earlier end.');
+        return true;
+      });
+    }
   });
 
   it('refuses a record that lists dates, in whichever block', () => {
@@ -170,12 +203,16 @@ describe('seriesEndMs', () => {
     assert.equal(end(master, editedTo('20270101T090000')), at('2027-03-12T10:00:00'));
   });
 
-  it('never comes for a rule with no end, outside the menu or too long to step, whatever was edited', () => {
+  it('never comes for a rule with no end, outside the menu or past the step limit, whatever was edited', () => {
     for (const rule of ['RRULE:FREQ=WEEKLY', 'RRULE:FREQ=DAILY;BYHOUR=9;COUNT=3', 'RRULE:FREQ=DAILY;COUNT=40000', 'RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=2',
       'RRULE:FREQ=DAILY;COUNT=2\r\nRDATE:20270401T000000Z', 'RRULE:FREQ=DAILY;COUNT=2\r\nEXRULE:FREQ=DAILY', 'RDATE:20270401T000000Z']) {
       assert.equal(end(vevent(...NINE, rule)), undefined, rule);
       assert.equal(end(vevent(...NINE, rule), editedTo('20270601T090000')), undefined, rule);
     }
+  });
+
+  it('is the true end of a rule longer than a definition can cover, where the stepper reaches it', () => {
+    assert.equal(end(vevent(`DTSTART;TZID=${SYDNEY}:19000310T090000`, 'DURATION:PT1H', 'RRULE:FREQ=YEARLY;COUNT=110')), at('2009-03-10T10:00:00'));
   });
 
   it('never comes when a block reaches further than one occurrence, or cannot be placed', () => {

@@ -134,8 +134,8 @@ describe('the menu-rule stepper', () => {
     });
 
     it('counts a skipped month as a step', () => {
-      // 7 of 12 months have a 31st, so the count alone would allow far more months than the limit.
-      assert.equal(last({ frequency: 'monthly', until: '9999-12-31' }, { start: '0100-01-31' }), 'limit');
+      // 54,000 months, of which only the 31,500 with a 31st are occurrences.
+      assert.equal(last({ frequency: 'monthly', until: '9999-12-31' }, { start: '5500-01-31' }), 'limit');
     });
 
     it('answers limit for a count that runs past the year 9999, and the true end for an until in it', () => {
@@ -273,6 +273,33 @@ describe('the menu-rule stepper', () => {
 
     it('takes no instant for until where nothing says which zone the series is in', () => {
       assert.equal(menuRuleProblem({ frequency: 'daily', until: '2027-06-30T09:00:00Z' }, { start: '2027-03-10T09:00:00' })?.part, 'until');
+    });
+
+    it('names the part, and never throws, for a value of any other type', () => {
+      const wrong: unknown[] = [null, 5, NaN, 10n, true, '', 'monday', Symbol('x'), {}, [], [null], [5], [['2nd wednesday']], [['wednesday']], new Array(1), () => 1];
+      const check = (rule: Record<string, unknown>, part: string) => {
+        const found = menuRuleProblem(rule as unknown as CalendarRecurrenceRule, at);
+        assert.equal(found?.part, part, `${String(rule.frequency)} ${part}`);
+      };
+      for (const value of wrong) {
+        check({ frequency: value }, 'frequency');
+        for (const frequency of ['daily', 'weekly', 'monthly', 'yearly']) {
+          check({ frequency, byDay: value }, 'byDay');
+          check({ frequency, until: value }, 'until');
+          if (value !== 5) {
+            check({ frequency, interval: value }, 'interval');
+            check({ frequency, count: value }, 'count');
+          }
+        }
+      }
+    });
+
+    it('reports an offset out of range in until', () => {
+      for (const offset of ['+24:30', '+10:60', '+99:99', '-24:00']) {
+        assert.equal(menuRuleProblem({ frequency: 'daily', until: `2027-06-30T09:00:00${offset}` }, at)?.part, 'until', offset);
+        assert.deepEqual(occurrencePosition({ frequency: 'daily' }, at, `2027-06-30T09:00:00${offset}`), { kind: 'not-an-occurrence' }, offset);
+      }
+      assert.equal(menuRuleProblem({ frequency: 'daily', until: '2027-06-30T09:00:00+23:59' }, at), undefined);
     });
 
     it('reports a start or a zone it cannot read', () => {

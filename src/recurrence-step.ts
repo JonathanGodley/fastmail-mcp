@@ -54,12 +54,16 @@ export type OccurrencePosition =
   | { kind: 'not-an-occurrence' }
   | { kind: 'limit' };
 
-/** A repeating event with an end that runs longer than a time zone definition can cover. */
+/**
+ * A repeating event with an end that a time zone definition cannot reach: more than the longest
+ * span from its start (`span`), or, sooner than that, past the last four-digit year (`year`).
+ */
 export class SeriesTooLongError extends InvalidInputError {
-  constructor() {
-    super(
-      `This repeating event has an end, but runs for more than ${MAX_VTIMEZONE_SPAN_DAYS} days (about 100 years) from its first start, `
-      + 'the longest this server can write. Give it fewer occurrences or an earlier end, or no end at all.',
+  constructor(reason: 'span' | 'year') {
+    super(reason === 'year'
+      ? 'This repeating event has an end, but runs past the year 9999, the last this server can write. Give it fewer occurrences or an earlier end.'
+      : `This repeating event has an end, but runs for more than ${MAX_VTIMEZONE_SPAN_DAYS} days (about 100 years) from its first start, `
+        + 'the longest this server can write. Give it fewer occurrences or an earlier end, or no end at all.',
     );
     this.name = 'SeriesTooLongError';
   }
@@ -71,8 +75,9 @@ interface Clock {
   allDay: boolean;
 }
 
-/** A plain date or clock; undefined for any other text, and for a day or time that does not exist. */
-function readClock(text: string): Clock | undefined {
+/** A plain date or clock; undefined for any other value, and for a day or time that does not exist. */
+function readClock(text: unknown): Clock | undefined {
+  if (typeof text !== 'string') return undefined;
   const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2}))?$/.exec(text);
   if (!m) return undefined;
   const [y, mo, d, h, mi, s] = m.slice(1).map(part => Number(part ?? 0));
@@ -105,9 +110,9 @@ function ordinalDayOfMonth(byDay: string, y: number, month0: number): number {
 
 const isPositiveInteger = (n: number) => Number.isSafeInteger(n) && n >= 1;
 
-/** Whether `text` is a real date and time carrying Z or an offset. */
-function isInstantText(text: string): boolean {
-  return readClock(text.slice(0, 19))?.allDay === false && /^(Z|[+-]\d{2}:\d{2})$/.test(text.slice(19));
+/** Whether `text` is a real date and time carrying Z or an offset, of at most 23:59. */
+function isInstantText(text: unknown): boolean {
+  return typeof text === 'string' && readClock(text.slice(0, 19))?.allDay === false && /^(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/.test(text.slice(19));
 }
 
 type Until = { wallMs: number; instantMs?: number };
@@ -137,7 +142,8 @@ function isPast(wallMs: number, until: Until, at: SeriesStart): boolean {
 /**
  * The first part of `rule` the repeat menu cannot write for this start, or undefined when the
  * stepper can take it. A start its rule does not itself land on is one: the rule would then
- * describe occurrences that do not include the first.
+ * describe occurrences that do not include the first. Never throws, whatever type a part's value
+ * has: a caller's rule is checked here before anything else reads it.
  */
 export function menuRuleProblem(rule: CalendarRecurrenceRule, at: SeriesStart): MenuRuleProblem | undefined {
   const first = readClock(at.start);
@@ -154,12 +160,12 @@ export function menuRuleProblem(rule: CalendarRecurrenceRule, at: SeriesStart): 
   if (byDay !== undefined) {
     const date = new Date(first.wallMs);
     if (frequency === 'weekly') {
-      if (byDay.some(d => !WEEKDAYS.includes(d))) {
+      if (!Array.isArray(byDay) || [...byDay].some(d => !WEEKDAYS.includes(d))) {
         return { part: 'byDay', problem: 'must list weekdays by name, such as "monday", on a weekly rule' };
       }
       if (!byDay.includes(WEEKDAYS[weekdayOf(Math.floor(first.wallMs / DAY_MS))])) return { part: 'byDay', problem: 'must include the weekday of the start' };
     } else if (frequency === 'monthly') {
-      if (byDay.length !== 1 || !ORDINAL_WEEKDAY.test(byDay[0])) {
+      if (!Array.isArray(byDay) || byDay.length !== 1 || typeof byDay[0] !== 'string' || !ORDINAL_WEEKDAY.test(byDay[0])) {
         return { part: 'byDay', problem: 'must be one weekday from "1st" to "4th" or "last", such as "2nd tuesday", on a monthly rule' };
       }
       if (ordinalDayOfMonth(byDay[0], date.getUTCFullYear(), date.getUTCMonth()) !== date.getUTCDate()) {

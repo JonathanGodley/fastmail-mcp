@@ -2292,10 +2292,12 @@ than stripped; (3) on a record that repeats (#146), `regenerateVTimezones` cover
 the record: the series block and each edited occurrence, each in its own zones, to the last
 occurrence of a rule `src/recurrence-step.ts` can step (what the web app's repeat menu can
 write). A rule with no end, or one the stepper cannot take, is covered for
-`MAX_VTIMEZONE_SPAN_DAYS`, a century, from the record's earliest start; the observances are
-written one by one and do not repeat, so after that another client reads the event an hour out for
-part of the year. A stored definition with no `TZUNTIL`, the web app's own form for such a series,
-does not run out, so it is left alone. A menu rule whose end lies past the maximum is refused
+`MAX_VTIMEZONE_SPAN_DAYS`, a century, from the record's earliest start, or to the end of the year
+9999 if that comes first; the observances are written one by one and do not repeat, so after that
+another client reads the event, and any edited occurrence dated later, an hour out for part of the
+year. A stored definition with no `TZUNTIL`, the web app's own form for such a series, is left
+alone and assumed not to run out: only that line is looked for, not whether the definition's own
+yearly rules end or it has none. A menu rule whose end lies past either limit is refused
 with `SeriesTooLongError`, or treated as having no end where the caller says it was already
 stored. A record carrying `RDATE` is refused outright. No tool reaches any of this yet:
 `update_calendar_event` refuses every repeating event first (`recurringSeriesRefusal`).
