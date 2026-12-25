@@ -495,7 +495,8 @@ input. `src/approval-preview.ts` puts them there
   change to this account's own free/busy or reminders on an invitation it received (#287)
   shows `3_email` as no, by default, since that write always goes with scheduling off.
   A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
-  event's own clock and its zone named. A rule or reminders the write would refuse, or a
+  event's own clock and its zone named, unless the value carries its own offset. A rule, times
+  only a single event can have, or reminders the write would refuse, or a
   series too long or too far off for a time zone definition, show as `3_refused`.
   Reminders are said in words (#200): a create shows the ones it sets as `3_reminders`, and an
   update shows `5_reminders_added` and `5_reminders_removed`, taken from the same run of the

@@ -5138,6 +5138,9 @@ export function seriesEndMs(icalData: string, configuredZone: string): number | 
   return latest;
 }
 
+/** Times a single event may have and a series may not. */
+class SeriesTimesError extends InvalidInputError {}
+
 type NewEventTimes = { start: string; end: string; timeZone?: string | null };
 
 /** A new event's `timeZone`, refused beside a start or end that names its own zone (#157). */
@@ -5153,7 +5156,8 @@ function newEventCallerZone(event: NewEventTimes): string | undefined {
  * The start and end lines a new event is stored with. A plain clock is read in `callerZone`, else
  * the configured zone, and written in that zone; a Z/offset value names its own instant and is
  * written as that zone's clock (#257). A `repeating` event is refused where a single one is
- * written in UTC or moved forward: every occurrence would take that other clock.
+ * written in UTC or its start moved forward, since every occurrence would take that other clock,
+ * and where it runs across an offset change, since every later one takes its elapsed length.
  */
 function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, configuredZone: string, repeating: boolean) {
   const zone = callerZone ?? configuredZone;
@@ -5165,12 +5169,11 @@ function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, con
   if (repeating) {
     const secondPass = sides.find(side => side.formatted.secondPass);
     if (secondPass) {
-      throw new InvalidInputError('A repeating event cannot start or end in the hour that repeats when daylight saving ends, and '
+      throw new SeriesTimesError('A repeating event cannot start or end in the hour that repeats when daylight saving ends, and '
         + `${secondPass.label} "${echoCallerText(event[secondPass.label])}" falls in its second pass in time zone "${zone}". Pick another time.`);
     }
-    // A moved end is left: the length of every occurrence is the elapsed time between the two.
     if (sides[0].formatted.moved) {
-      throw new InvalidInputError(`A repeating event cannot start at "${echoCallerText(event.start)}": daylight saving skips that time that day in time zone "${zone}". Pick another time.`);
+      throw new SeriesTimesError(`A repeating event cannot start at "${echoCallerText(event.start)}": daylight saving skips that time that day in time zone "${zone}". Pick another time.`);
     }
   }
   settleSecondPass(sides, [], () => zone, '\r\n');
@@ -5180,6 +5183,14 @@ function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, con
   const startFrame = describeWrittenSide(startFormatted);
   const endFrame = describeWrittenSide(endFormatted);
   validateDateConsistency(startFrame, endFrame);
+  if (repeating && startFrame.frame === 'zoned') {
+    const [startOffset, endOffset] = collectZoneInstants([{ label: 'start', frame: startFrame }, { label: 'end', frame: endFrame }])
+      .map(ms => zoneOffsetMsAt(ms, zone));
+    if (startOffset !== endOffset) {
+      throw new SeriesTimesError(`A repeating event's first occurrence cannot run across a daylight-saving change, as "${echoCallerText(event.start)}" `
+        + `to "${echoCallerText(event.end)}" does in time zone "${zone}": every later one would be a different length on the clock. Start the series on another day.`);
+    }
+  }
   return { startLine: startFormatted.line, endLine: endFormatted.line, startFrame, endFrame };
 }
 
@@ -5217,20 +5228,23 @@ function planNewTimes(event: NewEventTimes, rule: CalendarRecurrenceRule | undef
   return { ...times, configuredZone, zone: callerZone ?? configuredZone, ruleLine, definitionLines };
 }
 
-/** Whether a new single event with these times would be refused for them, up to its time zone definition. */
+/**
+ * Whether a new event's times are wrong with or without a repeat rule (an end before the start),
+ * rather than ones only a series cannot have. A time zone definition's limits are not looked at.
+ */
 export function newTimesRefused(event: NewEventTimes): boolean {
   try {
-    writeNewTimes(event, newEventCallerZone(event), resolveUsableTimezone(getDefaultTimezone()), false);
+    writeNewTimes(event, newEventCallerZone(event), resolveUsableTimezone(getDefaultTimezone()), true);
     return false;
-  } catch {
-    return true;
+  } catch (err) {
+    return !(err instanceof SeriesTimesError);
   }
 }
 
 /**
  * The repeat rule a create with these arguments would write, or undefined for none; throws what
  * the create would throw for the rule or the times. An `until` that has a time is given on the
- * event's own clock, with that clock's zone as `untilZone`.
+ * event's own clock, with that clock's zone as `untilZone` unless the value carries Z or an offset.
  */
 export function newSeriesRule(
   event: NewEventTimes & { recurrenceRule?: unknown },
@@ -5239,7 +5253,8 @@ export function newSeriesRule(
   if (!rule) return undefined;
   const { configuredZone, zone } = planNewTimes(event, rule);
   if (rule.until === undefined || DATE_ONLY_EVENT_VALUE.test(rule.until)) return { rule };
-  return { rule: { ...rule, until: displayInstant(resolveCalendarInstantMs(rule.until, configuredZone), zone) }, untilZone: zone };
+  const until = displayInstant(resolveCalendarInstantMs(rule.until, configuredZone), zone);
+  return { rule: { ...rule, until }, ...(WALL_CLOCK_ISO_RE.test(until) ? { untilZone: zone } : {}) };
 }
 
 /** A property's first SCHEDULE-AGENT parameter, whole: the one Cyrus reads. */

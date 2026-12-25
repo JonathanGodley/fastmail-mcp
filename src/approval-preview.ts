@@ -325,7 +325,7 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Built
   const fields: BuiltFields = { '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found' };
   let refused = false;
   try {
-    // Times a single event is refused for too get no `ask`, with a rule or without one.
+    // Times that are wrong without a rule too get no `ask`, with one or without.
     const series = newTimesRefused(args) ? undefined : newSeriesRule(args);
     if (series) fields['3_repeats'] = repeatWords(series.rule, series.untilZone);
     const reminders = coerceReminders(args.reminders);

@@ -297,6 +297,7 @@ it('recurrenceRuleLine names a start it cannot read', () => {
 describe('a repeating event the write refuses is refused by newSeriesRule in the same words', () => {
   const SECOND_PASS = (side: string) => new RegExp(`^A repeating event cannot start or end in the hour that repeats when daylight saving ends, and ${side} ".*" falls in its second pass in time zone "Australia/Sydney"\\. Pick another time\\.$`);
   const SKIPPED = /^A repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pick another time\.$/;
+  const ACROSS = /^A repeating event's first occurrence cannot run across a daylight-saving change, as ".*" to ".*" does in time zone "Australia\/Sydney": every later one would be a different length on the clock\. Start the series on another day\.$/;
   const late = { start: '2027-04-04T02:30:00+10:00', end: '2027-04-04T03:30:00+10:00' };
   const skipped = { start: '2027-10-03T02:30:00', end: '2027-10-03T04:00:00' };
   const cases: Array<[string, Partial<CreateFields>, unknown, RegExp]> = [
@@ -307,6 +308,12 @@ describe('a repeating event the write refuses is refused by newSeriesRule in the
     ['both in the second pass, until that day', { start: late.start, end: '2027-04-04T02:45:00+10:00' }, { frequency: 'daily', until: '2027-04-04' }, SECOND_PASS('start')],
     ['a start in the skipped hour, counted', skipped, { frequency: 'daily', count: 3 }, SKIPPED],
     ['a start in the skipped hour, until', skipped, { frequency: 'weekly', until: '2027-10-10T02:30:00' }, SKIPPED],
+    ['a start in the skipped hour, moved to the end', { start: '2027-10-03T02:00:00', end: '2027-10-03T03:00:00' }, { frequency: 'weekly', count: 10 }, /^A repeating event cannot start at "2027-10-03T02:00:00": daylight saving skips/],
+    ['a start in a skipped half hour, moved to the end', { timeZone: 'Australia/Lord_Howe', start: '2027-10-03T02:00:00', end: '2027-10-03T02:30:00' }, { frequency: 'weekly' }, /daylight saving skips .* "Australia\/Lord_Howe"/],
+    ['a first night an hour short', { start: '2027-10-02T22:00:00', end: '2027-10-03T06:00:00' }, { frequency: 'weekly', count: 10 }, ACROSS],
+    ['a first night an hour long', { start: '2027-04-03T22:00:00', end: '2027-04-04T06:00:00' }, { frequency: 'weekly', count: 10 }, ACROSS],
+    ['an end in the skipped hour', { start: '2027-10-03T01:30:00', end: '2027-10-03T02:30:00' }, { frequency: 'weekly', count: 10 }, ACROSS],
+    ['an end after the skipped hour', { start: '2027-10-03T01:30:00', end: '2027-10-03T03:30:00' }, { frequency: 'daily', count: 3 }, ACROSS],
     ['a last end out of reach', {}, { frequency: 'daily', count: 36_601 }, /runs for more than 36600 days/],
     ['a start too early for a time zone definition', { start: '0001-01-06T09:00:00', end: '0001-01-06T10:00:00' }, { frequency: 'weekly' }, /must start on or after 3 January of year 2/],
     ['an end past the year 9999 in UTC', { timeZone: 'America/New_York', start: '9999-12-31T21:00:00', end: '9999-12-31T22:00:00' }, { frequency: 'weekly' }, /must end before year 10000/],
@@ -331,9 +338,16 @@ describe('a repeating event the write refuses is refused by newSeriesRule in the
   }
   it('while a single event at a skipped time is still moved forward, and a series may start in the first pass', async () => {
     assert.ok((await created(skipped)).lines.includes('DTSTART;TZID=Australia/Sydney:20271003T033000'));
-    const first = await created({ start: '2027-04-04T02:30:00', end: '2027-04-04T04:00:00', recurrenceRule: { frequency: 'daily' } });
+    const first = await created({ start: '2027-04-04T02:30:00', end: '2027-04-04T02:45:00', recurrenceRule: { frequency: 'daily' } });
     assert.ok(first.lines.includes('DTSTART;TZID=Australia/Sydney:20270404T023000'));
   });
+});
+
+it('an all-day series and a single event may run across a daylight-saving change', async () => {
+  const allDay = await created({ start: '2027-10-02', end: '2027-10-04', recurrenceRule: { frequency: 'weekly' } }, ALL_DAY);
+  assert.equal(storedRule(allDay.event), 'FREQ=WEEKLY');
+  const night = await created({ start: '2027-10-02T22:00:00', end: '2027-10-03T06:00:00' });
+  assert.ok(night.lines.includes('DTEND;TZID=Australia/Sydney:20271003T060000'));
 });
 
 // Create writes no floating event, so only the rule itself is reached.
