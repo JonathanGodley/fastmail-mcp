@@ -284,7 +284,7 @@ export interface DeleteCalendarEventResult {
   series?: {
     /** The whole stored resource, raw. */
     previousICalendar: string;
-    /** Whether create_calendar_event takes this series' start and repeat rule. */
+    /** Whether create_calendar_event takes this series' times and repeat rule. */
     remakeable: boolean;
   };
   /** Single-event deletes only; absent when the event has neither an organizer nor guests. */
@@ -1416,9 +1416,14 @@ interface DroppedParts {
   edited: number;
 }
 
+/** A date or a time in the forms a read shows one in. */
+const SHOWN_TIME_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})?)?$/;
+
 const shownStart = (block: string, configuredZone: string): string => {
   const line = parseAllICalProperties(block, 'DTSTART')[0];
-  return (line === undefined ? undefined : classifyWrittenLine(line, configuredZone).time) ?? 'an unreadable start';
+  const time = line === undefined ? undefined : classifyWrittenLine(line, configuredZone).time;
+  // A value that is not a time comes back as its stored text, which whoever made the event chose.
+  return time !== undefined && SHOWN_TIME_RE.test(time) ? time : 'an unreadable start';
 };
 
 const droppedParts = ({ master, overrides }: RuledSeries): DroppedParts =>
@@ -1626,15 +1631,30 @@ function planWholeSeries(
   };
 }
 
-/** Whether create_calendar_event would take this series' start and rule: its menu makes only some rules. */
+/**
+ * Whether create_calendar_event would make this series again from its times and repeat rule, asked
+ * of create's own checks.
+ */
 function isRemakeable(master: string, configuredZone: string): boolean {
-  const start = describeDateProperty(parseAllICalProperties(master, 'DTSTART')[0] ?? 'DTSTART:');
-  const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', configuredZone, start.frame === 'date');
+  const startLine = parseAllICalProperties(master, 'DTSTART')[0];
+  const times = blockTimes(master);
+  if (startLine === undefined || times === undefined) return false;
+  const d = describeDateProperty(startLine);
+  const start = formatICalDate(d.value)?.replace(/Z$/, '');
+  // Create writes no floating time, and needs the end a timed event can be stored without.
+  if (start === undefined || d.frame === 'floating') return false;
+  if (d.frame !== 'date' && !['DTEND', 'DURATION'].some(name => hasICalProperty(master, name))) return false;
+  const endMs = times.startMs + times.lengthMs;
+  const zone = d.frame === 'utc' ? 'UTC' : d.tzid!;
   try {
-    return rule !== undefined && recurrenceRuleLine(rule, { ...seriesStart(start), untilZone: configuredZone }) !== '';
-  } catch (err) {
-    if (err instanceof InvalidInputError) return false;
-    throw err;
+    const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', configuredZone, d.frame === 'date');
+    if (rule === undefined) return false;
+    planNewTimes(d.frame === 'date' ? { start, end: formatWallClockIso(endMs).slice(0, 10) }
+      : { start, end: plainClockIn(endMs, zone), timeZone: canonicalZoneName(zone) }, rule);
+    return true;
+  } catch {
+    // Any refusal means create would not make it, and none may stop the delete this is asked for.
+    return false;
   }
 }
 
@@ -6274,6 +6294,8 @@ export interface WritePlan {
     stopsRepeating?: true;
     /** The deleted and edited occurrences the write does away with. */
     dropped?: DroppedParts;
+    /** The write is a delete of a series create_calendar_event would not make again. */
+    notRemakeable?: true;
   } & SeriesShift;
   /** The repeat rule the call sets, a time in `until` on the event's own clock, in `untilZone`. */
   repeats?: { rule: CalendarRecurrenceRule; untilZone?: string };
@@ -6632,7 +6654,7 @@ export function deleteCalendarEventContent(
   const ids = `Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}", resource url: "${describeUntrustedAt(result.url, CALENDAR_URL_ECHO_LIMIT)}"`;
   if (result.series) {
     const { previousICalendar, remakeable } = result.series;
-    const lost = remakeable ? '' : ' create_calendar_event cannot make a series with this one\'s start and repeat rule, so it cannot be made again in full from previousICalendar.';
+    const lost = remakeable ? '' : ' create_calendar_event cannot make a series with this one\'s times and repeat rule, so it cannot be made again in full from previousICalendar.';
     return [{ type: 'text', text: `Repeating event deleted, every occurrence of it. ${ids}.${lost}${brokenNote}` }, { type: 'text', text: toolJson({ previousICalendar }) }];
   }
   if (!result.occurrence) {
@@ -7966,13 +7988,15 @@ export class CalDAVCalendarClient {
     const series = wholeSeries(previousICalendar) as RuledSeries;
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const ids = { eventId: ownUid(obj) || eventId, url: obj.url };
+    const remakeable = isRemakeable(series.master, configuredZone);
     if (dryRun) {
       const start = shownStart(series.master, configuredZone);
-      return { ...ids, plan: { ...NO_ONE_MAILED, series: { firstStart: { before: start, after: start }, dropped: droppedParts(series) } } };
+      const planned = { firstStart: { before: start, after: start }, dropped: droppedParts(series), ...(remakeable ? {} : { notRemakeable: true as const }) };
+      return { ...ids, plan: { ...NO_ONE_MAILED, series: planned } };
     }
     const response = await davCall(() => client.deleteCalendarObject({ calendarObject: obj, headers: { ...SUPPRESS_SCHEDULING_DELETE } }));
     assertDavOk(response, 'delete calendar event');
-    return { ...ids, series: { previousICalendar, remakeable: isRemakeable(series.master, configuredZone) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    return { ...ids, series: { previousICalendar, remakeable }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
   }
 
   /**
@@ -8457,8 +8481,8 @@ export class CalDAVCalendarClient {
   }
 
   /** What a single-event or whole-series `deleteCalendarEvent` would send, with nothing deleted. */
-  async planCalendarDelete(eventId: string, notify: unknown, series?: unknown): Promise<WritePlan> {
-    return (await this.deleteCalendarEvent(eventId, undefined, notify, { series, dryRun: true })).plan!;
+  async planCalendarDelete(eventId: string, notify: unknown, series?: unknown, occurrence?: unknown): Promise<WritePlan> {
+    return (await this.deleteCalendarEvent(eventId, occurrence, notify, { series, dryRun: true })).plan!;
   }
 
   /**

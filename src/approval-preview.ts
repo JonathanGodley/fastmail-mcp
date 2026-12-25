@@ -30,7 +30,7 @@ export interface PreviewSources {
   calendar(): {
     getCalendarEventById(id: string): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
     planCalendarUpdate(id: string, fields: UpdateEventFields): Promise<WritePlan>;
-    planCalendarDelete(id: string, notify: unknown, series?: unknown): Promise<WritePlan>;
+    planCalendarDelete(id: string, notify: unknown, series?: unknown, occurrence?: unknown): Promise<WritePlan>;
     planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
@@ -233,13 +233,18 @@ function eventWhen(event: CalendarEvent): string {
 const occurrenceWhen = ({ on, now }: { on: string; now?: string }) => `one occurrence, on ${now === undefined ? on : `${now}, moved from ${on}`}`;
 
 const seriesWhen = ({ before, after }: { before: string; after: string }) =>
-  `every occurrence, the first on ${before}${after === before ? '' : `, which moves to ${after}`}`;
+  `every occurrence, the first on ${shown(before)}${after === before ? '' : `, which moves to ${shown(after)}`}`;
+
+const becomes = (change: { before: string; after: string } | undefined) => change && `${shown(change.before)}, which becomes ${shown(change.after)}`;
 
 /** What a write does to the repeat (#146): the rule it sets, and what it does away with. */
 function repeatFields({ series, repeats }: WritePlan): Record<string, string | undefined> {
   return {
-    '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${series.firstStart.after}` : repeats && repeatWords(repeats.rule, repeats.untilZone),
+    '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats && repeatWords(repeats.rule, repeats.untilZone),
+    '3_length': becomes(series?.length),
+    '3_repeat_end': becomes(series?.ruleEnd),
     '4_drops': series?.dropped && describeDropped(series.dropped),
+    '5_cannot_be_remade': series?.notRemakeable && 'create_calendar_event cannot make a series with these times and this repeat rule again',
   };
 }
 
@@ -260,7 +265,7 @@ async function eventFields(
     try {
       plan = verb === 'change'
         ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
-        : await calendar.planCalendarDelete(args.eventId, args.notify, args.series);
+        : await calendar.planCalendarDelete(args.eventId, args.notify, args.series, args.occurrence);
       planned = true;
     } catch (err) {
       // The write will refuse as the plan did; the prompt says why when no argument can fix it,

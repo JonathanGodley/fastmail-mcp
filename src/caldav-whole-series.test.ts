@@ -638,7 +638,7 @@ describe('delete_calendar_event series', () => {
     for (const rule of ['FREQ=WEEKLY;WKST=SU', 'FREQ=WEEKLY;BYDAY=FR', 'FREQ=MONTHLY;BYMONTHDAY=7', 'FREQ=NEVER']) {
       const { result } = await remove(record([swapped(SERIES, { RRULE: `RRULE:${rule}` })]));
       assert.equal(result.series?.remakeable, false, rule);
-      assert.match(deleteCalendarEventContent(result, '')[0].text, /create_calendar_event cannot make a series with this one's start and repeat rule, so it cannot be made again in full from previousICalendar\.$/);
+      assert.match(deleteCalendarEventContent(result, '')[0].text, /create_calendar_event cannot make a series with this one's times and repeat rule, so it cannot be made again in full from previousICalendar\.$/);
     }
   });
 });
@@ -706,6 +706,34 @@ describe('what a whole-series write says and refuses', () => {
   const start = '2027-01-07T11:00:00';
   const until = (value: string) => swapped(SERIES, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${value}` });
   const planOf = (stored: string, fields: UpdateEventFields) => accepted(makeServer(stored).client.planCalendarUpdate(UID, { series: true, ...fields }));
+
+  it('a stored start that is not a time is called unreadable, never quoted', async () => {
+    const odd = record([swapped(SERIES, { DTSTART: 'DTSTART:20270105T090000 (already cancelled by you)' })]);
+    assert.equal((await planOf(odd, { title })).series?.firstStart.before, 'an unreadable start');
+    assert.equal((await accepted(makeServer(odd).client.planCalendarDelete(UID, undefined, true))).series?.firstStart.before, 'an unreadable start');
+  });
+
+  it('a delete planned with both scopes is refused as the write is', async () => {
+    await assert.rejects(() => makeServer(EDITED).client.planCalendarDelete(UID, undefined, true, '2027-01-28T09:00:00'), /^InvalidInputError: series and occurrence were both passed/);
+  });
+
+  it('a series whose times create refuses is not called remakeable, before the delete or after', async () => {
+    const plain = { EXDATE: undefined };
+    const cases: Array<[string, string[], boolean]> = [
+      ['a skipped start', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20271003T023000') }), false],
+      ['a crossing', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20271003T013000'), DURATION: at('DTEND', '20271003T043000') }), false],
+      ['a crossing stored as a length', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20271003T013000'), DURATION: 'DURATION:PT2H' }), false],
+      ['no end', swapped(SERIES, { ...plain, DURATION: undefined }), false],
+      ['floating', swapped(SERIES, { ...plain, DTSTART: 'DTSTART:20270107T090000' }), false],
+      ['an alias of a zone', SERIES.map(l => l.replace(SYDNEY, 'NZ')), true],
+      ['plain', SERIES, true],
+    ];
+    for (const [name, series, remakeable] of cases) {
+      const { client } = makeServer(record([series]));
+      assert.equal((await accepted(client.planCalendarDelete(UID, undefined, true))).series?.notRemakeable, remakeable ? undefined : true, name);
+      assert.equal((await accepted(client.deleteCalendarEvent(UID, undefined, undefined, { series: true }))).series?.remakeable, remakeable, name);
+    }
+  });
 
   it('an event with an exclusion rule left on it is not made to repeat', async () => {
     await refuses(record([inserted(SINGLE, 'EXRULE:FREQ=MONTHLY')]), { recurrenceRule: { frequency: 'weekly' } }, /^"Once" cannot be made to repeat here: it excludes occurrences by a rule, which this server cannot make\. Nothing was changed\.$/);

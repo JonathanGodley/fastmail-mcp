@@ -368,7 +368,7 @@ Refused, with nothing deleted:
 
 **`recurrenceRule` on an event that does not repeat**, with neither `series` nor `occurrence`, makes it repeat, under create's rules for a repeating event's times. An event stored in UTC needs a new `start` or `end` in the same call, which gives both a time zone. An event that carries an exclusion rule (`EXRULE`) is refused. It mails no one, and an event with guests is refused, as is `participants` in the same call.
 
-**Deleting** with `series: true` removes the record. The response returns it whole, raw, as `previousICalendar`. `create_calendar_event` can make a series again from its start, end, title, description, location and repeat rule, without the deleted and edited occurrences and anything else it has no parameter for; where the rule is one it cannot make, the response says so.
+**Deleting** with `series: true` removes the record. The response returns it whole, raw, as `previousICalendar`. `create_calendar_event` can make a series again from its start, end, title, description, location and repeat rule, without the deleted and edited occurrences and anything else it has no parameter for; where create would refuse the rule or the times (a floating start, no end, a start daylight saving skips, a first occurrence across a daylight-saving change), the approval prompt and the response say so.
 
 Refused, with nothing written:
 

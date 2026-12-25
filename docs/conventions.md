@@ -502,6 +502,8 @@ input. `src/approval-preview.ts` puts them there
   where a move puts it, and always gets an `ask`, though it too mails no one: it reaches every
   occurrence, past ones included. A new repeat rule shows as `3_repeats`, and so does taking the
   rule off; that and a delete count the exclusions and edited occurrences that go, as `4_drops`.
+  A new length shows as `3_length` and an `until` a move rewrites as `3_repeat_end`, each before and
+  after, and a delete of a series create could not make again says so as `5_cannot_be_remade`.
   Making an event repeat shows `3_repeats` and follows the rule for any other update.
   A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
   event's own clock and its zone named, unless the value carries its own offset. A rule, times

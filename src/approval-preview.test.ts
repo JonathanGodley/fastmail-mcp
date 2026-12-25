@@ -676,15 +676,42 @@ describe('bulk and event details', () => {
       assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00');
       assert.equal(shown['4_drops'], '3 edited occurrences');
       assert.ok(!('3_repeats' in shown));
-      assert.deepEqual(asked, [['e1', true, 'true']]);
+      assert.deepEqual(asked, [['e1', true, 'true', undefined]]);
     });
 
     it('one that could not be planned, or names two scopes, still says every occurrence and that it cannot tell', async () => {
       for (const verb of ['update', 'delete'] as const) {
+        asked.length = 0;
         const shown = await show(verb, { series: true, occurrence: '2026-02-05T12:00', title: 'x' }, new Error('both'));
+        const [, second, , fourth] = asked[0] as [string, { occurrence?: unknown } | undefined, unknown, unknown];
+        assert.equal(verb === 'update' ? second?.occurrence : fourth, '2026-02-05T12:00', 'the plan is asked with both, and so refuses both');
         assert.equal(shown[verb === 'update' ? '1_change' : '1_delete'], 'Lunch');
         assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00 to 2026-01-15T13:00');
         assert.match(shown['3_email'], /^cannot tell/);
+      }
+    });
+
+    it('states a new length, a rule end the move rewrote, and a delete of a series that cannot be made again', async () => {
+      const shift = { length: { before: '1 hour', after: '4 days' }, ruleEnd: { before: '2026-03-01T09:00:00', after: '2026-03-01T23:59:59' } };
+      const changed = await show('update', { series: true, end: '2026-01-19T12:00' }, { series: { firstStart, ...shift } });
+      assert.equal(changed['3_length'], '1 hour, which becomes 4 days');
+      assert.equal(changed['3_repeat_end'], '2026-03-01T09:00:00, which becomes 2026-03-01T23:59:59');
+      const gone = await show('delete', { series: true }, { series: { firstStart, notRemakeable: true } });
+      assert.equal(gone['5_cannot_be_remade'], 'create_calendar_event cannot make a series with these times and this repeat rule again');
+      const plain = await show('delete', { series: true }, { series: { firstStart } });
+      for (const key of ['3_length', '3_repeat_end', '5_cannot_be_remade']) assert.ok(!(key in plain), key);
+    });
+
+    it('cleans and cuts a start before showing it', async () => {
+      const [override, isolate, bell] = [0x202e, 0x2066, 0x07].map(c => String.fromCharCode(c));
+      const dirty = `2026${override}${isolate}${bell}${'x'.repeat(3000)}`;
+      const shown = [
+        (await show('update', { series: true, title: 'x' }, { series: { firstStart: { before: dirty, after: `${dirty}y` } } }))['2_when'],
+        (await show('update', { series: true, clearFields: ['recurrenceRule'] }, { series: { firstStart: { before: dirty, after: dirty }, stopsRepeating: true } }))['3_repeats'],
+      ];
+      for (const text of shown) {
+        assert.ok(![override, isolate, bell].some(c => text.includes(c)), 'no control or direction character');
+        assert.ok(text.length < 1000, `${text.length} characters`);
       }
     });
   });
