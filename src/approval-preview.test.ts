@@ -672,6 +672,15 @@ describe('bulk and event details', () => {
       const shown = await show('update', { series: true, clearFields: ['recurrenceRule'] }, { series: { firstStart, stopsRepeating: true, dropped: { exclusions: 2, edited: 1 } } });
       assert.equal(shown['3_repeats'], 'no longer: one event is left, on 2026-01-15T12:00:00');
       assert.equal(shown['4_drops'], '1 edited occurrence and 2 exclusions for deleted occurrences');
+      assert.ok(!('4_event_left' in shown));
+      for (const [firstWas, said] of [
+        ['deleted', 'the series\' original first occurrence, which had been deleted on its own'],
+        ['edited', 'the series\' original first occurrence, not the edited one that stood in its place'],
+        ['unknown', 'an exclusion or edited occurrence is stored in a form that cannot be read, so whether the first occurrence had been deleted or edited is not known'],
+      ] as const) {
+        const one = await show('update', { series: true, clearFields: ['recurrenceRule'] }, { series: { firstStart, stopsRepeating: true, dropped: { exclusions: 1, edited: 0, firstWas } } });
+        assert.equal(one['4_event_left'], said);
+      }
     });
 
     it('a delete says every occurrence, and is planned as one', async () => {

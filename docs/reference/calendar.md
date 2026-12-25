@@ -391,7 +391,9 @@ A write that raises the number stamps every block with its own time (`DTSTAMP` a
 
 **`recurrenceRule`** replaces the whole repeat rule, and takes what [create takes](#making-a-repeating-event), checked against the start the series is left with. Deleted and edited occurrences stay as stored, so an edited one on a date the new rule leaves out still shows. A series whose stored rule create could not make can still be changed in every field except its times where the rule sets times of day of its own.
 
-**`clearFields: ["recurrenceRule"]`** with `series: true` stops the event repeating. One event is left, at the first occurrence's start; every other occurrence, exclusion and edited occurrence goes. The response counts what was dropped and returns the record from before, raw, as `previousICalendar`. It is refused where the first occurrence was deleted or edited on its own, because the event left would not be the one shown on that day.
+**`clearFields: ["recurrenceRule"]`** with `series: true` stops the event repeating. One event is left, at the first occurrence's start; every other occurrence, exclusion and edited occurrence goes. The response counts what was dropped and returns the record from before, raw, as `previousICalendar`. The event left is the series' own first occurrence, as the web app leaves it ([measured](../fastmail-action-availability.md#editing-a-whole-series)): one that had been deleted comes back, and one that had been edited loses the edit. The response says so, and says when an exclusion or edited occurrence that cannot be read leaves that unknown.
+
+Everything else in the same call applies to that one event, by the rules of an event that does not repeat: `start` may be on another date with no `moveSeriesTo`, `timeZone` with both times puts it in another zone, and it can change between all-day and timed (not together with `reminders`). Its stored start and end stay as they are where the call passes no times. What the web app does with such changes in one save is not measured.
 
 **`recurrenceRule` on an event that does not repeat**, with neither `series` nor `occurrence`, makes it repeat, under create's rules for a repeating event's times. An event stored in UTC needs a new `start` or `end` in the same call, which gives both a time zone. Its end becomes [a length](#how-a-repeating-events-length-is-stored). An event that carries an exclusion rule (`EXRULE`) is refused. It mails no one, and an event with guests is refused, as is `participants` in the same call.
 
@@ -401,7 +403,7 @@ Refused, with nothing written:
 
 - A series with a guest or another person's organizer line anywhere in the record, more than one organizer on a block, or attendees but no organizer; and `participants` beside `series`.
 - A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE`, an `EXRULE` or an edited occurrence stored with `RANGE=THISANDFUTURE`.
-- A change of the time zone a side of the series is stored in, or between all-day and timed. `timeZone` says how to read the new times.
+- A change of the time zone a side of the series is stored in, or between all-day and timed, except on the one event left when the repeat is taken off. `timeZone` says how to read the new times.
 - A new start where the rule sets its own times of day (`BYHOUR` and the like, or a rule finer than daily) or cannot be read, or where an exclusion or an edited occurrence's original start cannot be moved with it.
 - On an update, a stored `SEQUENCE` that is not a whole number that can go up by one within the format's range (2147483647), even where the change would not raise it.
 - A new start or end in the hours [a new series](#making-a-repeating-event) cannot have them, and a series too long for a time zone definition.

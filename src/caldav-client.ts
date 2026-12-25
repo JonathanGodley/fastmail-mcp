@@ -1472,6 +1472,8 @@ interface WholeSeriesChange extends SeriesShift {
 interface DroppedParts {
   exclusions: number;
   edited: number;
+  /** What had become of the first occurrence, where a repeat taken off leaves it as the series first had it. */
+  firstWas?: 'deleted' | 'edited' | 'unknown';
 }
 
 /** A date or a time in the forms a read shows one in. */
@@ -1486,6 +1488,17 @@ const shownStart = (block: string, configuredZone: string): string => {
 
 const droppedParts = ({ master, overrides }: RuledSeries): DroppedParts =>
   ({ exclusions: new Set(exclusionLines(master).map(line => occurrenceNameKey(line))).size, edited: overrides.length });
+
+/** What had become of the first occurrence by itself; `unknown` where an exclusion or an edited block names none that can be read. */
+function firstOccurrenceWas({ master, overrides }: RuledSeries, frame: DatePropertyFrame): DroppedParts['firstWas'] {
+  const wallOf = (line: string | undefined) => (line === undefined ? undefined : seriesWallMs(line, frame));
+  const first = wallOf(parseAllICalProperties(master, 'DTSTART')[0]);
+  const deleted = exclusionLines(master).map(wallOf);
+  const edited = overrides.map(block => wallOf(parseAllICalProperties(block, 'RECURRENCE-ID')[0]));
+  if (first !== undefined && edited.includes(first)) return 'edited';
+  if (first !== undefined && deleted.includes(first)) return 'deleted';
+  return [...deleted, ...edited].includes(undefined) || (first === undefined && deleted.length + edited.length > 0) ? 'unknown' : undefined;
+}
 
 /** An exclusion as counted: by the occurrence it names, or its text where that cannot be placed. */
 const occurrenceNameKey = (line: string) => {
@@ -1580,9 +1593,10 @@ function planWholeSeries(
   const lineEnding = detectLineEnding(stored);
   const fold = (line: string) => foldICalLine(line, lineEnding);
   const givesTimes = fields.start !== undefined || fields.end !== undefined;
-  if (givesTimes) refuseSeriesReframe(master, fields, refuse);
+  if (givesTimes && !endsRepeat) refuseSeriesReframe(master, fields, refuse);
 
-  const patched = patchEventFields(master, { ...fields, clearFields: fields.clearFields?.filter(f => f !== 'recurrenceRule') }, configuredZone, 'series');
+  // The one event left where the repeat goes is changed as an event that does not repeat is.
+  const patched = patchEventFields(master, { ...fields, clearFields: fields.clearFields?.filter(f => f !== 'recurrenceRule') }, configuredZone, endsRepeat ? undefined : 'series');
   let { data: block } = patched;
   const { startSide, endSide } = patched;
   const frame = describeDateProperty(parseAllICalProperties(master, 'DTSTART')[0] ?? 'DTSTART:');
@@ -1592,10 +1606,10 @@ function planWholeSeries(
   };
   const storedRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', frame.tzid ?? configuredZone, frame.frame === 'date');
   let byMs = 0;
-  if (givesTimes) {
+  if (givesTimes && !endsRepeat) {
     byMs = wallOf(block, 'DTSTART')! - wallOf(master, 'DTSTART')!;
     refuseSeriesMove(master, block, frame, { start: !!startSide, end: !!endSide }, [storedRule, ...(rule ? [rule] : [])], request.moveSeriesTo, configuredZone, refuse);
-    if (byMs !== 0 && !rule && !endsRepeat && !keepsStartTime(storedRule)) {
+    if (byMs !== 0 && !rule && !keepsStartTime(storedRule)) {
       throw refuse('its repeat rule sets times of day of its own, or cannot be read, so moving its start would not move every occurrence');
     }
   }
@@ -1603,13 +1617,8 @@ function planWholeSeries(
   let dropped: DroppedParts | undefined;
   let ruleEnd: SeriesShift['ruleEnd'];
   if (endsRepeat) {
-    const firstMs = wallOf(master, 'DTSTART');
-    const named = [...exclusionLines(master).map(line => seriesWallMs(line, frame)), ...overrides.map(b => wallOf(b, 'RECURRENCE-ID'))];
-    if (firstMs === undefined || named.includes(undefined)) throw refuse('which of its occurrences have been deleted or edited cannot be read');
-    if (named.includes(firstMs)) {
-      throw refuse('its first occurrence has been deleted or edited on its own, and the one event left would be that occurrence as the series first had it');
-    }
-    dropped = droppedParts(series);
+    const firstWas = firstOccurrenceWas(series, frame);
+    dropped = { ...droppedParts(series), ...(firstWas ? { firstWas } : {}) };
     for (const name of ['RRULE', 'EXDATE']) block = removeAllICalProperties(block, name);
   } else {
     if (rule) {
@@ -6837,7 +6846,19 @@ export function describeDropped({ exclusions, edited }: DroppedParts): string | 
 
 function describeStoppedRepeating(stopped: UpdateCalendarEventResult['stoppedRepeating']): string {
   if (!stopped) return '';
-  return `One event is left, starting ${stopped.start}. Dropped with the repeat rule: ${describeDropped(stopped.dropped) ?? 'no edited or deleted occurrences'}.`;
+  const left = describeEventLeft(stopped.dropped, 'was');
+  return `One event is left, starting ${stopped.start}. Dropped with the repeat rule: ${describeDropped(stopped.dropped) ?? 'no edited or deleted occurrences'}.`
+    + (left ? ` ${stopped.dropped.firstWas === 'unknown' ? `${left[0].toUpperCase()}${left.slice(1)}` : `It is ${left}`}.` : '');
+}
+
+/** Which occurrence the one event left is, where the calendar did not show it as it now stands. */
+export function describeEventLeft({ firstWas }: DroppedParts, is: 'is' | 'was'): string | undefined {
+  if (firstWas === undefined) return undefined;
+  return {
+    deleted: 'the series\' original first occurrence, which had been deleted on its own',
+    edited: 'the series\' original first occurrence, not the edited one that stood in its place',
+    unknown: `an exclusion or edited occurrence ${is} stored in a form that cannot be read, so whether the first occurrence had been deleted or edited is not known`,
+  }[firstWas];
 }
 
 /** How many edited occurrences a new series length does not reach. */
@@ -7153,8 +7174,7 @@ function patchBlockReminders(...args: Parameters<typeof patchReminders>): Return
 
 /**
  * How the expansion after a write to one occurrence differs from the one before it with only the
- * wanted change made, as what the server did; undefined when it does not. `isOurs` tells the
- * written block from one the server kept, which a change of reminders alone does not show.
+ * wanted change made, as what the server did; undefined when it does not.
  */
 function occurrenceMismatch(
   before: Map<string, string>, after: Map<string, string>, target: string, currentStart: string,

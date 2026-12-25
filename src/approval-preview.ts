@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeOwnLengths, newSeriesRule, newTimesRefused } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEventLeft, describeOwnLengths, newSeriesRule, newTimesRefused } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -243,6 +243,7 @@ function repeatFields({ series, repeats, unchanged }: WritePlan): Record<string,
     '3_length': series?.length && [becomes(series.length), series.length.keepOwn && describeOwnLengths(series.length.keepOwn)].filter(Boolean).join('; '),
     '3_repeat_end': becomes(series?.ruleEnd),
     '4_drops': series?.dropped && describeDropped(series.dropped),
+    '4_event_left': series?.dropped && describeEventLeft(series.dropped, 'is'),
     '5_cannot_be_remade': series?.notRemakeable && 'create_calendar_event cannot make a series with these times and this repeat rule again',
   };
 }
