@@ -33,31 +33,34 @@
 //
 // WHY THE FIXTURES PERSIST. A person has to view them, so `create` leaves them in place and only
 // `cleanup` removes them. Three never end (five with the invitations), so an un-run `cleanup`
-// leaves a calendar that repeats for good. Only the reminders series can alert anyone, by pop-up: the other eight are made with an
-// empty reminder list, since one left out makes an event follow the calendar's default reminders,
-// as the two made by hand do.
+// leaves a calendar that repeats for good. Only the reminders series can alert anyone, by pop-up:
+// the other eight are made with an empty reminder list, since one left out makes an event follow
+// the calendar's default reminders, as the two made by hand do.
 //
-// NEVER TOUCH A COLLECTION IT DID NOT MINT. `cleanup` deletes whole collections, and a display
-// name cannot identify one: a target must carry the name AND a last path segment starting with
-// `mcp-146-`, which only `create` mints. `create` mints a fresh collection on every run, with no
-// fallback, and addresses its writes by that URL. Anything else is refused, non-zero.
+// NEVER TOUCH A COLLECTION IT DID NOT MINT. `cleanup` deletes collections, and a display name
+// cannot identify one: a target must carry the name AND sit directly in this account's calendar
+// home, under a last path segment starting with `mcp-146-`, which only `create` mints. `create`
+// mints a fresh collection on every run, with no fallback, and addresses its writes by that URL.
+// Anything else is refused, non-zero.
 //
-// NO MAIL. Only `invite` writes participants (an attendee can make the server send real mail, see
-// the README), and always with an organiser at `.invalid`, never this account:
+// MAIL: EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Only `invite` writes
+// participants (an attendee can make the server send real mail, see the README), and always with an
+// organiser at `.invalid`, never this account:
 //  - The PUT of a received invitation mailed nobody on 2026-12-17: README row of
 //    `calendar-schedule-agent.probe.mjs`, case A2, created with no scheduling header and deleted
-//    with `Schedule-Reply: F`, 0 bounces beside a control that bounced. That was a single event; a
-//    repeating one is not measured. `invite` sends `Scheduling-Enabled: F` as well, which Cyrus's
-//    source reads as no scheduling at all for the request.
+//    with `Schedule-Reply: F`, 0 bounces beside a control that bounced. That was a single event.
+//    `invite` sends `Scheduling-Enabled: F` as well, which Cyrus's source reads as no scheduling at
+//    all for the request.
 //  - `cleanup` DELETEs each event with `Schedule-Reply: F` (case A2 again) and
 //    `Scheduling-Enabled: F`, then the collection only once it reads as empty: deleting a
-//    collection that still holds an invitation declines it by mail (#271).
+//    collection that still holds an invitation declines it by mail (#271). The `cleanup` of a
+//    checkout older than the `invite` phase does just that: never run it once `invite` has run.
 //  - NEVER ANSWER OR DELETE an invitation in the web app, nor delete this calendar there: that
 //    mails the organiser, and the mail bounces back to this account.
 //
 // WHAT `create` PRINTS, per series: the tool's response verbatim, the stored resource raw (REPORT,
 // no expand), the starts the server expanded it to, the checks, and what to look for in the web app.
-// Output redacts the account name and every email-shaped string.
+// Output redacts the account name, every email-shaped string, and every URL and href.
 
 import { makeChecker, mintedPath, text, jsonOf } from './probelib.mjs';
 import { createClient } from '../mcp-harness.mjs';
@@ -80,16 +83,25 @@ if (!MODES.includes(MODE)) {
   process.exit(1);
 }
 const CAL_NAME = process.argv[3] || 'MCP series probe calendar';
-const CLEANUP_COMMAND = `${SCRIPT} cleanup ${JSON.stringify(CAL_NAME)}`;
-
-const MINTED_PREFIX = 'mcp-146-';
-const { mintedSegment, isMinted } = mintedPath(MINTED_PREFIX);
+const printCleanupCommand = (print = console.log) => {
+  print(`  ${SCRIPT} cleanup ${JSON.stringify(CAL_NAME)}`);
+  print('  Once `invite` has run, use only a version of this probe that has that phase: the `cleanup` of an');
+  print('  older checkout deletes the calendar whole, which mails the invitations\' organiser.');
+};
 
 const ROOT = 'https://caldav.fastmail.com/dav/';
+const MINTED_PREFIX = 'mcp-146-';
+const { mintedSegment, isMintedUnder } = mintedPath(MINTED_PREFIX);
+// Set by discoverHome; until then nothing counts as minted, so no write can be made.
+let calendarHome;
+const isMinted = url => calendarHome !== undefined && isMintedUnder(url, ROOT, calendarHome);
+
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
 
-// An href can carry the address percent-encoded.
+// URLs and hrefs go whole, since their path segments are the server's. An address can be
+// percent-encoded.
 const redact = s => String(s)
+  .replace(/https?:\/\/[^\s"'<>]+/g, '<url>').replace(/\/dav\/[^\s"'<>]*/g, '<path>')
   .split(USERNAME).join('<account>')
   .split(encodeURIComponent(USERNAME)).join('<account>')
   .replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<email>');
@@ -175,7 +187,8 @@ async function principalProperty(name) {
 async function discoverHome() {
   const home = el(await principalProperty('calendar-home-set'), 'href');
   if (!home) throw new Error('could not read calendar-home-set');
-  return abs(home.trim());
+  calendarHome = abs(home.trim());
+  return calendarHome;
 }
 
 /** This account's own calendar address, as a mailto: URI. */
@@ -439,15 +452,14 @@ async function runCreate() {
     const fixtures = buildFixtures(zone);
 
     const homeUrl = await discoverHome();
-    console.log(`Calendar home: ${redact(homeUrl)}`);
     console.log(`Temporary calendar display name: ${JSON.stringify(CAL_NAME)}`);
 
     const { minted, foreign } = await collectionsNamed(homeUrl);
     if (foreign.length) {
       check('no collection outside this probe carries the display name', false,
         `a calendar named ${JSON.stringify(CAL_NAME)} exists and is not this probe's`);
-      console.error(`\nStopping: ${redact(foreign[0])} carries that display name, but its path does not`);
-      console.error(`start with "${MINTED_PREFIX}", so it is a real calendar. Nothing was written. Choose another name:`);
+      console.error(`\nStopping: ${foreign.length} calendar(s) of that name have a path this probe did not mint, so they are`);
+      console.error('real calendars. Nothing was written. Choose another name:');
       console.error(`  ${SCRIPT} create "MCP series probe calendar 2"`);
       return;
     }
@@ -471,7 +483,6 @@ async function runCreate() {
       console.error('\nStopping: this probe never writes into a calendar it did not mint. No event was written.');
       return;
     }
-    console.log(`  ${redact(calendarUrl)}`);
 
     const ATTEMPTS = 5;
     let visible = false;
@@ -490,7 +501,7 @@ async function runCreate() {
       stored.length === fixtures.length, `found ${stored.length}`);
     console.log('\nThe series are LEFT IN PLACE for viewing. When you are done, this empties and deletes EVERY');
     console.log('collection this probe has minted under this name:');
-    console.log(`  ${CLEANUP_COMMAND}`);
+    printCleanupCommand();
   } finally {
     client.close();
   }
@@ -509,7 +520,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
     const resource = (await fetchResources(calendarUrl)).find(r => summaryOf(r.data) === title);
     check(`${title}: stored`, resource !== undefined);
     if (!resource) return;
-    console.log(`\nStored resource: ${redact(resource.href)}`);
+    console.log('\nStored resource:');
     console.log(indent(redact(resource.data)));
 
     const blocks = eventBlocks(resource.data);
@@ -573,7 +584,7 @@ async function section(title, run) {
 }
 
 /** A message without the ids and addresses in it: they are always quoted or a URL. */
-const publishable = message => redact(message).replace(/https?:\/\/[^\s"]+/g, '<url>')
+const publishable = message => redact(message)
   .replace(/"[^"]*"/g, '"..."').replace(/\s+/g, ' ').slice(0, 1000);
 
 /** The one collection `create` minted under this name. With several, nothing says which holds the
@@ -1015,14 +1026,25 @@ async function withRawRecords(calendarUrl, run) {
   try {
     await run(raw);
   } finally {
-    let left = 0;
-    for (const url of urls) {
+    // Also those never adopted, because the read after their create failed or missed them.
+    const found = await rawRecordsLeft(calendarUrl).catch(() => []);
+    let refused = 0;
+    for (const url of new Set([...urls, ...found])) {
       const res = await writeRaw('DELETE', url).catch(() => undefined);
-      if (!res || !(succeeded(res) || res.status === 404)) left++;
+      if (!res || !(succeeded(res) || res.status === 404)) refused++;
     }
-    check('the probe\'s own raw records are removed', left === 0, `${urls.length - left} of ${urls.length}`);
+    const left = await rawRecordsLeft(calendarUrl).catch(() => undefined);
+    check('the probe\'s own raw records are removed', refused === 0 && left?.length === 0,
+      `${refused} delete(s) refused, ${left === undefined ? 'and the calendar could not be listed afterwards' : `${left.length} of this run's records left in the calendar`}`);
   }
 }
+
+/** This run's own raw records in the calendar: by UID, or by title when this server made them. */
+const rawRecordsLeft = async calendarUrl => (await fetchResources(calendarUrl)).filter(({ data }) => {
+  const series = seriesBlock(recordBlocks(data));
+  const [uid, title] = ['UID', 'SUMMARY'].map(name => prop(series, name) ?? '');
+  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (title.startsWith('SUMMARY:MCP-146 raw2 ') && title.endsWith(RUN));
+}).map(({ href }) => abs(href));
 
 /** Two texts of a record compared: byte for byte, else the property names that differ. */
 function compareText(sent, got) {
@@ -1279,13 +1301,19 @@ async function measureOwnDefinition(context, raw) {
   const made = await makeWithTool(context, raw, `MCP-146 raw2 definition ${RUN}`, { reminders: [] });
   if (!made) return;
   const own = definitionsOf((await raw.read(made)).text);
-  measured('definitions stored with the event this server made', own.length);
-  if (own.length !== 1) return;
-  // Fastmail's stored definitions carry both; src/vtimezone.ts writes neither.
-  const marks = lines => ['LAST-MODIFIED', 'X-LIC-LOCATION'].filter(name => linesNamed(lines, name).length).join(' and ') || 'neither';
-  measured('of LAST-MODIFIED and X-LIC-LOCATION, that definition carries', `${marks(own[0])} (either one: already replaced when this server wrote it)`);
-
   const { start, end } = FRAMES[0];
+  // What this server's create path generates for a series with no end: from its start as far as the
+  // generator reaches (regenerateVTimezones in src/caldav-client.ts).
+  const { generateVTimezone, MAX_VTIMEZONE_SPAN_DAYS, MAX_SPAN_END_MS } = await import('../../dist/vtimezone.js');
+  const from = wallMs(keyOf(start));
+  const generated = unfold(generateVTimezone(RAW_ZONE, from, Math.min(from + MAX_VTIMEZONE_SPAN_DAYS * DAY, MAX_SPAN_END_MS - 1000))).split('\n');
+  const asGenerated = own.length === 1 && own[0].join('\n') === generated.join('\n');
+  measured('first write, by this server\'s create: the definition stored is the one it generated',
+    asGenerated ? `yes, ${generated.length} lines` : `no, already replaced or altered: ${own.length} stored, ` +
+      `against ${generated.length} generated lines${own.length === 1 ? `, differing in ${namesDiffering(generated, own[0])}` : ''}; stored, in full:`);
+  if (!asGenerated) for (const line of own.flat()) console.log(`    ${publishable(line)}`);
+  if (own.length !== 1) return;
+
   const record = await raw.store('own-definition', own[0], [[start, end, 'RRULE:FREQ=WEEKLY', 'SUMMARY:MCP-146 raw2 own definition']]);
   if (!record) return;
   etagIn(record.put);
@@ -1293,7 +1321,8 @@ async function measureOwnDefinition(context, raw) {
   printBeside(record.text, got);
   const stored = definitionsOf(got);
   const kept = stored.length === 1 && stored[0].join('\n') === own[0].join('\n');
-  measured('the definition returned', kept ? `the one sent, ${own[0].length} lines` : `not the one sent: ${stored.length} definition(s), in full:`);
+  measured(`second write, a PUT of a new event with the definition the first write left stored (${asGenerated ? 'this server\'s own' : 'not this server\'s own'}): it is returned as sent`,
+    kept ? 'yes' : `no: ${stored.length} definition(s), in full:`);
   if (!kept) for (const line of stored.flat()) console.log(`    ${publishable(line)}`);
 }
 
@@ -1391,8 +1420,9 @@ async function runInvite(calendarUrl) {
     });
   }
   console.log('\nThe invitations are LEFT IN PLACE. Do NOT answer or delete them, or delete this calendar, in the web');
-  console.log('app: that mails the organiser. This removes them, with everything else, and mails nobody:');
-  console.log(`  ${CLEANUP_COMMAND}`);
+  console.log('app: that mails the organiser. This removes them, with everything else. It is expected to send no');
+  console.log('mail, as this phase is; neither was measured for a repeating invitation:');
+  printCleanupCommand();
 }
 
 /** `tool`, `app` and `raw2` need the built server; `raw` and `invite` do not. */
@@ -1455,11 +1485,8 @@ async function emptyCollection(collectionUrl) {
 
 async function runCleanup() {
   const homeUrl = await discoverHome();
-  console.log(`Calendar home: ${redact(homeUrl)}`);
   const { minted, foreign } = await collectionsNamed(homeUrl);
-  for (const url of foreign) {
-    console.error(`Not this probe's, left alone: ${redact(url)} (its path does not start with "${MINTED_PREFIX}")`);
-  }
+  if (foreign.length) console.error(`Left alone: ${foreign.length} calendar(s) of that name whose path this probe did not mint.`);
   if (!minted.length) {
     check(`a collection named ${JSON.stringify(CAL_NAME)} that this probe minted exists`, false,
       foreign.length ? 'the one of that name is not this probe\'s: refusing to delete it' : 'none carries that name');
@@ -1467,8 +1494,8 @@ async function runCleanup() {
     return;
   }
 
-  for (const url of minted) {
-    console.log(`\n${redact(url)}`);
+  for (const [i, url] of minted.entries()) {
+    console.log(`\nMinted collection ${i + 1} of ${minted.length}`);
     // Listing the titles is a courtesy; what is deleted comes from emptyCollection's own listing.
     try {
       for (const r of await fetchResources(url)) console.log(`  - ${redact(summaryOf(r.data))}`);
@@ -1500,7 +1527,7 @@ if (failures() > 0) {
   console.error(`\n${failures()} check(s) FAILED.`);
   if (minting) {
     console.error('Nothing was auto-deleted. Whatever was minted or written is removed by:');
-    console.error(`  ${CLEANUP_COMMAND}`);
+    printCleanupCommand(console.error);
   }
   process.exitCode = 1;
 }
