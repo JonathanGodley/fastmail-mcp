@@ -408,7 +408,7 @@ A write that raises the number stamps every block with its own time (`DTSTAMP` a
 - A deleted occurrence does not count.
 - The start an edited occurrence was moved away from is free only to one stored after it in the record. One stored before it is not listed there, and the change is refused.
 
-Where the rule is one create could not make, the check cannot be done, so a move of such a series is refused if it has an edited occurrence with a start of its own. So is one where that start is in a time zone this server cannot resolve.
+Where the rule is one create could not make, the check cannot be done, so a move of such a series is refused if it has an edited occurrence with a start of its own, unless the call passes a `recurrenceRule` too. Nor can it where that start is in a time zone this server cannot resolve, or is too far on for the rule to be stepped to it: a move or a new rule is then refused, and the error says to give that occurrence another start in Fastmail first.
 
 #### Moving a series to another date
 

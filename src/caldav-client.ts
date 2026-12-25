@@ -1811,8 +1811,7 @@ interface HiddenStart {
 }
 
 /**
- * Each edited occurrence with a start of its own that the server's expansion would not list beside
- * all the others. The expansion holds one thing at any instant and is filled in this order, a later
+ * Each edited occurrence that the server's expansion would not list beside all the others. The expansion holds one thing at any instant and is filled in this order, a later
  * entry replacing an earlier one: each exclusion, as nothing; then each edited block in the
  * record's order, which clears the start it was made from and takes its own. The rule's own
  * occurrences go where nothing is held. That the blocks' order counts is measured
@@ -1846,7 +1845,9 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
     held.set(start, at);
     taken.set(start, (taken.get(start) ?? 0) + 1);
   }
-  return moved.flatMap(({ at, start }): HiddenStart[] => {
+  // One at its own original start comes last, where another moved onto it: the one that moved is the one to name.
+  const joined = edited.filter(({ start, name }) => start !== undefined && start === name && taken.get(start)! > 1);
+  return [...moved, ...joined].flatMap(({ at, start }): HiddenStart[] => {
     if (start === undefined) return [{ at, why: 'unchecked' }];
     if (taken.get(start)! > 1) return [{ at, why: 'shared' }];
     if (held.get(start) !== at) return [{ at, why: 'cleared' }];
@@ -1869,7 +1870,7 @@ function refuseSharedStarts(before: string[], after: string[], by: 'move' | 'rul
   if (why === 'unchecked') {
     const unchecked = `so whether the ${by === 'move' ? 'move' : 'new rule'} would leave it and another occurrence on one start cannot be checked`;
     const { steppable, isEnded } = seriesSteps(after, configuredZone);
-    throw refuse(steppable || isEnded ? `the start of ${of} cannot be placed among the series' occurrences, ${unchecked}`
+    throw refuse(steppable || isEnded ? `the start of ${of} cannot be placed among the series' occurrences, ${unchecked}. Give it another start in Fastmail first`
       : `its repeat rule is not one this server can step through, and ${of} has a start of its own, ${unchecked}`);
   }
   // A write to one occurrence is refused while it hides another, or is hidden, so only the web app can part the two.

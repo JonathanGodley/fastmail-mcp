@@ -1077,7 +1077,7 @@ describe('update_calendar_event series: a move that is refused', () => {
       await refusesAll(record([weekly, own('20270115T090000')]), daily,
         /the edited occurrence of 2027-01-12T09:00:00, which would then start at 2027-01-15T09:00:00, would have the same start as another occurrence, and the calendar server shows only one of the two\. Give that occurrence another start first, with occurrence in place of series, or pass another recurrenceRule\. Nothing was changed\.$/);
       await changeAll(record([weekly, own('20270115T100000')]), daily);
-      await refusesAll(record([weekly, own('25270115T093000')]), { recurrenceRule: { frequency: 'daily' } }, /so whether the new rule would leave it and another occurrence on one start cannot be checked/);
+      await refusesAll(record([weekly, own('25270115T093000')]), { recurrenceRule: { frequency: 'daily' } }, /so whether the new rule would leave it and another occurrence on one start cannot be checked\. Give it another start in Fastmail first\. Nothing was changed\.$/);
       // The rule it has, passed back, changes nothing, though the two share a start.
       await changeAll(record([weekly, own('20270119T090000')]), { title, recurrenceRule: { frequency: 'weekly', interval: 1 } });
     });
@@ -1092,6 +1092,11 @@ describe('update_calendar_event series: a move that is refused', () => {
       // One stored on a start that another, stored after it, left.
       await refusesAll(record([weekly, to('20270204', '20270218T090000'), to('20270218', '20270219T090000')]), { start: '2027-01-28T09:00:00', moveSeriesTo: true },
         /the edited occurrence of 2027-02-04T09:00:00, which starts at 2027-02-18T09:00:00, is already not shown by the calendar server, because another edited occurrence, stored after it, was moved from there\. Give it another start in Fastmail first\. Nothing/);
+      // One of the two is where the series puts it, as a day at midnight UTC.
+      const elevens = vevent(at('DTSTART', '20270121T110000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
+      const onDay = (named: string) => vevent(at('RECURRENCE-ID', `${named}T110000`), 'DTSTART;VALUE=DATE:20270204', 'DURATION:P1D', 'SEQUENCE:3');
+      await refusesAll(record([elevens, onDay('20270204'), onDay('20270211')]), { start: '2027-01-21T12:00:00' },
+        /the edited occurrence of 2027-02-04T11:00:00, which starts at 2027-02-04, already has the same start as another occurrence, and the calendar server shows only one of the two\. Give it another start in Fastmail first\. Nothing was changed\.$/);
       // A move that parts the two is made.
       await changeAll(record([weekly, to('20270204', '20270211T090000')]), { start: '2027-01-21T11:00:00' });
     });
@@ -1140,7 +1145,7 @@ describe('update_calendar_event series: a move that is refused', () => {
       await changeAll(record([sundays, FOLLOWER]), { start });
       await changeAll(record([sundays, OWN]), { title });
       await changeAll(record([sundays, OWN]), { start, recurrenceRule: { frequency: 'weekly' } });
-      const unplaced = /the start of the edited occurrence of 2027-02-11T09:00:00 cannot be placed among the series' occurrences, so whether the move would leave it and another occurrence on one start cannot be checked\. Nothing was changed\.$/;
+      const unplaced = /the start of the edited occurrence of 2027-02-11T09:00:00 cannot be placed among the series' occurrences, so whether the move would leave it and another occurrence on one start cannot be checked\. Give it another start in Fastmail first\. Nothing was changed\.$/;
       await refusesAll(record([SERIES, swapped(OWN, { DTSTART: 'DTSTART;TZID=Nowhere/Land:20270211T093000' })]), { start }, unplaced);
       // Past the most dates this server steps a daily rule through.
       await refusesAll(record([swapped(SERIES, { RRULE: 'RRULE:FREQ=DAILY' }), ownAt('22270211T093000')]), { start }, unplaced);
