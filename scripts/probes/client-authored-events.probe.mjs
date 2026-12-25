@@ -21,7 +21,10 @@
 // server and not tsdav: the point is what the client wrote, with none of our parsing in
 // the way. Read-only; creates and deletes nothing. Output redacts the account name and
 // every email-shaped string, and unwraps the CDATA the server wraps calendar-data and
-// display names in, so the bytes printed are the bytes stored.
+// display names in. On ORGANIZER and ATTENDEE lines each address prints as <this account> or
+// <guest N>, numbered by first appearance in the run, and JSID and CN values as <masked>; every
+// other parameter is as stored. Those lines and any other line with something redacted print
+// unfolded; the rest are the bytes stored.
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -35,6 +38,41 @@ const ROOT = 'https://caldav.fastmail.com/dav/';
 const redact = s => String(s)
   .split(USERNAME).join('<account>')
   .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>');
+
+// --- people: who a line names, as a label that is the same all through the run
+const bareAddress = value => {
+  const bare = value.trim().replace(/^"|"$/g, '').replace(/^mailto:/i, '').toLowerCase();
+  try { return decodeURIComponent(bare); } catch { return bare; }
+};
+const ownAddresses = new Set([bareAddress(USERNAME)]);
+const guestLabels = new Map();
+const labelOf = value => {
+  const address = bareAddress(value);
+  if (ownAddresses.has(address)) return '<this account>';
+  if (!guestLabels.has(address)) guestLabels.set(address, `<guest ${guestLabels.size + 1}>`);
+  return guestLabels.get(address);
+};
+
+/** An unfolded ORGANIZER or ATTENDEE line without its address or name. JSID is the address in base64. */
+const maskPerson = line => {
+  const [, name, params, value] = /^([\w-]+)((?:;[\w-]+=(?:"[^"]*"|[^";:])*)*):(.*)$/.exec(line) ?? [];
+  if (name === undefined) return `${/^\w+/.exec(line)[0]}<not printed: a line this probe cannot take apart>`;
+  const masked = params.replace(/;([\w-]+)=((?:"[^"]*"|[^";:])*)/g, (whole, key, given) => {
+    if (/^EMAIL$/i.test(key)) return `;${key}=${labelOf(given)}`;
+    return /^(JSID|CN)$/i.test(key) ? `;${key}=<masked>` : redact(whole);
+  });
+  return `${name}${masked}:${/^mailto:/i.exec(value)?.[0] ?? ''}${labelOf(value)}`;
+};
+
+/** A record fit to print. A line stays folded as stored unless something in it was masked, since a
+ *  fold can split an address. */
+const printable = data => data.replace(/\r\n/g, '\n').trim().split(/\n(?![ \t])/).map(stored => {
+  const line = stored.replace(/\n[ \t]/g, '');
+  if (/^(ORGANIZER|ATTENDEE)[;:]/i.test(line)) return maskPerson(line);
+  const masked = redact(line);
+  return masked === line ? stored : masked;
+}).join('\n');
+// --- end of people
 
 async function dav(method, url, { body, headers = {} } = {}) {
   const res = await fetch(url, {
@@ -101,7 +139,8 @@ const windowEnd = new Date(Date.now() + 120 * DAY).toISOString();
 
 const rootPf = await dav('PROPFIND', ROOT, { body: PROPFIND(['d:current-user-principal']), headers: { Depth: '0' } });
 const principal = el(el(rootPf.text, 'current-user-principal') ?? '', 'href');
-const prinPf = await dav('PROPFIND', abs(principal.trim()), { body: PROPFIND(['c:calendar-home-set']), headers: { Depth: '0' } });
+const prinPf = await dav('PROPFIND', abs(principal.trim()), { body: PROPFIND(['c:calendar-home-set', 'c:calendar-user-address-set']), headers: { Depth: '0' } });
+for (const href of elAll(el(prinPf.text, 'calendar-user-address-set') ?? '', 'href')) ownAddresses.add(bareAddress(decodeXmlText(href)));
 const home = abs(el(el(prinPf.text, 'calendar-home-set') ?? '', 'href').trim());
 
 const homePf = await dav('PROPFIND', home, {
@@ -139,6 +178,6 @@ for (const f of found) {
   console.log(`calendar: ${redact(f.cal)}`);
   console.log(`resource: ${redact(f.href)}`);
   console.log('-'.repeat(70));
-  console.log(redact(f.data.replace(/\r\n/g, '\n').trim()));
+  console.log(printable(f.data));
   console.log('');
 }
