@@ -1212,9 +1212,15 @@ describe('update_calendar_event series: between all-day and timed', () => {
       assert.equal(await other({ frequency: 'weekly', count: 5 }), undefined);
       const one = { count: 1, first: [{ of: '2027-04-08', start: '2027-04-09' }] };
       assert.deepEqual(await other({ frequency: 'weekly', count: 6 }), one);
+      // Counted in full where the new rule ends, though the old one did not.
+      const { count, atLeast } = (await other({ frequency: 'weekly', count: 60 }))!;
+      assert.deepEqual([count, atLeast], [29, undefined]);
       // Only the ones there were can be on another date, however long the new rule goes on.
       const six = inUtc('20270304T133000Z', 'FREQ=WEEKLY;COUNT=6');
       assert.deepEqual((await changeAll(six, { start: '2027-03-05', recurrenceRule: { frequency: 'weekly' } })).result.series!.switched!.otherDates, one);
+      // The new rule is stepped to the limit before the old one ends.
+      const { result: far } = await changeAll(inUtc('20270304T133000Z', 'FREQ=WEEKLY;UNTIL=24000101T000000Z'), { start: '2027-03-05', recurrenceRule: { frequency: 'daily' } });
+      assert.match(said(far), / At least 2621 occurrences are now on another date /);
     });
 
     it('counts an edited occurrence that follows the series among those on another date, not one with its own start', async () => {
