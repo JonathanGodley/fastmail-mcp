@@ -14,7 +14,7 @@ import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './v
 import { SeriesTooLongError, lastOccurrence, menuRuleProblem } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
-import { assertReminderForms, classifyAlarm, clientOffset, coerceReminders, formatDuration, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
+import { assertReminderForms, classifyAlarm, coerceReminders, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
 
@@ -2535,10 +2535,10 @@ function remindersHeld(block: string, by: number): string {
     // The server places the ones it supplies by itself.
     if (isDefault) return;
     const alarm = unfoldLines(lines.slice(start, end + 1)).map((line) => {
-      const split = /^TRIGGER[;:]/i.test(line) && !/;RELATED=END[;:]/i.test(line) ? splitPropertyLine(line) : undefined;
-      const offset = split && parseDuration(split.value);
-      const moved = offset && clientOffset({ days: offset.days, seconds: offset.seconds + by });
-      return moved ? `${split!.head.join(';')}:${formatDuration(moved)}` : line;
+      const split = /^TRIGGER[;:]/i.test(line) ? splitPropertyLine(line) : undefined;
+      if (!split || split.head.slice(1).some(p => paramName(p) === 'RELATED' && asciiLower(paramValue(p)) === 'end')) return line;
+      const offset = parseDuration(split.value);
+      return offset ? `${split.head.join(';')}:${formatDuration(movedOffset(offset, by))}` : line;
     });
     lines.splice(start, end - start + 1, ...alarm.flatMap(line => foldICalLine(line, '\n').split('\n')));
   });
@@ -8738,12 +8738,18 @@ export class CalDAVCalendarClient {
     const was = contentOf(before.get(targetKey)!);
     const wanted = contentOf(block);
     if (!startSide && !endSide) Object.assign(wanted, { start: was.start, endMs: was.endMs });
+    // The reminders of one given dates in place of a clock are written over (`remindersHeld`).
+    const leavesClock = isDayStoredAsClock(proven.block) && !isDayStoredAsClock(block);
     // So are reminders it did not change: an expansion need not say that a block follows the defaults.
-    if (!reminderOutcome && startsOnADate(block) === startsOnADate(proven.block)) wanted.reminders = was.reminders;
+    if (!reminderOutcome && !leavesClock && startsOnADate(block) === startsOnADate(proven.block)) wanted.reminders = was.reminders;
     const isShown = !sameContent(was, wanted) && !changesUnseen(proven.block, block);
     const check = async (): Promise<{ mismatch?: string; isUnchanged?: boolean } | { unusable: string }> => {
       const after = await this.expandAround(client, match, checked, proven.series.start);
       if ('unusable' in after) return after;
+      const shown = after.shown.get(targetKey);
+      if (leavesClock && shown !== undefined && !hasICalProperty(shown, 'X-JMAP-USEDEFAULTALERTS')) {
+        after.shown.set(targetKey, withLinesOf(shown, block, 'X-JMAP-USEDEFAULTALERTS'));
+      }
       const mismatch = occurrenceMismatch(before, after.shown, targetKey, occurrenceMapKey(currentStart), wanted, contentOf);
       if (!isShown && mismatch === undefined) {
         const held = (await this.readRecord(client, match)).held?.data;

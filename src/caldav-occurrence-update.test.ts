@@ -1191,6 +1191,38 @@ describe('an edited occurrence of an all-day series stored as a clock with no zo
     assert.deepEqual(triggers((await update(byDefault, { start: '2027-02-10' })).block), ['-PT1H']);
   });
 
+  it('a reminder this server cannot write keeps its day and clock too, and is no reason to undo the change', async () => {
+    const custom = (...lines: string[]) => ['BEGIN:VALARM', 'UID:alarm-2', ...lines, 'DESCRIPTION:Reminder', 'END:VALARM'];
+    // From 12:30, the clock stored.
+    const cases: Array<[string, string[], string[]]> = [
+      ['an email to someone else', custom('ACTION:EMAIL', 'TRIGGER:-PT3H30M', 'SUMMARY:s', 'ATTENDEE:mailto:other@example.com'), ['TRIGGER:PT9H']],
+      ['a sound', custom('ACTION:AUDIO', 'TRIGGER:-PT30M'), ['TRIGGER:PT12H']],
+      ['one that repeats', custom('ACTION:DISPLAY', 'TRIGGER:-PT30M', 'REPEAT:2', 'DURATION:PT5M'), ['TRIGGER:PT12H']],
+      ['two at one offset', [...custom('ACTION:DISPLAY', 'TRIGGER:-PT30M', 'X-ODD:1'), ...custom('ACTION:DISPLAY', 'TRIGGER:-PT30M', 'X-ODD:1')], ['TRIGGER:PT12H', 'TRIGGER:PT12H']],
+      ['one the day after', custom('ACTION:DISPLAY', 'TRIGGER:PT12H'), ['TRIGGER:PT24H30M']],
+      ['one with a parameter of its own', custom('ACTION:DISPLAY', 'TRIGGER;X-ODD=1:-PT30M'), ['TRIGGER;X-ODD=1:PT12H']],
+      ['one with part of a minute', custom('ACTION:DISPLAY', 'TRIGGER:-PT90S'), ['TRIGGER:PT12H28M30S']],
+      ['one that reaches a whole day', custom('ACTION:DISPLAY', 'TRIGGER:PT11H30M'), ['TRIGGER:P1D']],
+      ['one from the end', custom('ACTION:DISPLAY', 'TRIGGER;RELATED=END:-PT30M'), ['TRIGGER;RELATED=END:-PT30M']],
+      ['one from the end, in quotes', custom('ACTION:DISPLAY', 'TRIGGER;RELATED="END":-PT30M'), ['TRIGGER;RELATED="END":-PT30M']],
+      ['one at a moment of its own', custom('ACTION:DISPLAY', 'TRIGGER;VALUE=DATE-TIME:20270207T220000Z'), ['TRIGGER;VALUE=DATE-TIME:20270207T220000Z']],
+    ];
+    for (const [name, lines, expected] of cases) {
+      const { block } = await update(edited('DURATION:P1D', 'DTSTART:20270208T123000', ...lines), { end: '2027-02-10' });
+      assert.deepEqual(block.filter(l => l.startsWith('TRIGGER')), expected, name);
+      assert.ok(block.includes('DURATION:P2D'), name);
+    }
+  });
+
+  it('new dates are kept where the server\'s expansion does not say the reminders are the calendar\'s defaults', async () => {
+    const FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
+    const own = alarm('-PT1H').map(l => l.replace('alarm-1', 'alarm-2'));
+    const block = edited('DURATION:P1D', CLOCK, FLAG, ...alarm('-PT2H').flatMap((l, i) => (i ? [l] : [l, 'X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE'])), ...own);
+    const shows = (blocks: string[][]) => blocks.map(b => without(b, 'X-JMAP-USEDEFAULTALERTS'));
+    const { blocks } = await change(stored(block), DAYS, { occurrence: EIGHTH, start: '2027-02-10' }, { shows });
+    assert.deepEqual(triggers(blocks[1]), ['-PT2H', 'PT12H30M']);
+  });
+
   it('is planned with its date, and is no obstacle to a change of another occurrence', async () => {
     const moved = edited('DURATION:P1D', 'DTSTART:20270210T133000');
     const { client } = makeServer(stored(moved), DAYS);

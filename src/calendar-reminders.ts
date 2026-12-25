@@ -98,22 +98,26 @@ export function parseDuration(value: string): ReminderOffset | undefined {
  * (measured, docs/fastmail-action-availability.md).
  */
 export function clientOffset(offset: ReminderOffset): ReminderOffset | undefined {
-  if (offset.seconds % MINUTE !== 0) return undefined;
-  const total = offset.days * DAY + offset.seconds;
+  return offset.seconds % MINUTE === 0 ? movedOffset(offset, 0) : undefined;
+}
+
+/** `offset` and `seconds` more, in whole days where it comes to those, else as a time. */
+export function movedOffset(offset: ReminderOffset, seconds: number): ReminderOffset {
+  const total = offset.days * DAY + offset.seconds + seconds;
   return total % DAY === 0 ? { days: total / DAY, seconds: 0 } : { days: 0, seconds: total };
 }
 
 /**
  * A `clientOffset` as the Fastmail client writes it: days in weeks when they divide, a time
- * in hours and minutes, and `PT0S` for none.
+ * in hours and minutes, and `PT0S` for none. A `movedOffset` can have seconds too.
  */
 export function formatDuration(offset: ReminderOffset): string {
   const days = Math.abs(offset.days), time = Math.abs(offset.seconds);
   if (days === 0 && time === 0) return 'PT0S';
   const sign = offset.days < 0 || offset.seconds < 0 ? '-' : '';
   if (days !== 0) return days % 7 === 0 ? `${sign}P${days / 7}W` : `${sign}P${days}D`;
-  const hours = Math.floor(time / HOUR), minutes = (time % HOUR) / MINUTE;
-  return `${sign}PT${hours ? `${hours}H` : ''}${minutes ? `${minutes}M` : ''}`;
+  const hours = Math.floor(time / HOUR), minutes = Math.floor((time % HOUR) / MINUTE), seconds = time % MINUTE;
+  return `${sign}PT${hours ? `${hours}H` : ''}${minutes ? `${minutes}M` : ''}${seconds ? `${seconds}S` : ''}`;
 }
 
 const clock = (secondsIntoDay: number) =>
