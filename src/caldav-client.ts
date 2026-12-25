@@ -1837,6 +1837,8 @@ function describePastEnd(blocks: string[], until: string): PastEnd {
 /** An edited occurrence that is, or hides, one the server does not list, by its block's place in the record; see `hiddenStarts`. */
 interface HiddenStart {
   at: number;
+  /** Where the server's expansion puts it; undefined where that cannot be read. */
+  start?: number;
   /** `shared`: another occurrence has its start. `cleared`: a block stored later was edited away from there. `unchecked`: neither can be told. */
   why: 'shared' | 'cleared' | 'unchecked';
 }
@@ -1847,7 +1849,7 @@ interface HiddenStart {
  * record's order, which clears the start it was made from and takes its own. The rule's own
  * occurrences go where nothing is held. That the blocks' order counts is measured
  * (docs/fastmail-action-availability.md, "Two occurrences at one start"); the rest is the Cyrus source's.
- * The blocks are those of a record `wholeSeries` accepts.
+ * The blocks are those of a record `wholeSeries` accepts. Undefined where no edited one can hide another.
  */
 function expansionOf(blocks: string[], configuredZone: string) {
   const placed = (key: OccurrenceKey | undefined) => key && expandedMs(key);
@@ -1862,9 +1864,10 @@ function expansionOf(blocks: string[], configuredZone: string) {
   const taken = new Map<number, number>();
   for (const { start } of edited) if (start !== undefined) taken.set(start, (taken.get(start) ?? 0) + 1);
   // One at its own original start comes last, where another shares it: one that moved there is the one to name.
-  const joined = edited.filter(({ start, name }) => start !== undefined && start === name && taken.get(start)! > 1);
-  if (moved.length + joined.length === 0) return undefined;
-  const master = blocks.find(block => !hasRecurrenceId(block))!;
+  const isShared = (start: number) => (taken.get(start) ?? 0) > 1;
+  const joined = edited.filter(({ start, name }) => start !== undefined && start === name && isShared(start));
+  const master = blocks.find(block => !hasRecurrenceId(block));
+  if (moved.length + joined.length === 0 || master === undefined) return undefined;
   const { steppable: series, isEnded } = seriesSteps([master], configuredZone);
   // Past the rule's end the first start is the one occurrence there is, which Fastmail shows and the server does not.
   const onlyStart = !series && isEnded ? placed(placedKey(parseAllICalProperties(master, 'DTSTART')[0])) : undefined;
@@ -1877,21 +1880,21 @@ function expansionOf(blocks: string[], configuredZone: string) {
     if (name !== undefined && name !== start) held.set(name, undefined);
     if (start !== undefined) held.set(start, at);
   }
-  return { edited, moved, joined, taken, master, isListed: series !== undefined, given, replaced, held };
+  return { edited, moved, joined, isShared, master, isListed: series !== undefined, given, replaced, held };
 }
 
 /** Each edited occurrence that the server's expansion would not list beside all the others. */
 function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
   const expansion = expansionOf(blocks, configuredZone);
   if (!expansion) return [];
-  const { moved, joined, taken, given, replaced, held } = expansion;
+  const { moved, joined, isShared, given, replaced, held } = expansion;
   return [...moved, ...joined].flatMap(({ at, start }): HiddenStart[] => {
     if (start === undefined) return [{ at, why: 'unchecked' }];
-    if (taken.get(start)! > 1) return [{ at, why: 'shared' }];
-    if (held.get(start) !== at) return [{ at, why: 'cleared' }];
+    if (isShared(start)) return [{ at, start, why: 'shared' }];
+    if (held.get(start) !== at) return [{ at, start, why: 'cleared' }];
     if (replaced.has(start)) return [];
     const rule = given(start);
-    return rule === 'none' ? [] : [{ at, why: rule === 'limit' ? 'unchecked' : 'shared' }];
+    return rule === 'none' ? [] : [{ at, start, why: rule === 'limit' ? 'unchecked' : 'shared' }];
   });
 }
 
@@ -1917,12 +1920,12 @@ function hiddenOccurrences(icalData: string, configuredZone: string): RecoveredO
   const expansion = expansionOf(blocks, configuredZone);
   if (!expansion) return [];
   const { edited, moved, master, isListed, given, replaced, held } = expansion;
-  const copies = new Map<number | undefined, number>();
-  for (const { name } of edited) copies.set(name, (copies.get(name) ?? 0) + 1);
-
   const seriesLine = parseAllICalProperties(master, 'DTSTART')[0];
   const seriesStart = seriesLine === undefined ? undefined : placedKey(seriesLine);
   if (seriesStart === undefined) return [];
+  const copies = new Map<number | undefined, number>();
+  for (const { name } of edited) copies.set(name, (copies.get(name) ?? 0) + 1);
+
   const recovered = (of: string, startMs: number, named: { ms: number; isDate: boolean } | undefined, endMs: number | undefined): RecoveredOccurrence | undefined => {
     const lineOf = (property: string, ms: number, isDate: boolean) => (isDate ? `${property};VALUE=DATE:${icalUtc(ms).slice(0, 8)}` : `${property}:${icalUtc(ms)}`);
     const isDate = describeDateProperty(parseAllICalProperties(of, 'DTSTART')[0]).frame === 'date';
@@ -1968,41 +1971,49 @@ const atLeftStarts = (expansion: ReturnType<typeof expansionOf>) =>
   expansion?.edited.filter(({ start }) => start !== undefined && expansion.held.get(start) === undefined).map(({ at }) => at) ?? [];
 
 /**
- * The order of a series' blocks in which the server lists an edited one that starts where another
- * was moved from: that other first (see `expansionOf`). Undefined where they have it already.
- * `unlisted` are those no order helps: edited occurrences that took each other's starts. With
- * nothing listed there, a window around it can get no answer for the series at all.
+ * The order of a series' blocks that leaves the fewest starts with nothing in the server's
+ * expansion (`expansionOf`), where the stored one leaves more. A start is listed where any one of
+ * the edited occurrences there is stored after the one moved from there, so the order is made from
+ * its end: a block can come last once the start it was moved from has one stored after it, or has
+ * none at all. Where none can, what remains is occurrences that took each other's starts, one of
+ * which no order lists; the one left out stays the one it was.
  */
-function listedOrder(blocks: string[], configuredZone: string): { order: number[]; unlisted: number[] } | undefined {
+function listedOrder(blocks: string[], configuredZone: string): number[] | undefined {
   const expansion = expansionOf(blocks, configuredZone);
   const asStored = atLeftStarts(expansion);
   if (!expansion || asStored.length === 0) return undefined;
   const { edited } = expansion;
-  const movedFrom = new Map(edited.filter(({ start, name }) => start !== name).map(entry => [entry.name, entry]));
-  const ordered: number[] = [];
-  const placed = new Set<number>();
-  for (const entry of edited) {
-    // The chain of blocks that must come first, nearest last.
-    const chain: number[] = [];
-    for (let next: typeof entry | undefined = entry; next && !placed.has(next.at); next = next.start === undefined ? undefined : movedFrom.get(next.start)) {
-      placed.add(next.at);
-      chain.push(next.at);
-    }
-    ordered.push(...chain.reverse());
+  const unsettled = new Set(edited.map(({ start }) => start));
+  const movedFrom = new Map<number | undefined, typeof edited>(edited.map(({ name }) => [name, []]));
+  for (const entry of edited) if (entry.name !== entry.start) movedFrom.get(entry.name)?.push(entry);
+  const waiting = new Set(edited);
+  const fromEnd: number[] = [];
+  const ready = edited.filter(({ name, start }) => name === start || name === undefined || !unsettled.has(name));
+  for (let last = edited.length - 1; waiting.size > 0;) {
+    while (!waiting.has(edited[last])) last--;
+    const entry = ready.pop() ?? edited[last];
+    if (!waiting.delete(entry)) continue;
+    fromEnd.push(entry.at);
+    if (unsettled.delete(entry.start)) ready.push(...movedFrom.get(entry.start) ?? []);
   }
-  const slots = new Map(edited.map(({ at }, i) => [at, ordered[i]]));
+  const slots = new Map(edited.map(({ at }, i) => [at, fromEnd[edited.length - 1 - i]]));
   const order = blocks.map((_, at) => slots.get(at) ?? at);
-  const unlisted = atLeftStarts(expansionOf(order.map(at => blocks[at]), configuredZone)).map(at => order[at]);
   // An order that lists no more would only change which of two is left out.
-  return unlisted.length < asStored.length ? { order, unlisted } : { order: blocks.map((_, at) => at), unlisted: asStored };
+  return atLeftStarts(expansionOf(order.map(at => blocks[at]), configuredZone)).length < asStored.length ? order : undefined;
+}
+
+/** The edited blocks the server would not list in the best order of the record's blocks. With nothing listed at a start, a window around it can get no answer for the series at all. */
+function unlistedInAnyOrder(blocks: string[], configuredZone: string): number[] {
+  const order = listedOrder(blocks, configuredZone) ?? blocks.map((_, at) => at);
+  return atLeftStarts(expansionOf(order.map(at => blocks[at]), configuredZone)).map(at => order[at]);
 }
 
 /** The record with its blocks in `listedOrder`. */
 function inListedOrder(icalData: string, configuredZone: string): string {
   const blocks = extractVEventBlocks(icalData);
   if (!blocks.some(hasRecurrenceId) || 'reason' in wholeSeries(icalData)) return icalData;
-  const listed = listedOrder(blocks, configuredZone);
-  return listed ? editVEvents(icalData, (_, at) => blocks[listed.order[at]]) : icalData;
+  const order = listedOrder(blocks, configuredZone);
+  return order ? editVEvents(icalData, (_, at) => blocks[order[at]]) : icalData;
 }
 
 /**
@@ -2018,14 +2029,15 @@ function countSharedStarts(before: string[], after: string[], by: 'move' | 'rule
   const isCopied = ({ at }: HiddenStart) => names.indexOf(names[at]) !== names.lastIndexOf(names[at]);
   const hidden = all.find(entry => entry.why === 'unchecked' || isCopied(entry));
   if (!hidden) {
-    const wasUnlisted = listedOrder(before, configuredZone)?.unlisted ?? [];
-    const unlisted = listedOrder(after, configuredZone)?.unlisted.find(at => !wasUnlisted.includes(at));
+    // A rule changes no edited occurrence's start, and a move is written in `listedOrder`.
+    const wasUnlisted = unlistedInAnyOrder(before, configuredZone);
+    const unlisted = by === 'rule' ? undefined : unlistedInAnyOrder(after, configuredZone).find(at => !wasUnlisted.includes(at));
     if (unlisted !== undefined) {
       throw refuse(`the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(before[unlisted], 'RECURRENCE-ID')[0], configuredZone).time}, which would then start at `
         + `${shownStart(withItsDates(after[unlisted]), configuredZone)}, and another would then have taken each other's starts, and the calendar server would not list both. `
         + 'Give that occurrence another start first, with occurrence in place of series');
     }
-    const shared = new Set(all.filter(({ why }) => why === 'shared').map(({ at }) => expandedMs(expandedStart(after[at], true)!)));
+    const shared = new Set(all.filter(({ why }) => why === 'shared').map(({ start }) => start));
     return shared.size || undefined;
   }
   const { at, why } = hidden;
@@ -9474,21 +9486,19 @@ export class CalDAVCalendarClient {
     });
     if (startSide || endSide) data = inListedOrder(removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever')), configuredZone);
 
+    const newStart = blockStart(block, isFloating)!;
     if (startSide) {
-      const unlisted = (record: string) => {
-        const all = extractVEventBlocks(record);
-        return (listedOrder(all, configuredZone)?.unlisted ?? []).map(at => parseAllICalProperties(all[at], 'RECURRENCE-ID')[0]);
-      };
-      const was = unlisted(previousICalendar);
-      if (unlisted(data).some(name => !was.includes(name))) {
+      const nameAt = (all: string[]) => (at: number) => parseAllICalProperties(all[at], 'RECURRENCE-ID')[0];
+      const was = unlistedInAnyOrder(stored, configuredZone).map(nameAt(stored));
+      const written = extractVEventBlocks(data);
+      if (atLeftStarts(expansionOf(written, configuredZone)).map(nameAt(written)).some(name => !was.includes(name))) {
         throw new InvalidInputError(
-          `${sentenceText()} cannot be moved to start at "${displayStart(blockStart(block, isFloating)!, block)}": it and another edited occurrence would then have taken each other's starts, `
+          `${sentenceText()} cannot be moved to start at "${displayStart(newStart, block)}": it and another edited occurrence would then have taken each other's starts, `
           + 'and the calendar server would not list both. Nothing was changed. Move the other one to another start first.',
         );
       }
     }
 
-    const newStart = blockStart(block, isFloating)!;
     const checked = [resolved.target, currentStart, newStart];
     const targetKey = occurrenceMapKey(resolved.target);
     const before = new Map(proven.shown);
@@ -9497,7 +9507,7 @@ export class CalDAVCalendarClient {
       const there = await this.expandAround(client, match, [newStart], proven.series.start, configuredZone);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
       // The server's expansion holds one occurrence at any instant; the rest must come from the record.
-      const placed = expandedStart(block, isFloating)!;
+      const placed = expandedStart(block, isFloating) ?? newStart;
       const sharing = [...there.shown].filter(([key, shown]) => key !== targetKey && startsTogether(expandedStart(shown, isFloating), placed)).map(([key]) => key);
       const recovered = new Set(hiddenOccurrences(data, configuredZone).map(({ key }) => key));
       sharesStart = sharing.length > 0;

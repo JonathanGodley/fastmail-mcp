@@ -1535,6 +1535,55 @@ describe('two occurrences at one start', () => {
     assert.equal(far.result.unconfirmed, undefined);
   });
 
+  /** How many of the starts edited occurrences have are left with nothing by blocks stored in this order, each as [the start it stands for, its own]. */
+  const leftEmpty = (edits: string[][]) => {
+    const held = new Map<string, boolean>();
+    for (const [name, start] of edits) {
+      if (name !== start) held.set(name, false);
+      held.set(start, true);
+    }
+    return new Set(edits.map(([, start]) => start).filter(start => !held.get(start))).size;
+  };
+  const orders = <T>(list: T[]): T[][] => (list.length < 2 ? [list] : list.flatMap((first, i) => orders(list.filter((_, at) => at !== i)).map(rest => [first, ...rest])));
+  const fewest = (edits: string[][]) => Math.min(...orders(edits).map(leftEmpty));
+  const editsOf = (blocks: string[][]) => blocks.slice(1).map(b => ['RECURRENCE-ID', 'DTSTART'].map(name => valueOf(property(b, name)!)));
+
+  it('are stored in the order the server lists the most of, wherever two or three edited ones start, and a move is refused only where none lists all', async () => {
+    const series = vevent('DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Stocktake', 'SEQUENCE:3');
+    const four = ['20270114', '20270121', '20270128', '20270204'];
+    const days = THURSDAYS.map(d => d.slice(0, 8));
+    const edit = (name: string, start: string) => vevent(`RECURRENCE-ID;VALUE=DATE:${name}`, `DTSTART;VALUE=DATE:${start}`, 'DURATION:P1D', 'SEQUENCE:3');
+    const iso = (d: string) => `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}`;
+    const wrong: string[] = [];
+    let [stored, refused] = [0, 0];
+    // Which two of the four are edited makes no difference to where they are listed.
+    for (const [a, b] of [four.slice(0, 2), four.slice(0, 2).reverse()]) {
+      for (const [startA, startB] of four.flatMap(x => four.map(y => [x, y]))) {
+        const was = [[a, startA], [b, startB]];
+        for (const [name, to] of four.flatMap(x => four.map(y => [x, y]))) {
+          const { client, dav } = makeServer(record([series, edit(a, startA), edit(b, startB)], []), days);
+          const refusal = await client.updateCalendarEvent(UID, { occurrence: iso(name), start: iso(to) }).then(result => result.unconfirmed?.failure, (err: Error) => err.message);
+          const is = [...was.filter(([n]) => n !== name), [name, to]];
+          const says = `${was.join(' ')}, then ${name} to ${to}: ${refusal ?? 'stored'}`;
+          if (refusal !== undefined) {
+            refused += 1;
+            if (!/taken each other's starts/.test(refusal) || fewest(is) === 0) wrong.push(says);
+          } else if (putCount(dav) === 1) {
+            stored += 1;
+            const edits = editsOf(eventBlocks(putObject(dav).calendarObject.data as string));
+            if (leftEmpty(edits) > fewest(is) || leftEmpty(edits) > fewest(was)) wrong.push(`${says} as ${edits.join(' ')}`);
+          }
+        }
+      }
+    }
+    assert.deepEqual(wrong, []);
+    assert.ok(stored > 300 && refused > 20, `${stored} stored, ${refused} refused`);
+    // One that took a start two others share leaves its own to one of them.
+    const pair = [at('20270128', '20270121T090000'), at('20270204', '20270121T090000')];
+    const { blocks } = await change(record([SERIES.filter(l => !l.startsWith('EXDATE')), ...pair]), THURSDAYS, { occurrence: '2027-01-21T09:00:00', start: FOURTH });
+    assert.deepEqual(editsOf(blocks).map(([name]) => name), ['20270128T090000', '20270121T090000', '20270204T090000']);
+  });
+
   it('may not be left with nothing listed at one of them, as where two took each other\'s starts', async () => {
     const one = record([SERIES, at('20270128', '20270204T090000', 'SUMMARY:A')]);
     await refuses(one, THURSDAYS, { occurrence: FIFTH, start: FOURTH },
@@ -1555,6 +1604,13 @@ describe('two occurrences at one start', () => {
     await assert.rejects(() => client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' }), /Nothing was changed: .* after the write the calendar server does not show the change on it/);
     const offline = makeServer(over, THURSDAYS, { reread: 'fails' });
     assert.match((await accepted(offline.client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' }))).unconfirmed?.failure ?? '', /^Not confirmed: /);
+  });
+
+  it('a write after which the server shows one more at the old start than the rule gives there is undone', async () => {
+    const early = record([SERIES, at('20270204', '20270202T150000')]);
+    const extra = ['BEGIN:VEVENT', 'DTSTART:20270202T040000Z', 'DTEND:20270202T050000Z', 'RECURRENCE-ID:20270202T040000Z', 'SUMMARY:Planning', 'END:VEVENT'];
+    const { client } = makeServer(early, THURSDAYS, { shows: (blocks, puts) => (puts === 1 ? [...blocks, extra] : blocks) });
+    await assert.rejects(() => client.updateCalendarEvent(UID, { occurrence: FIFTH, start: '2027-02-03T15:00:00' }), /^Error: Nothing was changed: .* after the write the calendar server shows another occurrence of the series changed too/);
   });
 
   it('are refused where two edited copies stand for one occurrence', async () => {

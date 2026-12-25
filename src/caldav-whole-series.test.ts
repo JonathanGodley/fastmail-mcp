@@ -1399,6 +1399,41 @@ describe('update_calendar_event series: a move that is refused', () => {
     });
 
     it('two edited ones, the one that moves with the series included', async () => {
+    it('is refused so only where no order of them lists all, and stored in one that does, wherever three start and however they are stored', async () => {
+      const four = ['20270114', '20270121', '20270128', '20270204'];
+      const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
+      // Each stands for the date before the one it is on after the move.
+      const dayBefore = (value: string) => String(Number(value) - 1);
+      const weekly = vevent(day('DTSTART', '20270106'), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
+      const leftEmpty = (edits: string[][]) => {
+        const held = new Map<string, boolean>();
+        for (const [name, own] of edits) {
+          if (name !== own) held.set(name, false);
+          held.set(own, true);
+        }
+        return edits.some(([, own]) => !held.get(own));
+      };
+      const orders = <T>(list: T[]): T[][] => (list.length < 2 ? [list] : list.flatMap((first, i) => orders(list.filter((_, n) => n !== i)).map(rest => [first, ...rest])));
+      const wrong: string[] = [];
+      const counts = { stored: 0, refused: 0 };
+      // Which three of the four are edited makes no difference to where they are listed.
+      for (const starts of four.flatMap(a => four.flatMap(b => four.map(c => [a, b, c])))) {
+        const edits = starts.map((own, i) => [four[i], own]);
+        const hasOrder = orders(edits).some(order => !leftEmpty(order));
+        for (const order of orders(edits)) {
+          const { client, puts } = makeServer(record([weekly, ...order.map(([name, own]) => vevent(day('RECURRENCE-ID', dayBefore(name)), day('DTSTART', own), 'DURATION:P1D', 'SEQUENCE:3'))], []));
+          const refusal = await client.updateCalendarEvent(UID, { series: true, start: '2027-01-07', moveSeriesTo: true }).then(() => undefined, (err: Error) => err.message);
+          counts[refusal === undefined ? 'stored' : 'refused'] += 1;
+          const written = puts.length ? eventBlocks(puts[0].calendarObject.data as string).slice(1).map(b => ['RECURRENCE-ID', 'DTSTART'].map(name => b.find(l => l.startsWith(name))!.slice(-8))) : [];
+          if ((refusal === undefined) !== hasOrder || (refusal !== undefined && !/taken each other's starts/.test(refusal)) || leftEmpty(written)) wrong.push(`${order.join(' ')}: ${refusal ?? written.join(' ')}`);
+        }
+      }
+      assert.deepEqual(wrong, []);
+      assert.ok(counts.stored > 250 && counts.refused > 20, JSON.stringify(counts));
+      const timed = [['20270128', '20270211'], ['20270204', '20270211'], ['20270211', '20270128']].map(([name, own]) => vevent(at('RECURRENCE-ID', `${name}T090000`), at('DTSTART', `${own}T130000`), 'DURATION:PT1H', 'SEQUENCE:3'));
+      await changeAll(record([SERIES, ...timed]), { start: '2027-01-07T13:00:00' });
+    });
+
       assert.equal(await shared(record([SERIES, FOLLOWER, ownAt('20270128T110000')]), { start }), 1);
     });
 
