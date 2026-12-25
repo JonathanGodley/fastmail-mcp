@@ -1570,6 +1570,8 @@ interface SeriesShift {
   zone?: ZoneChange;
   /** Set where the series goes between all-day and timed. */
   switched?: KindSwitch;
+  /** `DateMove`'s counts, where the series stays on its date and a rule end partway through its day went to the end of it. */
+  recount?: Pick<DateMove, 'fewer' | 'more'>;
   /** How many starts have more than one occurrence after a change of the times or the rule. */
   sharedStarts?: number;
   /** A move left the first start after the rule's end; see `describePastEnd`. */
@@ -2337,6 +2339,7 @@ function planWholeSeries(
     const [was, is] = [shownStart(b, configuredZone), shownStart(next[i], configuredZone)];
     return was === is ? [] : [{ of: classifyWrittenLine(parseAllICalProperties(b, 'RECURRENCE-ID')[0], configuredZone).time!, start: is }];
   });
+  const { fewer, more } = moves && !isMoved && !rule ? describeDateMove(blocks, next, true, configuredZone) : {};
   const zoneName = (d: DatePropertyFrame) => (d.frame === 'floating' ? FLOATING : d.tzid!);
   return {
     data, newRule: rule, startSide, endSide, lengthNote: endsRepeat || !(startSide || endSide || rule) ? undefined : describeFixedLength(block), reminderOutcome, reminderChanges, dropped, ...(unchanged ? { unchanged } : {}),
@@ -2346,6 +2349,7 @@ function planWholeSeries(
         : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
       ...(ruleEnd ? { ruleEnd } : {}),
       ...(switched ? { switched } : {}),
+      ...(fewer || more ? { recount: { ...(fewer ? { fewer } : {}), ...(more ? { more } : {}) } } : {}),
       ...(sharedStarts ? { sharedStarts } : {}),
       ...(rezoned ? { zone: { before: zoneName(frame), after: zoneName(newFrame), from: firstStart.before, ...(retimed.length ? { retimed } : {}), ...(keepStart ? { keepStart } : {}) } } : {}),
       ...(isMoved ? { move: { from: firstStart.before, ...(movedRule ? { rule: movedRule } : {}), ...describeDateMove(blocks, next, !rule, configuredZone) } } : {}),
@@ -7736,9 +7740,10 @@ export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrenc
  * What a move of a series did that its caller may not expect, by the names the approval prompt
  * gives them.
  */
-export function describeMoveEffects({ move, zone, pastEnd }: SeriesShift): { retimed?: string; keepStart?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
-  const { undeleted, extra, fewer, more } = move ?? {};
-  const recounted = ({ until, before, after }: Recount) => `The rule still ends on ${until}, up to which it now gives ${counted(after, 'occurrence')}, not ${before}`;
+export function describeMoveEffects({ move, recount, ruleEnd, zone, pastEnd }: SeriesShift): { retimed?: string; keepStart?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
+  const { undeleted, extra, fewer, more }: Partial<DateMove> = move ?? recount ?? {};
+  // An end that went to the end of its own day is still on that date.
+  const recounted = ({ until, before, after }: Recount) => `The rule still ends on ${ruleEnd?.before.slice(0, 10) === until.slice(0, 10) ? until.slice(0, 10) : until}, up to which it now gives ${counted(after, 'occurrence')}, not ${before}`;
   const { retimed, keepStart } = zone ?? {};
   const [one, edited] = [undeleted?.length === 1, pastEnd?.edited];
   return {

@@ -4,7 +4,7 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCalendarObjects, type DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, SeriesWriteError, deleteCalendarEventContent, seriesWriteErrorResult, updateCalendarEventContent } from './caldav-client.js';
+import { CalDAVCalendarClient, SeriesWriteError, deleteCalendarEventContent, describeMoveEffects, seriesWriteErrorResult, updateCalendarEventContent } from './caldav-client.js';
 import type { CalendarRecurrenceRule, UpdateCalendarEventResult, UpdateEventFields } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
@@ -1086,6 +1086,13 @@ describe('update_calendar_event series: between all-day and timed', () => {
     const { blocks, result } = await changeAll(partway, toDays);
     assert.ok(blocks[0].includes('RRULE:FREQ=WEEKLY;UNTIL=20270301T000000Z'));
     assert.deepEqual(result.series?.ruleEnd, { before: '2027-03-01T09:00:00', after: '2027-03-01' });
+    const counted = 'The rule still ends on 2027-03-01, up to which it now gives 7 occurrences, not 6';
+    assert.ok(updateCalendarEventContent(result, '')[0].text.includes(` ${counted}.`));
+    const plan = await accepted(makeServer(partway).client.planCalendarUpdate(UID, { series: true, ...toDays }));
+    assert.equal(describeMoveEffects(plan.series!).more, counted);
+    assert.doesNotMatch(updateCalendarEventContent((await changeAll(record([TIMED]), toDays)).result, '')[0].text, /occurrences, not/);
+    // A new time alone does the same to such an end.
+    assert.ok(updateCalendarEventContent((await changeAll(partway, { start: '2027-01-18T12:00:00' })).result, '')[0].text.includes(` ${counted}.`));
     for (const until of ['20270301', '20270301T125959Z']) {
       const back = await changeAll(record([swapped(DAYS, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${until}` })], []), toNine);
       assert.ok(back.blocks[0].includes('RRULE:FREQ=WEEKLY;UNTIL=20270301T125959Z'));
