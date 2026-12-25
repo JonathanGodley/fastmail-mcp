@@ -6,6 +6,7 @@ import { InvalidInputError, resolveCalendarInstantMs } from './coerce.js';
 import { regenerateVTimezones, seriesEndMs } from './caldav-client.js';
 import { SeriesTooLongError } from './recurrence-step.js';
 import { MAX_VTIMEZONE_SPAN_DAYS } from './vtimezone.js';
+import { changesWritten, firstWrong } from './testing/vtimezone-text.js';
 
 const SYDNEY = 'Australia/Sydney';
 const NINE = [`DTSTART;TZID=${SYDNEY}:20270310T090000`, 'DURATION:PT1H'];
@@ -18,25 +19,39 @@ const at = (clock: string, zone = SYDNEY) => resolveCalendarInstantMs(clock, zon
 const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]|\.\d{3}/g, '');
 const CENTURY_MS = MAX_VTIMEZONE_SPAN_DAYS * 24 * 60 * 60 * 1000;
 
+// New York changed its dates in 2007, so a series from 2005 with no end has its changes listed.
+const NEW_YORK = 'America/New_York';
+const FROM_2005 = [`DTSTART;TZID=${NEW_YORK}:20050110T090000`, 'DURATION:PT1H'];
+const LISTED = [[NEW_YORK, stamp(at('2005-01-10T09:00:00', NEW_YORK) + CENTURY_MS)]];
+
 describe('regenerateVTimezones on a record that repeats', () => {
   /** Each definition in the result, by zone, with the end it is bounded at. */
   const ends = (data: string, overlong?: 'refuse' | 'as-forever') =>
-    [...regenerateVTimezones(data, '\r\n', overlong).matchAll(/BEGIN:VTIMEZONE\r\nTZID:(\S+)\r\n(?:TZUNTIL:(\S+))?/g)].map(m => [m[1], m[2]]);
+    [...regenerateVTimezones(data, '\r\n', overlong).matchAll(/BEGIN:VTIMEZONE\r\nTZID:(\S+)\r\n(?:X-LIC-LOCATION:\S+\r\n)?(?:TZUNTIL:(\S+))?/g)].map(m => [m[1], m[2]]);
 
-  it('covers a counted or ended menu rule to the end of its last occurrence', () => {
+  it('covers a counted menu rule to the end of its last occurrence, and an ended one to its UNTIL plus the length', () => {
     const expected = [[SYDNEY, stamp(at('2027-05-05T10:00:00'))]];
     assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;COUNT=9'))), expected);
     assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;UNTIL=20270504T230000Z'))), expected);
-    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;UNTIL=20270504T225959Z'))), [[SYDNEY, stamp(at('2027-04-28T10:00:00'))]]);
+    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;UNTIL=20270504T225959Z'))), [[SYDNEY, '20270504T235959Z']]);
     assert.deepEqual(ends(record(vevent(NINE[0], `DTEND;TZID=${SYDNEY}:20270310T100000`, 'RRULE:FREQ=WEEKLY;COUNT=9'))), expected);
+    // An UNTIL with no Z is on the series' own clock; a date takes in its whole day.
+    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;UNTIL=20270504T090000'))), [[SYDNEY, stamp(at('2027-05-04T10:00:00'))]]);
+    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;UNTIL=20270504'))), [[SYDNEY, stamp(at('2027-05-05T00:59:59'))]]);
+    // The last occurrence is in reach and the UNTIL is not.
+    const past = record(vevent(...NINE, 'RRULE:FREQ=YEARLY;UNTIL=21271231T000000Z'));
+    assert.doesNotThrow(() => ends(past));
+    assert.deepEqual(ends(past), [[SYDNEY, stamp(at('2027-03-10T09:00:00') + CENTURY_MS)]]);
   });
 
-  it('covers a rule with no end, or outside the menu, for the longest span from the first start', () => {
-    const expected = [[SYDNEY, stamp(at('2027-03-10T09:00:00') + CENTURY_MS)]];
+  it('gives a rule with no end, or outside the menu, a definition with none, or the longest list from the first start', () => {
     for (const rule of [
       'RRULE:FREQ=WEEKLY', 'RRULE:FREQ=DAILY;BYHOUR=9;COUNT=3', 'RRULE:FREQ=FORTNIGHTLY', 'RRULE:FREQ=WEEKLY;COUNT=2\r\nRRULE:FREQ=DAILY;COUNT=2',
       'RRULE:FREQ=WEEKLY;COUNT=2\r\nEXRULE:FREQ=DAILY',
-    ]) assert.deepEqual(ends(record(vevent(...NINE, rule))), expected, rule);
+    ]) {
+      assert.deepEqual(ends(record(vevent(...NINE, rule))), [[SYDNEY, undefined]], rule);
+      assert.deepEqual(ends(record(vevent(...FROM_2005, rule))), LISTED, rule);
+    }
   });
 
   it('covers every edited occurrence, before, between and after the series\' own, in its own zone', () => {
@@ -49,12 +64,11 @@ describe('regenerateVTimezones on a record that repeats', () => {
     // The series block is the one with no RECURRENCE-ID, wherever it stands.
     assert.deepEqual(ends(record(later, master)).sort(), expected.sort());
 
-    const earlier = edited('20270310', `DTSTART;TZID=${SYDNEY}:20260115T090000`, 'DURATION:PT1H');
-    // The April and October 2026 changes are covered only by a span from the edited occurrence.
-    const covered = regenerateVTimezones(record(master, earlier), '\r\n');
-    assert.match(covered, /DTSTART:20260405T030000/);
-    assert.match(covered, /DTSTART:20261004T020000/);
-    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=DAILY'), earlier)), [[SYDNEY, stamp(at('2026-01-15T09:00:00') + CENTURY_MS)]]);
+    // A zone with one offset is defined from the earliest value in the record.
+    const earlier = edited('20270310', 'DTSTART;TZID=Asia/Tokyo:20260115T090000', 'DURATION:PT1H');
+    assert.match(regenerateVTimezones(record(master, earlier), '\r\n'), /TZID:Asia\/Tokyo\r\n[^]*?DTSTART:20260115T090000\r\nEND:STANDARD/);
+    const before = vevent(`RECURRENCE-ID;TZID=${NEW_YORK}:20050110T090000`, `DTSTART;TZID=${NEW_YORK}:20041201T090000`, 'DURATION:PT1H');
+    assert.deepEqual(ends(record(vevent(...FROM_2005, 'RRULE:FREQ=DAILY'), before)), [[NEW_YORK, stamp(at('2004-12-01T09:00:00', NEW_YORK) + CENTURY_MS)]]);
   });
 
   it('covers the date an edited occurrence replaces, which a changed rule can leave past the last', () => {
@@ -73,8 +87,9 @@ describe('regenerateVTimezones on a record that repeats', () => {
   });
 
   it('covers the longest span when the length of the series cannot be read', () => {
-    assert.deepEqual(ends(record(vevent(NINE[0], 'DTEND;TZID=Example/Nowhere:20270310T100000', 'RRULE:FREQ=DAILY;COUNT=2'))),
-      [[SYDNEY, stamp(at('2027-03-10T09:00:00') + CENTURY_MS)]]);
+    const unread = 'DTEND;TZID=Example/Nowhere:20270310T100000';
+    assert.deepEqual(ends(record(vevent(NINE[0], unread, 'RRULE:FREQ=DAILY;COUNT=2'))), [[SYDNEY, undefined]]);
+    assert.deepEqual(ends(record(vevent(FROM_2005[0], unread, 'RRULE:FREQ=DAILY;COUNT=2'))), LISTED);
   });
 
   it('covers only the edited occurrences of a series that needs no definition itself', () => {
@@ -106,12 +121,90 @@ describe('regenerateVTimezones on a record that repeats', () => {
     assert.deepEqual(ends(mixed), [[SYDNEY, undefined], ['Asia/Tokyo', stamp(at('2027-03-17T10:00:00', 'Asia/Tokyo'))]]);
   });
 
+  describe('once an occurrence has moved', () => {
+    const moved = (zone: string, id: string, to: string) => vevent(`RECURRENCE-ID;TZID=${zone}:${id}`, `DTSTART;TZID=${zone}:${to}`, 'DURATION:PT1H');
+    const weekly = (zone: string, start: string) => vevent(`DTSTART;TZID=${zone}:${start}`, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY');
+    const definitionOf = (data: string) => data.slice(data.indexOf('BEGIN:VTIMEZONE'), data.indexOf('BEGIN:VEVENT')).trimEnd();
+    const again = (stored: string, series: string[], ...edits: string[][]) =>
+      definitionOf(regenerateVTimezones(record(stored.split('\r\n'), series, ...edits), '\r\n'));
+    const written = (series: string[]) => definitionOf(regenerateVTimezones(record(series), '\r\n'));
+
+    it('leaves a yearly definition that still covers every occurrence', () => {
+      const series = weekly(SYDNEY, '20270310T090000');
+      // Marked, since the same definition written afresh would read the same.
+      const yearly = written(series).replace('BEGIN:STANDARD', 'X-EXAMPLE-NOTE:kept\r\nBEGIN:STANDARD');
+      assert.match(yearly, /RRULE:FREQ=YEARLY/);
+      assert.equal(again(yearly, series, moved(SYDNEY, '20270317T090000', '20100317T090000'), moved(SYDNEY, '20270324T090000', '21900324T090000')), yearly);
+      // Sydney's first part starts at 3:00 on 6 April 2008, summer time.
+      assert.equal(again(yearly, series, moved(SYDNEY, '20270317T090000', '20080406T040000')), yearly);
+      assert.notEqual(again(yearly, series, moved(SYDNEY, '20270317T090000', '20080406T010000')), yearly);
+    });
+
+    it('lists again, from the earliest occurrence, where it listed', () => {
+      const series = vevent(...FROM_2005, 'RRULE:FREQ=WEEKLY');
+      const relisted = again(written(series), series, moved(NEW_YORK, '20050117T090000', '20030117T090000'));
+      assert.doesNotMatch(relisted, /RRULE/);
+      assert.match(relisted, new RegExp(`TZUNTIL:${stamp(at('2003-01-17T09:00:00', NEW_YORK) + CENTURY_MS)}`));
+      assert.match(relisted, /DTSTART:20021027T020000/);
+      // Also where the list already covers the new date: it is after the list's first change, of 31 October 2004.
+      const earlier = again(written(series), series, moved(NEW_YORK, '20050117T090000', '20041115T090000'));
+      assert.match(earlier, new RegExp(`TZUNTIL:${stamp(at('2004-11-15T09:00:00', NEW_YORK) + CENTURY_MS)}`));
+    });
+
+    it('reads a definition\'s first date to the second, on the offset before it', () => {
+      const HONG_KONG = 'Asia/Hong_Kong';
+      const series = weekly(HONG_KONG, '20270111T090000');
+      // Midnight at 4:30:15 behind UTC is 12:30:15 in Hong Kong. The lines end in a space, as some programs leave them.
+      const odd = ['BEGIN:VTIMEZONE', `TZID:${HONG_KONG}`, 'BEGIN:STANDARD', 'DTSTART:20270104T000000 ', 'TZOFFSETFROM:-043015 ', 'TZOFFSETTO:+0800',
+        'END:STANDARD', 'END:VTIMEZONE'].join('\r\n');
+      assert.equal(again(odd, series, moved(HONG_KONG, '20270118T090000', '20270104T123015')), odd);
+      assert.notEqual(again(odd, series, moved(HONG_KONG, '20270118T090000', '20270104T123014')), odd);
+    });
+
+    // The offset at the new date differs from the one the first definition starts with. `past` is a
+    // history every release of the zone data has; the rest follow changes of 2026.
+    for (const [zone, start, to, past] of [
+      ['America/Mexico_City', '20230109T090000', '20220701T090000', true],
+      ['America/Sao_Paulo', '20200106T090000', '20181220T090000', true],
+      ['Europe/Istanbul', '20170102T090000', '20160110T090000', true],
+      ['Asia/Amman', '20230102T090000', '20220110T090000', true],
+      ['America/Nuuk', '20270111T090000', '20230110T090000', true],
+      ['Africa/Casablanca', '20260921T090000', '20260918T090000', false],
+      ['America/Winnipeg', '20260309T090000', '20260306T090000', false],
+      ['America/Vancouver', '20270111T090000', '20260115T090000', false],
+    ] as Array<[string, string, string, boolean]>) {
+      it(`replaces one that starts after the occurrence's new date: ${zone}`, () => {
+        const series = weekly(zone, start);
+        const first = written(series);
+        const movedMs = at(to.replace(/^(....)(..)(..T..)(..)(..)$/, '$1-$2-$3:$4:$5'), zone);
+        if (past) assert.ok(changesWritten(first, movedMs)[0].ms > movedMs, first);
+        const second = again(first, series, moved(zone, `${start.slice(0, 8)}T090000`, to));
+        assert.ok(changesWritten(second, movedMs)[0].ms <= movedMs, second);
+        assert.equal(firstWrong(zone, second, movedMs + 20 * 366 * 24 * 60 * 60 * 1000), undefined);
+      });
+    }
+
+    it('replaces another program\'s too, but not one whose dates it cannot read', () => {
+      const series = weekly('Asia/Hong_Kong', '20270111T090000');
+      const edit = moved('Asia/Hong_Kong', '20270118T090000', '20270104T090000');
+      // As the web app writes it.
+      const app = ['BEGIN:VTIMEZONE', 'TZID:Asia/Hong_Kong', 'LAST-MODIFIED:20261217T181449Z', 'X-LIC-LOCATION:Asia/Hong_Kong',
+        'BEGIN:STANDARD', 'TZNAME:HKT', 'TZOFFSETFROM:+0800', 'TZOFFSETTO:+0800', 'DTSTART:20270111T090000', 'END:STANDARD', 'END:VTIMEZONE'].join('\r\n');
+      assert.equal(again(app, series), app);
+      assert.match(again(app, series, edit), /DTSTART:20270104T090000\r\nEND:STANDARD/);
+      for (const unread of [app.replace('DTSTART:20270111T090000', 'DTSTART:soon'), app.replace('\r\nDTSTART:20270111T090000', ''),
+        app.replace('TZOFFSETFROM:+0800\r\n', ''), app.replace('FROM:+0800', 'FROM:+0800x'), app.replace('FROM:+0800', 'FROM:x+0800')]) {
+        assert.equal(again(unread, series, edit), unread);
+      }
+    });
+  });
+
   it('still replaces an unbounded definition on an event that does not repeat', () => {
     assert.deepEqual(ends(record(definition(SYDNEY), vevent(...NINE))), [[SYDNEY, stamp(at('2027-03-10T10:00:00'))]]);
   });
 
   it('refuses a menu rule longer than the longest span, or treats it as having no end when told it is stored', () => {
-    const forever = [[SYDNEY, stamp(at('2027-03-10T09:00:00') + CENTURY_MS)]];
+    const forever = [[SYDNEY, undefined]];
     for (const rule of ['FREQ=WEEKLY;COUNT=5300', 'FREQ=DAILY;COUNT=999999999', 'FREQ=DAILY;UNTIL=99991231T000000Z']) {
       const data = record(vevent(...NINE, `RRULE:${rule}`));
       assert.throws(() => regenerateVTimezones(data, '\r\n'), (err: Error) => {
@@ -127,25 +220,25 @@ describe('regenerateVTimezones on a record that repeats', () => {
     assert.throws(() => regenerateVTimezones(record(vevent(...NINE, 'RRULE:FREQ=WEEKLY;COUNT=5230')), '\r\n'), SeriesTooLongError);
   });
 
-  it('caps a rule treated as endless at the longest span, leaving a later edited occurrence uncovered', () => {
-    const far = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:21400310T090000`, `DTSTART;TZID=${SYDNEY}:21400310T090000`, 'DURATION:PT1H');
-    const capped = [[SYDNEY, stamp(at('2027-03-10T09:00:00') + CENTURY_MS)]];
-    const forever = record(vevent(...NINE, 'RRULE:FREQ=YEARLY'), far);
-    assert.deepEqual(ends(forever), capped);
-    assert.deepEqual(ends(forever, 'as-forever'), capped);
-    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=YEARLY;COUNT=200'), far), 'as-forever'), capped);
+  it('caps the list of a rule treated as endless at the longest span, leaving a later edited occurrence uncovered', () => {
+    const far = (zone: string) => vevent(`RECURRENCE-ID;TZID=${zone}:21400310T090000`, `DTSTART;TZID=${zone}:21400310T090000`, 'DURATION:PT1H');
+    const forever = record(vevent(...FROM_2005, 'RRULE:FREQ=YEARLY'), far(NEW_YORK));
+    assert.deepEqual(ends(forever), LISTED);
+    assert.deepEqual(ends(forever, 'as-forever'), LISTED);
+    assert.deepEqual(ends(record(vevent(...FROM_2005, 'RRULE:FREQ=YEARLY;COUNT=200'), far(NEW_YORK)), 'as-forever'), LISTED);
     // A stored rule that ends in reach is still not blocked by an edited occurrence that does not.
-    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=YEARLY;COUNT=2'), far), 'as-forever'), capped);
+    assert.deepEqual(ends(record(vevent(...NINE, 'RRULE:FREQ=YEARLY;COUNT=2'), far(SYDNEY)), 'as-forever'),
+      [[SYDNEY, stamp(at('2027-03-10T09:00:00') + CENTURY_MS)]]);
   });
 
-  it('caps a rule treated as endless at the last second of the year 9999', () => {
+  it('writes a rule treated as endless near the year 9999', () => {
     const from = (year: string, rule: string) => record(vevent(`DTSTART;TZID=${SYDNEY}:${year}0310T090000`, 'DURATION:PT1H', `RRULE:${rule}`));
-    const capped = [[SYDNEY, '99991231T235959Z']];
+    const capped = [[SYDNEY, undefined]];
     assert.deepEqual(ends(from('9950', 'FREQ=WEEKLY')), capped);
     assert.deepEqual(ends(from('9950', 'FREQ=WEEKLY'), 'as-forever'), capped);
     assert.deepEqual(ends(from('9990', 'FREQ=YEARLY;COUNT=20'), 'as-forever'), capped);
     // 23:00 on 31 December in New York is already the year 10000 in UTC.
-    assert.deepEqual(ends(record(vevent('DTSTART;TZID=America/New_York:99991231T230000', 'RRULE:FREQ=DAILY'))), [['America/New_York', '99991231T235959Z']]);
+    assert.deepEqual(ends(record(vevent('DTSTART;TZID=America/New_York:99991231T230000', 'RRULE:FREQ=DAILY'))), [['America/New_York', undefined]]);
   });
 
   it('says so when it is the year 9999 that a menu rule runs past', () => {
