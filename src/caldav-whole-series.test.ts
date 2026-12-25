@@ -1091,6 +1091,14 @@ describe('update_calendar_event series: between all-day and timed', () => {
       assert.deepEqual(moved.result.series?.move, { from: '2027-01-05T09:00:00', more: { before: 11, after: 12, until: '2027-01-15' } });
     });
 
+    it('shown on another date once the clocks change, keeps each deletion on the occurrence it is of', async () => {
+      // 00:30 on Tuesday 2 March in Sydney, and 23:30 on Monday 12 April.
+      const nightly = vevent('DTSTART:20270301T133000Z', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3', 'EXDATE:20270412T133000Z');
+      const { blocks, result } = await changeAll(record([nightly], []), { start: '2027-03-02' });
+      assert.deepEqual(lines(blocks), [[day('DTSTART', '20270302'), 'RRULE:FREQ=WEEKLY', day('EXDATE', '20270413')]]);
+      assert.equal(result.series?.move, undefined);
+    });
+
     it('has the days of its rule go with it, and is refused where that cannot be done', async () => {
       const { blocks, result } = await changeAll(record([utc('FREQ=WEEKLY;BYDAY=MO,TH')], []), { start: '2027-01-05' });
       assert.deepEqual(lines(blocks), [[day('DTSTART', '20270105'), 'RRULE:FREQ=WEEKLY;BYDAY=TU,FR']]);
