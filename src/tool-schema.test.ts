@@ -874,6 +874,16 @@ describe('update_calendar_event echoes the resolved event id', () => {
     assert.match(code, /content: updateCalendarEventContent\(result, buildBrokenCollectionNote\(result\.brokenCollections, 'write'\)\)/);
   });
 
+  // One read and then left out of `fields` would be accepted and silently ignored.
+  it('passes on every parameter it reads', () => {
+    const code = collectCaseBodies().get('update_calendar_event')!.join('\n');
+    const names = (match: RegExpMatchArray | null) => (match?.[1] ?? '').split(',').map(n => n.trim()).filter(Boolean);
+    const read = names(code.match(/const \{ ([^}]*) \} = args as any;/)).filter(n => n !== 'eventId');
+    assert.ok(read.length > 10, `read only ${read.length} parameters out of the case`);
+    const passed = names(code.match(/const fields = \{ ([^}]*) \};/));
+    assert.deepEqual([...read, 'participants', 'clearFields'].sort(), passed.sort());
+  });
+
   // The sentences live in deleteCalendarEventContent, whose echo of deleted.eventId and the url
   // is pinned in caldav-client.test.ts; this pins that the case hands it the client's result.
   it('and delete_calendar_event reports its result through deleteCalendarEventContent', () => {
