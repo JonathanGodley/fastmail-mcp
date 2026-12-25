@@ -20,7 +20,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const MAX_RECURRENCE_STEPS = MAX_VTIMEZONE_SPAN_DAYS + 1;
 
 const WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
-const ORDINAL_WEEKDAY = new RegExp(`^(1st|2nd|3rd|4th|last) (${WEEKDAYS.join('|')})$`);
+const ORDINAL_WEEKDAY = new RegExp(`^(1st|2nd|3rd|4th|5th|last) (${WEEKDAYS.join('|')})$`);
 const FREQUENCIES = ['daily', 'weekly', 'monthly', 'yearly'];
 const MENU_PARTS = new Set(['frequency', 'interval', 'byDay', 'count', 'until']);
 
@@ -166,7 +166,7 @@ export function menuRuleProblem(rule: CalendarRecurrenceRule, at: SeriesStart): 
       if (!byDay.includes(WEEKDAYS[weekdayOf(Math.floor(first.wallMs / DAY_MS))])) return { part: 'byDay', problem: 'must include the weekday of the start' };
     } else if (frequency === 'monthly') {
       if (!Array.isArray(byDay) || byDay.length !== 1 || typeof byDay[0] !== 'string' || !ORDINAL_WEEKDAY.test(byDay[0])) {
-        return { part: 'byDay', problem: 'must be one weekday from "1st" to "4th" or "last", such as "2nd tuesday", on a monthly rule' };
+        return { part: 'byDay', problem: 'must be one weekday from "1st" to "5th" or "last", such as "2nd tuesday", on a monthly rule' };
       }
       if (ordinalDayOfMonth(byDay[0], date.getUTCFullYear(), date.getUTCMonth()) !== date.getUTCDate()) {
         return { part: 'byDay', problem: 'must be the weekday of the month the start falls on' };

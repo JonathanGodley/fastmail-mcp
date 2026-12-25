@@ -117,6 +117,7 @@ describe('create_calendar_event with a repeat rule', () => {
     ['the largest interval', { frequency: 'daily', interval: 999_999_999 }, 'FREQ=DAILY;INTERVAL=999999999'],
     ['an ordinal weekday', { frequency: 'monthly', byDay: ['3rd tuesday'], until: '2027-06-30' }, 'FREQ=MONTHLY;BYDAY=3TU;UNTIL=20270630T135959Z', TUESDAY],
     ['the last weekday', { frequency: 'monthly', byDay: ['last friday'] }, 'FREQ=MONTHLY;BYDAY=-1FR', LAST_FRIDAY],
+    ['the 5th of a weekday, which not every month has', { frequency: 'monthly', byDay: ['5th friday'], count: 3 }, 'FREQ=MONTHLY;BYDAY=5FR;COUNT=3', LAST_FRIDAY],
     ['an interval', { frequency: 'weekly', interval: 2, byDay: ['saturday', 'sunday'], count: 4 }, 'FREQ=WEEKLY;INTERVAL=2;BYDAY=SA,SU;COUNT=4'],
     ['an interval of 1', { frequency: 'weekly', interval: 1 }, 'FREQ=WEEKLY'],
     ['an end date, in summer time', { frequency: 'weekly', until: '2027-02-27' }, 'FREQ=WEEKLY;UNTIL=20270227T125959Z'],

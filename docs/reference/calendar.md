@@ -178,7 +178,7 @@ A rule this server cannot carry whole (a part RFC 5545 and RFC 7529 do not defin
 
 - `frequency` (required): `daily`, `weekly`, `monthly` or `yearly`. On its own, a weekly rule repeats on the start's weekday and a monthly one on its day of the month. A month or year without the start's date (the 31st, 29 February) has no occurrence.
 - `interval`: every how many days, weeks, months or years. On a weekly rule a week runs Monday to Sunday.
-- `byDay`: on a weekly rule, the weekdays by name; on a monthly rule, one weekday from `1st` to `4th` or `last`, such as `2nd tuesday`. It must include the day `start` falls on in the event's zone, and is refused on a daily or yearly rule.
+- `byDay`: on a weekly rule, the weekdays by name; on a monthly rule, one weekday from `1st` to `5th` or `last`, such as `2nd tuesday`; a month with no 5th one has no occurrence. It must include the day `start` falls on in the event's zone, and is refused on a daily or yearly rule.
 - `count` (occurrences, the first included) or `until`, never both; with neither, the series has no end. `until` as a date includes that whole day in the event's zone. As a time with no `Z`/offset it is on the configured zone's clock, whatever `timeZone` says, because that is how a read shows it; the spellings are those `start` takes. An all-day series takes a date only.
 
 Any other part, `firstDayOfWeek` and `byMonth` included, is refused by name, so the rule of a series made elsewhere cannot always be passed back. A rule read from a series made here can be, and stores the same rule. The whole object may also be sent as a JSON string.

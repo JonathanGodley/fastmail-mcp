@@ -347,7 +347,7 @@ function recurrenceRuleSchemaProperty(use: string, rules: string) {
       byDay: {
         type: ['array', 'string'],
         items: { type: 'string' },
-        description: 'Weekly: every weekday it repeats on, by name (["saturday", "sunday"]). Monthly: one weekday of the month, "1st" to "4th" or "last" (["2nd tuesday"]). It must include the day `start` falls on in the event\'s zone. Not for daily or yearly.' + LENIENT_LIST_DESC,
+        description: 'Weekly: every weekday it repeats on, by name (["saturday", "sunday"]). Monthly: one weekday of the month, "1st" to "5th" or "last" (["2nd tuesday"]); a month with no 5th has no occurrence. It must include the day `start` falls on in the event\'s zone. Not for daily or yearly.' + LENIENT_LIST_DESC,
       },
       count: { type: ['integer', 'string'], description: 'How many occurrences, the first included. Not with until.' },
       until: {

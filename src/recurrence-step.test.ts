@@ -67,6 +67,13 @@ describe('the menu-rule stepper', () => {
       assert.deepEqual(starts({ frequency: 'monthly', byDay: ['last sunday'] }, { start: '2027-01-31' }, 2), ['2027-01-31', '2027-02-28']);
     });
 
+    it('finds the 5th of a weekday, skipping the months that have four', () => {
+      assert.deepEqual(starts({ frequency: 'monthly', byDay: ['5th friday'] }, { start: '2027-01-29' }, 4),
+        ['2027-01-29', '2027-04-30', '2027-07-30', '2027-10-29']);
+      assert.deepEqual(last({ frequency: 'monthly', byDay: ['5th friday'], until: '2027-07-29' }, { start: '2027-01-29' }), ['2027-04-30', 2]);
+      assert.deepEqual(occurrencePosition({ frequency: 'monthly', byDay: ['5th friday'] }, { start: '2027-01-29' }, '2027-02-26'), { kind: 'not-an-occurrence' });
+    });
+
     it('steps dates before 1970, whose weekdays count back from it', () => {
       assert.deepEqual(starts({ frequency: 'weekly', byDay: ['sunday', 'monday'] }, { start: '1969-12-22T09:00:00' }, 3),
         ['1969-12-22T09:00:00', '1969-12-28T09:00:00', '1969-12-29T09:00:00']);
@@ -261,7 +268,10 @@ describe('the menu-rule stepper', () => {
       assert.equal(why({ frequency: 'weekly', byDay: ['1st monday'] }), 'byDay must list weekdays by name, such as "monday", on a weekly rule');
       assert.equal(why({ frequency: 'weekly', byDay: ['monday'] }), 'byDay must include the weekday of the start');
       assert.equal(why({ frequency: 'monthly', byDay: ['monday'] }),
-        'byDay must be one weekday from "1st" to "4th" or "last", such as "2nd tuesday", on a monthly rule');
+        'byDay must be one weekday from "1st" to "5th" or "last", such as "2nd tuesday", on a monthly rule');
+      assert.equal(why({ frequency: 'monthly', byDay: ['6th monday'] }),
+        'byDay must be one weekday from "1st" to "5th" or "last", such as "2nd tuesday", on a monthly rule');
+      assert.equal(why({ frequency: 'monthly', byDay: ['5th wednesday'] }), 'byDay must be the weekday of the month the start falls on');
       assert.equal(why({ frequency: 'monthly', byDay: ['1st monday'] }), 'byDay must be the weekday of the month the start falls on');
       assert.equal(why({ byDay: ['monday'] }), 'byDay is supported only on a weekly or monthly rule');
       assert.equal(why({ count: 2, until: '2027-06-30' }), 'count cannot be given together with until');
