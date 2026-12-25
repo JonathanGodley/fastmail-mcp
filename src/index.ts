@@ -11,7 +11,7 @@ import {
 import { FastmailAuth, FastmailConfig } from './auth.js';
 import { EMAIL_SORT_VALUES, JmapClient, QueryResult } from './jmap-client.js';
 import { ContactsCalendarClient } from './contacts-calendar.js';
-import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, TRANSPARENCY_VALUES, coerceRecurrenceRule, updateCalendarEventContent, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
+import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, SeriesWriteError, TRANSPARENCY_VALUES, coerceRecurrenceRule, seriesWriteErrorResult, updateCalendarEventContent, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
 import { setDefaultTimezone } from './email-formatter.js';
 import { buildBrokenCollectionNote, buildAmbiguousEventNote, buildUnusableCopiesNote, calendarEventBody, excludedCountPhrase, UNCONFIRMED_COUNT_PHRASE, NOT_EXCLUDED_PHRASE, buildAttachmentListContent, simplifyIdentity, formatDraftEmailResult, formatEditDraftResult, formatSendDraftResult, formatArchiveResult, formatLabelRemoval, formatBulkEmailResult, formatSavedAttachment } from './response-formatters.js';
 import { coerceStringArrayStrict, coerceBool, LENIENT_BOOL_DESC, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, clampLimit, redactSecrets, redactedJson, toolJson, registerSecret, assertKnownParams, coerceParticipants, PathAccessError, InvalidInputError, resolveUsableTimezone, resolveConfiguredTimezone } from './coerce.js';
@@ -1679,7 +1679,8 @@ const TOOLS = [
               type: ['boolean', 'string'],
               description: lenientBool('true changes every occurrence of the repeating event eventId names. A changed field also changes on an occurrence edited on its own whose value was the series\' old one; one with a value of its own keeps it. ' +
                 '`start` and `end` are the first occurrence\'s own new times (get_calendar_event shows them), not a later row\'s. When `start` moves, deleted occurrences stay deleted at the new time, an edited occurrence with a time of its own keeps it, and an `until` in the rule becomes the end of its day, which can let in one more occurrence that day. ' +
-                'Refused: another date than the first occurrence\'s without moveSeriesTo, `participants`, a change of the series\' time zone or between all-day and timed, and a series that lists extra dates, among others; the error says why. It mails no one, whatever `notify` says'),
+                'Refused: another date than the first occurrence\'s without moveSeriesTo, `participants`, a change of the series\' time zone or between all-day and timed, and a series that lists extra dates, among others; the error says why. It mails no one, whatever `notify` says. ' +
+                'The response states a new length and a moved `until`, each before and after. The event is read back after the write: a result that starts "Not confirmed" could not be shown to have been stored or not, and it, like an error raised once the write was sent, carries the record from before, raw, as `previousICalendar`'),
             },
             moveSeriesTo: {
               type: ['boolean', 'string'],
@@ -1752,7 +1753,7 @@ const TOOLS = [
           'Delete a calendar event by id, or one occurrence or every occurrence of a repeating one. ' + CALENDAR_SCOPE_DESC +
           ' Deleting is irreversible: nothing goes to Trash, and for a single event only its id and url are echoed back. A wrong id that names a real single event still deletes it, so call get_calendar_event first if the id might be wrong; that response is the only copy you will have, and it shows who will be mailed.' +
           ' Can send mail, as `notify` says: deleting an event you organise asks the server to email its attendees a cancellation from this account, and deleting an invitation you received asks it to email the organizer a decline, with no send_draft call; pass notify: false to drop one quietly.' +
-          ' With `series: true`, every occurrence goes, past and future. It sends no mail, and a series with guests, one someone else organises, or one that lists extra dates is refused. The response echoes the stored record, raw, as `previousICalendar`, and says when create_calendar_event cannot make a series with that rule again; one it can make comes back without its deleted and edited occurrences and anything it has no parameter for.' +
+          ' With `series: true`, every occurrence goes, past and future. It sends no mail, and a series with guests, one someone else organises, or one that lists extra dates is refused. The response echoes the stored record, raw, as `previousICalendar`, and says when create_calendar_event cannot make a series with those times and that rule again; one it can make comes back without its deleted and edited occurrences and anything it has no parameter for. The server is asked afterwards whether the event is gone: a first line saying "Not confirmed" means that could not be told, and an error raised once the delete was sent carries `previousICalendar` too.' +
           ' With `occurrence`, the series gains one exclusion and every other occurrence survives; it sends no mail. If the write lands but the occurrence is not shown gone, the call still returns, its first line saying "Not removed" (the server still lists it, and the exclusion may have removed a different one) or "Not confirmed" (the check after the write could not show it gone); either way the exclusion is written. The response echoes the stored record before the write, raw, as `previousICalendar`: create_calendar_event can remake the occurrence from it as a single event outside the series, without anything it has no parameter for, but no tool removes an exclusion, so the occurrence cannot be put back into the series.' +
           ' A collection broken in the calendar listing was not searched: a copy with the same id there survives, and a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" names its path; a "Calendar event not found" error carries it too.',
         inputSchema: {
@@ -2973,6 +2974,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     if (error instanceof InvalidInputError) {
       throw new McpError(ErrorCode.InvalidParams, redactSecrets(error.message));
+    }
+    // A result, not a throw: a thrown error's message is all a client shows, and this one carries a record.
+    if (error instanceof SeriesWriteError) {
+      return seriesWriteErrorResult(redactSecrets(error.message), error);
     }
     const raw = error instanceof Error ? error.message : String(error);
     throw new McpError(

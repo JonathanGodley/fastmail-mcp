@@ -5441,7 +5441,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     assert.deepEqual(result.occurrence, {
       excluded: '2026-09-05T09:00:00',
       written: { kind: 'zoned', zone: 'Australia/Sydney' },
-      previousICalendar: GOLDEN,
+      previousICalendar: `${GOLDEN}\r\n`,
     });
     assert.equal(result.eventId, UID);
     assert.equal(result.url, EVENT_URL);
@@ -5617,7 +5617,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assert.deepEqual(result.occurrence, {
         excluded: '2027-03-17T09:00:00',
         written: { kind: 'zoned', zone: 'Australia/Sydney' },
-        previousICalendar: fixture.stored,
+        previousICalendar: `${fixture.stored}\r\n`,
       });
     });
 
@@ -5630,7 +5630,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
         excluded: '2027-03-17T07:00:00',
         written: { kind: 'zoned', zone: 'Pacific/Auckland' },
         writtenAs: '2027-03-17T09:00:00',
-        previousICalendar: fixture.stored,
+        previousICalendar: `${fixture.stored}\r\n`,
       });
       const [text] = deleteCalendarEventContent({ eventId: UID, url: EVENT_URL, occurrence: result.occurrence }, '');
       assert.ok(text.text.endsWith('Excluded occurrence: 2027-03-17T07:00:00 (written in zone "Pacific/Auckland" as 2027-03-17T09:00:00).'), text.text);
@@ -6035,7 +6035,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       });
       const result = await client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z');
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
-      assert.equal(result.occurrence?.previousICalendar, GOLDEN, 'the recovery copy is returned');
+      assert.equal(result.occurrence?.previousICalendar, `${GOLDEN}\r\n`, 'the recovery copy is returned');
       return { result, queries };
     }
     const unconfirmed = (result: DeleteCalendarEventResult, why: RegExp) => {

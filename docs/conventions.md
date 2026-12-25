@@ -999,6 +999,11 @@ occurrence reads as asked, the PUT's own error where the series reads as before 
 land, since a gateway can give up on one the server goes on to store), and otherwise
 `Not confirmed:`. Nothing is undone there, since what is stored may not be this call's write.
 
+A write to a whole series is always read back, a success answer included, and is judged the same
+way. Its error is a `SeriesWriteError`, returned as an `isError` result rather than thrown, so that
+`previousICalendar` goes with it as a second content item: the write was sent, and a gateway can
+give up on one the server goes on to store, so the caller may yet need the record.
+
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
 the call chain: it runs in the `create_calendar_event` / `update_calendar_event` handlers,
 before anything measures or serializes the values, and throws `InvalidInputError` naming

@@ -613,3 +613,21 @@ describe('a listed row learns its zone from the stored record, through tsdav (#2
     assert.deepEqual(akl.native, { timeZone: 'Pacific/Auckland', start: '2026-04-01T09:00:00', end: '2026-04-01T10:00:00' });
   });
 });
+
+describe('the record a write hands back (#146)', () => {
+  it('is the stored bytes, its final line ending included, which the library\'s read trims', async () => {
+    const master = ['DTSTART:20260401T100000Z', 'DTEND:20260401T110000Z', 'RRULE:FREQ=DAILY'];
+    const stored = `${['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:s@fm', ...master, 'SUMMARY:Daily', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n')}\r\n`;
+    const resource: FakeResource = { href: `${PERSONAL}s.ics`, data: stored, etag: '"e1"' };
+    const store = { [PERSONAL]: [resource] };
+    const { client, dav } = setup(store);
+    (dav as any).updateCalendarObject = async (p: any) => { resource.data = p.calendarObject.data; return { ok: true, status: 204, headers: new Headers() }; };
+    (dav as any).deleteCalendarObject = async () => { store[PERSONAL] = []; return { ok: true, status: 204, headers: new Headers() }; };
+    const collapsed = await client.updateCalendarEvent('s@fm', { series: true, clearFields: ['recurrenceRule'] });
+    assert.equal(collapsed.stoppedRepeating?.previousICalendar, stored);
+    resource.data = stored;
+    const deleted = await client.deleteCalendarEvent('s@fm', undefined, undefined, { series: true });
+    assert.equal(deleted.series?.previousICalendar, stored);
+    assert.equal(deleted.series?.failure, undefined, 'the library\'s own not-found shows the record gone');
+  });
+});

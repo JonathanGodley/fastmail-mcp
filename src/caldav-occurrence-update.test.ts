@@ -604,7 +604,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
         const result = await client.updateCalendarEvent(UID, beside).catch((err: Error) => assert.fail(`${label}: ${err.message}`));
         assert.equal(stored(), other(putObject(dav).calendarObject.data as string), label);
         assert.match(result.unconfirmed?.failure ?? '', /^Not as asked: .* was written, but .*was not shown to be put back/, label);
-        assert.equal(result.unconfirmed?.previousICalendar, data);
+        assert.equal(result.unconfirmed?.previousICalendar, `${data}\r\n`);
         assert.equal(putCount(dav), noPutEtag ? 1 : 2, label);
       }
     }
@@ -617,7 +617,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
       const { client, dav } = makeServer(data, THURSDAYS, { shows, ...options });
       const { unconfirmed } = await accepted(client.updateCalendarEvent(UID, fields));
       assert.match(unconfirmed!.failure, /^Not as asked: occurrence "2027-01-28T09:00:00" of "Planning" was written, but after the write the calendar server does not show the change on it, and the series was not shown to be put back as it was/);
-      assert.equal(unconfirmed!.previousICalendar, data);
+      assert.equal(unconfirmed!.previousICalendar, `${data}\r\n`);
       assert.equal(putCount(dav), options.noPutEtag ? 1 : 2);
     }
   });
@@ -675,7 +675,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
           const { unconfirmed } = await client.updateCalendarEvent(UID, fields).catch((err: Error) => assert.fail(err.message));
           assert.match(unconfirmed!.failure, /^Not confirmed: the write that changes occurrence "2027-01-28T09:00:00" of "Planning" gave an error \(/);
           assert.match(unconfirmed!.failure, why);
-          assert.equal(unconfirmed!.previousICalendar, data);
+          assert.equal(unconfirmed!.previousICalendar, `${data}\r\n`);
           assert.equal(putCount(dav), 1);
         }
       });
@@ -704,7 +704,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
       assert.equal(putCount(dav), 1);
       const [text, extra] = updateCalendarEventContent(result, ' NOTE');
       assert.equal(text.text, `${result.unconfirmed!.failure} Event ID: "${UID}" NOTE`);
-      assert.deepEqual(JSON.parse(extra.text), { previousICalendar: data });
+      assert.deepEqual(JSON.parse(extra.text), { previousICalendar: `${data}\r\n` });
     }
   });
 

@@ -286,6 +286,8 @@ export interface DeleteCalendarEventResult {
     previousICalendar: string;
     /** Whether create_calendar_event takes this series' times and repeat rule. */
     remakeable: boolean;
+    /** Set when the delete was sent but the record not shown gone: the sentence that leads the result, starting `Not confirmed:`. */
+    failure?: string;
   };
   /** Single-event deletes only; absent when the event has neither an organizer nor guests. */
   scheduling?: SchedulingOutcome;
@@ -1655,6 +1657,42 @@ function isRemakeable(master: string, configuredZone: string): boolean {
   } catch {
     // Any refusal means create would not make it, and none may stop the delete this is asked for.
     return false;
+  }
+}
+
+/** A repeat rule in a form two spellings of it share: the server writes its parts in an order of its own and leaves defaults out. */
+const ruleState = (rule: string | undefined) => (rule ?? '').trim().toUpperCase().split(';')
+  .filter(part => part !== 'INTERVAL=1' && part !== 'WKST=MO').map(part => part.split(',').sort().join()).sort().join(';');
+
+/**
+ * Whether a record read back holds what `written` does. Compared by meaning, since Cyrus stores
+ * its own serialisation of what it is sent (a length of 5400 seconds comes back as 1 hour 30). The
+ * number this write raised on every block tells it from the record before it.
+ */
+function storesSeriesAs(held: string, written: string, configuredZone: string): boolean {
+  const state = (data: string) => extractVEventBlocks(data).map(block => [
+    ...parseAllICalProperties(block, 'RECURRENCE-ID').map(occurrenceNameKey),
+    ...Object.values(occurrenceContent(block, configuredZone)),
+    ...[...new Set(exclusionLines(block).map(occurrenceNameKey))].sort(),
+    ruleState(parseICalValue(block, 'RRULE')),
+    Number(parseICalValue(block, 'SEQUENCE') ?? 0),
+  ].join('\n')).sort().join('\n\n');
+  return state(held) === state(written);
+}
+
+/** A record's text as two reads of it are compared: without its folds. */
+const recordText = (data: unknown) => (typeof data === 'string' ? unfoldedICalLines(data).join('\n') : undefined);
+
+/** A fetched record with its final line ending, which the CalDAV library trims, so that putting it back stores the same bytes. */
+const wholeRecord = (data: string) => (data.endsWith('\n') ? data : data + detectLineEnding(data));
+
+/** A whole-series write that was sent and not done, with the record as it was before it (#146). */
+export class SeriesWriteError extends Error {
+  readonly previousICalendar: string;
+  constructor(message: string, previousICalendar: string) {
+    super(message);
+    this.name = 'SeriesWriteError';
+    this.previousICalendar = previousICalendar;
   }
 }
 
@@ -5761,7 +5799,7 @@ export interface UpdateCalendarEventResult {
   reminders?: ReminderOutcome;
   /** Set, and nothing written, on a dry run. */
   plan?: WritePlan;
-  /** Set when a change to one occurrence landed but was not shown to have done what was asked (#146). */
+  /** Set when a change to one occurrence landed but was not shown to have done what was asked, or one to a whole series could not be shown to have landed (#146). */
   unconfirmed?: {
     /** The sentence that leads the result, starting `Not confirmed:` or `Not as asked:`. */
     failure: string;
@@ -6653,9 +6691,9 @@ export function deleteCalendarEventContent(
 ): Array<{ type: 'text'; text: string }> {
   const ids = `Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}", resource url: "${describeUntrustedAt(result.url, CALENDAR_URL_ECHO_LIMIT)}"`;
   if (result.series) {
-    const { previousICalendar, remakeable } = result.series;
+    const { previousICalendar, remakeable, failure } = result.series;
     const lost = remakeable ? '' : ' create_calendar_event cannot make a series with this one\'s times and repeat rule, so it cannot be made again in full from previousICalendar.';
-    return [{ type: 'text', text: `Repeating event deleted, every occurrence of it. ${ids}.${lost}${brokenNote}` }, { type: 'text', text: toolJson({ previousICalendar }) }];
+    return [{ type: 'text', text: `${failure ?? 'Repeating event deleted, every occurrence of it.'} ${ids}.${lost}${brokenNote}` }, { type: 'text', text: toolJson({ previousICalendar }) }];
   }
   if (!result.occurrence) {
     const scheduling = describeScheduling(result.scheduling);
@@ -6667,6 +6705,11 @@ export function deleteCalendarEventContent(
     : `One occurrence deleted from a repeating event; the rest of the series is unchanged. ${ids}. `
       + `Excluded occurrence: ${describeExcludedOccurrence(excluded, written, writtenAs)}.${brokenNote}`;
   return [{ type: 'text', text }, { type: 'text', text: toolJson({ previousICalendar }) }];
+}
+
+/** The tool result of a `SeriesWriteError`: `message`, which the caller has redacted, and the record as data. */
+export function seriesWriteErrorResult(message: string, err: SeriesWriteError): { isError: true; content: Array<{ type: 'text'; text: string }> } {
+  return { isError: true, content: [{ type: 'text', text: message }, { type: 'text', text: toolJson({ previousICalendar: err.previousICalendar }) }] };
 }
 
 /**
@@ -7964,15 +8007,18 @@ export class CalDAVCalendarClient {
       };
     }
 
-    const response = await davCall(() => client.updateCalendarObject({ calendarObject: { ...obj, data }, headers: { ...SUPPRESS_SCHEDULING } }));
-    assertDavOk(response, 'update calendar event');
+    const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), previousICalendar, data, configuredZone,
+      () => client.updateCalendarObject({ calendarObject: { ...obj, data }, headers: { ...SUPPRESS_SCHEDULING } }));
+    if (failure !== undefined) {
+      return { eventId: eventUid, unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    }
     return {
       eventId: eventUid,
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
       end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       ...(length || ruleEnd ? { series: shift } : {}),
-      ...(dropped ? { stoppedRepeating: { start: firstStart.after, dropped, previousICalendar } } : {}),
+      ...(dropped ? { stoppedRepeating: { start: firstStart.after, dropped, previousICalendar: wholeRecord(previousICalendar) } } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -7994,9 +8040,9 @@ export class CalDAVCalendarClient {
       const planned = { firstStart: { before: start, after: start }, dropped: droppedParts(series), ...(remakeable ? {} : { notRemakeable: true as const }) };
       return { ...ids, plan: { ...NO_ONE_MAILED, series: planned } };
     }
-    const response = await davCall(() => client.deleteCalendarObject({ calendarObject: obj, headers: { ...SUPPRESS_SCHEDULING_DELETE } }));
-    assertDavOk(response, 'delete calendar event');
-    return { ...ids, series: { previousICalendar, remakeable }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), previousICalendar, undefined, configuredZone,
+      () => client.deleteCalendarObject({ calendarObject: obj, headers: { ...SUPPRESS_SCHEDULING_DELETE } }));
+    return { ...ids, series: { previousICalendar: wholeRecord(previousICalendar), remakeable, ...(failure === undefined ? {} : { failure }) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
   }
 
   /**
@@ -8259,7 +8305,7 @@ export class CalDAVCalendarClient {
         eventId: eventUid,
         unconfirmed: {
           failure: `Not as asked: ${occurrenceText} was written, but ${why}, and the series was not shown to be put back as it was; check it with list_calendar_events.`,
-          previousICalendar,
+          previousICalendar: wholeRecord(previousICalendar),
         },
         brokenCollections: asBrokenCollectionsField(brokenCollections),
       };
@@ -8270,9 +8316,60 @@ export class CalDAVCalendarClient {
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
       end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
-      ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar } }),
+      ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) } }),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
+  }
+
+  /** The record's own url read again. */
+  private async readRecord(client: DAVClient, { calendar, object }: CalendarObjectMatch): Promise<DAVCalendarObject | undefined> {
+    return (await client.fetchCalendarObjects({
+      calendar, objectUrls: [object.url], urlFilter: calendarResourceUrlFilter(calendar.url), fetch: checkedReadFetch(client, calendar),
+    }))[0];
+  }
+
+  /**
+   * Send a whole-series write and judge it by what the server then stores: an error or a lost
+   * answer can hide a write that landed, and a success one that did not. `written` is the record
+   * sent, undefined for a delete. Undefined when it was done; the sentence that leads the result
+   * when that cannot be told; a `SeriesWriteError` when it was not.
+   */
+  private async settleSeriesWrite(
+    client: DAVClient, match: CalendarObjectMatch, title: string, before: string, written: string | undefined, configuredZone: string, send: () => Promise<unknown>,
+  ): Promise<string | undefined> {
+    const verb = written === undefined ? 'delete' : 'update';
+    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(before));
+    let answer: unknown;
+    let sendError: Error | undefined;
+    try {
+      answer = await davCall(send);
+      assertDavOk(answer, `${verb} calendar event`);
+    } catch (err) {
+      const status = (answer as { status?: number } | undefined)?.status;
+      if (status && status < 500) throw failed((err as Error).message);
+      sendError = err as Error;
+    }
+
+    let why = 'what the calendar server now holds is neither the series as it was nor what was asked for';
+    try {
+      const held = (await this.readRecord(client, match))?.data;
+      if (typeof held !== 'string') {
+        why = 'the read that would show it did not return the event';
+      } else if (written !== undefined && storesSeriesAs(held, written, configuredZone)) {
+        return undefined;
+      } else if (recordText(held) === recordText(before)) {
+        throw failed(sendError
+          ? `${sendError.message}. The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again.`
+          : `Nothing was ${OCCURRENCE_DONE[verb]}: the calendar server answered the ${verb} as a success, but still holds "${echoCallerText(title)}" as it was.`);
+      }
+    } catch (err) {
+      if (err instanceof SeriesWriteError) throw err;
+      const gone = isAddressedResourceMissing(err);
+      if (gone && written === undefined) return undefined;
+      why = gone ? 'the calendar server no longer holds the event' : 'the read that would show it failed';
+    }
+    return `Not confirmed: the ${verb} of every occurrence of "${echoCallerText(title)}" ${sendError ? `gave an error (${sendError.message})` : 'was sent'}, `
+      + `and ${why}, so whether it was done is unknown; check it with list_calendar_events.`;
   }
 
   /**
@@ -8287,18 +8384,16 @@ export class CalDAVCalendarClient {
     client: DAVClient, match: CalendarObjectMatch, put: (obj: DAVCalendarObject) => Promise<unknown>,
     record: { before: string; written: string }, answer: unknown,
   ): Promise<string | undefined> {
-    const { calendar, object } = match;
-    const text = (data: unknown) => (typeof data === 'string' ? unfoldedICalLines(data).join('\n') : undefined);
-    const readRecord = async () => (await davCall(() => client.fetchCalendarObjects({
-      calendar, objectUrls: [object.url], urlFilter: calendarResourceUrlFilter(calendar.url), fetch: checkedReadFetch(client, calendar),
-    })))[0];
+    const { object } = match;
+    const text = recordText;
+    const readRecord = () => davCall(() => this.readRecord(client, match));
     try {
       let etag = (answer as { headers?: { get?: (name: string) => string | null } })?.headers?.get?.('etag');
       if (!etag) {
         const held = await readRecord();
         if (text(held?.data) === text(record.before)) return 'is stored as it was';
         if (text(held?.data) !== text(record.written)) return undefined;
-        etag = held.etag;
+        etag = held?.etag;
       }
       if (!etag) return undefined;
       // Neither its answer nor its failure says what is stored; the read does.
@@ -8745,7 +8840,7 @@ export class CalDAVCalendarClient {
         excluded: resolved.display,
         written: resolved.written,
         ...(resolved.writtenAs !== undefined && { writtenAs: resolved.writtenAs }),
-        previousICalendar,
+        previousICalendar: wholeRecord(previousICalendar),
         ...(failure !== undefined && { failure }),
       },
       brokenCollections: asBrokenCollectionsField(brokenCollections),

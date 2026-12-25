@@ -379,7 +379,15 @@ Refused, with nothing written:
 - On an update, a stored `SEQUENCE` that is not a whole number that can go up by one within the format's range (2147483647).
 - A new start or end in the hours [a new series](#making-a-repeating-event) cannot have them, and a series too long for a time zone definition.
 
-The write sends `If-Match` with the etag the lookup read, so a server that honours it refuses the write if the record changed in between. Unlike a change to one occurrence, the result is not read back.
+The write sends `If-Match` with the etag the lookup read, so a server that honours it refuses the write if the record changed in between.
+
+**After the write the record is read back, and what it holds decides the outcome**, whatever the server answered:
+
+- The change is there, or the deleted record is gone: success, even where the answer was a 5xx or was lost.
+- The record is as it was: an error, even where the answer was a success. After a 5xx or a lost answer the write may still land, and the error says so. A write the server refused (a 4xx) is an error without the read.
+- Anything else, a failed read included: the result starts `Not confirmed:`.
+
+The error and the `Not confirmed:` result both carry `previousICalendar`, the whole record from before, in a second content item. The comparison covers each block's times, title, description, location, free/busy, exclusions, repeat rule and `SEQUENCE`, not its reminders. An update of a series is never undone.
 
 Single (non-repeating) events are unaffected.
 

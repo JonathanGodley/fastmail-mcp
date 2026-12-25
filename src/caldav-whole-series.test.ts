@@ -4,7 +4,7 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, deleteCalendarEventContent, updateCalendarEventContent } from './caldav-client.js';
+import { CalDAVCalendarClient, SeriesWriteError, deleteCalendarEventContent, seriesWriteErrorResult, updateCalendarEventContent } from './caldav-client.js';
 import type { UpdateEventFields } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
@@ -68,16 +68,28 @@ const changed = (block: string[], changes: Record<string, string | undefined> = 
 const renumbered = (block: string[]) => swapped(block, { 'SEQUENCE:': 'SEQUENCE:4' });
 const definitionOf = (data: string) => data.split('BEGIN:VEVENT')[0];
 
-function makeServer(stored: string, addresses: string[] | Error = [`mailto:${LOGIN}`]) {
+/** How a stub server answers a write: `land` stores it, and what is returned (or thrown) is the answer. */
+type OnWrite = (land: (as?: string) => void, sent: string | undefined) => unknown;
+const lands: OnWrite = (land) => { land(); return { status: 204 }; };
+
+function makeServer(stored: string, addresses: string[] | Error = [`mailto:${LOGIN}`], onWrite: OnWrite = lands) {
+  let held: string | undefined = stored;
   const puts: PutParams[] = [];
   const deletes: DeleteParams[] = [];
   const client = new CalDAVCalendarClient({ username: LOGIN, password: 'x' });
   (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: CAL_URL }], {
     ...scheduleAddressStubs(addresses instanceof Error ? [] : addresses),
     ...(addresses instanceof Error ? { propfind: mock.fn(async () => { throw addresses; }) } : {}),
-    fetchCalendarObjects: mock.fn(async () => [{ data: stored, url: EVENT_URL, etag: '"v0"' }]),
-    updateCalendarObject: mock.fn(async (p: PutParams) => { puts.push(p); return { status: 204 }; }),
-    deleteCalendarObject: mock.fn(async (p: DeleteParams) => { deletes.push(p); return { status: 204 }; }),
+    fetchCalendarObjects: mock.fn(async () => {
+      if (held == null) throw new Error('Collection query failed: 404 Not Found. ');
+      return [{ data: held, url: EVENT_URL, etag: '"v0"' }];
+    }),
+    updateCalendarObject: mock.fn(async (p: PutParams) => {
+      puts.push(p);
+      const sent = p.calendarObject.data as string;
+      return onWrite((as = sent) => { held = as; }, sent);
+    }),
+    deleteCalendarObject: mock.fn(async (p: DeleteParams) => { deletes.push(p); return onWrite((as) => { held = as; }, undefined); }),
   });
   return { client, puts, deletes };
 }
@@ -472,10 +484,10 @@ describe('update_calendar_event series: the repeat rule', () => {
     const { blocks, data, result } = await changeAll(EDITED, { clearFields: ['recurrenceRule'] });
     assert.deepEqual(sorted(blocks), sorted([changed(SERIES, { RRULE: undefined, EXDATE: undefined })]));
     assert.match(definitionOf(data), /^TZUNTIL:20270106T230000Z\r$/m);
-    assert.deepEqual(result.stoppedRepeating, { start: '2027-01-07T09:00:00', dropped: { exclusions: 1, edited: 2 }, previousICalendar: EDITED });
+    assert.deepEqual(result.stoppedRepeating, { start: '2027-01-07T09:00:00', dropped: { exclusions: 1, edited: 2 }, previousICalendar: `${EDITED}\r\n` });
     const content = updateCalendarEventContent(result, ' NOTE');
     assert.equal(content[0].text, `Calendar event updated. Event ID: "${UID}". One event is left, starting 2027-01-07T09:00:00. Dropped with the repeat rule: 2 edited occurrences and 1 exclusion for deleted occurrences. NOTE`);
-    assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: EDITED });
+    assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: `${EDITED}\r\n` });
     const twice = swapped(SERIES, { EXDATE: at('EXDATE', '20270121T090000,20270304T090000') });
     const counts = await changeAll(record([inserted(twice, 'EXDATE:20270120T220000Z')]), { clearFields: ['recurrenceRule'] });
     assert.deepEqual(counts.result.stoppedRepeating?.dropped, { exclusions: 2, edited: 0 }, 'one occurrence excluded twice is one');
@@ -620,10 +632,10 @@ describe('delete_calendar_event series', () => {
     assert.equal(sent.calendarObject.url, EVENT_URL);
     assert.equal(sent.calendarObject.etag, '"v0"');
     assert.deepEqual(sent.headers, { 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' });
-    assert.deepEqual(result, { eventId: UID, url: EVENT_URL, series: { previousICalendar: own, remakeable: true }, brokenCollections: undefined });
+    assert.deepEqual(result, { eventId: UID, url: EVENT_URL, series: { previousICalendar: `${own}\r\n`, remakeable: true }, brokenCollections: undefined });
     const content = deleteCalendarEventContent(result, ' NOTE');
     assert.equal(content[0].text, `Repeating event deleted, every occurrence of it. Event ID: "${UID}", resource url: "${EVENT_URL}". NOTE`);
-    assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: own });
+    assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: `${own}\r\n` });
   });
 
   it('a rule create could make, its end included, needs no such note', async () => {
@@ -673,6 +685,87 @@ describe('the plan of a whole-series write, for the approval prompt', () => {
   it('is refused as the write is', async () => {
     await assert.rejects(() => makeServer(EDITED).client.planCalendarUpdate(UID, { series: true, start: '2027-03-04T09:00:00' }), /pass moveSeriesTo: true/);
     await assert.rejects(() => makeServer(EDITED).client.planCalendarDelete(UID, undefined), /so the call must say which part/);
+  });
+});
+
+describe('a whole-series write judged by what the server then stores', () => {
+  const lost: OnWrite = () => { throw new Error('socket hang up'); };
+  const lostAfter: OnWrite = (land) => { land(); throw new Error('socket hang up'); };
+  const answers = (status: number, applied: boolean): OnWrite => (land) => { if (applied) land(); return { status }; };
+  const KEPT = `${EDITED}\r\n`;
+  const remove = (onWrite: OnWrite) => makeServer(EDITED, undefined, onWrite).client.deleteCalendarEvent(UID, undefined, undefined, { series: true });
+  const UPDATES: UpdateEventFields[] = [{ title }, { start: '2027-01-07T11:00:00', end: '2027-01-07T12:30:00' }, { reminders: [{ amount: 1, unit: 'hours' }], replaceReminders: true },
+    { recurrenceRule: { frequency: 'weekly', interval: 2 } }, { clearFields: ['recurrenceRule'] }];
+  const update = (fields: UpdateEventFields, onWrite: OnWrite) => makeServer(EDITED, undefined, onWrite).client.updateCalendarEvent(UID, { series: true, ...fields });
+  const failsWithRecord = (pattern: RegExp) => (err: unknown) => {
+    assert.ok(err instanceof SeriesWriteError, `expected SeriesWriteError, got ${err}`);
+    assert.match(err.message, pattern);
+    assert.equal(err.previousICalendar, KEPT);
+    return true;
+  };
+
+  it('one that landed behind an error or a lost answer is the success it is', async () => {
+    for (const onWrite of [answers(500, true), lostAfter]) {
+      const removed = await accepted(remove(onWrite));
+      assert.equal(removed.series?.failure, undefined);
+      assert.equal(removed.series?.previousICalendar, KEPT);
+      for (const fields of UPDATES) assert.equal((await accepted(update(fields, onWrite))).unconfirmed, undefined, JSON.stringify(fields));
+    }
+  });
+
+  it('one that failed and changed nothing is the failure, with the record from before', async () => {
+    for (const onWrite of [answers(500, false), lost]) {
+      const failure = /(returned 500|socket hang up)[\s\S]*The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again\.$/;
+      await assert.rejects(() => remove(onWrite), failsWithRecord(failure));
+      for (const fields of UPDATES) await assert.rejects(() => update(fields, onWrite), failsWithRecord(failure));
+    }
+    await assert.rejects(() => remove(answers(412, false)), failsWithRecord(/server returned 412/));
+    await assert.rejects(() => update({ title }, answers(412, false)), failsWithRecord(/server returned 412/));
+  });
+
+  it('a success answer that stored nothing is not reported as done', async () => {
+    for (const status of [202, 204, 207]) {
+      await assert.rejects(() => remove(answers(status, false)), failsWithRecord(/^Nothing was deleted: the calendar server answered the delete as a success, but still holds "Planning" as it was\.$/));
+      for (const fields of UPDATES) await assert.rejects(() => update(fields, answers(status, false)), failsWithRecord(/^Nothing was changed: the calendar server answered the update as a success, /));
+    }
+  });
+
+  it('one the read cannot settle says so, and carries the record', async () => {
+    const other = EDITED.replace(/SUMMARY:Planning\r/g, 'SUMMARY:Someone else\r');
+    const cases: Array<[OnWrite, RegExp]> = [
+      [(land) => { land(other); return { status: 204 }; }, /was sent, and what the calendar server now holds is neither the series as it was nor what was asked for/],
+      [(land) => { land(other); throw new Error('socket hang up'); }, /gave an error \(.*socket hang up.*\), and what the calendar server now holds/],
+    ];
+    for (const [onWrite, why] of cases) {
+      const removed = await accepted(remove(onWrite));
+      assert.match(removed.series!.failure!, /^Not confirmed: the delete of every occurrence of "Planning" /);
+      assert.match(removed.series!.failure!, why);
+      const content = deleteCalendarEventContent(removed, '');
+      assert.ok(content[0].text.startsWith('Not confirmed: ') && !content[0].text.includes('deleted, every'), content[0].text);
+      assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: KEPT });
+      const changedTo = await accepted(update({ clearFields: ['recurrenceRule'] }, onWrite));
+      assert.match(changedTo.unconfirmed!.failure, why);
+      assert.match(updateCalendarEventContent(changedTo, '')[0].text, /^Not confirmed: the update of every occurrence of "Planning" (?![\s\S]*One event is left)/);
+      assert.equal(changedTo.unconfirmed!.previousICalendar, KEPT);
+    }
+    const { client } = makeServer(EDITED, undefined, (land) => { (client as any).client.fetchCalendarObjects = async () => { throw new Error('offline'); }; land(); return { status: 204 }; });
+    assert.match((await accepted(client.updateCalendarEvent(UID, { series: true, title }))).unconfirmed!.failure, /was sent, and the read that would show it failed, so whether it was done is unknown; check it with list_calendar_events\.$/);
+    assert.match((await accepted(update({ title }, (land) => { land(null as unknown as string); return { status: 500 }; }))).unconfirmed!.failure, /, and the calendar server no longer holds the event, so whether/);
+  });
+
+  it('a stored copy the server spelled its own way still counts as the change', async () => {
+    const respell: OnWrite = (land, sent) => {
+      land(sent!.replace('DURATION:PT5400S', 'DURATION:PT1H30M').replace(/^RRULE:.*$/m, 'RRULE:FREQ=WEEKLY;INTERVAL=1;WKST=MO').replace(/^DTSTAMP:.*$/gm, 'DTSTAMP:20270101T000000Z'));
+      return { status: 204 };
+    };
+    assert.equal((await accepted(update({ end: '2027-01-07T10:30:00' }, respell))).unconfirmed, undefined);
+    const dropsExclusion: OnWrite = (land, sent) => { land(sent!.replace(/^EXDATE.*\r\n/m, '')); return { status: 204 }; };
+    assert.match((await accepted(update({ title }, dropsExclusion))).unconfirmed?.failure ?? '', /^Not confirmed/);
+  });
+
+  it('the failure\'s result is an error holding the record as data', () => {
+    assert.deepEqual(seriesWriteErrorResult('why', new SeriesWriteError('raw', KEPT)),
+      { isError: true, content: [{ type: 'text', text: 'why' }, { type: 'text', text: JSON.stringify({ previousICalendar: KEPT }) }] });
   });
 });
 
