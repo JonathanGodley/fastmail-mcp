@@ -1830,7 +1830,11 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
   });
   // One where the series puts it stands in for the rule's own occurrence there.
   const moved = edited.filter(({ start, name }) => start === undefined || start !== name);
-  if (moved.length === 0) return [];
+  const taken = new Map<number, number>();
+  for (const { start } of edited) if (start !== undefined) taken.set(start, (taken.get(start) ?? 0) + 1);
+  // One at its own original start comes last, where another shares it: one that moved there is the one to name.
+  const joined = edited.filter(({ start, name }) => start !== undefined && start === name && taken.get(start)! > 1);
+  if (moved.length + joined.length === 0) return [];
   const master = blocks.find(block => !hasRecurrenceId(block))!;
   const { steppable: series, isEnded } = seriesSteps([master], configuredZone);
   // Past the rule's end the first start is the one occurrence there is, which Fastmail shows and the server does not.
@@ -1840,15 +1844,10 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
 
   const replaced = new Set([...edited.map(({ name }) => name), ...exclusionLines(master).map(line => placed(placedKey(line)))]);
   const held = new Map<number, number | undefined>();
-  const taken = new Map<number, number>();
   for (const { at, start, name } of edited) {
     if (name !== undefined && name !== start) held.set(name, undefined);
-    if (start === undefined) continue;
-    held.set(start, at);
-    taken.set(start, (taken.get(start) ?? 0) + 1);
+    if (start !== undefined) held.set(start, at);
   }
-  // One at its own original start comes last, where another moved onto it: the one that moved is the one to name.
-  const joined = edited.filter(({ start, name }) => start !== undefined && start === name && taken.get(start)! > 1);
   return [...moved, ...joined].flatMap(({ at, start }): HiddenStart[] => {
     if (start === undefined) return [{ at, why: 'unchecked' }];
     if (taken.get(start)! > 1) return [{ at, why: 'shared' }];

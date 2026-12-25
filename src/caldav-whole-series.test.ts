@@ -1097,6 +1097,14 @@ describe('update_calendar_event series: a move that is refused', () => {
       const onDay = (named: string) => vevent(at('RECURRENCE-ID', `${named}T110000`), 'DTSTART;VALUE=DATE:20270204', 'DURATION:P1D', 'SEQUENCE:3');
       await refusesAll(record([elevens, onDay('20270204'), onDay('20270211')]), { start: '2027-01-21T12:00:00' },
         /the edited occurrence of 2027-02-04T11:00:00, which starts at 2027-02-04, already has the same start as another occurrence, and the calendar server shows only one of the two\. Give it another start in Fastmail first\. Nothing was changed\.$/);
+      // Two edited copies of one occurrence, with another edited elsewhere or without.
+      const twice = [weekly, to('20270204', '20270204T090000'), to('20270204', '20270204T090000')];
+      const copies = /the edited occurrence of 2027-02-04T09:00:00, which starts at 2027-02-04T09:00:00, already has the same start as another occurrence, and the calendar server shows only one of the two\. Give it another start in Fastmail first\. Nothing was changed\.$/;
+      for (const stored of [record(twice), record([...twice, to('20270211', '20270212T100000')])]) {
+        await refusesAll(stored, { start: '2027-01-21T11:00:00' }, copies);
+        await refusesAll(stored, { recurrenceRule: { frequency: 'monthly' } }, copies);
+        await changeAll(stored, { title });
+      }
       // A move that parts the two is made.
       await changeAll(record([weekly, to('20270204', '20270211T090000')]), { start: '2027-01-21T11:00:00' });
     });
