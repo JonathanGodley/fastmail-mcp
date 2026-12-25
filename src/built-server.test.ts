@@ -813,7 +813,7 @@ describe('the calendar write tools advertise reminders with their silent-failure
     const { description } = property('update_calendar_event', 'reminders');
     assert.match(description, /The whole list: a stored reminder left out is removed, which is refused unless replaceReminders is true/);
     assert.match(description, /Any change to an event that follows its calendar's defaults ends that/);
-    assert.match(description, /no tool here puts it back/);
+    assert.match(description, /nothing else here puts it back/);
     assert.deepEqual(property('update_calendar_event', 'replaceReminders').type, ['boolean', 'string']);
   });
 

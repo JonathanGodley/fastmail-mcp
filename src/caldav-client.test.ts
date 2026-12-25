@@ -16159,12 +16159,11 @@ describe('a listed row takes its zone from the stored record the expansion strip
       assert.equal(fl.floating, true);
     });
 
-    it('asks about a timed or lone block, and not about an all-day series or a resource with no url', async () => {
+    it('asks about every resource but one with no url, which keeps what the expansion said', async () => {
       const dateSeries = vcal(['UID:ds', 'DTSTART;VALUE=DATE:20270310', 'DTEND;VALUE=DATE:20270311', 'RECURRENCE-ID;VALUE=DATE:20270310'],
         ['UID:ds', 'DTSTART;VALUE=DATE:20270311', 'DTEND;VALUE=DATE:20270312', 'RECURRENCE-ID;VALUE=DATE:20270311']);
       const { client, asked } = listing([
-        // No stored answer: the listing must not depend on one.
-        { name: 'date-series.ics', expanded: dateSeries },
+        { name: 'date-series.ics', expanded: dateSeries, stored: vcal(['UID:ds', 'DTSTART;VALUE=DATE:20270310', 'RRULE:FREQ=DAILY;COUNT=2']) },
         { name: 'date-one.ics', expanded: vcal(['UID:d1', 'DTSTART;VALUE=DATE:20270312']), stored: vcal(['UID:d1', 'DTSTART;VALUE=DATE:20270312']) },
         {
           name: 'mixed.ics',
@@ -16182,7 +16181,7 @@ describe('a listed row takes its zone from the stored record the expansion strip
         },
       ]);
       const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-12');
-      assert.deepEqual(asked().sort(), [CAL + 'date-one.ics', CAL + 'mixed.ics', CAL + 'timed-series.ics']);
+      assert.deepEqual(asked().sort(), [CAL + 'date-one.ics', CAL + 'date-series.ics', CAL + 'mixed.ics', CAL + 'timed-series.ics']);
       assert.equal(events.filter(e => e.id === 'ds').length, 2);
       assert.equal(events.find(e => e.id === 'nourl')?.start, '2027-03-10T07:00:00');
       const mixedTimed = events.find(e => e.id === 'mx' && e.start?.includes('T'))!;

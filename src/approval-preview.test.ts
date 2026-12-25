@@ -740,6 +740,33 @@ describe('bulk and event details', () => {
       assert.equal(changed['4_kept_starts'], '2 edited occurrences keep their own starts, which are not in the series\' old time zone');
     });
 
+    it('states first that every occurrence becomes all-day or timed, then what that changes', async () => {
+      const switched = { to: 'all-day' as const, from: '2026-01-15T12:00:00', transparency: 'free', edited: [{ of: '2026-02-05T12:00:00', start: '2026-02-06' }],
+        otherDates: { count: 21, atLeast: true as const, first: [{ of: '2026-04-05', start: '2026-04-06' }] } };
+      const reminders = { added: [], removed: [{ amount: 40, unit: 'minutes', when: 'before', action: 'display' }], defaultsFor: 'all-day' } as WritePlan['reminders'];
+      const changed = await show('update', { series: true, start: '2026-01-15' }, { series: { firstStart, switched, length: { before: '1 hour', after: '1 day', keepOwn: 1 } }, reminders });
+      assert.deepEqual(Object.entries(changed).filter(([key]) => /^[345]_/.test(key)), [
+        ['3_becomes', 'every occurrence becomes all-day'],
+        ['3_length', '1 hour, which becomes 1 day; 1 edited occurrence keeps its own length'],
+        ['3_free_busy', 'free, for every occurrence'],
+        ['4_edited_times', 'edited occurrences then start: the one of 2026-02-05T12:00:00 at 2026-02-06'],
+        ['4_other_dates', 'At least 21 occurrences are now on another date than list_calendar_events showed: the one of 2026-04-05 at 2026-04-06, …and 20 more, …and later ones'],
+        ['5_reminders_added', 'the calendar\'s default reminders for all-day events'],
+        ['5_reminders_removed', 'pop-up 40 minutes before'],
+      ]);
+      const same = await show('update', { series: true, start: '2026-01-15' }, { series: { firstStart, switched: { to: 'timed', from: 'a', transparency: 'busy' }, length: { before: '1 day', after: '1 day' } } });
+      assert.equal(same['3_length'], '1 day');
+      assert.ok(!('4_edited_times' in same));
+    });
+
+    it('states where occurrences then share a start', async () => {
+      const key = '4_shared_starts';
+      assert.equal((await show('update', { series: true, start: 'x' }, { series: { firstStart, sharedStarts: 2 } }))[key], '2 starts now have more than one occurrence');
+      const one = { on: '2026-02-05T12:00:00', title: '' };
+      assert.equal((await show('update', { occurrence: 'x', start: 'y' }, { occurrence: { ...one, sharesStart: true } }))[key], 'another occurrence of the series starts at that time too');
+      assert.ok(!(key in await show('update', { occurrence: 'x' }, { occurrence: one })));
+    });
+
     it('states what moving a series to another date does beside moving it', async () => {
       const move = { from: '2026-01-15T12:00:00', rule: { before: 'monthly on the 3rd Thursday', after: 'weekly on Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday' },
         undeleted: ['2026-02-05T12:00:00'], extra: 1, fewer: { before: 6, after: 5, until: '2026-03-01T23:59:59' } };

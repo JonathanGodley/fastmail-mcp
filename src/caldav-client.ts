@@ -11,11 +11,11 @@ import { foldICalLine } from './ical-fold.js';
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
 import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './vtimezone.js';
-import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt } from './recurrence-step.js';
+import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt, walk } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
-import { assertReminderForms, classifyAlarm, coerceReminders, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
-import type { CalendarReminder, StoredReminder } from './calendar-reminders.js';
+import { assertReminderForms, classifyAlarm, coerceReminders, describeReminder, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
+import type { CalendarReminder, StoredReminder, WritableReminderSpec } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
 
 export { findValueBoundary };
@@ -1005,7 +1005,7 @@ function expandedStart(block: string, isFloating: boolean): OccurrenceKey | unde
 const expandedMs = (key: OccurrenceKey) => (key.kind === 'date' ? msFromICalDateTime(`${key.date}T000000`) : key.ms);
 
 /** Whether the server's expansion would list only one of two occurrences with these starts. */
-const startsTogether = (a: OccurrenceKey | undefined, b: OccurrenceKey) => a !== undefined && expandedMs(a) === expandedMs(b);
+const startsTogether = (a: OccurrenceKey | undefined, b: OccurrenceKey | undefined) => a !== undefined && b !== undefined && expandedMs(a) === expandedMs(b);
 
 /** Whether two date lines have the same text after their names, and so one moment: a check that spares a zone conversion for each. */
 const isWrittenAlike = (a: string | undefined, b: string | undefined) =>
@@ -1357,14 +1357,19 @@ function shiftedValue(line: string, series: DatePropertyFrame, byMs: number): st
 
 /**
  * `line` moved as `shiftedValue` moves it, each value of a list; undefined if any cannot be. With
- * `newStart`, the series' start in another zone, it is written as that clock in that zone.
+ * `newStart`, the series' start in another zone or now all-day or timed, it is written as that
+ * clock in that form; one away from the series' own time of day names no date.
  */
 function shiftedLine(line: string, series: DatePropertyFrame, byMs: number, newStart?: string): string | undefined {
   const boundary = findValueBoundary(line);
   if (boundary === -1) return undefined;
   const head = line.slice(0, boundary);
-  const values = line.slice(boundary + 1).split(',').map(value => (newStart === undefined ? shiftedValue(`${head}:${value.trim()}`, series, byMs)
-    : shiftedClock(`${head}:${value.trim()}`, series, byMs)?.replace(/[-:]/g, '')));
+  const toDates = newStart !== undefined && describeDateProperty(newStart).frame === 'date';
+  const values = line.slice(boundary + 1).split(',').map((value) => {
+    if (newStart === undefined) return shiftedValue(`${head}:${value.trim()}`, series, byMs);
+    const clock = shiftedClock(`${head}:${value.trim()}`, series, byMs)?.replace(/[-:]/g, '');
+    return !toDates ? clock : clock?.endsWith('T000000') ? clock.slice(0, 8) : undefined;
+  });
   const newHead = newStart === undefined ? head : head.split(';')[0] + newStart.slice('DTSTART'.length, findValueBoundary(newStart));
   return values.includes(undefined) ? undefined : `${newHead}:${values.join(',')}`;
 }
@@ -1400,13 +1405,14 @@ function withoutVEvents(icalData: string, drop: (block: string) => boolean): str
  * leaves one after a time move (docs/fastmail-action-availability.md, "Editing a whole series").
  * A rule with no end, one that already is that, or one too late for this server to write comes
  * back as it was. Undefined for an end that cannot be placed on that clock. The day ends on the
- * clock of `now`, which is another where the series changes its zone.
+ * clock of `now`, which is another where the series changes its zone, or between all-day and timed.
  */
 function ruleEndingWithItsDay(line: string, series: DatePropertyFrame, now: DatePropertyFrame): string | undefined {
   const until = /(?:^|[;:])UNTIL=([^;]*)/i.exec(line)?.[1];
-  if (until === undefined || series.frame === 'date') return line;
+  if (until === undefined || (series.frame === 'date' && now.frame === 'date')) return line;
   if (now.frame === 'floating' && /T235959Z?$/.test(until)) return line;
-  const wallMs = /^\d{8}$/.test(until) ? msFromICalDateTime(`${until}T000000`)
+  // Whatever time of day the end of an all-day series is stored with, it is that date.
+  const wallMs = (series.frame === 'date' ? /^\d{8}/ : /^\d{8}$/).test(until) ? msFromICalDateTime(`${until.slice(0, 8)}T000000`)
     : seriesWallMs(`UNTIL:${series.frame === 'floating' ? until.replace(/Z$/, '') : until}`, series);
   if (wallMs === undefined) return undefined;
   if (!WALL_CLOCK_ISO_RE.test(formatWallClockIso(wallMs))) return line;
@@ -1562,6 +1568,12 @@ interface SeriesShift {
   move?: DateMove;
   /** Set where the series goes to another zone. */
   zone?: ZoneChange;
+  /** Set where the series goes between all-day and timed. */
+  switched?: KindSwitch;
+  /** `DateMove`'s counts, where the series stays on its date and a rule end partway through its day went to the end of it. */
+  recount?: Pick<DateMove, 'fewer' | 'more'>;
+  /** How many starts have more than one occurrence after a change of the times or the rule. */
+  sharedStarts?: number;
   /** A move left the first start after the rule's end; see `describePastEnd`. */
   pastEnd?: PastEnd;
 }
@@ -1585,6 +1597,37 @@ interface ZoneChange {
   retimed?: Array<{ of: string; start: string }>;
   /** How many edited occurrences keep a start of their own that is not on the series' old clock. */
   keepStart?: number;
+}
+
+/** A series' change between all-day and timed (#146). */
+interface KindSwitch {
+  to: 'all-day' | 'timed';
+  /** The first start before, as a read shows it. */
+  from: string;
+  /** The free/busy every occurrence now has; `byDefault` where the call did not give it and it was another on one of them. */
+  transparency: string;
+  byDefault?: true;
+  /** Each edited occurrence: the one it stood for before, and its start now, as reads show them. */
+  edited?: Array<{ of: string; start: string }>;
+  /** Those of them that now start at midnight, having had a start of their own, each on the series' new clock. */
+  midnight?: Array<{ of: string; start: string }>;
+  /** The series' new zone, where it is not the configured one. */
+  zone?: string;
+  /** Those of them that now have another date than a listing showed, having had a start of their own. */
+  redated?: Array<{ of: string; start: string }>;
+  /** The rule's own that are on another date than a listing showed, or were moved by other days than the first; see `datesOffListing`. */
+  otherDates?: OtherDates;
+  /** The rule in words, where a series stored in UTC had it name other days than the ones a listing showed. */
+  rule?: { before: string; after: string };
+}
+
+interface OtherDates {
+  count: number;
+  /** Set where there can be more than were counted. */
+  atLeast?: true;
+  /** The first of them: the date a listing showed, and the one it is on now. */
+  first: Array<{ of: string; start: string }>;
+  isMoved?: true;
 }
 
 /** What moving a series to another date does that its caller may not expect (#146). */
@@ -1645,6 +1688,10 @@ const shownStart = (block: string, configuredZone: string): string => {
   return time !== undefined && SHOWN_TIME_RE.test(time) ? time : 'an unreadable start';
 };
 
+/** The occurrence an edited block stands for, as a read shows it. */
+const shownName = (block: string, configuredZone: string): string =>
+  classifyWrittenLine(parseAllICalProperties(block, 'RECURRENCE-ID')[0], configuredZone).time ?? 'an unreadable start';
+
 const droppedParts = ({ master, overrides }: RuledSeries): DroppedParts =>
   ({ exclusions: new Set(exclusionLines(master).map(line => occurrenceNameKey(line))).size, edited: overrides.length });
 
@@ -1665,10 +1712,11 @@ const occurrenceNameKey = (line: string) => {
   return key ? occurrenceMapKey(key) : line;
 };
 
-/**
- * Refuses times that would change the series' zone, or make an all-day series timed or the
- * reverse: what becomes of its exclusions and edited occurrences then is unmeasured.
- */
+/** Whether the start a call passes makes an all-day series timed, or the reverse. */
+const switchesKind = (block: string, start: string | undefined) =>
+  start !== undefined && /^\d{8}$/.test(validateAndFormatICalDate(start, 'start')) !== startsOnADate(block);
+
+/** Refuses times this server does not give a series that is stored as this one is. */
 function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: (reason: string) => InvalidInputError): void {
   const startLine = parseAllICalProperties(master, 'DTSTART')[0];
   if (startLine === undefined || seriesWallMs(startLine, describeDateProperty(startLine)) === undefined) throw refuse('its start cannot be read');
@@ -1676,14 +1724,17 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
   const callerZone = fields.timeZone === undefined ? undefined : changedEventCallerZone(fields.timeZone, master);
   // Both sides are judged by the start's frame: a length ends in it too, and an end stored in another is refused or replaced.
   const d = describeDateProperty(startLine);
+  if (fields.start === undefined && switchesKind(master, fields.end)) {
+    const [is, end, becomes] = d.frame === 'date' ? ['all-day', 'a time', 'timed'] : ['timed', 'a date alone', 'all-day'];
+    throw refuse(`it is ${is} and the end passed is ${end}. To make every occurrence ${becomes}, pass start as well`);
+  }
+  if (d.frame === 'floating' && switchesKind(master, fields.start)) {
+    throw refuse('its times have no time zone, and this server does not make such a series all-day. Make this change in Fastmail');
+  }
   for (const label of ['start', 'end'] as const) {
     const value = fields[label];
     if (value !== undefined) {
       const written = validateAndFormatICalDate(value, label);
-      if (/^\d{8}$/.test(written) !== (d.frame === 'date')) {
-        throw refuse(`it is ${d.frame === 'date' ? 'all-day' : 'timed'} and the ${label} passed is ${d.frame === 'date' ? 'a time' : 'a date alone'}, `
-          + 'and this server does not switch a series between all-day and timed');
-      }
       if (d.frame === 'zoned' && !isUsableTimezone(d.tzid!)) {
         throw refuse(`its times are in time zone "${describeUntrustedAt(d.tzid, ZONE_ECHO_LIMIT)}", which this server cannot resolve`);
       }
@@ -1707,21 +1758,28 @@ const isAnotherZone = (start: DatePropertyFrame, zone: string) => {
 /**
  * Refuses a move of the series that was not asked for by name, or whose stored result is
  * unmeasured. A row of the list carries the series' id with its own date, so a caller that sent a
- * later row's date would otherwise shift the whole series by months.
+ * later row's date would otherwise shift the whole series by months. `isFromUtc` is for a series
+ * stored in UTC that becomes all-day, given in `was` on the configured clock.
  */
 function refuseSeriesMove(
   was: string, is: string, series: DatePropertyFrame, sides: { start: boolean; end: boolean },
-  rule: 'follows' | 'ended' | 'outside', moveSeriesTo: boolean, configuredZone: string, refuse: (reason: string) => InvalidInputError,
+  rule: 'follows' | 'ended' | 'outside', moveSeriesTo: boolean, isFromUtc: boolean, configuredZone: string, refuse: (reason: string) => InvalidInputError,
 ): boolean {
-  const day = (block: string) => Math.floor(startClockMs(block)! / DAY_MS);
+  const day = (block: string) => Math.floor(readStartClockMs(block, refuse) / DAY_MS);
   const first = `its first occurrence starts at ${shownStart(was, configuredZone)}`;
   const now = describeDateProperty(parseAllICalProperties(is, 'DTSTART')[0]);
   const zoneOf = (d: DatePropertyFrame) => (d.frame === 'utc' ? 'UTC' : `"${describeUntrustedAt(d.tzid, ZONE_ECHO_LIMIT)}"`);
   // The first start is shown on the configured clock, where the two dates can be one.
-  const clock = !onOneClock(series, now) ? ` on the clock of ${zoneOf(now)} than that start ${series.frame === 'floating' ? 'is' : `has on the clock of ${zoneOf(series)}`}`
-    : series.frame === 'floating' || series.frame === 'date' ? '' : ` on the clock of the series' zone, ${zoneOf(series)}`;
+  const clock = series.frame === 'date' || now.frame === 'date' ? (series.frame === now.frame ? '' : ` on the clock of ${zoneOf(series.frame === 'date' ? now : series)}`)
+    : !onOneClock(series, now) ? ` on the clock of ${zoneOf(now)} than that start ${series.frame === 'floating' ? 'is' : `has on the clock of ${zoneOf(series)}`}`
+    : series.frame === 'floating' ? '' : ` on the clock of the series' zone, ${zoneOf(series)}`;
   const isMoved = sides.start && day(was) !== day(is);
   if (isMoved) {
+    if (!moveSeriesTo && isFromUtc) {
+      const listed = shownStart(was, configuredZone).slice(0, 10);
+      throw refuse(`its first occurrence is on ${listed}, as list_calendar_events shows it (get_calendar_event shows it in UTC), and the start passed is another date. `
+        + `To make the series all-day where it is, pass "${listed}" as start; to move every occurrence to another date too, pass moveSeriesTo: true as well`);
+    }
     if (!moveSeriesTo) {
       throw refuse(`${first}, and the start passed is on another date${clock}. start and end are the first occurrence's own times, not a later row's. `
         + 'To move every occurrence by those days, pass moveSeriesTo: true as well; to change one occurrence, pass occurrence instead of series');
@@ -1752,20 +1810,100 @@ function startClockMs(block: string): number | undefined {
   return line === undefined ? undefined : seriesWallMs(line, describeDateProperty(line));
 }
 
+function readStartClockMs(block: string, refuse: (reason: string) => InvalidInputError): number {
+  const ms = startClockMs(block);
+  if (ms === undefined) throw refuse('its start cannot be read');
+  return ms;
+}
+
+const utcDateOf = (ms: number) => formatWallClockIso(ms).slice(0, 10);
+
+/** The date a listing shows a start stored in UTC on. */
+const listedDate = (ms: number, configuredZone: string) => utcDateOf(ms + zoneOffsetMsAt(ms, configuredZone));
+
+/**
+ * The date of the last occurrence of a series stored in UTC once it is all-day, where any of its
+ * occurrences, a deleted one included, is then on another date than a listing showed: by the date
+ * a listing gave the end, one could go or come in. It takes the first one's date from the
+ * configured zone and keeps its rule, and across a daylight saving change that zone can put the
+ * same UTC time on the day beside it. `byMs` takes a UTC start to its new date.
+ */
+function endOnNewDates({ rule, at }: SteppableSeries, byMs: number, configuredZone: string): string | undefined {
+  let last: string | undefined;
+  let isAnyOff = false;
+  const outcome = walk(rule, at, (ms) => {
+    last = utcDateOf(ms + byMs);
+    isAnyOff ||= listedDate(ms, configuredZone) !== last;
+    return false;
+  });
+  return isAnyOff && outcome === 'ended' ? last : undefined;
+}
+
+/**
+ * The occurrences `endOnNewDates` is about, of the series as it `was` and as it is `now`: those
+ * `now` gives, less the ones in `skip`. `by` takes a UTC start to its new date, `shown` without the
+ * days the call moves the series by and `all` with them.
+ */
+function datesOffListing(was: SteppableSeries, now: SteppableSeries, by: { shown: number; all: number }, skip: Set<number>, configuredZone: string): OtherDates | undefined {
+  const isEndless = [was, now].every(({ rule }) => rule.count === undefined && rule.until === undefined);
+  const given = new Set<number>();
+  let reachedMs = -Infinity;
+  const nowOutcome = walk(now.rule, now.at, (ms) => { given.add(reachedMs = ms); return false; });
+  const first: OtherDates['first'] = [];
+  let [count, sinceOff] = [0, 0];
+  let hasMore = false;
+  const outcome = walk(was.rule, was.at, (ms) => {
+    const isMs = ms + by.all;
+    if (isMs > reachedMs) return true;
+    sinceOff++;
+    const of = listedDate(ms, configuredZone);
+    if (of === utcDateOf(ms + by.shown)) return false;
+    sinceOff = 0;
+    if (skip.has(ms) || !given.has(isMs)) return false;
+    hasMore = isEndless && count === LISTED_OCCURRENCES;
+    if (hasMore) return true;
+    if (++count <= LISTED_OCCURRENCES) first.push({ of, start: utcDateOf(isMs) });
+    return false;
+  });
+  // Too far on to step further: clocks that still change do so every year, and a year is at most 366 steps.
+  if (outcome === 'limit' || (outcome === 'stopped' && nowOutcome === 'limit')) hasMore ||= sinceOff < 366;
+  return count === 0 ? undefined : { count, ...(hasMore ? { atLeast: true as const } : {}), first };
+}
+
+/**
+ * The rule of a series stored in UTC once it repeats on the dates a listing shows instead: `shown`
+ * for its first start, which UTC has on `stored`. Undefined where no one rule gives them all.
+ */
+function ruleOnShownDates(rule: CalendarRecurrenceRule, stored: string, shown: string): CalendarRecurrenceRule | undefined {
+  if (stored === shown) return rule;
+  const { frequency, interval = 1, byDay } = rule;
+  if (byDay === undefined) {
+    const hasEveryMonth = (date: string) => Number(date.slice(8)) <= 28;
+    return frequency === 'daily' || frequency === 'weekly' || (stored.slice(0, 7) === shown.slice(0, 7) && hasEveryMonth(stored) && hasEveryMonth(shown)) ? rule : undefined;
+  }
+  // Every other week, a day that goes into the next week would go into one the rule skips.
+  if (frequency !== 'weekly' || (interval > 1 && byDay.length > 1)) return undefined;
+  const days = Object.values(RULE_WEEKDAYS);
+  const by = (Date.parse(shown) - Date.parse(stored)) / DAY_MS;
+  return { ...rule, byDay: byDay.map(day => days[(days.indexOf(day) + by + 7) % 7]) };
+}
+
 /** What a move to another date did to the occurrences beside moving them; both lists hold the record's blocks, in its order. */
 function describeDateMove(before: string[], after: string[], keepsRule: boolean, configuredZone: string): Omit<DateMove, 'from' | 'rule'> {
   const master = (blocks: string[]) => blocks.find(block => !hasRecurrenceId(block))!;
   const [old, now] = [before, after].map(blocks => steppableSeries([master(blocks)], configuredZone));
   if (!now) return {};
   const last = lastOccurrence(now.rule, now.at);
-  const dayOf = (key: OccurrenceKey, { at }: SteppableSeries) => (key.kind === 'date' ? formatICalDate(key.date)!
-    : formatWallClockIso(key.ms + (at.zone === undefined ? 0 : zoneOffsetMsAt(key.ms, at.zone))).slice(0, 10));
+  const dayOf = (key: OccurrenceKey, zone: string | undefined) => (key.kind === 'date' ? formatICalDate(key.date)!
+    : formatWallClockIso(key.ms + (zone === undefined ? 0 : zoneOffsetMsAt(key.ms, zone))).slice(0, 10));
+  // One stored in UTC that is now all-day had the dates a listing showed.
+  const oldZone = old?.at.zone === 'UTC' && now.at.zone === undefined ? configuredZone : (old ?? now).at.zone;
   const excluded = (blocks: string[]) => exclusionLines(master(blocks)).map(line => ({ line, key: placedKey(line)! }));
   const editedNames = (blocks: string[]) => blocks.filter(hasRecurrenceId).map(block => expandedMs(placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0])!));
   const [deletions, nowDeleted, names, nowNamed] = [excluded(before), excluded(after), editedNames(before), editedNames(after)];
   // Each deletion's own date, at the time of day the series now has.
   const again = deletions.map(({ key }) => {
-    const clock = `${dayOf(key, old ?? now)}${now.at.start.slice(10)}`;
+    const clock = `${dayOf(key, oldZone)}${now.at.start.slice(10)}`;
     return now.at.zone === undefined ? Date.parse(clock.length === 10 ? clock : `${clock}Z`) : resolveCalendarInstantMs(clock, now.at.zone);
   });
   const gave = old && occurrencesAt(old.rule, old.at, [...deletions.map(({ key }) => expandedMs(key)), ...names]);
@@ -1778,7 +1916,7 @@ function describeDateMove(before: string[], after: string[], keepsRule: boolean,
     const movedTo = nowDeleted[i].key;
     if (!isLeft(expandedMs(key), expandedMs(movedTo))) return;
     // Past the rule's end there is nothing to leave out, unless the rule still gives the date it was deleted from.
-    const isPastEnd = last.kind === 'last' && dayOf(movedTo, now) > last.start.slice(0, 10);
+    const isPastEnd = last.kind === 'last' && dayOf(movedTo, now.at.zone) > last.start.slice(0, 10);
     if (isPastEnd && gives(again[i]) !== 'occurrence') return;
     undeleted.set(expandedMs(key), classifyWrittenLine(line, configuredZone).time!);
   });
@@ -1808,19 +1946,21 @@ function describePastEnd(blocks: string[], until: string): PastEnd {
 /** An edited occurrence that is, or hides, one the server does not list, by its block's place in the record; see `hiddenStarts`. */
 interface HiddenStart {
   at: number;
+  /** Where the server's expansion puts it; undefined where that cannot be read. */
+  start?: number;
   /** `shared`: another occurrence has its start. `cleared`: a block stored later was edited away from there. `unchecked`: neither can be told. */
   why: 'shared' | 'cleared' | 'unchecked';
 }
 
 /**
- * Each edited occurrence that the server's expansion would not list beside all the others. The expansion holds one thing at any instant and is filled in this order, a later
+ * What the server's expansion holds at each instant. It holds one thing there and is filled in this order, a later
  * entry replacing an earlier one: each exclusion, as nothing; then each edited block in the
  * record's order, which clears the start it was made from and takes its own. The rule's own
  * occurrences go where nothing is held. That the blocks' order counts is measured
  * (docs/fastmail-action-availability.md, "Two occurrences at one start"); the rest is the Cyrus source's.
- * The blocks are those of a record `wholeSeries` accepts.
+ * The blocks are those of a record `wholeSeries` accepts. Undefined where no edited one can hide another.
  */
-function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
+function expansionOf(blocks: string[], configuredZone: string) {
   const placed = (key: OccurrenceKey | undefined) => key && expandedMs(key);
   const edited = blocks.flatMap((block, at) => {
     const named = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
@@ -1833,9 +1973,10 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
   const taken = new Map<number, number>();
   for (const { start } of edited) if (start !== undefined) taken.set(start, (taken.get(start) ?? 0) + 1);
   // One at its own original start comes last, where another shares it: one that moved there is the one to name.
-  const joined = edited.filter(({ start, name }) => start !== undefined && start === name && taken.get(start)! > 1);
-  if (moved.length + joined.length === 0) return [];
-  const master = blocks.find(block => !hasRecurrenceId(block))!;
+  const isShared = (start: number) => (taken.get(start) ?? 0) > 1;
+  const joined = edited.filter(({ start, name }) => start !== undefined && start === name && isShared(start));
+  const master = blocks.find(block => !hasRecurrenceId(block));
+  if (moved.length + joined.length === 0 || master === undefined) return undefined;
   const { steppable: series, isEnded } = seriesSteps([master], configuredZone);
   // Past the rule's end the first start is the one occurrence there is, which Fastmail shows and the server does not.
   const onlyStart = !series && isEnded ? placed(placedKey(parseAllICalProperties(master, 'DTSTART')[0])) : undefined;
@@ -1848,24 +1989,166 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
     if (name !== undefined && name !== start) held.set(name, undefined);
     if (start !== undefined) held.set(start, at);
   }
+  return { edited, moved, joined, isShared, master, isListed: series !== undefined, given, replaced, held };
+}
+
+/** Each edited occurrence that the server's expansion would not list beside all the others. */
+function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
+  const expansion = expansionOf(blocks, configuredZone);
+  if (!expansion) return [];
+  const { moved, joined, isShared, given, replaced, held } = expansion;
   return [...moved, ...joined].flatMap(({ at, start }): HiddenStart[] => {
     if (start === undefined) return [{ at, why: 'unchecked' }];
-    if (taken.get(start)! > 1) return [{ at, why: 'shared' }];
-    if (held.get(start) !== at) return [{ at, why: 'cleared' }];
+    if (isShared(start)) return [{ at, start, why: 'shared' }];
+    if (held.get(start) !== at) return [{ at, start, why: 'cleared' }];
     if (replaced.has(start)) return [];
     const rule = given(start);
-    return rule === 'none' ? [] : [{ at, why: rule === 'limit' ? 'unchecked' : 'shared' }];
+    return rule === 'none' ? [] : [{ at, start, why: rule === 'limit' ? 'unchecked' : 'shared' }];
   });
 }
 
+/** An occurrence of a stored series in the form the server's expansion gives one: every time in UTC, a clock with no zone as that clock. */
+interface RecoveredOccurrence {
+  block: string;
+  key: string;
+  startMs: number;
+  endMs: number;
+}
+
 /**
- * Refuses a change of the series' times or rule after which the server would not list an edited
- * occurrence, or one of the rule's behind it; every read here goes by what it lists. Both lists
- * hold the record's blocks in its own order, before the change and after it.
+ * The occurrences of a stored series that the server's expansion leaves out because another holds
+ * their instant (`expansionOf`): an edited one from its own block, the rule's own from the series.
+ * Empty for a record `wholeSeries` does not accept, and for one with a start or a name that cannot
+ * be read or lies outside four-digit years, since a listing of other events reads it too; the
+ * rule's own is missing where the rule is not one this server can step, and so are two edited
+ * copies of one occurrence.
  */
-function refuseSharedStarts(before: string[], after: string[], by: 'move' | 'rule', configuredZone: string, refuse: (reason: string) => InvalidInputError): void {
-  const [hidden] = hiddenStarts(after, configuredZone);
-  if (!hidden) return;
+function hiddenOccurrences(icalData: string, configuredZone: string): RecoveredOccurrence[] {
+  const blocks = extractVEventBlocks(icalData);
+  if (!blocks.some(hasRecurrenceId) || 'reason' in wholeSeries(icalData)) return [];
+  const expansion = expansionOf(blocks, configuredZone);
+  if (!expansion) return [];
+  const { edited, moved, master, isListed, given, replaced, held } = expansion;
+  const seriesLine = parseAllICalProperties(master, 'DTSTART')[0];
+  const seriesStart = seriesLine === undefined ? undefined : placedKey(seriesLine);
+  if (seriesStart === undefined) return [];
+  const copies = new Map<number | undefined, number>();
+  for (const { name } of edited) copies.set(name, (copies.get(name) ?? 0) + 1);
+
+  const recovered = (of: string, startMs: number, named: { ms: number; isDate: boolean } | undefined, endMs: number | undefined): RecoveredOccurrence | undefined => {
+    const lineOf = (property: string, ms: number, isDate: boolean) => (isDate ? `${property};VALUE=DATE:${icalUtc(ms).slice(0, 8)}` : `${property}:${icalUtc(ms)}`);
+    const isDate = describeDateProperty(parseAllICalProperties(of, 'DTSTART')[0]).frame === 'date';
+    const name = named === undefined ? [] : [lineOf('RECURRENCE-ID', named.ms, named.isDate)];
+    let block = replaceICalProperty(removeAllICalProperties(of, 'RECURRENCE-ID'), 'DTSTART', [...name, lineOf('DTSTART', startMs, isDate)].join(detectLineEnding(of)));
+    // One stored as a clock keeps its length, which says how many days it is on.
+    if (endMs !== undefined && !isDayStoredAsClock(of)) {
+      block = replaceICalProperty(removeAllICalProperties(block, 'DURATION'), 'DTEND', lineOf('DTEND', endMs, isDate));
+    }
+    const key = expandedOccurrenceKey(block);
+    return key && { block, key: occurrenceMapKey(key), startMs, endMs: endMs ?? startMs };
+  };
+  const zoneFor = (frame: DateFrame) => (frame === 'floating' || frame === 'date' ? 'UTC' : configuredZone);
+
+  const ofEdited = edited.map(({ at, start, name }) => {
+    if (start === undefined || name === undefined) return undefined;
+    if (held.get(start) === at || (copies.get(name) ?? 0) > 1) return [];
+    const block = blocks[at];
+    const [own, named] = ['DTSTART', 'RECURRENCE-ID'].map(property => describeDateProperty(parseAllICalProperties(block, property)[0]));
+    const startMs = own.frame === 'floating' ? msFromICalDateTime(own.value) : start;
+    return recovered(block, startMs, { ms: name, isDate: named.frame === 'date' }, veventEnd(block, zoneFor(own.frame), 0).endMs);
+  });
+  const { frame, value, tzid } = describeDateProperty(seriesLine);
+  const taken = [...new Set(moved.flatMap(({ start }) => start ?? []))];
+  const ofRule = !isListed ? [] : taken.filter(ms => held.get(ms) !== undefined && !replaced.has(ms) && given(ms) === 'occurrence').map((ms) => {
+    const clockMs = tzid === undefined ? ms : seriesClockAt(ms, value, tzid) ?? ms + zoneOffsetMsAt(ms, tzid);
+    const clock = formatWallClockIso(clockMs);
+    const endMs = occurrenceEndMs(master, frame === 'date' ? clock.slice(0, 10) : clock, zoneFor(frame));
+    const plain = removeAllICalProperties(removeAllICalProperties(master, 'RRULE'), 'EXDATE');
+    // The server names every occurrence but the first.
+    return recovered(plain, ms, ms === expandedMs(seriesStart) ? undefined : { ms, isDate: frame === 'date' }, endMs);
+  });
+  const all = [...ofEdited, ...ofRule];
+  return all.includes(undefined) ? [] : all.flatMap(occurrence => occurrence ?? []);
+}
+
+/** Whether an occurrence is on during `window`, so that the server's expansion of it would hold the occurrence. */
+const isWithin = ({ startMs, endMs }: RecoveredOccurrence, window: { start: string; end: string }) =>
+  startMs < Date.parse(window.end) && Math.max(endMs, startMs + 1) > Date.parse(window.start);
+
+/** The edited blocks whose start the server's expansion holds nothing at, because one stored later left it. */
+const atLeftStarts = (expansion: ReturnType<typeof expansionOf>) =>
+  expansion?.edited.filter(({ start }) => start !== undefined && expansion.held.get(start) === undefined).map(({ at }) => at) ?? [];
+
+/**
+ * The order of a series' blocks that leaves the fewest starts with nothing in the server's
+ * expansion (`expansionOf`), where the stored one leaves more. A start is listed where any one of
+ * the edited occurrences there is stored after the one moved from there, so the order is made from
+ * its end: a block can come last once the start it was moved from has one stored after it, or has
+ * none at all. Where none can, what remains is occurrences that took each other's starts, one of
+ * which no order lists; the one left out stays the one it was.
+ */
+function listedOrder(blocks: string[], configuredZone: string): number[] | undefined {
+  const expansion = expansionOf(blocks, configuredZone);
+  const asStored = atLeftStarts(expansion);
+  if (!expansion || asStored.length === 0) return undefined;
+  const { edited } = expansion;
+  const unsettled = new Set(edited.map(({ start }) => start));
+  const movedFrom = new Map<number | undefined, typeof edited>(edited.map(({ name }) => [name, []]));
+  for (const entry of edited) if (entry.name !== entry.start) movedFrom.get(entry.name)?.push(entry);
+  const waiting = new Set(edited);
+  const fromEnd: number[] = [];
+  const ready = edited.filter(({ name, start }) => name === start || name === undefined || !unsettled.has(name));
+  for (let last = edited.length - 1; waiting.size > 0;) {
+    while (!waiting.has(edited[last])) last--;
+    const entry = ready.pop() ?? edited[last];
+    if (!waiting.delete(entry)) continue;
+    fromEnd.push(entry.at);
+    if (unsettled.delete(entry.start)) ready.push(...movedFrom.get(entry.start) ?? []);
+  }
+  const slots = new Map(edited.map(({ at }, i) => [at, fromEnd[edited.length - 1 - i]]));
+  const order = blocks.map((_, at) => slots.get(at) ?? at);
+  // An order that lists no more would only change which of two is left out.
+  return atLeftStarts(expansionOf(order.map(at => blocks[at]), configuredZone)).length < asStored.length ? order : undefined;
+}
+
+/** The edited blocks the server would not list in the best order of the record's blocks. With nothing listed at a start, a window around it can get no answer for the series at all. */
+function unlistedInAnyOrder(blocks: string[], configuredZone: string): number[] {
+  const order = listedOrder(blocks, configuredZone) ?? blocks.map((_, at) => at);
+  return atLeftStarts(expansionOf(order.map(at => blocks[at]), configuredZone)).map(at => order[at]);
+}
+
+/** The record with its blocks in `listedOrder`. */
+function inListedOrder(icalData: string, configuredZone: string): string {
+  const blocks = extractVEventBlocks(icalData);
+  if (!blocks.some(hasRecurrenceId) || 'reason' in wholeSeries(icalData)) return icalData;
+  const order = listedOrder(blocks, configuredZone);
+  return order ? editVEvents(icalData, (_, at) => blocks[order[at]]) : icalData;
+}
+
+/**
+ * How many starts a change of the series' times or rule leaves with more than one occurrence, or
+ * undefined for none. Refuses one after which a read could not tell: every read here goes by what
+ * the server lists and by `hiddenOccurrences`. Both lists hold the record's blocks in its own
+ * order, before the change and after it.
+ */
+function countSharedStarts(before: string[], after: string[], by: 'move' | 'rule', configuredZone: string, refuse: (reason: string) => InvalidInputError): number | undefined {
+  const all = hiddenStarts(after, configuredZone);
+  const nameOf = (block: string) => { const key = placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0]); return key && expandedMs(key); };
+  const names = after.map(block => (hasRecurrenceId(block) ? nameOf(block) : undefined));
+  const isCopied = ({ at }: HiddenStart) => names.indexOf(names[at]) !== names.lastIndexOf(names[at]);
+  const hidden = all.find(entry => entry.why === 'unchecked' || isCopied(entry));
+  if (!hidden) {
+    // A rule changes no edited occurrence's start, and a move is written in `listedOrder`.
+    const wasUnlisted = unlistedInAnyOrder(before, configuredZone);
+    const unlisted = by === 'rule' ? undefined : unlistedInAnyOrder(after, configuredZone).find(at => !wasUnlisted.includes(at));
+    if (unlisted !== undefined) {
+      throw refuse(`the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(before[unlisted], 'RECURRENCE-ID')[0], configuredZone).time}, which would then start at `
+        + `${shownStart(withItsDates(after[unlisted]), configuredZone)}, and another would then have taken each other's starts, and the calendar server would not list both. `
+        + 'Give that occurrence another start first, with occurrence in place of series');
+    }
+    const shared = new Set(all.filter(({ why }) => why === 'shared').map(({ start }) => start));
+    return shared.size || undefined;
+  }
   const { at, why } = hidden;
   const of = `the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(before[at], 'RECURRENCE-ID')[0], configuredZone).time}`;
   if (why === 'unchecked') {
@@ -1874,18 +2157,73 @@ function refuseSharedStarts(before: string[], after: string[], by: 'move' | 'rul
     throw refuse(steppable || isEnded ? `the start of ${of} cannot be placed among the series' occurrences, ${unchecked}. Give it another start in Fastmail first`
       : `its repeat rule is not one this server can step through, and ${of} has a start of its own, ${unchecked}. Pass recurrenceRule too, with the whole rule the series is to have`);
   }
-  // A write to one occurrence is refused while it hides another, or is hidden, so only the web app can part the two.
+  // A write to one occurrence is refused while two edited copies stand for it, so only the web app can part the two.
   const already = hiddenStarts(before, configuredZone).find(was => was.at === at && was.why !== 'unchecked');
-  if (already) {
-    throw refuse(`${of}, which starts at ${shownStart(before[at], configuredZone)}, ${already.why === 'shared'
-      ? 'already has the same start as another occurrence, and the calendar server shows only one of the two'
-      : 'is already not shown by the calendar server, because another edited occurrence, stored after it, was moved from there'}. `
-      + 'Give it another start in Fastmail first');
+  throw refuse(`${of}, which ${already ? `starts at ${shownStart(before[at], configuredZone)}` : `would then start at ${shownStart(withItsDates(after[at]), configuredZone)}`}, `
+    + 'is stored in two edited copies, and the calendar server would not show both. Give it another start in Fastmail first');
+}
+
+/** The mark on an edited occurrence of an all-day series that keeps a time or a length of its own; see `isDayStoredAsClock`. */
+const WITHOUT_TIME = 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE';
+
+/**
+ * An edited occurrence whose series goes between all-day and timed, as the web app leaves it
+ * (docs/fastmail-action-availability.md, "Editing a whole series"). `name` is its new
+ * RECURRENCE-ID and `seriesStart` the series' new start line, whose length is `seriesLengthMs`;
+ * `own` is what it has of its own, which it keeps: the value of its start and its length. In an
+ * all-day series that makes it a clock with no zone, marked to be shown without it.
+ */
+function switchedOccurrence(edited: string, name: string, seriesStart: string, seriesLengthMs: number, own: { start?: string; lengthMs?: number }): string {
+  const fold = (line: string) => foldICalLine(line, detectLineEnding(edited));
+  const valueOf = (line: string) => describeDateProperty(line).value;
+  const wasAllDay = startsOnADate(edited);
+  const params = seriesStart.slice('DTSTART'.length, findValueBoundary(seriesStart));
+  const isMarked = !wasAllDay && (own.start !== undefined || own.lengthMs !== undefined);
+  let written: string;
+  if (wasAllDay) {
+    // A date is midnight, and one stored as a clock goes back to that clock.
+    const clock = own.start ?? valueOf(name);
+    written = `DTSTART${params}:${clock.length === 8 ? `${clock}T000000` : clock}`;
+  } else if (isMarked) {
+    written = `DTSTART:${own.start ?? `${valueOf(name)}T000000`}`;
+  } else written = `DTSTART${params}:${valueOf(name)}`;
+  // Its own length stays in the unit it is in, as the web app leaves `P2D` on a timed occurrence.
+  const length = own.lengthMs === undefined ? durationLine(seriesLengthMs, !wasAllDay)
+    : parseAllICalProperties(edited, 'DURATION')[0] ?? durationLine(own.lengthMs, wasAllDay);
+  let out = removeAllICalProperties(removeAllICalProperties(edited, 'DTEND'), 'SHOW-WITHOUT-TIME');
+  for (const [property, line] of [['RECURRENCE-ID', name], ['DTSTART', written], ['DURATION', length]]) out = replaceICalProperty(out, property, fold(line));
+  return isMarked ? replaceICalProperty(out, 'SHOW-WITHOUT-TIME', WITHOUT_TIME) : out;
+}
+
+/**
+ * A block's reminders once its series goes between all-day and timed, where none of the old kind
+ * can stand: `wanted` where the call gives them, else the calendar's defaults, which the server
+ * adds to a block flagged for them beside `KEEP_DEFAULT_REMINDERS` (measured,
+ * docs/fastmail-action-availability.md, "One occurrence's reminder and the default reminders").
+ * `was` is the block before the switch, whose reminders are the ones a read showed. The defaults
+ * the server is to supply again are not counted as replaced.
+ */
+function switchedReminders(
+  was: string, is: string, wanted: ReturnType<typeof coerceReminders>, login: string, lineEnding: string,
+): { data: string; removed: string[]; replaced: CalendarReminder[] } {
+  const lines = is.split(/\r?\n/);
+  refuseFoldedComponentMarkers(lines);
+  const { blocks } = scanAlarmBlocks(lines);
+  const gone = storedReminders(was, login).stored.map(({ reminder }, i) => ({ reminder, raw: lines.slice(blocks[i].start, blocks[i].end + 1).join(lineEnding) }))
+    .filter(({ reminder }) => wanted !== undefined || !reminder.default);
+  for (const { start, end } of [...blocks].reverse()) lines.splice(start, end - start + 1);
+  let data = replaceICalProperty(lines.join(lineEnding), 'X-JMAP-USEDEFAULTALERTS', wanted ? OWN_REMINDERS_FLAG : DEFAULT_REMINDERS_FLAG);
+  if (wanted?.length) {
+    const unsupported = wanted.findIndex(spec => spec.form === 'unsupported');
+    if (unsupported !== -1) {
+      throw new InvalidInputError(`reminders[${unsupported}] is marked unsupported, and a series that changes between all-day and timed keeps none of the reminders it had. Leave it out. Nothing was changed.`);
+    }
+    assertReminderForms(wanted, startsOnADate(data));
+    if (wanted.some(spec => spec.action === 'email')) validateOrganizerUsername(login);
+    const added = wanted.flatMap(spec => reminderLines(spec as WritableReminderSpec, login, randomUUID(), secondsIntoDay(data)));
+    data = insertBeforeEndVEvent(data, added.map(line => foldICalLine(line, lineEnding)).join(lineEnding));
   }
-  throw refuse(`${of}, which would then start at ${shownStart(after[at], configuredZone)}, ${why === 'shared'
-    ? 'would have the same start as another occurrence, and the calendar server shows only one of the two'
-    : 'would be where another edited occurrence, stored after it, was moved from, and the calendar server would not show it'}. `
-    + `Give that occurrence another start first, with occurrence in place of series, or ${by === 'move' ? 'move the series to another time' : 'pass another recurrenceRule'}`);
+  return { data, removed: gone.map(g => g.raw), replaced: gone.map(g => g.reminder) };
 }
 
 /**
@@ -1916,27 +2254,46 @@ function planWholeSeries(
     const line = parseAllICalProperties(b, prop)[0];
     return line === undefined ? undefined : seriesWallMs(line, frame);
   };
+  const hasOwnStart = (edited: string) => wallOf(edited, 'DTSTART') !== wallOf(edited, 'RECURRENCE-ID');
   const newStart = parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:';
   const newFrame = describeDateProperty(newStart);
+  const switches = !endsRepeat && switchesKind(master, fields.start);
   const rezones = givesTimes && !endsRepeat && !onOneClock(frame, newFrame);
+  /** The clock a listing shows a time stored in UTC at. */
+  const shownClock = (ms: number) => formatWallClockIso(ms + zoneOffsetMsAt(ms, configuredZone)).replace(/[-:]/g, '');
+  const clockMs = (b: string) => readStartClockMs(b, refuse);
+  // A series stored in UTC becomes all-day by the date a listing shows its first occurrence on, not by UTC's.
+  const dated = switches && frame.frame === 'utc' ? replaceICalProperty(master, 'DTSTART', fold(`DTSTART;TZID=${configuredZone}:${shownClock(clockMs(master))}`)) : master;
+  const datedFrame = describeDateProperty(parseAllICalProperties(dated, 'DTSTART')[0] ?? 'DTSTART:');
+  const dateOf = (b: string) => utcDateOf(clockMs(b));
   // A zone that cannot be resolved refuses any move, which is all the end in this is read for.
   const ruleZone = frame.tzid !== undefined && isUsableTimezone(frame.tzid) ? frame.tzid : configuredZone;
   const storedRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', ruleZone, frame.frame);
   const blocks = extractVEventBlocks(stored);
   let byMs = 0;
   let isMoved = false;
+  let datedRule = storedRule;
+  let listed: SteppableSeries | undefined;
   if (givesTimes && !endsRepeat) {
-    byMs = startClockMs(block)! - startClockMs(master)!;
-    const allDay = rezones ? overrides.find(startsOnADate) : undefined;
-    if (allDay !== undefined) {
-      throw refuse(`the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(allDay, 'RECURRENCE-ID')[0], configuredZone).time} is all-day, `
-        + 'and this server does not change the time zone of a series that has such an occurrence. Make this change in Fastmail');
+    byMs = clockMs(block) - clockMs(master);
+    const ofOtherKind = rezones ? overrides.find(edited => startsOnADate(edited) !== startsOnADate(master)) : undefined;
+    if (ofOtherKind !== undefined) {
+      throw refuse(`the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(ofOtherKind, 'RECURRENCE-ID')[0], configuredZone).time} is ${startsOnADate(master) ? 'timed' : 'all-day'}, `
+        + `and this server does not ${switches ? `make a series ${startsOnADate(master) ? 'timed' : 'all-day'}` : 'change the time zone of a series'} that has such an occurrence. Make this change in Fastmail`);
     }
     const { steppable, isEnded } = seriesSteps([master], configuredZone);
     const follows = rule || steppable ? 'follows' : isEnded ? 'ended' : 'outside';
-    isMoved = refuseSeriesMove(master, block, frame, { start: !!startSide, end: !!endSide }, follows, request.moveSeriesTo, configuredZone, refuse);
+    isMoved = refuseSeriesMove(dated, block, datedFrame, { start: !!startSide, end: !!endSide }, follows, request.moveSeriesTo, dated !== master, configuredZone, refuse);
     if ((byMs !== 0 || rezones) && !rule && !keepsStartTime(storedRule)) {
       throw refuse('its repeat rule sets times of day of its own, or cannot be read, so moving its start would not move every occurrence');
+    }
+    if (dated !== master) listed = steppable;
+    if (dated !== master && !rule && storedRule) {
+      datedRule = steppable || dateOf(dated) === dateOf(master) ? ruleOnShownDates(storedRule, dateOf(master), dateOf(dated)) : undefined;
+      if (datedRule === undefined) {
+        throw refuse(`its repeat rule goes by the dates in UTC, where the first occurrence is on ${dateOf(master)}, not ${dateOf(dated)} as list_calendar_events shows it, `
+          + 'and this server cannot work out one rule for the dates listed. Pass recurrenceRule too, with the whole rule the series is to have');
+      }
     }
   }
   const moves = byMs !== 0 || rezones;
@@ -1949,7 +2306,9 @@ function planWholeSeries(
     const at = seriesStart(frame);
     if (at.zone !== undefined && !isUsableTimezone(at.zone)) return false;
     // A stored end with no Z is on the series' own clock, though a read shows it bare and a passed one is on the configured clock.
-    const own = { rule: parseRecurrenceRule(parseICalValue(master, 'RRULE')!.trim(), at.zone ?? configuredZone, frame.frame)!, at: { ...at, untilZone: at.zone ?? configuredZone } };
+    const ownRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', at.zone ?? configuredZone, frame.frame);
+    if (!ownRule) return false;
+    const own = { rule: ownRule, at: { ...at, untilZone: at.zone ?? configuredZone } };
     const asked = passed.until === shown.until ? { rule: { ...passed, until: own.rule.until }, at: own.at } : { rule: passed, at: { ...at, untilZone: configuredZone } };
     // A stored rule this server would not write is only itself, and one passed that it would not is refused below.
     if (menuRuleProblem(own.rule, own.at) || menuRuleProblem(asked.rule, asked.at)) return false;
@@ -1965,6 +2324,9 @@ function planWholeSeries(
 
   let dropped: DroppedParts | undefined;
   let ruleEnd: SeriesShift['ruleEnd'];
+  /** From a start in UTC to the date it is on once all-day, before any move. */
+  const toDateMs = listed ? Date.parse(dateOf(dated)) - clockMs(master) : 0;
+  const lastDate = listed && !rule && listed.rule.until !== undefined ? endOnNewDates(listed, toDateMs, configuredZone) : undefined;
   let movedRule: DateMove['rule'];
   if (endsRepeat) {
     const firstWas = firstOccurrenceWas(series, frame);
@@ -1976,27 +2338,33 @@ function planWholeSeries(
       block = replaceICalProperty(block, 'RRULE', fold(recurrenceRuleLine(rule, at)));
     } else if (moves) {
       block = mapICalProperties(block, 'RRULE', (line) => {
-        const ending = ruleEndingWithItsDay(line, frame, newFrame);
+        const ending = lastDate === undefined ? ruleEndingWithItsDay(line, datedFrame, newFrame)
+          : line.replace(/([;:]UNTIL=)[^;]*/i, (_, name: string) => `${name}${ruleUntilValue(lastDate, seriesStart(newFrame))}`);
         if (ending === undefined) throw refuse('the end of its repeat rule is stored in a form that cannot be moved with the series');
-        if (!isMoved) return ending;
-        const [from, to] = [master, block].map(b => formatWallClockIso(startClockMs(b)!).slice(0, 10));
-        const byDay = byDayAfterMove(storedRule!, from, to);
-        if (byDay === undefined ? storedRule!.byDay === undefined : byDay.every(day => storedRule!.byDay!.includes(day)) && storedRule!.byDay!.every(day => byDay.includes(day))) return ending;
-        movedRule = { before: ruleInWords(storedRule!), after: ruleInWords({ ...storedRule!, byDay }) };
+        if (!storedRule || !datedRule || (!isMoved && datedRule === storedRule)) return ending;
+        const byDay = isMoved ? byDayAfterMove(datedRule, dateOf(dated), dateOf(block)) : datedRule.byDay;
+        const daysOf = (days: string[] | undefined) => days && [...days].sort().join();
+        if (daysOf(byDay) === daysOf(storedRule.byDay)) return ending;
+        movedRule = { before: ruleInWords(storedRule), after: ruleInWords({ ...storedRule, byDay }) };
         const boundary = findValueBoundary(ending) + 1;
         const parts = ending.slice(boundary).split(';')
           .flatMap(part => (!/^BYDAY=/i.test(part.trim()) ? [part] : byDay === undefined ? [] : [`BYDAY=${byDayValue(byDay)}`]));
         return `${ending.slice(0, boundary)}${parts.join(';')}`;
       });
       const [before, after] = [shownRule(master)?.until, shownRule(block)?.until];
-      if (before !== undefined && after !== undefined && before !== after) ruleEnd = { before, after };
+      const [storedLine] = parseAllICalProperties(master, 'RRULE');
+      // A switch between all-day and timed writes the end of the same date in the other form, which moves an end only where it was partway through its day.
+      const keepsDay = switches && lastDate === undefined && (frame.frame === 'date' || ruleEndingWithItsDay(storedLine, datedFrame, datedFrame) === storedLine);
+      if (before !== undefined && after !== undefined && before !== after && !keepsDay) ruleEnd = { before, after };
     }
   }
 
   /** A line of an exclusion or an edited occurrence moved with the series; one left where it was would name nothing. */
   const moved = (line: string, by = byMs) => {
     const shifted = shiftedLine(line, frame, by, rezones ? newStart : undefined);
-    if (shifted === undefined) throw refuse('a deleted or edited occurrence of it is stored in a form that cannot be moved with the series');
+    // Only a list of exclusions may hold more than one, and what is told of a move reads each.
+    const values = /^EXDATE[;:]/i.test(line) ? exclusionLines(line) : [line];
+    if (shifted === undefined || values.some(value => placedKey(value) === undefined)) throw refuse('a deleted or edited occurrence of it is stored in a form that cannot be moved with the series');
     return shifted;
   };
   if (moves) block = mapICalProperties(block, 'EXDATE', line => moved(line));
@@ -2004,26 +2372,26 @@ function planWholeSeries(
   let reminderOutcome: ReminderOutcome | undefined;
   let reminderChanges: ReminderChanges | undefined;
   const oldReminders = reminders && reminderState(master, login);
-  if (reminders) {
+  if (reminders && !switches) {
     ({ data: block, outcome: reminderOutcome, changes: reminderChanges } = patchBlockReminders(master, block, reminders, request.replaceReminders, login, lineEnding));
     if (reminderOutcome && !endsRepeat) reminderOutcome.of = 'series';
   }
 
-  const lengthMs = givesTimes && !sameLength(master, block) ? blockTimes(block)?.lengthMs : undefined;
+  const lengthMs = switches || (givesTimes && !sameLength(master, block)) ? blockTimes(block)?.lengthMs : undefined;
   // An all-day length has no meaning on a timed occurrence, nor hours on an all-day one.
   const followsLength = (edited: string) => startsOnADate(edited) === startsOnADate(master) && sameLength(edited, master);
-  const keepOwn = endsRepeat ? 0 : overrides.filter(edited => !followsLength(edited)).length;
+  const keepOwn = endsRepeat ? 0 : overrides.filter(edited => (switches ? !sameLength(edited, master) : !followsLength(edited))).length;
   const cleared = new Set(fields.clearFields);
   let keepStart = 0;
   const followed = (edited: string): string => {
     let out = edited;
     for (const [field, property] of SERIES_TEXT_FIELDS) {
-      if (fields[field] === undefined && !cleared.has(field)) continue;
+      if ((fields[field] === undefined && !cleared.has(field)) || (switches && field === 'transparency')) continue;
       if (fieldValue(edited, property).trim() !== fieldValue(master, property).trim() || fieldValue(block, property) === fieldValue(master, property)) continue;
       const line = parseAllICalProperties(block, property)[0];
       out = replaceICalProperty(out, property, line === undefined ? null : fold(line));
     }
-    if (reminders && reminderState(edited, login) === oldReminders) {
+    if (!switches && reminders && reminderState(edited, login) === oldReminders) {
       const { data, outcome } = patchBlockReminders(out, out, reminders, request.replaceReminders, login, lineEnding);
       out = data;
       if (outcome && reminderOutcome) reminderOutcome.removed = [...new Set([...reminderOutcome.removed, ...outcome.removed])];
@@ -2032,8 +2400,16 @@ function planWholeSeries(
     const starts = wallOf(edited, 'DTSTART');
     const [startLine, nameLine] = ['DTSTART', 'RECURRENCE-ID'].map(prop => parseAllICalProperties(edited, prop)[0]);
     // By the clock alone, a start in the second pass of a repeated hour would be the first's.
-    const isOneMoment = () => isWrittenAlike(startLine, nameLine) || startsTogether(placedKey(startLine), placedKey(nameLine)!);
+    const isOneMoment = () => isWrittenAlike(startLine, nameLine) || startsTogether(placedKey(startLine), placedKey(nameLine));
     const isAtItsOwn = starts !== undefined && starts === wallOf(edited, 'RECURRENCE-ID') && isOneMoment();
+    if (switches) {
+      refuseMixedForms(edited, 'An edited occurrence of this event', 'Change that occurrence first, passing both start and end');
+      if (!own || lengthMs === undefined) throw refuse('an edited occurrence of it has a start or an end that cannot be read');
+      const ownLength = sameLength(edited, master) ? undefined : own.lengthMs;
+      if (ownLength !== undefined) refuseTwoZones(edited, 'An edited occurrence of this event');
+      const { frame: ownFrame, value } = describeDateProperty(startLine);
+      return switchedOccurrence(out, moved(nameLine), newStart, lengthMs, { start: isAtItsOwn ? undefined : ownFrame === 'utc' ? shownClock(own.startMs) : value, lengthMs: ownLength });
+    }
     // One at the series' own moment goes with it, in whatever zone its start is spelled.
     const movesToo = isAtItsOwn ? moves : rezones && onOneClock(describeDateProperty(parseAllICalProperties(edited, 'DTSTART')[0] ?? 'DTSTART:'), frame);
     if (rezones && !movesToo) keepStart++;
@@ -2051,8 +2427,51 @@ function planWholeSeries(
     return out;
   };
 
-  const next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(b)));
-  if (moves || rule) refuseSharedStarts(blocks, next, moves ? 'move' : 'rule', configuredZone, refuse);
+  let next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(b)));
+  let switched: KindSwitch | undefined;
+  if (switches) {
+    const to = newFrame.frame === 'date' ? 'all-day' : 'timed';
+    const isGiven = fields.transparency !== undefined || cleared.has('transparency');
+    const transparency = fields.transparency !== undefined ? normalizeTransparency(fields.transparency) : cleared.has('transparency') || to === 'timed' ? 'busy' : 'free';
+    next = next.map(b => (cleared.has('transparency') ? replaceICalProperty(b, 'TRANSP', null)
+      : readTransparency(b) === transparency ? b : replaceICalProperty(b, 'TRANSP', transpLine(transparency))));
+    const reset = next.map((b, i) => switchedReminders(blocks[i], b, reminders, login, lineEnding));
+    next = reset.map(r => r.data);
+    const replaced = [...new Map(reset.flatMap(r => r.replaced).map(r => [describeReminder(r), r])).values()];
+    reminderChanges = { added: reminders ? reminders.map(specReminder) : [], removed: replaced, ...(reminders ? {} : { defaultsFor: to }) };
+    reminderOutcome = {
+      removed: [...new Set(reset.flatMap(r => r.removed))], leftDefaults: reminders !== undefined && followsDefaultReminders(master), unsupportedKept: 0, of: 'series',
+      replaced, ...(reminders ? {} : { defaultsFor: to }),
+    };
+    const edited = blocks.flatMap((b, i) => {
+      if (!hasRecurrenceId(b)) return [];
+      const { value } = describeDateProperty(parseAllICalProperties(next[i], 'DTSTART')[0]);
+      const start = shownStart(withItsDates(next[i]), configuredZone);
+      const hasOwn = hasOwnStart(b);
+      return [{
+        of: shownName(b, configuredZone), start, clock: formatICalDate(value) ?? start,
+        isMidnight: to === 'timed' && hasOwn && value.endsWith('T000000'), isRedated: to === 'all-day' && hasOwn && shownStart(b, configuredZone).slice(0, 10) !== start,
+      }];
+    });
+    const midnight = edited.filter(e => e.isMidnight);
+    const redated = edited.filter(e => e.isRedated);
+    const shownAs = (list: typeof edited) => list.map(({ of, start }) => ({ of, start }));
+    const now = listed && steppableSeries([block], configuredZone);
+    // One deleted is on no date, and one with a start of its own is told among the edited ones.
+    const named = [...exclusionLines(master), ...overrides.filter(hasOwnStart).flatMap(b => parseAllICalProperties(b, 'RECURRENCE-ID'))];
+    const skip = new Set(named.flatMap((line) => { const key = placedKey(line); return key ? [expandedMs(key)] : []; }));
+    const otherDates = listed && now && datesOffListing(listed, now, { shown: toDateMs, all: byMs }, skip, configuredZone);
+    switched = {
+      to, from: shownStart(master, configuredZone), transparency,
+      ...(!isGiven && blocks.some(b => readTransparency(b) !== transparency) ? { byDefault: true } : {}),
+      ...(edited.length ? { edited: shownAs(edited) } : {}), ...(midnight.length ? { midnight: midnight.map(({ of, clock }) => ({ of, start: clock })) } : {}),
+      ...(newFrame.tzid !== undefined && !zoneNamesEqual(newFrame.tzid, configuredZone) ? { zone: newFrame.tzid } : {}),
+      ...(redated.length ? { redated: shownAs(redated) } : {}),
+      ...(otherDates ? { otherDates: { ...otherDates, ...(isMoved ? { isMoved: true as const } : {}) } } : {}),
+      ...(movedRule && !isMoved ? { rule: movedRule } : {}),
+    };
+  }
+  const sharedStarts = !(moves || rule) ? undefined : countSharedStarts(blocks, next, moves ? 'move' : 'rule', configuredZone, refuse);
   const raises = endsRepeat || next.some((b, i) => raisesNumber(blocks[i], b));
   const unchanged = !raises && next.every((b, i) => quietState(b, login) === quietState(blocks[i], login));
   const now = raises ? icalNow() : undefined;
@@ -2060,13 +2479,16 @@ function planWholeSeries(
   let data = editVEvents(stored, (_, i) => numberedBlock(next[i], sequence, now, lineEnding));
   if (endsRepeat) data = withoutVEvents(data, hasRecurrenceId);
   if (givesTimes || rule || endsRepeat) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, rule ? 'refuse' : 'as-forever'));
+  if (moves) data = inListedOrder(data, configuredZone);
   const firstStart = { before: shownStart(master, configuredZone), after: shownStart(block, configuredZone) };
-  const isPastEnd = moves && ruleEnded([block], configuredZone);
-  const retimed = !rezones ? [] : blocks.flatMap((b, i) => {
+  const pastUntil = moves && ruleEnded([block], configuredZone) ? shownRule(block)?.until : undefined;
+  const rezoned = rezones && !switches;
+  const retimed = !rezoned ? [] : blocks.flatMap((b, i) => {
     if (!hasRecurrenceId(b)) return [];
     const [was, is] = [shownStart(b, configuredZone), shownStart(next[i], configuredZone)];
-    return was === is ? [] : [{ of: classifyWrittenLine(parseAllICalProperties(b, 'RECURRENCE-ID')[0], configuredZone).time!, start: is }];
+    return was === is ? [] : [{ of: shownName(b, configuredZone), start: is }];
   });
+  const { fewer, more } = moves && !isMoved && !rule ? describeDateMove(blocks, next, true, configuredZone) : {};
   const zoneName = (d: DatePropertyFrame) => (d.frame === 'floating' ? FLOATING : d.tzid!);
   return {
     data, newRule: rule, startSide, endSide, lengthNote: endsRepeat || !(startSide || endSide || rule) ? undefined : describeFixedLength(block), reminderOutcome, reminderChanges, dropped, ...(unchanged ? { unchanged } : {}),
@@ -2075,9 +2497,12 @@ function planWholeSeries(
       ...(lengthMs === undefined ? {}
         : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
       ...(ruleEnd ? { ruleEnd } : {}),
-      ...(rezones ? { zone: { before: zoneName(frame), after: zoneName(newFrame), from: firstStart.before, ...(retimed.length ? { retimed } : {}), ...(keepStart ? { keepStart } : {}) } } : {}),
+      ...(switched ? { switched } : {}),
+      ...(fewer || more ? { recount: { ...(fewer ? { fewer } : {}), ...(more ? { more } : {}) } } : {}),
+      ...(sharedStarts ? { sharedStarts } : {}),
+      ...(rezoned ? { zone: { before: zoneName(frame), after: zoneName(newFrame), from: firstStart.before, ...(retimed.length ? { retimed } : {}), ...(keepStart ? { keepStart } : {}) } } : {}),
       ...(isMoved ? { move: { from: firstStart.before, ...(movedRule ? { rule: movedRule } : {}), ...describeDateMove(blocks, next, !rule, configuredZone) } } : {}),
-      ...(isPastEnd ? { pastEnd: describePastEnd(next, shownRule(block)!.until!) } : {}),
+      ...(pastUntil !== undefined ? { pastEnd: describePastEnd(next, pastUntil) } : {}),
     },
   };
 }
@@ -2812,6 +3237,7 @@ function scanAlarmBlocks(lines: string[]): { blocks: AlarmBlock[]; veventEnd: nu
 // TRUE on `X-JMAP-USEDEFAULTALERTS`: the server supplies the calendar's default reminders on
 // every read (docs/fastmail-action-availability.md).
 const DEFAULT_REMINDERS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
+const OWN_REMINDERS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE';
 
 // Sent with every update of a stored series. Without it a changed alarm on one block makes the
 // server end the defaults on all of them (measured, docs/fastmail-action-availability.md), so
@@ -2894,6 +3320,8 @@ function storedReminders(text: string, login: string): { stored: StoredReminder[
 export interface ReminderChanges {
   added: CalendarReminder[];
   removed: CalendarReminder[];
+  /** A series becoming all-day or timed goes on the calendar's default reminders for that kind of event (#146). */
+  defaultsFor?: KindSwitch['to'];
 }
 
 /** What a `reminders` write did, for the response (#200). */
@@ -2906,6 +3334,9 @@ export interface ReminderOutcome {
   unsupportedKept: number;
   /** What was changed, where the event repeats. */
   of?: 'occurrence' | 'series';
+  /** Set where a series became all-day or timed (#146): the reminders that replaced, and as `ReminderChanges.defaultsFor`. */
+  replaced?: CalendarReminder[];
+  defaultsFor?: KindSwitch['to'];
 }
 
 /**
@@ -4335,8 +4766,10 @@ function writeUpdatedTimes(
       return { label, propName, formatted: formatDateTimeProperty(propName, value, target, from, configuredZone, lineEnding) };
     };
     // On a whole series the zone it is already in keeps the spelling it has.
+    // One date is no time to read a zone off, so a start alone that makes an all-day series timed takes the zone named.
+    const givesZone = start !== undefined && (end !== undefined || (ofSeries === 'series' && startsOnADate(vevent)));
     const isSeriesZone = () => ofSeries === 'series' && !isAnotherZone(describeDateProperty(storedLine('DTSTART') ?? 'DTSTART:'), callerZone!);
-    if (callerZone && start !== undefined && end !== undefined && !isSeriesZone()) {
+    if (callerZone && givesZone && !isSeriesZone()) {
       return put({ kind: 'zone', tzid: callerZone, zone: callerZone, source: 'caller' }, callerZone);
     }
     // A date-only value is written as it is, so it reads nothing stored.
@@ -4429,7 +4862,8 @@ function refuseEndBeforeSkippedStart(storedStart: string | undefined, storedEnd:
 
 /**
  * New times on a block of a repeating event (#146), which is stored as a start and a length, the
- * time that really passes between the start and the end given. A start alone keeps the length, an
+ * time that really passes between the start and the end given. A start alone keeps the length, or
+ * makes a whole series that becomes all-day one day long and one that becomes timed an hour; an
  * end alone sets it from the stored start, and an unchanged one stays as it is spelled. Times equal
  * to the stored ones change nothing, except that an event about to repeat gets its length.
  */
@@ -4440,14 +4874,16 @@ function writeSeriesTimes(
   const storedEnd = parseAllICalProperties(vevent, 'DTEND')[0];
   const storedLength = blockTimes(vevent)?.lengthMs;
   const givesNone = start === undefined && end === undefined;
-  if ((givesNone && ofSeries === 'new-series') || (!givesNone && (start === undefined || end === undefined))) {
+  // The old length says nothing about the other kind of event, so none of its form is asked for.
+  const switches = ofSeries === 'series' && switchesKind(vevent, start);
+  if (!switches && ((givesNone && ofSeries === 'new-series') || (!givesNone && (start === undefined || end === undefined)))) {
     refuseMixedForms(vevent, 'This event');
     refuseTwoZones(vevent, 'This event');
   }
   if (end === undefined && ofSeries === 'new-series') refuseEndBeforeSkippedStart(storedStart, storedEnd);
   const asItWas = ofSeries === 'new-series' && storedEnd !== undefined ? { sides: [], lengthMs: storedLength } : { sides: [] };
   if (givesNone) return asItWas;
-  if (end === undefined && storedEnd !== undefined) {
+  if (end === undefined && storedEnd !== undefined && !switches) {
     inheritableStoredTzid('DTEND', storedEnd);
     if (storedLength === undefined) throw new InvalidInputError('The stored end cannot be read, so the length cannot be kept. Pass end as well. Nothing was changed.');
   }
@@ -4473,12 +4909,14 @@ function writeSeriesTimes(
     validateDateConsistency(startFrame, endFrame, startFrame.frame === 'zoned' && startMs !== undefined && endMs !== undefined ? startMs < endMs : undefined);
     lengthMs = blockTimes(replaceICalProperty(moved, 'DTEND', endSide.formatted.line))?.lengthMs;
     if (lengthMs === undefined) throw new InvalidInputError('The stored start cannot be read. Pass both start and end. Nothing was changed.');
+  } else if (switches) {
+    lengthMs = startsOnADate(moved) ? DAY_MS : DAY_MS / 24;
   } else if (startsOnADate(moved) !== startsOnADate(vevent)) {
     const [passed, stored] = startsOnADate(moved) ? ['a date', 'timed'] : ['a time', 'all-day'];
     throw new InvalidInputError(`start "${echoCallerText(start!)}" is ${passed} and the event is ${stored}, so its length cannot be kept. Pass end as well. Nothing was changed.`);
   }
 
-  const keepsLength = lengthMs === storedLength;
+  const keepsLength = !switches && lengthMs === storedLength;
   const next = keepsLength && storedEnd === undefined ? withLinesOf(moved, vevent, 'DURATION') : lengthMs === undefined ? moved : withLength(moved, lengthMs);
   if (timesState(next) === timesState(vevent)) return asItWas;
   // The same moments in another zone are a change only where the call names that zone for both. A
@@ -4486,7 +4924,7 @@ function writeSeriesTimes(
   const hasInstants = (block: string) => ['zoned', 'utc'].includes(describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:').frame);
   if (ofSeries !== 'new-series' && !(ofSeries === 'series' && startSide?.formatted.asGiven) && !(callerZone && start !== undefined && end !== undefined) && keepsLength && hasInstants(moved) && hasInstants(vevent)
     && blockTimes(moved)?.startMs === blockTimes(vevent)?.startMs) return asItWas;
-  if (end === undefined) refuseEndBeforeSkippedStart(storedStart, storedEnd);
+  if (end === undefined && !switches) refuseEndBeforeSkippedStart(storedStart, storedEnd);
   return {
     sides, ...(startSide && startSide.formatted.line !== storedStart ? { startLine: startSide.formatted.line } : {}),
     ...(keepsLength && storedEnd === undefined ? {} : { lengthMs }),
@@ -5636,6 +6074,7 @@ interface StoredReadEntry {
   requestHref: string;
   blocks: string[];
   rows: ParsedCalendarEvent[];
+  object: DAVCalendarObject;
 }
 
 /**
@@ -5643,7 +6082,8 @@ interface StoredReadEntry {
  * per calendar, before the window filter. The expansion strips what only the stored record still
  * says: a series' first instance with no sibling in the window is indistinguishable from a
  * one-off (see `parseCalendarObjects`), and every value comes back as a `Z` instant with its
- * TZID or floating marker gone (`applyStoredRecord`).
+ * TZID or floating marker gone (`applyStoredRecord`). One occurrence at a start two share is not
+ * in it at all (`hiddenOccurrences`).
  *
  * AN INCOMPLETE ANSWER FAILS THE WHOLE LISTING: an absent `isRecurring` claims the event does
  * not repeat, and a time with no frame is shown on the wrong clock. See docs/conventions.md.
@@ -5704,13 +6144,22 @@ async function readStoredRecords(
  * expanded end is on the start's frame (`get_mydtend`, imap/ical_support.c), except where the
  * stored DTEND names its own zone beside a start that is not floating.
  */
-function applyStoredRecord(entry: StoredReadEntry, ical: string, expanded: boolean, configuredZone: string): void {
+function applyStoredRecord(entry: Pick<StoredReadEntry, 'blocks' | 'rows'>, ical: string, expanded: boolean, configuredZone: string): void {
   if (readsAsRecurringSeries(ical)) for (const row of entry.rows) row.isRecurring = true;
   if (!walkICalComponents(ical)) for (const row of entry.rows) row.malformedStructure = true;
   // `parseVEventBlocks` makes one row per expanded block, in order.
   if (!expanded || entry.rows.length !== entry.blocks.length) return;
   const storedBlocks = extractVEventBlocks(ical);
-  entry.rows.forEach((row, i) => applyStoredFrame(row, entry.blocks[i], storedBlocks, configuredZone));
+  const master = storedBlocks.find(b => !hasRecurrenceId(b));
+  // Read once, not once a row: a record can hold thousands of edited occurrences.
+  const overrides = new Map<string, string>();
+  for (const block of storedBlocks) {
+    const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
+    const key = line === undefined ? undefined : occurrenceKey(describeDateProperty(line));
+    if (key !== undefined && !overrides.has(key)) overrides.set(key, block);
+  }
+  const stored = { master, overrides, rdates: master === undefined ? new Map<string, DatePropertyFrame>() : rdateFrames(master) };
+  entry.rows.forEach((row, i) => applyStoredFrame(row, entry.blocks[i], stored, configuredZone));
 }
 
 const UTC_EVENT_VALUE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
@@ -5760,7 +6209,10 @@ function rdateFrames(master: string): Map<string, DatePropertyFrame> {
   return frames;
 }
 
-function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, storedBlocks: string[], configuredZone: string): void {
+function applyStoredFrame(
+  row: ParsedCalendarEvent, expandedBlock: string,
+  { master, overrides, rdates }: { master?: string; overrides: Map<string, string>; rdates: Map<string, DatePropertyFrame> }, configuredZone: string,
+): void {
   const ridLine = parseAllICalProperties(expandedBlock, 'RECURRENCE-ID')[0];
   const ridKey = ridLine === undefined ? undefined : occurrenceKey(describeDateProperty(ridLine));
   let start: DatePropertyFrame | undefined;
@@ -5768,17 +6220,13 @@ function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, store
   // What the occurrence's RECURRENCE-ID is written in: the stored override's own, else the
   // value that produced the occurrence.
   let ridFrame: DatePropertyFrame | undefined;
-  const override = ridKey === undefined ? undefined : storedBlocks.find(b => {
-    const line = parseAllICalProperties(b, 'RECURRENCE-ID')[0];
-    return line !== undefined && occurrenceKey(describeDateProperty(line)) === ridKey;
-  });
-  const master = storedBlocks.find(b => !hasRecurrenceId(b));
+  const override = ridKey === undefined ? undefined : overrides.get(ridKey);
   if (override) {
     start = storedFrame(override, 'DTSTART');
     end = storedFrame(override, 'DTEND');
     ridFrame = describeDateProperty(parseAllICalProperties(override, 'RECURRENCE-ID')[0]);
   } else if (master) {
-    const rdate = ridKey === undefined ? undefined : rdateFrames(master).get(ridKey);
+    const rdate = ridKey === undefined ? undefined : rdates.get(ridKey);
     if (rdate) {
       start = rdate;
     } else {
@@ -6552,6 +7000,8 @@ export interface UpdateCalendarEventResult {
   lengthNote?: string;
   /** Set when a whole-series change gave the occurrences another length or moved the rule's end (#146). */
   series?: SeriesShift;
+  /** Set where one occurrence was moved to a start another one has. */
+  sharesStart?: true;
   /** Collections that failed to list, so were not searched for another copy (#136). */
   brokenCollections?: BrokenCollections;
 }
@@ -7087,7 +7537,7 @@ export interface WritePlan {
    * The one occurrence the write is for: the start the series gives it, its own title, and its
    * current start where a change has moved it, times as a read shows them.
    */
-  occurrence?: { on: string; title: string; now?: string };
+  occurrence?: { on: string; title: string; now?: string; /** Another occurrence starts at the new start too. */ sharesStart?: true };
   /** Set when the write is for every occurrence of a series (#146); the times are as a read shows them. */
   series?: {
     firstStart: { before: string; after: string };
@@ -7398,7 +7848,7 @@ export function describeCreateCalendarEventResult(result: CreateCalendarEventRes
 
 // As above, for the sides the update wrote.
 export function describeUpdateCalendarEventResult(result: UpdateCalendarEventResult): string {
-  const text = [describeStoppedRepeating(result.stoppedRepeating), describeSeriesShift(result.series, result.stoppedRepeating !== undefined), describeWrittenTimes([['start', result.start], ['end', result.end]]), result.lengthNote, describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
+  const text = [describeStoppedRepeating(result.stoppedRepeating), describeSeriesShift(result.series, result.stoppedRepeating !== undefined), describeWrittenTimes([['start', result.start], ['end', result.end]]), result.sharesStart && 'Another occurrence of the series starts at that time too.', result.lengthNote, describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
     .filter(Boolean).join(' ');
   return text === '' ? '' : `. ${text}`;
 }
@@ -7439,14 +7889,20 @@ export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrenc
  * What a move of a series did that its caller may not expect, by the names the approval prompt
  * gives them.
  */
-export function describeMoveEffects({ move, zone, pastEnd }: SeriesShift): { retimed?: string; keepStart?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
-  const { undeleted, extra, fewer, more } = move ?? {};
-  const recounted = ({ until, before, after }: Recount) => `The rule still ends on ${until}, up to which it now gives ${counted(after, 'occurrence')}, not ${before}`;
+export function describeMoveEffects({ move, recount, ruleEnd, zone, switched, pastEnd }: SeriesShift): { otherDates?: string; retimed?: string; keepStart?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
+  const { undeleted, extra, fewer, more }: Partial<DateMove> = move ?? recount ?? {};
+  const endWas = ruleEnd?.before.slice(0, 10);
+  // An end that went to the end of its own day is still on that date.
+  const recounted = ({ until, before, after }: Recount) => `The rule ${(endWas ?? until.slice(0, 10)) === until.slice(0, 10) ? 'still' : 'now'} ends on ${endWas === until.slice(0, 10) ? endWas : until}, up to which it now gives ${counted(after, 'occurrence')}, not ${before}`;
   const { retimed, keepStart } = zone ?? {};
   const [one, edited] = [undeleted?.length === 1, pastEnd?.edited];
+  const otherDates = ({ count, atLeast, first, isMoved }: OtherDates) => `${atLeast ? 'At least ' : ''}${counted(count, 'occurrence')} `
+    + `${isMoved ? 'moved by another number of days than the first' : `${count === 1 ? 'is' : 'are'} now on another date than list_calendar_events showed`}: `
+    + `${describeStarts(first)}${count > first.length ? `, …and ${count - first.length} more` : ''}${atLeast ? ', …and later ones' : ''}`;
   return {
+    ...(switched?.otherDates && { otherDates: otherDates(switched.otherDates) }),
     ...(retimed && { retimed: `${counted(retimed.length, 'edited occurrence')} now ${retimed.length === 1 ? 'starts' : 'start'} at another time: `
-      + joinCapped(retimed.map(({ of, start }) => `the one of ${of} at ${start}`), ', ', LISTED_OCCURRENCES) }),
+      + describeStarts(retimed) }),
     ...(keepStart && { keepStart: `${counted(keepStart, 'edited occurrence')} ${keepStart === 1 ? 'keeps its own start, which is' : 'keep their own starts, which are'} not in the series' old time zone` }),
     ...(undeleted && { undeleted: `${counted(undeleted.length, 'deleted occurrence')} ${one ? 'is' : 'are'} no longer left out, because ${one ? 'its exclusion does' : 'their exclusions do'} not fall on a date the rule now gives: `
       + `${one ? 'it was' : 'they were'} deleted from ${joinCapped(undeleted, ', ', LISTED_OCCURRENCES)}` }),
@@ -7458,31 +7914,51 @@ export function describeMoveEffects({ move, zone, pastEnd }: SeriesShift): { ret
   };
 }
 
+/** How many starts a series has more than one occurrence at. */
+export const describeSharedStarts = (count: number) => (count === 1 ? '1 start now has' : `${count} starts now have`) + ' more than one occurrence';
+
+/** Edited occurrences, each by the one it stood for, with where it now starts. */
+export const describeStarts = (list: Array<{ of: string; start: string }>) =>
+  joinCapped(list.map(({ of, start }) => `the one of ${of} at ${start}`), ', ', LISTED_OCCURRENCES);
+
 /** The most occurrences one sentence names. */
 const LISTED_OCCURRENCES = 20;
 
 /** A length, which a mistaken `end` can make days long, and a rule end the call did not name, each before and after; and what a move did beside. */
 function describeSeriesShift(shift: SeriesShift = {}, oneLeft: boolean): string {
-  const { length, ruleEnd, move, zone } = shift;
+  const { length, ruleEnd, move, zone, switched, sharedStarts } = shift;
   const quoted = (name: string) => (name === FLOATING ? 'none (floating)' : `"${describeUntrustedAt(name, ZONE_ECHO_LIMIT)}"`);
-  const from = zone?.from ?? move?.from;
+  const from = zone?.from ?? switched?.from ?? move?.from;
+  const newRule = move?.rule ?? switched?.rule;
   return [
+    switched && `Every occurrence is now ${switched.to}${switched.byDefault ? ` and shown as ${switched.transparency}` : ''}.`,
     from && `The first start was ${from}.`,
     zone && `The series' time zone changed from ${quoted(zone.before)} to ${quoted(zone.after)}.`,
-    move?.rule && `The repeat rule changed from ${move.rule.before} to ${move.rule.after}.`,
+    newRule && `The repeat rule changed from ${newRule.before} to ${newRule.after}.`,
     length && (oneLeft ? `The event left runs for ${length.after}; the series' occurrences ran for ${length.before}.`
       : `The series' length changed from ${length.before} to ${length.after}.`),
     length?.keepOwn && `${describeOwnLengths(length.keepOwn)}.`,
+    switched?.midnight && `${counted(switched.midnight.length, 'edited occurrence')} now ${switched.midnight.length === 1 ? 'starts' : 'start'} at midnight${switched.zone ? ` in time zone ${quoted(switched.zone)}` : ''}: ${describeStarts(switched.midnight)}.`,
+    switched?.redated && `${counted(switched.redated.length, 'edited occurrence')} ${switched.redated.length === 1 ? 'is' : 'are'} now on another date than list_calendar_events showed: ${describeStarts(switched.redated)}.`,
+    sharedStarts && `${describeSharedStarts(sharedStarts)}.`,
     ruleEnd && `The end of the repeat rule moved from ${ruleEnd.before} to ${ruleEnd.after}.`,
     ...Object.values(describeMoveEffects(shift)).map(effect => `${effect}.`),
   ].filter(Boolean).join(' ');
 }
 
+/** Longer than any reminder in words but for the stored text of one this server cannot write. */
+const REMINDER_ECHO_LIMIT = 120;
+
 // Only what the caller could not work out: that the calendar's defaults stopped applying, and
 // what a removal left behind.
 function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
   if (!outcome) return '';
+  const { replaced = [], defaultsFor } = outcome;
+  // A reminder this server cannot write is shown with its stored text, which whoever made the event chose.
+  const old = joinCapped(replaced.map(reminder => describeUntrustedAt(describeReminder(reminder), REMINDER_ECHO_LIMIT)), '; ');
   return [
+    defaultsFor && `Every occurrence now has the calendar's default reminders for ${defaultsFor} events${old && `, in place of: ${old}`}.`,
+    !defaultsFor && old && `The reminders replaced were: ${old}.`,
     !outcome.leftDefaults ? ''
       : `${outcome.of ? { occurrence: 'This occurrence', series: 'The series' }[outcome.of] : 'The event'} no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.`,
     outcome.unsupportedKept > 0
@@ -7810,26 +8286,25 @@ function patchReminders(
 function patchBlockReminders(...args: Parameters<typeof patchReminders>): ReturnType<typeof patchReminders> {
   const patched = patchReminders(...args);
   if (!patched.outcome) return patched;
-  return { ...patched, data: replaceICalProperty(patched.data, 'X-JMAP-USEDEFAULTALERTS', 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE') };
+  return { ...patched, data: replaceICalProperty(patched.data, 'X-JMAP-USEDEFAULTALERTS', OWN_REMINDERS_FLAG) };
 }
 
 /**
  * How the expansion after a write to one occurrence differs from the one before it with only the
- * wanted change made, as what the server did; undefined when it does not.
+ * wanted change made, as what the server did; undefined when it does not. One at `mayUncover`
+ * that was not known before is no difference.
  */
 function occurrenceMismatch(
-  before: Map<string, string>, after: Map<string, string>, target: string, currentStart: string,
+  before: Map<string, string>, after: Map<string, string>, target: string, mayUncover: string | undefined,
   wanted: OccurrenceContent, contentOf: (block: string) => OccurrenceContent,
 ): string | undefined {
   const shown = after.get(target);
   if (shown === undefined) return 'no longer lists that occurrence';
   if (!sameContent(contentOf(shown), wanted)) return 'does not show the change on it';
-  if (currentStart !== target && !before.has(currentStart) && after.has(currentStart)) {
-    return 'shows another occurrence at the start this one had, which the two shared';
-  }
   const others = new Set([...before.keys(), ...after.keys()].filter(key => key !== target));
   const changed = [...others].some((key) => {
     const [was, is] = [before.get(key), after.get(key)];
+    if (was === undefined && key === mayUncover) return false;
     return was === undefined || is === undefined || !sameContent(contentOf(was), contentOf(is));
   });
   return changed ? 'shows another occurrence of the series changed too' : undefined;
@@ -8099,46 +8574,56 @@ export class CalDAVCalendarClient {
       }));
       // Read in one request per calendar, BEFORE the filter; see `readStoredRecords`.
       const toRead = new Map<string, StoredReadEntry>();
+      const refuseTooMany = (blocks: string[], url: string | undefined) => {
+        // THE CALL FAILS on the first such resource, rather than burying the omission under a
+        // complete-looking listing. Title and id come from the first block, without a parse.
+        const title = parseICalValue(blocks[0], 'SUMMARY') || 'Untitled';
+        // Not trimmed: no exact match here, and the echo trims it.
+        const id = parseICalValue(blocks[0], 'UID') || url || '';
+        const calendar = unwrapDisplayName(cal.displayName) ?? cal.url ?? '';
+        // Invitation-authored values, echoed (#141). The guarantee is no extra LINES, not no
+        // attacker prose inside the quotes.
+        throw new InvalidInputError(
+          `Refused: repeating event "${echoCallerText(title)}" (id "${echoCallerText(id)}", ` +
+          `calendar "${echoCallerText(calendar)}") expands to ${blocks.length} occurrences in the ` +
+          `range searched for this window, more than the ${CALENDAR_MAX_OCCURRENCES_PER_SERIES} ` +
+          'this server will materialise for one series. This is a deliberate limit; narrow the ' +
+          'window to list around it. If you have a genuine use for a series this dense, open an ' +
+          'issue at https://github.com/JonathanGodley/fastmail-mcp/issues.',
+        );
+      };
       const parsed: ParsedCalendarEvent[][] = [];
       for (const obj of objects) {
         // ONE structural extraction per resource, counted here and handed to the parser.
         // Not a string for an empty calendar-data element; see isReadableHit.
         const blocks = extractVEventBlocks(typeof obj.data === 'string' ? obj.data : '');
-        if (blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) {
-          // THE CALL FAILS on the first such resource, rather than burying the omission under a
-          // complete-looking listing. Title and id come from the first block, without a parse.
-          const title = parseICalValue(blocks[0], 'SUMMARY') || 'Untitled';
-          // Not trimmed: no exact match here, and the echo trims it.
-          const id = parseICalValue(blocks[0], 'UID') || obj.url || '';
-          const calendar = unwrapDisplayName(cal.displayName) ?? cal.url ?? '';
-          // Invitation-authored values, echoed (#141). The guarantee is no extra LINES, not no
-          // attacker prose inside the quotes.
-          throw new InvalidInputError(
-            `Refused: repeating event "${echoCallerText(title)}" (id "${echoCallerText(id)}", ` +
-            `calendar "${echoCallerText(calendar)}") expands to ${blocks.length} occurrences in the ` +
-            `range searched for this window, more than the ${CALENDAR_MAX_OCCURRENCES_PER_SERIES} ` +
-            'this server will materialise for one series. This is a deliberate limit; narrow the ' +
-            'window to list around it. If you have a genuine use for a series this dense, open an ' +
-            'issue at https://github.com/JonathanGodley/fastmail-mcp/issues.',
-          );
-        }
+        if (blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) refuseTooMany(blocks, obj.url);
         // `expanded` is passed rather than sniffed; see parseCalendarObjects.
         const rows = parseCalendarObjects(obj, { expanded: !!fetchOptions.expand, configuredZone, blocks });
         parsed.push(rows);
-        // A lone block is what `blockCountProvesSeries` cannot decide; a timed one has lost its
-        // zone. A resource with no url cannot be asked about and keeps what the expansion said.
-        const timed = rows.some(e => e.start?.includes('T') || e.end?.includes('T'));
-        if (obj.url && blocks.length > 0 && (blocks.length === 1 || timed)) {
+        // Every one is asked about: a lone block is what `blockCountProvesSeries` cannot decide, a
+        // timed one has lost its zone, and any series can hold a start two occurrences share. A
+        // resource with no url cannot be asked about and keeps what the expansion said.
+        if (obj.url && blocks.length > 0) {
           toRead.set(resolveResponseHref(obj.url, cal.url), {
             requestHref: toRequestHref(obj.url, cal.url),
             blocks,
             rows,
+            object: obj,
           });
         }
       }
       const stored = await readStoredRecords(client, cal, toRead);
       for (const [url, entry] of toRead) {
-        applyStoredRecord(entry, stored.get(url)!, !!fetchOptions.expand, configuredZone);
+        const record = stored.get(url)!;
+        applyStoredRecord(entry, record, !!fetchOptions.expand, configuredZone);
+        const listed = new Set(entry.blocks.map((block) => { const key = expandedOccurrenceKey(block); return key && occurrenceMapKey(key); }));
+        const blocks = hiddenOccurrences(record, configuredZone).filter(o => !listed.has(o.key) && isWithin(o, fetchOptions.timeRange)).map(o => o.block);
+        if (blocks.length === 0) continue;
+        if (entry.blocks.length + blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) refuseTooMany([...entry.blocks, ...blocks], entry.object.url);
+        const rows = parseCalendarObjects(entry.object, { expanded: true, configuredZone, blocks });
+        applyStoredRecord({ blocks, rows }, record, true, configuredZone);
+        parsed.push(rows);
       }
       for (const event of parsed.flat()) {
         // A block still carrying RRULE or RDATE (#162) is never dropped on its dates: a master
@@ -8991,7 +9476,7 @@ export class CalDAVCalendarClient {
       if (currentStart === undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and its own start cannot be read');
     }
 
-    const around = await this.expandAround(client, match, [target, currentStart], series.start);
+    const around = await this.expandAround(client, match, [target, currentStart], series.start, configuredZone);
     if ('unusable' in around) throw unusableExpansion(action, title, named, around.unusable);
     const expandedBlock = around.shown.get(occurrenceMapKey(target));
     if (expandedBlock === undefined) {
@@ -9012,15 +9497,25 @@ export class CalDAVCalendarClient {
   /**
    * The server's expansion of one series around each of `keys`, by `occurrenceMapKey`. An entry
    * that does not name its occurrence is taken for the one at its start only at `seriesStart`,
-   * the one place the server leaves the name off: elsewhere it could be one moved there.
+   * the one place the server leaves the name off: elsewhere it could be one moved there. What the
+   * server leaves out at a shared start is added from `record`, the series as it is stored.
    */
   private async expandAround(
-    client: DAVClient, match: CalendarObjectMatch, keys: OccurrenceKey[], seriesStart: OccurrenceKey,
+    client: DAVClient, match: CalendarObjectMatch, keys: OccurrenceKey[], seriesStart: OccurrenceKey, configuredZone: string,
+    record = match.object.data ?? '',
   ): Promise<{ shown: Map<string, string> } | { unusable: string }> {
     const shown = new Map<string, string>();
-    const daysAsClocks = new Set(extractVEventBlocks(match.object.data ?? '').filter(isDayStoredAsClock)
-      .map(block => occurrenceMapKey(expandedOccurrenceKey(block)!)));
-    for (const window of occurrenceWindows(keys)) {
+    const daysAsClocks = new Set(extractVEventBlocks(match.object.data ?? '').filter(isDayStoredAsClock).map((block) => {
+      const key = expandedOccurrenceKey(block);
+      return key && occurrenceMapKey(key);
+    }));
+    // The expansion writes a clock with no zone as that clock in UTC (measured), which reads as a time.
+    const withItsClock = (key: string, given: string) => {
+      const asStored = daysAsClocks.has(key) ? mapICalProperties(given, 'DTSTART', line => line.replace(/Z$/, '')) : given;
+      return isDayStoredAsClock(asStored) ? asStored : given;
+    };
+    const windows = occurrenceWindows(keys);
+    for (const window of windows) {
       const expanded = await this.expandSeries(client, match.calendar, match.object.url, window);
       if ('unusable' in expanded) return expanded;
       if ('absent' in expanded) continue;
@@ -9031,9 +9526,7 @@ export class CalDAVCalendarClient {
           return { unusable: 'the answer does not say which occurrence one of its entries is' };
         }
         const key = occurrenceMapKey(occurrence);
-        // The expansion writes a clock with no zone as that clock in UTC (measured), which reads as a time.
-        const asStored = daysAsClocks.has(key) ? mapICalProperties(given, 'DTSTART', line => line.replace(/Z$/, '')) : given;
-        const block = isDayStoredAsClock(asStored) ? asStored : given;
+        const block = withItsClock(key, given);
         // One long enough to reach two windows is in both answers, the same in each.
         if (answered.has(key) || (shown.has(key) && shown.get(key) !== block)) {
           return { unusable: OCCURRENCE_TWICE };
@@ -9041,6 +9534,9 @@ export class CalDAVCalendarClient {
         answered.add(key);
         shown.set(key, block);
       }
+    }
+    for (const hidden of hiddenOccurrences(record, configuredZone)) {
+      if (!shown.has(hidden.key) && windows.some(window => isWithin(hidden, window))) shown.set(hidden.key, withItsClock(hidden.key, hidden.block));
     }
     return { shown };
   }
@@ -9143,30 +9639,48 @@ export class CalDAVCalendarClient {
     const now = raises ? icalNow() : undefined;
     const sequence = raisedSequence(stored)! - (raises ? 0 : 1);
     const numbered = (b: string) => numberedBlock(b, sequence, now, lineEnding);
+    const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
+    const sentenceText = () => `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)}`;
     let data = editVEvents(previousICalendar, (b, at) => {
       if (at === editedAt) return numbered(block);
       return editedAt === undefined && at === stored.length - 1 ? `${numbered(b)}${lineEnding}${numbered(block)}` : numbered(b);
     });
-    if (startSide || endSide) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever'));
+    if (startSide || endSide) data = inListedOrder(removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever')), configuredZone);
 
     const newStart = blockStart(block, isFloating)!;
+    if (startSide) {
+      const nameAt = (all: string[]) => (at: number) => parseAllICalProperties(all[at], 'RECURRENCE-ID')[0];
+      const was = unlistedInAnyOrder(stored, configuredZone).map(nameAt(stored));
+      const written = extractVEventBlocks(data);
+      if (atLeftStarts(expansionOf(written, configuredZone)).map(nameAt(written)).some(name => !was.includes(name))) {
+        throw new InvalidInputError(
+          `${sentenceText()} cannot be moved to start at "${displayStart(newStart, block)}": it and another edited occurrence would then have taken each other's starts, `
+          + 'and the calendar server would not list both. Nothing was changed. Move the other one to another start first.',
+        );
+      }
+    }
+
     const checked = [resolved.target, currentStart, newStart];
     const targetKey = occurrenceMapKey(resolved.target);
-    const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
     const before = new Map(proven.shown);
+    let sharesStart = false;
     if (startSide) {
-      const there = await this.expandAround(client, match, [newStart], proven.series.start);
+      const there = await this.expandAround(client, match, [newStart], proven.series.start, configuredZone);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
-      // The server's expansion holds one occurrence at any instant, so one of the two would vanish.
-      if ([...there.shown].some(([key, shown]) => key !== targetKey && startsTogether(expandedStart(shown, isFloating), newStart))) {
+      // The server's expansion holds one occurrence at any instant; the rest must come from the record.
+      const placed = expandedStart(block, isFloating) ?? newStart;
+      const sharing = [...there.shown].filter(([key, shown]) => key !== targetKey && startsTogether(expandedStart(shown, isFloating), placed)).map(([key]) => key);
+      const recovered = new Set(hiddenOccurrences(data, configuredZone).map(({ key }) => key));
+      sharesStart = sharing.length > 0;
+      if ([...sharing, targetKey].filter(key => !recovered.has(key)).length > 1) {
         throw new InvalidInputError(
-          `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)} cannot be moved to start at "${displayStart(newStart, block)}": `
-          + 'another occurrence of the series starts then, and the calendar server would show only one of them. Nothing was changed.',
+          `${sentenceText()} cannot be moved to start at "${displayStart(newStart, block)}": `
+          + 'another occurrence of the series starts then, the calendar server would show only one of them, and the repeat rule is not one this server can work the other out from. Nothing was changed.',
         );
       }
       for (const [key, shown] of there.shown) before.set(key, shown);
     }
-    if (dryRun) return { eventId: eventUid, plan: { ...planned, ...toldSkippedStart(startSide?.formatted.line, configuredZone), ...(reminderChanges ? { reminders: reminderChanges } : {}) } };
+    if (dryRun) return { eventId: eventUid, plan: { ...planned, occurrence: { ...planned.occurrence, ...(sharesStart ? { sharesStart: true as const } : {}) }, ...toldSkippedStart(startSide?.formatted.line, configuredZone), ...(reminderChanges ? { reminders: reminderChanges } : {}) } };
 
     // The series has no guests, so there is no one to mail.
     const put = (calendarObject: DAVCalendarObject) =>
@@ -9191,9 +9705,14 @@ export class CalDAVCalendarClient {
     const leavesClock = isDayStoredAsClock(proven.block) && !isDayStoredAsClock(block);
     // So are reminders it did not change: an expansion need not say that a block follows the defaults.
     if (!reminderOutcome && !leavesClock && startsOnADate(block) === startsOnADate(proven.block)) wanted.reminders = was.reminders;
+    // Where the rule cannot be stepped, one behind this one's old start is not known before it shows.
+    const mayUncover = editedAt !== undefined && !steppableSeries(stored, configuredZone) ? occurrenceMapKey(currentStart) : undefined;
+    const hides = [previousICalendar, data].some(record => hiddenOccurrences(record, configuredZone).length > 0);
     const isShown = !sameContent(was, wanted) && !changesUnseen(proven.block, block);
     const check = async (): Promise<{ mismatch?: string; isUnchanged?: boolean } | { unusable: string }> => {
-      const after = await this.expandAround(client, match, checked, proven.series.start);
+      const record = hides ? (await this.readRecord(client, match)).held?.data : data;
+      if (typeof record !== 'string') return { unusable: 'the read that would show every occurrence at a shared start did not return the event' };
+      const after = await this.expandAround(client, match, checked, proven.series.start, configuredZone, record);
       if ('unusable' in after) return after;
       // Only what the answer is judged by: `isUnchanged` compares it as it was given.
       const judged = new Map(after.shown);
@@ -9201,7 +9720,7 @@ export class CalDAVCalendarClient {
       if (leavesClock && shown !== undefined && !hasICalProperty(shown, 'X-JMAP-USEDEFAULTALERTS')) {
         judged.set(targetKey, withLinesOf(shown, block, 'X-JMAP-USEDEFAULTALERTS'));
       }
-      const mismatch = occurrenceMismatch(before, judged, targetKey, occurrenceMapKey(currentStart), wanted, contentOf);
+      const mismatch = occurrenceMismatch(before, judged, targetKey, mayUncover, wanted, contentOf);
       if (!isShown && mismatch === undefined) {
         const held = (await this.readRecord(client, match)).held?.data;
         if (typeof held === 'string' && storesSeriesAs(held, data, username)) return { isUnchanged: false };
@@ -9245,6 +9764,7 @@ export class CalDAVCalendarClient {
     return {
       eventId: eventUid,
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
+      ...(sharesStart ? { sharesStart: true as const } : {}),
       end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) } }),
