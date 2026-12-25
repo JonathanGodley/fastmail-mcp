@@ -236,7 +236,7 @@ describe('a create\'s approval states its repeat rule', () => {
   });
   it('gives the write\'s own refusal, and asks', async () => {
     for (const [rule, input, refusal] of [
-      [{ frequency: 'weekly', byDay: ['monday'] }, event, 'recurrenceRule.byDay must include the weekday of the start.'],
+      [{ frequency: 'weekly', byDay: ['monday'] }, event, 'recurrenceRule.byDay must include the weekday of the start, a saturday on the clock of \'Europe/London\'.'],
       [{ frequency: 'daily', until: '2027-01-05T09:00:00' }, allDay, 'recurrenceRule.until must be a real date.'],
       ['often', event, /^recurrenceRule must be an object such as/],
     ] as Array<[unknown, object, string | RegExp]>) {
@@ -282,9 +282,8 @@ describe('a create\'s approval states its repeat rule', () => {
     try {
       for (const [rule, input, refusal] of [
         [{ frequency: 'monthly', count: 6 }, at('2029-04-01T02:30:00+10:00', '2029-04-01T03:30:00+10:00'), /in the hour that repeats/],
-        [daily, at('2027-04-04T01:30:00+11:00', '2027-04-04T02:30:00+10:00'), /in the hour that repeats/],
         [daily, at('2027-10-03T02:30:00', '2027-10-03T04:00:00'), /daylight saving skips that time/],
-        [daily, at('2027-10-02T22:00:00', '2027-10-03T06:00:00'), /cannot run across a daylight-saving change/],
+        [daily, at('2027-10-03T01:00:00', '2027-10-03T02:30:00'), /cannot end at '2027-10-03T02:30:00'/],
         [{ frequency: 'daily', count: 36_601 }, at('2027-01-02T09:00:00', '2027-01-02T10:00:00'), /more than 36600 days/],
         [{ frequency: 'weekly' }, at('0001-01-06T09:00:00', '0001-01-06T10:00:00'), /3 January of year 2/],
         [daily, at('9999-12-31T21:00:00', '9999-12-31T22:00:00', { timeZone: 'America/New_York' }), /before year 10000/],
@@ -482,6 +481,15 @@ describe('a calendar create or update asks only when it mails someone or cannot 
       assert.equal(await updateAsks({ ...NOTHING_PLANNED, occurrence: { on: '2027-01-10T09:00:00', title: 'Standup' } }, one), false);
       assert.equal(await updateAsks(new Error('is not a current occurrence'), one), true);
     });
+    it('every occurrence of a series, or taking its rule off: asks, though nobody is mailed (#146)', async () => {
+      const firstStart = { before: '2027-01-10T09:00:00', after: '2027-01-10T09:00:00' };
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, series: { firstStart } }, { series: true, title: 'Moved' }), true);
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, series: { firstStart } }, { series: 'true', title: 'Moved' }), true);
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, series: { firstStart, stopsRepeating: true, dropped: { exclusions: 0, edited: 0 } } }, { series: true, clearFields: ['recurrenceRule'] }), true);
+    });
+    it('a rule on an event that did not repeat, with no guests: no decision', async () => {
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, repeats: { rule: { frequency: 'daily' } } }, { recurrenceRule: { frequency: 'daily' } }), false);
+    });
   });
 
   it('a delete asks even when its plan mails nobody', async () => {
@@ -629,6 +637,101 @@ describe('bulk and event details', () => {
     assert.equal(unplanned['1_change'], 'Lunch');
     assert.equal(unplanned['2_when'], 'one occurrence, on 2026-02-05T01:00:00Z');
     assert.deepEqual(asked, [input.occurrence, input.occurrence, input.occurrence]);
+  });
+
+  describe('a write to a whole series (#146)', () => {
+    const asked: unknown[][] = [];
+    const from = (plan: Partial<WritePlan> | Error): PreviewSources => {
+      const answer = async (...args: unknown[]) => { asked.push(args); if (plan instanceof Error) throw plan; return { ...NOTHING_PLANNED, ...plan }; };
+      return { ...sources(), calendar: () => ({ ...sources().calendar(), planCalendarUpdate: answer, planCalendarDelete: answer }) };
+    };
+    const show = async (verb: 'update' | 'delete', input: object, plan: Partial<WritePlan> | Error) =>
+      (await preview(`${verb}_calendar_event`, { eventId: 'e1', ...input }, from(plan))).updatedInput;
+    const firstStart = { before: '2026-01-15T12:00:00', after: '2026-01-15T12:00:00' };
+
+    it('says every occurrence, where the first is and where it goes, and passes the whole call on', async () => {
+      asked.length = 0;
+      const input = { series: true, moveSeriesTo: 'true', start: '2026-01-16T12:00', recurrenceRule: { frequency: 'weekly', until: '2026-03-01' } };
+      const shown = await show('update', input, { series: { firstStart: { ...firstStart, after: '2026-01-16T12:00:00' } }, repeats: { rule: { frequency: 'weekly', until: '2026-03-01' } } });
+      assert.equal(shown['1_change'], 'Lunch');
+      assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00, which moves to 2026-01-16T12:00:00');
+      assert.equal(shown['3_repeats'], 'weekly, until 2026-03-01');
+      assert.ok(!('4_drops' in shown));
+      const [, fields] = asked[0] as [string, Record<string, unknown>];
+      for (const [name, value] of Object.entries(input)) assert.deepEqual(fields[name], value, name);
+      assert.equal((await show('update', { series: true, title: 'x' }, { series: { firstStart } }))['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00');
+    });
+
+    it('says that a call in which nothing differs will write nothing', async () => {
+      const shown = await show('update', { series: true, title: 'x' }, { unchanged: { of: 'series' }, series: { firstStart: { before: firstStart.before, after: firstStart.before } } });
+      assert.equal(shown['3_no_change'], 'nothing will be written: the series already has every value passed');
+      const one = await show('update', { occurrence: '2026-01-15T12:00', title: 'x' }, { unchanged: { of: 'occurrence', keptZone: 'UTC' }, occurrence: { on: '2026-01-15T12:00:00', title: 'Lunch' } });
+      assert.equal(one['3_no_change'], 'nothing will be written: this occurrence already has every value passed. It is still stored in time zone \'UTC\'; to store it in another, pass both start and end with timeZone');
+      assert.ok(!('3_no_change' in await show('update', { series: true, title: 'x' }, { series: { firstStart } })));
+    });
+
+    it('says a rule taken off leaves one event, and what is dropped', async () => {
+      const shown = await show('update', { series: true, clearFields: ['recurrenceRule'] }, { series: { firstStart, stopsRepeating: true, dropped: { exclusions: 2, edited: 1 } } });
+      assert.equal(shown['3_repeats'], 'no longer: one event is left, on 2026-01-15T12:00:00');
+      assert.equal(shown['4_drops'], '1 edited occurrence and 2 exclusions for deleted occurrences');
+      assert.ok(!('4_event_left' in shown));
+      for (const [firstWas, said] of [
+        ['deleted', 'the series\' original first occurrence, which had been deleted on its own'],
+        ['edited', 'the series\' original first occurrence, not the edited one that stood in its place'],
+        ['unknown', 'an exclusion or edited occurrence is stored in a form that cannot be read, so whether the first occurrence had been deleted or edited is not known'],
+      ] as const) {
+        const one = await show('update', { series: true, clearFields: ['recurrenceRule'] }, { series: { firstStart, stopsRepeating: true, dropped: { exclusions: 1, edited: 0, firstWas } } });
+        assert.equal(one['4_event_left'], said);
+      }
+    });
+
+    it('a delete says every occurrence, and is planned as one', async () => {
+      asked.length = 0;
+      const shown = await show('delete', { series: 'true', notify: true }, { series: { firstStart, dropped: { exclusions: 0, edited: 3 } } });
+      assert.equal(shown['1_delete'], 'Lunch');
+      assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00');
+      assert.equal(shown['4_drops'], '3 edited occurrences');
+      assert.ok(!('3_repeats' in shown));
+      assert.deepEqual(asked, [['e1', true, 'true', undefined]]);
+    });
+
+    it('one that could not be planned, or names two scopes, still says every occurrence and that it cannot tell', async () => {
+      for (const verb of ['update', 'delete'] as const) {
+        asked.length = 0;
+        const shown = await show(verb, { series: true, occurrence: '2026-02-05T12:00', title: 'x' }, new Error('both'));
+        const [, second, , fourth] = asked[0] as [string, { occurrence?: unknown } | undefined, unknown, unknown];
+        assert.equal(verb === 'update' ? second?.occurrence : fourth, '2026-02-05T12:00', 'the plan is asked with both, and so refuses both');
+        assert.equal(shown[verb === 'update' ? '1_change' : '1_delete'], 'Lunch');
+        assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00 to 2026-01-15T13:00');
+        assert.match(shown['3_email'], /^cannot tell/);
+      }
+    });
+
+    it('states a new length, a rule end the move rewrote, and a delete of a series that cannot be made again', async () => {
+      const shift = { length: { before: '1 hour', after: '4 days' }, ruleEnd: { before: '2026-03-01T09:00:00', after: '2026-03-01T23:59:59' } };
+      const changed = await show('update', { series: true, end: '2026-01-19T12:00' }, { series: { firstStart, ...shift } });
+      assert.equal(changed['3_length'], '1 hour, which becomes 4 days');
+      const kept = await show('update', { series: true, end: '2026-01-19T12:00' }, { series: { firstStart, length: { ...shift.length, keepOwn: 2 } } });
+      assert.equal(kept['3_length'], '1 hour, which becomes 4 days; 2 edited occurrences keep their own length');
+      assert.equal(changed['3_repeat_end'], '2026-03-01T09:00:00, which becomes 2026-03-01T23:59:59');
+      const gone = await show('delete', { series: true }, { series: { firstStart, notRemakeable: true } });
+      assert.equal(gone['5_cannot_be_remade'], 'create_calendar_event cannot make a series with these times and this repeat rule again');
+      const plain = await show('delete', { series: true }, { series: { firstStart } });
+      for (const key of ['3_length', '3_repeat_end', '5_cannot_be_remade']) assert.ok(!(key in plain), key);
+    });
+
+    it('cleans and cuts a start before showing it', async () => {
+      const [override, isolate, bell] = [0x202e, 0x2066, 0x07].map(c => String.fromCharCode(c));
+      const dirty = `2026${override}${isolate}${bell}${'x'.repeat(3000)}`;
+      const shown = [
+        (await show('update', { series: true, title: 'x' }, { series: { firstStart: { before: dirty, after: `${dirty}y` } } }))['2_when'],
+        (await show('update', { series: true, clearFields: ['recurrenceRule'] }, { series: { firstStart: { before: dirty, after: dirty }, stopsRepeating: true } }))['3_repeats'],
+      ];
+      for (const text of shown) {
+        assert.ok(![override, isolate, bell].some(c => text.includes(c)), 'no control or direction character');
+        assert.ok(text.length < 1000, `${text.length} characters`);
+      }
+    });
   });
 
   it('says a new event\'s guests will be emailed unless notify is false (#282)', async () => {
@@ -908,11 +1011,6 @@ describe('reminder details (#200)', () => {
       const shown = await show({ reminders: [], replaceReminders: true }, withReminders({ added: [], removed: [HOUR_BEFORE, { daysBefore: 0, at: '09:00', action: 'display' }] }));
       assert.equal(shown['5_reminders_removed'], 'pop-up 1 hour before; pop-up on the day at 09:00');
       assert.deepEqual(reminderKeys(shown), ['5_reminders_removed']);
-    });
-
-    it('says when a change to one occurrence will take the whole series off its defaults, as something still to happen', async () => {
-      const shown = await show({ occurrence: '2027-01-10T09:00', reminders: [HOUR_BEFORE] }, withReminders({ added: [HOUR_BEFORE], removed: [], seriesLeavesDefaults: true }));
-      assert.equal(shown['5_reminders_series'], 'This change will take the whole repeating event, not only this occurrence, off its calendar\'s default reminders: every occurrence will have the reminders stored on it.');
     });
 
     it('says a removal without replaceReminders would be refused, naming what would go', async () => {

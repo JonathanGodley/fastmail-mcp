@@ -300,7 +300,7 @@ hand it over. So the read is the *escape hatch* for the write's refusal, and ref
 would leave a duplicated id with no route out of this server at all.
 
 **The refusal is ordered before the repeating-series refusal.** Both can apply to one id. Told
-"this is a repeating event", a caller goes to the web interface and never learns a second
+"this is a repeating event", a caller names a part of it and never learns a second
 record exists; told the id is ambiguous, they can pass a url and get the repeating answer for
 the copy they meant.
 
@@ -463,7 +463,8 @@ input. `src/approval-preview.ts` puts them there
 - **A failed lookup still asks.** The prompt then carries one fixed sentence saying so, and the
   tool accepts that sentence only word for word, because it is the one field it cannot check.
 - **A calendar create or update that mails nobody gets the fields and no decision**
-  ([#296](https://github.com/JonathanGodley/fastmail-mcp/issues/296)), which leaves the call
+  ([#296](https://github.com/JonathanGodley/fastmail-mcp/issues/296)), an update of a whole series
+  aside (below), which leaves the call
   to the client's own rules: it runs if the tool is allowed and prompts, fields shown, if it
   is not. Every other answer says `ask`. "Mails nobody" is read from the write's plan, not from
   the worded fields: a create with no guest listed, with `notify` false, or whose listed
@@ -497,14 +498,22 @@ input. `src/approval-preview.ts` puts them there
   An update of one occurrence of a series (#146) shows that occurrence's own title, and in `2_when`
   its date, or where it is now and where the series had it. It takes no series with guests, so it
   mails no one and gets no `ask`.
+  A write with `series: true` (#146) says "every occurrence" there, with the first one's start and
+  where a move puts it, and always gets an `ask`, though it too mails no one: it reaches every
+  occurrence, past ones included. One whose every value the series already has says so as
+  `3_no_change`, for one occurrence too. A new repeat rule shows as `3_repeats`, and so does taking the
+  rule off; that and a delete count the exclusions and edited occurrences that go, as `4_drops`, and
+  `4_event_left` says when the event left is a first occurrence that had been deleted or edited.
+  A new length shows as `3_length`, with how many edited occurrences keep their own, and an `until` a move rewrites as `3_repeat_end`, each before and
+  after, and a delete of a series create could not make again says so as `5_cannot_be_remade`.
+  Making an event repeat shows `3_repeats` and follows the rule for any other update.
   A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
   event's own clock and its zone named, unless the value carries its own offset. A rule, times
   only a single event can have, or reminders the write would refuse, or a
   series too long or too far off for a time zone definition, show as `3_refused`.
   Reminders are said in words (#200): a create shows the ones it sets as `3_reminders`, and an
   update shows `5_reminders_added` and `5_reminders_removed`, taken from the same run of the
-  write, and `5_reminders_series` when a change to one occurrence takes the whole series off its
-  calendar's defaults. An update that would be refused for removing a reminder without `replaceReminders`
+  write. An update that would be refused for removing a reminder without `replaceReminders`
   shows what would go as `3_refused`.
   Since the inputs are fields, an event that ends between the prompt and the call no longer
   matches, and the call is refused.
@@ -974,10 +983,10 @@ One nearby throw is a plain `Error`. The ORGANIZER address check validates the o
 configured CalDAV username through the participant validator — a configuration fault no
 argument can fix, so it is re-thrown in the plain class with its own wording.
 
-**The repeating-event refusal is `InvalidInputError`.** On update and delete only `occurrence`
-fixes it, and only for one occurrence of a series that qualifies (#146).
+**The repeating-event refusal is `InvalidInputError`.** On update and delete `occurrence` or
+`series` fixes it, for a series that qualifies (#146).
 `InvalidParams` means "re-form the call", not "add a parameter": the caller resolves this by
-pointing a different id at it, passing `occurrence`, or doing the edit in the web client, all
+pointing a different id at it, passing one of those, or doing the edit in the web client, all
 caller-side changes. `InternalError` would say a bare retry might work, and it never will: the
 event repeats, and it will still repeat next time. The delete-occurrence refusals that come before
 the write are `InvalidInputError` for the same reason. After it nothing is thrown except a refused
@@ -990,6 +999,11 @@ gets a 5xx or no answer may have been stored, so the same read decides: a succes
 occurrence reads as asked, the PUT's own error where the series reads as before (saying the write may still
 land, since a gateway can give up on one the server goes on to store), and otherwise
 `Not confirmed:`. Nothing is undone there, since what is stored may not be this call's write.
+
+A write to a whole series is always read back, a success answer included, and is judged the same
+way. Its error is a `SeriesWriteError`, returned as an `isError` result rather than thrown, so that
+`previousICalendar` goes with it as a second content item: the write was sent, and a gateway can
+give up on one the server goes on to store, so the caller may yet need the record.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
 the call chain: it runs in the `create_calendar_event` / `update_calendar_event` handlers,
@@ -2172,9 +2186,10 @@ instant (both carry `Z`/an offset, or the other is stored in UTC); beside a wall
 refused, since the pair would otherwise be in two forms. On update, a stored UTC side whose
 rewrite would land in that second pass keeps the pair in UTC. A write moves a skipped clock
 forward and its refusals say so, but a plain `occurrence` in the gap is refused: read forward, it
-would name the next occurrence. A repeating event's start is refused there too, and so is the new start
-of one occurrence; both refuse a start or an end in the second pass (#146). An end in the gap is
-moved forward as on any event.
+would name the next occurrence. A repeating event's start is refused there too, new or moved, and so is the new start
+of one occurrence; both refuse a start in the second pass and an end in the gap. An end in the
+second pass is taken, because a repeating event is stored with the time that passes, not with an
+end (#146).
 
 **The write is canonicalised; the read is not, and that is a real round-trip asymmetry.** A
 `timeZone` argument is written as `validateCallerTimezone`'s canonical spelling, as is the
@@ -2530,8 +2545,8 @@ far more expensive than parsing a few thousand extra blocks.
 
 **The residual of the refusal, stated plainly: a hostile series DOES fail every listing whose
 window covers it**, until the caller narrows the window past it or scopes the call to a calendar
-that does not hold it (`calendarId`). This server refuses to delete any recurring series (#146),
-so removal is never something a caller can do from here. Leaving the series out with a note would keep the listing answering; the refusal gives
+that does not hold it (`calendarId`). `delete_calendar_event` refuses a series someone else
+organises (#146), so removing a hostile invitation is not something a caller can do from here. Leaving the series out with a note would keep the listing answering; the refusal gives
 that up, so nothing here promises that one hostile invitation cannot blank a listing - it can,
 and that is the accepted price of the caller being told rather than left to notice.
 

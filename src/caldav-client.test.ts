@@ -4817,15 +4817,9 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
   });
 });
 
-describe('update_calendar_event / delete_calendar_event refuse a recurring series', () => {
-  // A whole repeating event is refused by both write tools, with no override parameter; delete's
-  // `occurrence` removes one occurrence only (#146, its own describe block below). The reason is
-  // the create surface: create_calendar_event has no RRULE parameter, so this server cannot make
-  // a repeating event, and under the project rule that a destroy must not remove what this
-  // server cannot recreate it must not destroy or rewrite one either. A delete takes every
-  // occurrence past and future and mails every attendee a cancellation; an update moves every
-  // occurrence, and for a series carrying RECURRENCE-ID overrides RFC 5545 does not settle what
-  // should happen to them.
+describe('update_calendar_event / delete_calendar_event refuse a recurring series the call does not say which part of', () => {
+  // The scope is the caller's to state (#146): a title alone could mean one occurrence or all of
+  // them, so neither tool picks. What each scope then does has its own tests.
   function makeRecurringIcal(exceptions: Array<{ recurrenceId: string; summary: string }> = []): string {
     const lines = [
       'BEGIN:VCALENDAR',
@@ -4914,7 +4908,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
 
   const isInvalidInput = (err: unknown) => err instanceof Error && err.name === 'InvalidInputError';
 
-  it('refuses to update a series, naming it and denying that any flag exists', async () => {
+  it('refuses to update a series, naming it and the choices', async () => {
     const { client, mockDAVClient } = createMockedRecurringClient(makeRecurringIcal());
 
     await assert.rejects(
@@ -4923,14 +4917,14 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
         end: '2026-04-07T11:00:00Z',
       }),
       (err: unknown) => {
-        // InvalidInputError, not a plain Error: the caller fixes this by not making the call,
-        // which is InvalidParams territory. InternalError would say a bare retry might work.
+        // InvalidInputError, not a plain Error: the caller fixes this by re-forming the call.
+        // InternalError would say a bare retry might work.
         assert.ok(isInvalidInput(err), `expected InvalidInputError, got ${err}`);
         const message = (err as Error).message;
         assert.match(message, /"Weekly Meeting"/);
         assert.match(message, /repeating event/);
-        assert.match(message, /no parameter, flag or confirmation that overrides this/i);
-        assert.match(message, /Fastmail web interface/);
+        assert.match(message, /must say which part of it is changed\. Pass series: true/);
+        assert.match(message, /Nothing was changed\./);
         return true;
       },
     );
@@ -4946,8 +4940,8 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
         assert.ok(isInvalidInput(err), `expected InvalidInputError, got ${err}`);
         const message = (err as Error).message;
         assert.match(message, /"Weekly Meeting"/);
-        assert.match(message, /every occurrence, past and future/);
-        assert.match(message, /cancellation to every attendee/);
+        assert.match(message, /must say which part of it is deleted\. Pass series: true/);
+        assert.match(message, /Nothing was deleted\./);
         return true;
       },
     );
@@ -4980,8 +4974,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
   });
 
-  // The refusal covers every field, not just the ones that move dates: patching the master's
-  // title rewrites the title of every occurrence.
+  // The refusal covers every field, not just the ones that move dates.
   it('refuses a title-only update, not just a time change', async () => {
     const { client, mockDAVClient } = createMockedRecurringClient(
       makeRecurringIcal([{ recurrenceId: '20260413T100000Z', summary: 'Exception Week 2' }]),
@@ -4990,8 +4983,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
   });
 
-  // Raised before argument validation, because no argument can make the call legal: reporting
-  // the bad date first would imply that fixing it would help.
+  // Reporting the bad date first would imply that fixing it alone would help.
   it('refuses before it complains about a malformed date', async () => {
     const { client } = createMockedRecurringClient(makeRecurringIcal());
     await assert.rejects(
@@ -5072,8 +5064,8 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
         assert.ok(isInvalidInput(err), `expected InvalidInputError, got ${err}`);
         const message = (err as Error).message;
         assert.match(message, /"Irregular Catch-up"/);
-        assert.match(message, /every occurrence, past and future/);
-        assert.match(message, /cancellation to every attendee/);
+        assert.match(message, /series would be refused: it is not one series with a single repeat rule/);
+        assert.match(message, /occurrence would be refused: it is not one series with a single repeat rule/);
         return true;
       },
     );
@@ -5449,7 +5441,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     assert.deepEqual(result.occurrence, {
       excluded: '2026-09-05T09:00:00',
       written: { kind: 'zoned', zone: 'Australia/Sydney' },
-      previousICalendar: GOLDEN,
+      previousICalendar: `${GOLDEN}\r\n`,
     });
     assert.equal(result.eventId, UID);
     assert.equal(result.url, EVENT_URL);
@@ -5625,7 +5617,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assert.deepEqual(result.occurrence, {
         excluded: '2027-03-17T09:00:00',
         written: { kind: 'zoned', zone: 'Australia/Sydney' },
-        previousICalendar: fixture.stored,
+        previousICalendar: `${fixture.stored}\r\n`,
       });
     });
 
@@ -5638,7 +5630,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
         excluded: '2027-03-17T07:00:00',
         written: { kind: 'zoned', zone: 'Pacific/Auckland' },
         writtenAs: '2027-03-17T09:00:00',
-        previousICalendar: fixture.stored,
+        previousICalendar: `${fixture.stored}\r\n`,
       });
       const [text] = deleteCalendarEventContent({ eventId: UID, url: EVENT_URL, occurrence: result.occurrence }, '');
       assert.ok(text.text.endsWith('Excluded occurrence: 2027-03-17T07:00:00 (written in zone "Pacific/Auckland" as 2027-03-17T09:00:00).'), text.text);
@@ -6043,7 +6035,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       });
       const result = await client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z');
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
-      assert.equal(result.occurrence?.previousICalendar, GOLDEN, 'the recovery copy is returned');
+      assert.equal(result.occurrence?.previousICalendar, `${GOLDEN}\r\n`, 'the recovery copy is returned');
       return { result, queries };
     }
     const unconfirmed = (result: DeleteCalendarEventResult, why: RegExp) => {
@@ -6165,14 +6157,12 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     });
   });
 
-  describe('the whole-series delete is still refused, and says whether occurrence would work', () => {
+  describe('a call that names no part of a series is refused, and says whether occurrence would work', () => {
     it('offers occurrence when the series qualifies', async () => {
       const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
       await assert.rejects(() => client.deleteCalendarEvent(UID), (err: Error) => {
         assert.ok(isInvalidInput(err));
-        assert.match(err.message, /will not delete the whole series/);
-        assert.match(err.message, /To delete one occurrence other than the first, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row\./);
-        assert.match(err.message, /so do not look for one: this server can create a repeating event, but cannot change or delete a whole one\. To delete one/);
+        assert.match(err.message, /occurrence for one other than the first: the recurrenceId of that occurrence's list_calendar_events row\. Nothing was deleted\./);
         return true;
       });
       assertNothingWritten(mockDAVClient);
@@ -6182,8 +6172,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       const meeting = GOLDEN.replace('SUMMARY:Planning sync\r\nSEQUENCE:1\r\nBEGIN:VALARM', 'SUMMARY:Planning sync\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1\r\nBEGIN:VALARM');
       const { client, mockDAVClient } = makeClient(meeting, GOLDEN_INSTANCES);
       await assert.rejects(() => client.deleteCalendarEvent(UID), (err: Error) => {
-        assert.match(err.message, /One occurrence of it cannot be deleted here either: it has attendees or an organizer, and this server writes no repeating event that could mail them\. get_calendar_event still works/);
-        assert.doesNotMatch(err.message, /pass occurrence/);
+        assert.match(err.message, /occurrence would be refused: it has attendees or an organizer, and this server writes no repeating event that could mail them\. Nothing was deleted\. get_calendar_event still works/);
+        assert.doesNotMatch(err.message, /pass (occurrence|series)/i);
         assert.doesNotMatch(err.message, /web interface|Fastmail client/i);
         return true;
       });
@@ -6193,9 +6183,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     it('update\'s refusal names occurrence as the way to change one', async () => {
       const { client } = makeClient(GOLDEN, GOLDEN_INSTANCES);
       await assert.rejects(() => client.updateCalendarEvent(UID, { title: 'New' }), (err: Error) => {
-        assert.match(err.message, /will not update it/);
-        assert.match(err.message, /To change one occurrence, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row, or its start for the first occurrence/);
-        assert.match(err.message, /so do not look for one: this server can create a repeating event, but cannot change or delete a whole one\. To change one/);
+        assert.match(err.message, /occurrence for one: the recurrenceId of that occurrence's list_calendar_events row, or its start for the first occurrence/);
         return true;
       });
     });

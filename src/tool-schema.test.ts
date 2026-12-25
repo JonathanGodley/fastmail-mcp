@@ -874,13 +874,31 @@ describe('update_calendar_event echoes the resolved event id', () => {
     assert.match(code, /content: updateCalendarEventContent\(result, buildBrokenCollectionNote\(result\.brokenCollections, 'write'\)\)/);
   });
 
+  // One read and then left out of `fields` would be accepted and silently ignored.
+  it('passes on every parameter it reads', () => {
+    const code = collectCaseBodies().get('update_calendar_event')!.join('\n');
+    const names = (match: RegExpMatchArray | null) => (match?.[1] ?? '').split(',').map(n => n.trim()).filter(Boolean);
+    const read = names(code.match(/const \{ ([^}]*) \} = args as any;/)).filter(n => n !== 'eventId');
+    assert.ok(read.length > 10, `read only ${read.length} parameters out of the case`);
+    const passed = names(code.match(/const fields = \{ ([^}]*) \};/));
+    assert.deepEqual([...read, 'participants', 'clearFields'].sort(), passed.sort());
+  });
+
+  // A record in a thrown error would never reach the caller, whose client shows the message alone.
+  it('and a whole-series write that failed is returned with its record, not thrown', () => {
+    const source = readFileSync(join(SRC_DIR, 'index.ts'), 'utf8').replace(/\r\n/g, '\n');
+    const branch = source.indexOf('if (error instanceof SeriesWriteError) {\n      return seriesWriteErrorResult(redactSecrets(error.message), error);\n    }');
+    const generic = source.indexOf('Tool execution failed: ');
+    assert.ok(branch > source.indexOf('  } catch (error) {\n    // EVERY branch below') && branch < generic, 'the shared catch returns it before the generic error');
+  });
+
   // The sentences live in deleteCalendarEventContent, whose echo of deleted.eventId and the url
   // is pinned in caldav-client.test.ts; this pins that the case hands it the client's result.
   it('and delete_calendar_event reports its result through deleteCalendarEventContent', () => {
     const body = collectCaseBodies().get('delete_calendar_event');
     assert.ok(body, 'could not find the delete_calendar_event case in src/index.ts');
     const code = body.join('\n');
-    assert.match(code, /const deleted = await davClient\.deleteCalendarEvent\(eventId, occurrence, notify\);/);
+    assert.match(code, /const deleted = await davClient\.deleteCalendarEvent\(eventId, occurrence, notify, \{ series \}\);/);
     assert.match(
       code,
       /return \{ content: deleteCalendarEventContent\(deleted, buildBrokenCollectionNote\(deleted\.brokenCollections, 'write'\)\) \};/,
@@ -1194,7 +1212,7 @@ function findStringifyAliases(source: string): number[] {
 // for a payload serialisation leaves the count at 1 and passes. Everything else has to go
 // through toolJson / redactedJson (see the header for what that does and does not buy).
 const NON_PAYLOAD_STRINGIFY: Record<string, { count: number; why: string }> = {
-  'caldav-client.ts': { count: 1, why: 'the last-resort sort key for calendar rows, never emitted' },
+  'caldav-client.ts': { count: 2, why: 'the last-resort sort key for calendar rows, and the form two reminder lists are compared in; neither is emitted' },
   'coerce.ts': { count: 2, why: 'the seams themselves - toolJson and redactedJson' },
   'contact-card.ts': { count: 1, why: 'echoEntry, which quotes a dropped/added entry into a prose sentence' },
   'jmap-client.ts': { count: 1, why: 'the HTTP request body POSTed to the JMAP endpoint' },

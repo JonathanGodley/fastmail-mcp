@@ -496,6 +496,7 @@ const ARRAY_PARAM_COERCERS: Record<string, string> = {
   'create_calendar_event.reminders': 'caldav-client.ts createCalendarEvent() -> coerceReminders',
   'create_calendar_event.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
   'update_calendar_event.reminders': 'caldav-client.ts updateCalendarEvent() -> coerceReminders',
+  'update_calendar_event.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
   'update_calendar_event.clearFields': 'index.ts coerceStringArrayStrict',
   'archive_email.emailIds': 'index.ts coerceStringArrayStrict',
   'add_labels.mailboxes': 'index.ts coerceStringArrayStrict',
@@ -738,14 +739,13 @@ describe('the calendar write tools advertise transparency with its closed value 
     }
   });
 
-  it('lists transparency among the clearable fields on update_calendar_event', async () => {
-    // The other half of the parameter: `clearFields: ["transparency"]` removes the property.
+  it('lists every clearable field on update_calendar_event', async () => {
     // The enum is what turns a bad field name into an error naming the valid ones, so a
     // missing entry here refuses a documented call rather than silently ignoring it.
     const tools = await listedTools();
     const update = tools.find((t: any) => t.name === 'update_calendar_event');
     assert.deepEqual(arrayItems(update.inputSchema.properties.clearFields).enum, [
-      'description', 'location', 'transparency',
+      'description', 'location', 'transparency', 'recurrenceRule',
     ]);
   });
 });
@@ -1149,6 +1149,24 @@ describe('update_calendar_event clearFields', () => {
       }
     });
   }
+
+  it('refuses a call whose only field is an empty recurrenceRule as one with nothing to update', async () => {
+    assertDistIsCurrent();
+    const env = testEnv();
+    env.FASTMAIL_API_TOKEN = FAKE_API_VALUE;
+    const client = createClient({ env });
+    try {
+      await client.init();
+      for (const recurrenceRule of ['', '  ']) {
+        await assert.rejects(
+          client.call('update_calendar_event', { eventId: 'evt-1', recurrenceRule }),
+          (e: any) => /At least one field to update must be provided/.test(String(e?.message)),
+        );
+      }
+    } finally {
+      client.close();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
