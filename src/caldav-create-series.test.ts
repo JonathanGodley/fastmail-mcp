@@ -360,6 +360,7 @@ describe('the length a repeating event is stored with', () => {
       [{ start: '2027-04-04T02:45:00', end: '2027-04-04T02:15:00+10:00' }, 'DURATION:PT30M', crosses('30 minutes')],
     ];
     for (const [fields, line, said] of cases) {
+      await assert.doesNotReject(created({ ...fields, ...weekly }), line);
       const { event, result } = await created({ ...fields, ...weekly });
       assert.deepEqual(lengthOf(event), [line]);
       assert.equal(describeCreateCalendarEventResult(result).endsWith(said || '").'), true, `${line}: ${describeCreateCalendarEventResult(result)}`);
