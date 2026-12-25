@@ -2386,7 +2386,7 @@ function parseRecurrenceRule(text: string, configuredZone: string, allDay: boole
 /**
  * The `recurrenceRule` parameter as an object, or undefined when it was not passed: a blank string
  * is not a rule, as for `reminders`. A null part reads as left out. Spellings are settled here and
- * the values are not checked: `recurrenceRuleLine` does that, against the start.
+ * the values are otherwise not checked: `recurrenceRuleLine` does that, against the start.
  */
 export function coerceRecurrenceRule(value: unknown): CalendarRecurrenceRule | undefined {
   if (value === undefined || value === null) return undefined;
@@ -2400,13 +2400,22 @@ export function coerceRecurrenceRule(value: unknown): CalendarRecurrenceRule | u
 
   const rule: Record<string, unknown> = Object.fromEntries(Object.entries(raw).filter(([, part]) => part !== null));
   if (typeof rule.frequency === 'string') rule.frequency = rule.frequency.trim().toLowerCase();
-  if (typeof rule.until === 'string') rule.until = rule.until.trim();
+  if (rule.until !== undefined) rule.until = coerceRuleUntil(rule.until);
   for (const part of ['interval', 'count']) {
     const text = rule[part];
     if (typeof text === 'string' && /^\d+$/.test(text.trim())) rule[part] = Number(text);
   }
   rule.byDay = coerceStringArrayStrict(rule.byDay, 'recurrenceRule.byDay')?.map(day => day.toLowerCase());
   return rule as unknown as CalendarRecurrenceRule;
+}
+
+/** `until` in the spellings `start` takes, as a date, a plain clock or a `Z` instant. */
+function coerceRuleUntil(value: unknown): string {
+  try {
+    return formatICalDate(validateAndFormatICalDate(value as string, 'recurrenceRule.until'))!;
+  } catch (err) {
+    throw new InvalidInputError(`${(err as Error).message}. Pass a date (2027-06-30) or a time spelled 2027-06-30T09:00:00, 2027-06-30T09:00:00Z or 2027-06-30T09:00:00+10:00.`);
+  }
 }
 
 // The largest interval `parseRecurrenceRule` reads back.
@@ -2419,7 +2428,7 @@ const WRITABLE_RULE_PARTS = new Set(['frequency', 'interval', 'byDay', 'count', 
  * repeat menu"). `at.untilZone` is the zone a plain clock in `until` is read in, the one a read
  * shows it on. Throws an `InvalidInputError` naming the part for a rule the app's menu cannot make,
  * and `SeriesTooLongError` for one that ends more than a time zone definition's span away, though
- * an all-day, floating or UTC series needs no definition (#146).
+ * an all-day or floating series needs no definition (#146).
  */
 export function recurrenceRuleLine(rule: CalendarRecurrenceRule, at: SeriesStart): string {
   const fault = menuRuleProblem(rule, at);
@@ -5143,15 +5152,27 @@ function newEventCallerZone(event: NewEventTimes): string | undefined {
 /**
  * The start and end lines a new event is stored with. A plain clock is read in `callerZone`, else
  * the configured zone, and written in that zone; a Z/offset value names its own instant and is
- * written as that zone's clock (#257).
+ * written as that zone's clock (#257). A `repeating` event is refused where a single one is
+ * written in UTC or moved forward: every occurrence would take that other clock.
  */
-function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, configuredZone: string) {
+function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, configuredZone: string, repeating: boolean) {
   const zone = callerZone ?? configuredZone;
   const target: WriteTarget = { kind: 'zone', tzid: zone, zone, source: callerZone ? 'caller' : 'default' };
   const sides: WrittenSides = [
     { label: 'start', propName: 'DTSTART', formatted: formatDateTimeProperty('DTSTART', event.start, target, zone, configuredZone, '\r\n') },
     { label: 'end', propName: 'DTEND', formatted: formatDateTimeProperty('DTEND', event.end, target, zone, configuredZone, '\r\n') },
   ];
+  if (repeating) {
+    const secondPass = sides.find(side => side.formatted.secondPass);
+    if (secondPass) {
+      throw new InvalidInputError('A repeating event cannot start or end in the hour that repeats when daylight saving ends, and '
+        + `${secondPass.label} "${echoCallerText(event[secondPass.label])}" falls in its second pass in time zone "${zone}". Pick another time.`);
+    }
+    // A moved end is left: the length of every occurrence is the elapsed time between the two.
+    if (sides[0].formatted.moved) {
+      throw new InvalidInputError(`A repeating event cannot start at "${echoCallerText(event.start)}": daylight saving skips that time that day in time zone "${zone}". Pick another time.`);
+    }
+  }
   settleSecondPass(sides, [], () => zone, '\r\n');
   const [startFormatted, endFormatted] = sides.map(side => side.formatted);
 
@@ -5163,16 +5184,62 @@ function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, con
 }
 
 /**
- * The repeat rule a create with these arguments would write, or undefined for none; throws what
- * the create would throw for the rule or the times.
+ * Everything a new event stores about when it happens, with every refusal its times or its rule
+ * can raise, so that the approval preview refuses what the write does.
  */
-export function newSeriesRule(event: NewEventTimes & { recurrenceRule?: unknown }): CalendarRecurrenceRule | undefined {
+function planNewTimes(event: NewEventTimes, rule: CalendarRecurrenceRule | undefined) {
+  const callerZone = newEventCallerZone(event);
+  // Create's default for a designator-less value, so it is never written floating (#157).
+  const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+  const times = writeNewTimes(event, callerZone, configuredZone, rule !== undefined);
+  const { startLine, endLine, startFrame, endFrame } = times;
+  const ruleLine = rule && foldICalLine(recurrenceRuleLine(rule, { ...seriesStart(startFrame), untilZone: configuredZone }));
+
+  // RFC 5545 §3.6.5 requires a VTIMEZONE for every TZID a component uses. A `text/calendar`
+  // PUT — the only body type this server sends — gets none from Cyrus, so this generates one
+  // instead (see vtimezone.ts). For what a CalDAV PUT does and does not reach on the platform
+  // side, and why, see docs/conventions.md's "The VTIMEZONE residual" (#166).
+  const zoneTzids = referencedZoneTzids([startFrame, endFrame]);
+  const instants = collectZoneInstants([
+    { label: 'start', frame: startFrame },
+    { label: 'end', frame: endFrame },
+  ]);
+  let definitionLines = instants.length === 0 ? [] : Array.from(
+    zoneTzids,
+    tzid => generateVTimezone(tzid, Math.min(...instants), Math.max(...instants), '\r\n'),
+  ).flatMap(block => block.split('\r\n'));
+  if (ruleLine) {
+    // A series' definition has to reach its last occurrence.
+    const bare = ['BEGIN:VCALENDAR', ...definitionLines, 'BEGIN:VEVENT', startLine, endLine, ruleLine, 'END:VEVENT', 'END:VCALENDAR'];
+    const covered = regenerateVTimezones(bare.join('\r\n'), '\r\n', 'refuse').split('\r\n');
+    definitionLines = covered.slice(1, covered.findIndex(isVEventBegin));
+  }
+  return { ...times, configuredZone, zone: callerZone ?? configuredZone, ruleLine, definitionLines };
+}
+
+/** Whether a new single event with these times would be refused for them, up to its time zone definition. */
+export function newTimesRefused(event: NewEventTimes): boolean {
+  try {
+    writeNewTimes(event, newEventCallerZone(event), resolveUsableTimezone(getDefaultTimezone()), false);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The repeat rule a create with these arguments would write, or undefined for none; throws what
+ * the create would throw for the rule or the times. An `until` that has a time is given on the
+ * event's own clock, with that clock's zone as `untilZone`.
+ */
+export function newSeriesRule(
+  event: NewEventTimes & { recurrenceRule?: unknown },
+): { rule: CalendarRecurrenceRule; untilZone?: string } | undefined {
   const rule = coerceRecurrenceRule(event.recurrenceRule);
   if (!rule) return undefined;
-  const configuredZone = resolveUsableTimezone(getDefaultTimezone());
-  const { startFrame } = writeNewTimes(event, newEventCallerZone(event), configuredZone);
-  recurrenceRuleLine(rule, { ...seriesStart(startFrame), untilZone: configuredZone });
-  return rule;
+  const { configuredZone, zone } = planNewTimes(event, rule);
+  if (rule.until === undefined || DATE_ONLY_EVENT_VALUE.test(rule.until)) return { rule };
+  return { rule: { ...rule, until: displayInstant(resolveCalendarInstantMs(rule.until, configuredZone), zone) }, untilZone: zone };
 }
 
 /** A property's first SCHEDULE-AGENT parameter, whole: the one Cyrus reads. */
@@ -6280,45 +6347,25 @@ export class CalDAVCalendarClient {
     const uid = `${Date.now()}-${Math.random().toString(36).slice(2)}@fastmail-mcp`;
     const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
 
-    const callerZone = newEventCallerZone(event);
-
     const callerTransparency = event.transparency !== undefined
       ? normalizeTransparency(event.transparency)
       : undefined;
 
-    // Create's default for a designator-less value, so it is never written floating (#157).
-    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
-
-    const { startLine, endLine, startFrame, endFrame } = writeNewTimes(event, callerZone, configuredZone);
-    const ruleLine = rule && recurrenceRuleLine(rule, { ...seriesStart(startFrame), untilZone: configuredZone });
+    const { startLine, endLine, startFrame, configuredZone, ruleLine, definitionLines } = planNewTimes(event, rule);
     const newReminders = reminders && newEventReminders(reminders, startFrame.frame === 'date');
-
-    // RFC 5545 §3.6.5 requires a VTIMEZONE for every TZID a component uses. A `text/calendar`
-    // PUT — the only body type this server sends — gets none from Cyrus, so this generates one
-    // instead (see vtimezone.ts). For what a CalDAV PUT does and does not reach on the platform
-    // side, and why, see docs/conventions.md's "The VTIMEZONE residual" (#166).
-    const createZoneTzids = referencedZoneTzids([startFrame, endFrame]);
-    const createInstants = collectZoneInstants([
-      { label: 'start', frame: startFrame },
-      { label: 'end', frame: endFrame },
-    ]);
-    const vtimezoneBlocks = createInstants.length === 0 ? [] : Array.from(
-      createZoneTzids,
-      tzid => generateVTimezone(tzid, Math.min(...createInstants), Math.max(...createInstants), '\r\n'),
-    );
 
     const icalLines = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
       'PRODID:-//fastmail-mcp//CalDAV//EN',
-      ...vtimezoneBlocks.flatMap(block => block.split('\r\n')),
+      ...definitionLines,
       'BEGIN:VEVENT',
       `UID:${uid}`,
       `DTSTAMP:${now}`,
       `LAST-MODIFIED:${now}`,
       startLine,
       endLine,
-      ...(ruleLine ? [foldICalLine(ruleLine)] : []),
+      ...(ruleLine ? [ruleLine] : []),
       foldICalLine(`SUMMARY:${escapeICalText(title)}`),
     ];
 
@@ -6386,9 +6433,7 @@ export class CalDAVCalendarClient {
     icalLines.push('END:VCALENDAR');
 
     // Trailing CRLF per RFC 5545 §3.1.
-    const record = icalLines.join('\r\n') + '\r\n';
-    // A series' definition has to reach its last occurrence.
-    const ical = ruleLine ? regenerateVTimezones(record, '\r\n', 'refuse') : record;
+    const ical = icalLines.join('\r\n') + '\r\n';
 
     const createResp = await davCall(() => client.createCalendarObject({
       calendar: targetCal,

@@ -4,7 +4,7 @@
 import { describe, it, mock, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, describeCreateCalendarEventResult, recurrenceRuleLine, seriesEndMs } from './caldav-client.js';
+import { CalDAVCalendarClient, describeCreateCalendarEventResult, newSeriesRule, recurrenceRuleLine, seriesEndMs } from './caldav-client.js';
 import type { CalendarRecurrenceRule } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
@@ -123,7 +123,7 @@ describe('create_calendar_event with a repeat rule', () => {
       { start: '2018-02-10T09:00:00', end: '2018-02-10T10:00:00', timeZone: 'America/Sao_Paulo' }],
     ['all-day, an end date', { frequency: 'weekly', until: '2027-02-07' }, 'FREQ=WEEKLY;UNTIL=20270207T000000Z', {}, ALL_DAY],
     ['all-day, forever', { frequency: 'yearly' }, 'FREQ=YEARLY', {}, ALL_DAY],
-    ['written in UTC', { frequency: 'daily', until: '2027-04-05' }, 'FREQ=DAILY;UNTIL=20270405T235959Z', { start: '2027-04-04T02:30:00+10:00', end: '2027-04-04T02:45:00+10:00' }],
+    ['an end instant with an offset as start may spell it', { frequency: 'weekly', until: '2027-02-27T09:00:00+1000' }, 'FREQ=WEEKLY;UNTIL=20270226T230000Z'],
     ['lenient spellings', JSON.stringify({ frequency: ' Weekly ', interval: '2', byDay: 'Saturday, SUNDAY', count: ' 14', until: null, byMonth: null }), 'FREQ=WEEKLY;INTERVAL=2;BYDAY=SA,SU;COUNT=14'],
     ['a padded end date', { frequency: 'daily', until: ' 2027-02-27 ' }, 'FREQ=DAILY;UNTIL=20270227T125959Z'],
   ];
@@ -209,6 +209,12 @@ describe('create_calendar_event with a repeat rule', () => {
     assert.equal(describeCreateCalendarEventResult(series.result), describeCreateCalendarEventResult(single.result));
   });
 
+  it('takes a series the caller asks for in UTC, which repeats on UTC days', async () => {
+    const { event } = await created({ timeZone: 'UTC', recurrenceRule: { frequency: 'weekly', byDay: ['saturday', 'sunday'] } });
+    assert.deepEqual(event.filter(l => /^(DTSTART|DTEND|RRULE)/.test(l)),
+      ['DTSTART;TZID=UTC:20270102T090000', 'DTEND;TZID=UTC:20270102T100000', 'RRULE:FREQ=WEEKLY;BYDAY=SA,SU']);
+  });
+
   describe('refuses, writing nothing', () => {
     const refuses = async (recurrenceRule: unknown, message: string | RegExp, fields: Partial<CreateFields> = {}, base = TIMED, kind: new (...a: any[]) => Error = InvalidInputError) => {
       const { client, dav } = makeClient();
@@ -223,6 +229,8 @@ describe('create_calendar_event with a repeat rule', () => {
     const shape = 'recurrenceRule must be an object such as {"frequency": "weekly", "byDay": ["monday"], "count": 10}.';
     const taken = ' A new series takes frequency, interval, byDay, and count or until.';
 
+    const UNTIL_FORMS = 'Pass a date (2027-06-30) or a time spelled 2027-06-30T09:00:00, 2027-06-30T09:00:00Z or 2027-06-30T09:00:00+10:00.';
+
     it('a value that is not an object', async () => {
       for (const value of ['weekly', '[]', [], 5, true, '"weekly"', 'null']) await refuses(value, shape);
     });
@@ -236,7 +244,11 @@ describe('create_calendar_event with a repeat rule', () => {
       await refuses({ frequency: 'daily', count: 'ten' }, 'recurrenceRule.count must be a whole number of 1 or more.');
       await refuses({ frequency: 'daily', count: 2, until: '2027-02-07' }, 'recurrenceRule.count cannot be given together with until.');
       await refuses({ frequency: 'daily', until: '2027-01-01' }, 'recurrenceRule.until is before the start.');
-      await refuses({ frequency: 'daily', until: '2027-02-30' }, 'recurrenceRule.until must be a real date, or a date and time.');
+      await refuses({ frequency: 'daily', until: '2027-02-30' }, `recurrenceRule.until is not a real calendar date (got: 2027-02-30). ${UNTIL_FORMS}`);
+      await refuses({ frequency: 'daily', until: 5 }, `recurrenceRule.until must be a string. ${UNTIL_FORMS}`);
+      for (const until of ['2027-02-27T09:00', '2027-02-27T09:00:00.000Z']) {
+        await refuses({ frequency: 'daily', until }, `recurrenceRule.until must be ISO-8601 date or datetime (got: "${until}"). ${UNTIL_FORMS}`);
+      }
       await refuses({ frequency: 'daily', byDay: ['saturday'] }, 'recurrenceRule.byDay is supported only on a weekly or monthly rule.');
       await refuses({ frequency: 'weekly', byDay: ['monday'] }, 'recurrenceRule.byDay must include the weekday of the start.');
       await refuses({ frequency: 'weekly', byDay: [] }, 'recurrenceRule.byDay must include the weekday of the start.');
@@ -258,13 +270,12 @@ describe('create_calendar_event with a repeat rule', () => {
       await refuses({ frequency: 'weekly', byDay: ['friday'] }, /must include the weekday of the start/, friday);
       assert.equal(storedRule((await created({ ...friday, recurrenceRule: { frequency: 'weekly', byDay: ['saturday', 'sunday'] } })).event), 'FREQ=WEEKLY;BYDAY=SA,SU');
     });
-    it('a series with an end too far to write, all-day and UTC ones included', async () => {
+    it('a series with an end too far to write, all-day ones included', async () => {
       const span = /more than 36600 days .* from its first start/;
-      const inUtc = { start: '2027-04-04T02:30:00+10:00', end: '2027-04-04T02:45:00+10:00' };
-      for (const [fields, base] of [[{}, TIMED], [{}, ALL_DAY], [inUtc, TIMED]] as Array<[object, CreateFields]>) {
-        await refuses({ frequency: 'weekly', count: 5300 }, span, fields, base, SeriesTooLongError);
-        await refuses({ frequency: 'daily', count: 999_999_999_999 }, span, fields, base, SeriesTooLongError);
-        assert.equal(storedRule((await created({ ...fields, recurrenceRule: { frequency: 'weekly', count: 5229 } }, base)).event), 'FREQ=WEEKLY;COUNT=5229');
+      for (const base of [TIMED, ALL_DAY]) {
+        await refuses({ frequency: 'weekly', count: 5300 }, span, {}, base, SeriesTooLongError);
+        await refuses({ frequency: 'daily', count: 999_999_999_999 }, span, {}, base, SeriesTooLongError);
+        assert.equal(storedRule((await created({ recurrenceRule: { frequency: 'weekly', count: 5229 } }, base)).event), 'FREQ=WEEKLY;COUNT=5229');
       }
       // The last start may be exactly the longest span away.
       assert.equal(storedRule((await created({ recurrenceRule: { frequency: 'daily', count: 36_601 } }, ALL_DAY)).event), 'FREQ=DAILY;COUNT=36601');
@@ -281,6 +292,48 @@ describe('create_calendar_event with a repeat rule', () => {
 it('recurrenceRuleLine names a start it cannot read', () => {
   assert.throws(() => recurrenceRuleLine({ frequency: 'daily' }, { start: 'soon' }),
     { message: 'start must be a real date, or a date and time with no Z or offset.' });
+});
+
+describe('a repeating event the write refuses is refused by newSeriesRule in the same words', () => {
+  const SECOND_PASS = (side: string) => new RegExp(`^A repeating event cannot start or end in the hour that repeats when daylight saving ends, and ${side} ".*" falls in its second pass in time zone "Australia/Sydney"\\. Pick another time\\.$`);
+  const SKIPPED = /^A repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pick another time\.$/;
+  const late = { start: '2027-04-04T02:30:00+10:00', end: '2027-04-04T03:30:00+10:00' };
+  const skipped = { start: '2027-10-03T02:30:00', end: '2027-10-03T04:00:00' };
+  const cases: Array<[string, Partial<CreateFields>, unknown, RegExp]> = [
+    ['a start in the second pass, monthly', { start: '2029-04-01T02:30:00+10:00', end: '2029-04-01T03:30:00+10:00' }, { frequency: 'monthly', count: 6 }, SECOND_PASS('start')],
+    ['a start in the second pass, weekly', late, { frequency: 'weekly', byDay: ['saturday', 'sunday'], count: 4 }, SECOND_PASS('start')],
+    ['an end in the second pass', { start: '2027-04-04T01:30:00+11:00', end: '2027-04-04T02:30:00+10:00' }, { frequency: 'weekly', byDay: ['saturday', 'sunday'], count: 4 }, SECOND_PASS('end')],
+    ['an end in the second pass, beside a plain start', { start: '2027-04-04T01:30:00', end: '2027-04-04T02:30:00+10:00' }, { frequency: 'daily' }, SECOND_PASS('end')],
+    ['both in the second pass, until that day', { start: late.start, end: '2027-04-04T02:45:00+10:00' }, { frequency: 'daily', until: '2027-04-04' }, SECOND_PASS('start')],
+    ['a start in the skipped hour, counted', skipped, { frequency: 'daily', count: 3 }, SKIPPED],
+    ['a start in the skipped hour, until', skipped, { frequency: 'weekly', until: '2027-10-10T02:30:00' }, SKIPPED],
+    ['a last end out of reach', {}, { frequency: 'daily', count: 36_601 }, /runs for more than 36600 days/],
+    ['a start too early for a time zone definition', { start: '0001-01-06T09:00:00', end: '0001-01-06T10:00:00' }, { frequency: 'weekly' }, /must start on or after 3 January of year 2/],
+    ['an end past the year 9999 in UTC', { timeZone: 'America/New_York', start: '9999-12-31T21:00:00', end: '9999-12-31T22:00:00' }, { frequency: 'weekly' }, /must end before year 10000/],
+    ['an event 200 years long', { end: '2227-01-02T10:00:00' }, { frequency: 'yearly' }, /^Event spans \d+ days/],
+    ['an end before the start', { end: '2027-01-01T10:00:00' }, { frequency: 'weekly' }, /^end must be later than start/],
+    ['a rule the start does not fit', {}, { frequency: 'weekly', byDay: ['monday'] }, /must include the weekday of the start/],
+  ];
+  for (const [name, fields, recurrenceRule, message] of cases) {
+    it(name, async () => {
+      const event = { ...TIMED, ...fields, recurrenceRule };
+      const { client, dav } = makeClient();
+      let refusal = '';
+      await assert.rejects(client.createCalendarEvent(event), (err: Error) => {
+        assert.ok(err instanceof InvalidInputError);
+        assert.match(err.message, message);
+        refusal = err.message;
+        return true;
+      });
+      assert.equal(dav.createCalendarObject.mock.callCount(), 0);
+      assert.throws(() => newSeriesRule(event), { message: refusal });
+    });
+  }
+  it('while a single event at a skipped time is still moved forward, and a series may start in the first pass', async () => {
+    assert.ok((await created(skipped)).lines.includes('DTSTART;TZID=Australia/Sydney:20271003T033000'));
+    const first = await created({ start: '2027-04-04T02:30:00', end: '2027-04-04T04:00:00', recurrenceRule: { frequency: 'daily' } });
+    assert.ok(first.lines.includes('DTSTART;TZID=Australia/Sydney:20270404T023000'));
+  });
 });
 
 // Create writes no floating event, so only the rule itself is reached.

@@ -1609,7 +1609,7 @@ const TOOLS = [
             reminders: remindersSchemaProperty('Omitted, the event follows its calendar\'s default reminders, if the calendar has any, as an event made in Fastmail does; [] makes an event with none.'),
             recurrenceRule: {
               type: ['object', 'string'],
-              description: 'Makes the event repeat, in the shape get_calendar_event shows: { frequency, interval?, byDay?, count? or until? }, as an object or as one JSON string. With neither count nor until it repeats forever. Any other part is refused. Each occurrence keeps the clock time of `start` in the zone the event is written in, or its UTC time where the response says it was written in UTC. A month or year without the start\'s date (the 31st, 29 February) has no occurrence. Once made, a series cannot be changed, or deleted whole, with this server\'s tools; delete_calendar_event can delete some single occurrences.',
+              description: 'Makes the event repeat, in the shape get_calendar_event shows: { frequency, interval?, byDay?, count? or until? }, as an object or as one JSON string. With neither count nor until it repeats forever. Any other part is refused. Each occurrence keeps the clock time of `start` in the zone the event is written in. A start in an hour daylight saving skips, or a start or end in the second pass of one it repeats, is refused with a rule. A month or year without the start\'s date (the 31st, 29 February) has no occurrence. Once made, a series cannot be changed, or deleted whole, with this server\'s tools; delete_calendar_event can delete some single occurrences.',
               properties: {
                 frequency: { type: 'string', description: '"daily", "weekly", "monthly" or "yearly". Weekly alone repeats on the weekday of `start`, monthly alone on its day of the month.' },
                 interval: { type: ['integer', 'string'], description: 'Every how many days, weeks, months or years; default 1. On a weekly rule a week runs Monday to Sunday.' },
@@ -1621,7 +1621,7 @@ const TOOLS = [
                 count: { type: ['integer', 'string'], description: 'How many occurrences, the first included. Not with until.' },
                 until: {
                   type: 'string',
-                  description: `When the series ends. A date includes that whole day in the event's zone, and is the only form an all-day event takes; a time with no Z or offset is on the ${CONFIGURED_TIMEZONE} clock, as reads show it, whatever \`timeZone\` says, and an occurrence starting at that time is included.`,
+                  description: `When the series ends. A date includes that whole day in the event's zone, and is the only form an all-day event takes; a time with no Z or offset is on the ${CONFIGURED_TIMEZONE} clock, as reads show it, whatever \`timeZone\` says, and takes the spellings \`start\` takes; an occurrence starting at that time is included.`,
                 },
               },
             },

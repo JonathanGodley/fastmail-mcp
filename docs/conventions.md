@@ -471,8 +471,8 @@ input. `src/approval-preview.ts` puts them there
   told or cancelled, sends no reply to an organizer and holds no guest line this server
   cannot read (shown as `4_unreadable_guests`, on a delete too). A calendar that is not found,
   a plan that cannot be made, and a write the preview shows as refused all ask. A refusal the
-  preview does not look for (an end before the start, say) gets no decision, and the write
-  then refuses. A reminder by email goes to this account alone, so it is not counted. Claude Code lets a call run when a hook fails and no `ask` rule
+  preview does not look for (an end before the start, say, with a repeat rule or without) gets
+  no decision, and the write then refuses. A reminder by email goes to this account alone, so it is not counted. Claude Code lets a call run when a hook fails and no `ask` rule
   matches, so a hook entry for a tool on the `allow` list carries `onFailure: "block"`
   (measured, in the issue).
 - **This is not a confirmation step for the model.** A flag such as `allowEntryReplace` records
@@ -494,6 +494,9 @@ input. `src/approval-preview.ts` puts them there
   event (#278) shows the refusal's reason as `3_refused` instead of saying it cannot tell. A
   change to this account's own free/busy or reminders on an invitation it received (#287)
   shows `3_email` as no, by default, since that write always goes with scheduling off.
+  A create that repeats says so as `3_repeats` (#146), an `until` with a time given on the
+  event's own clock and its zone named. A rule or reminders the write would refuse, or a
+  series too long or too far off for a time zone definition, show as `3_refused`.
   Reminders are said in words (#200): a create shows the ones it sets as `3_reminders`, and an
   update shows `5_reminders_added` and `5_reminders_removed`, taken from the same run of the
   write. An update that would be refused for removing a reminder without `replaceReminders`

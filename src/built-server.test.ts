@@ -448,8 +448,8 @@ describe('edit_draft advertises the clearFields enum on its array elements', () 
 //      `parseEmailFields`.
 //
 // The walk covers top-level tool parameters and the properties of one that is itself an object
-// (`recurrenceRule.byDay`). It does not reach inside an array's items, and no test enforces that
-// bound.
+// (`recurrenceRule.byDay`). It does not reach an array's items, an object declared inside a
+// `oneOf` or `anyOf` branch, or anything two levels down, and no test enforces that bound.
 
 // The accepted string-form sentences, matched by substring. LENIENT_LIST_DESC and
 // LENIENT_OBJECT_LIST_DESC (src/index.ts) are copied verbatim because index.ts has no

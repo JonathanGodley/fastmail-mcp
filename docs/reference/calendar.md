@@ -177,11 +177,11 @@ A rule this server cannot carry whole (a part RFC 5545 and RFC 7529 do not defin
 - `frequency` (required): `daily`, `weekly`, `monthly` or `yearly`. On its own, a weekly rule repeats on the start's weekday and a monthly one on its day of the month. A month or year without the start's date (the 31st, 29 February) has no occurrence.
 - `interval`: every how many days, weeks, months or years. On a weekly rule a week runs Monday to Sunday.
 - `byDay`: on a weekly rule, the weekdays by name; on a monthly rule, one weekday from `1st` to `4th` or `last`, such as `2nd tuesday`. It must include the day `start` falls on in the event's zone, and is refused on a daily or yearly rule.
-- `count` (occurrences, the first included) or `until`, never both; with neither, the series has no end. `until` as a date includes that whole day in the event's zone. As a time with no `Z`/offset it is on the configured zone's clock, whatever `timeZone` says, because that is how a read shows it; an all-day series takes a date only.
+- `count` (occurrences, the first included) or `until`, never both; with neither, the series has no end. `until` as a date includes that whole day in the event's zone. As a time with no `Z`/offset it is on the configured zone's clock, whatever `timeZone` says, because that is how a read shows it; the spellings are those `start` takes. An all-day series takes a date only.
 
 Any other part, `firstDayOfWeek` and `byMonth` included, is refused by name, so the rule of a series made elsewhere cannot always be passed back. A rule read from a series made here can be, and stores the same rule. The whole object may also be sent as a JSON string.
 
-What is stored is what the web app stores for the same choice ([measured](../fastmail-action-availability.md#authoring-the-rest-of-the-repeat-menu)). Every occurrence keeps the start's clock time in the event's zone across daylight saving; an event written in UTC (see [Writing calendar times](#writing-calendar-times)) repeats at its UTC time. A series with an end more than 36,600 days (about 100 years) after its start, or past the year 9999, is refused. One with no end carries a time zone definition covering that span.
+What is stored is what the web app stores for the same choice ([measured](../fastmail-action-availability.md#authoring-the-rest-of-the-repeat-menu)). Every occurrence keeps the start's clock time in the event's zone across daylight saving. So a start in an hour the clocks skip is refused with a rule, where a single event is moved forward, and so is a start or end in the second pass of an hour they repeat, where a single event is written in UTC (see [Writing calendar times](#writing-calendar-times)). A series with an end more than 36,600 days (about 100 years) after its start, or past the year 9999, is refused. One with no end carries a time zone definition covering that span.
 
 ## Writing calendar times
 
@@ -295,7 +295,7 @@ The read tools still list and return such an event, read block by block, so its 
 
 **A record whose event data this server could not read is listed, marked `unreadable: true`** ([#239](https://github.com/JonathanGodley/fastmail-mcp/issues/239)). `list_calendar_events` gives it the `"Untitled"` row carrying only its `id` and `url`, and adds one trailing `Note:`: its title, times, free/busy and whether it repeats are unknown. The calendar server returns such a record when its `calendar-data` failed, came back empty, or came back as something other than text, and a retry may then read it. Three layouts give the same row on every read, so a retry does not help them: `calendar-data` split across two CDATA sections, which a server can send for an event whose own text contains `]]>` (so such an invitation lists as `unreadable`, and update and delete refuse it), `calendar-data` mixing plain text with a CDATA section, and a record whose only `BEGIN:VEVENT` line is legally folded, which the block reader above does not unfold.
 
-`create_calendar_event` can make a repeating event (see [Making a repeating event](#making-a-repeating-event)), so once made it can be changed, answered or deleted whole only in Fastmail itself.
+`create_calendar_event` can make a repeating event (see [Making a repeating event](#making-a-repeating-event)). Changing, answering or deleting a whole one is done in Fastmail itself.
 
 ### Deleting one occurrence
 

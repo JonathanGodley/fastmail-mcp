@@ -247,6 +247,52 @@ describe('a create\'s approval states its repeat rule', () => {
       else assert.match(out.updatedInput['3_refused'], refusal);
     }
   });
+  it('gives an end at a time on the event\'s own clock, and names the zone', async () => {
+    const until = async (configuredZone: string, timeZone: string | undefined, value: string) => {
+      setDefaultTimezone(configuredZone);
+      try {
+        const input = { ...event, start: '2027-01-02T09:00:00', end: '2027-01-02T10:00:00', ...(timeZone ? { timeZone } : {}) };
+        return (await shown({ frequency: 'daily', until: value }, input)).updatedInput['3_repeats'];
+      } finally {
+        setDefaultTimezone('Europe/London');
+      }
+    };
+    assert.equal(await until('Australia/Sydney', 'America/New_York', '2027-01-10T09:00:00'), 'daily, until 2027-01-09T17:00:00 (America/New_York time)');
+    assert.equal(await until('America/New_York', 'Australia/Sydney', '2027-01-10T08:00:00'), 'daily, until 2027-01-11T00:00:00 (Australia/Sydney time)');
+    assert.equal(await until('Australia/Sydney', undefined, '2027-01-10T09:00:00Z'), 'daily, until 2027-01-10T20:00:00 (Australia/Sydney time)');
+    assert.equal(await until('Australia/Sydney', 'America/New_York', '2027-01-10'), 'daily, until 2027-01-10');
+  });
+  it('shows the write\'s refusal of the times a series cannot have, and asks', async () => {
+    const at = (start: string, end: string, rest = {}) => ({ ...event, start, end, ...rest });
+    const daily = { frequency: 'daily' };
+    setDefaultTimezone('Australia/Sydney');
+    try {
+      for (const [rule, input, refusal] of [
+        [{ frequency: 'monthly', count: 6 }, at('2029-04-01T02:30:00+10:00', '2029-04-01T03:30:00+10:00'), /in the hour that repeats/],
+        [daily, at('2027-04-04T01:30:00+11:00', '2027-04-04T02:30:00+10:00'), /in the hour that repeats/],
+        [daily, at('2027-10-03T02:30:00', '2027-10-03T04:00:00'), /daylight saving skips that time/],
+        [{ frequency: 'daily', count: 36_601 }, at('2027-01-02T09:00:00', '2027-01-02T10:00:00'), /more than 36600 days/],
+        [{ frequency: 'weekly' }, at('0001-01-06T09:00:00', '0001-01-06T10:00:00'), /3 January of year 2/],
+        [daily, at('9999-12-31T21:00:00', '9999-12-31T22:00:00', { timeZone: 'America/New_York' }), /before year 10000/],
+        [{ frequency: 'yearly' }, at('2027-01-02T09:00:00', '2227-01-02T10:00:00'), /Event spans \d+ days/],
+      ] as Array<[object, object, RegExp]>) {
+        const out = await shown(rule, input);
+        assert.match(out.updatedInput['3_refused'], refusal);
+        assert.equal(out.permissionDecision, 'ask');
+        assert.equal(out.updatedInput['3_repeats'], undefined);
+      }
+    } finally {
+      setDefaultTimezone('Europe/London');
+    }
+  });
+  it('treats an end before the start as it does without a rule: nothing said, no decision', async () => {
+    const backwards = { ...event, end: '2027-01-01T10:00:00Z' };
+    for (const rule of [undefined, { frequency: 'weekly' }, 'often']) {
+      const out = await shown(rule, backwards);
+      assert.equal(out.permissionDecision, undefined);
+      assert.deepEqual(Object.keys(out.updatedInput).filter(key => /^\d_/.test(key)), ['1_calendar']);
+    }
+  });
   it('is absent from an event that does not repeat', async () => {
     assert.ok(!('3_repeats' in (await shown(undefined)).updatedInput));
   });
