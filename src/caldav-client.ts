@@ -1660,20 +1660,45 @@ function isRemakeable(master: string, configuredZone: string): boolean {
 }
 
 /** A repeat rule in a form two spellings of it share: the server writes its parts in an order of its own and leaves defaults out. */
-const ruleState = (rule: string | undefined) => (rule ?? '').trim().toUpperCase().split(';')
-  .filter(part => part !== 'INTERVAL=1' && part !== 'WKST=MO').map(part => part.split(',').sort().join()).sort().join(';');
+const ruleState = (line: string) => line.slice(findValueBoundary(line) + 1).trim().toUpperCase().split(';')
+  .filter(part => part !== 'INTERVAL=1' && part !== 'WKST=MO').map((part) => {
+    const [name, values = ''] = part.split('=');
+    return `${name}=${values.split(',').map(value => value.replace(/^\+/, '')).sort().join()}`;
+  }).sort().join(';');
+
+/** A start in a form two spellings of it share; the zone counts, since it sets the clock of the occurrences after it. */
+const startState = (line: string) => {
+  const { frame, tzid, value } = describeDateProperty(line);
+  return [frame, tzid === undefined ? '' : canonicalZoneName(tzid), value].join(':');
+};
+
+/** An ORGANIZER or ATTENDEE line in a form two spellings of it share, without the delivery results the server keeps on one. */
+const personState = (line: string) => {
+  const split = splitPropertyLine(line);
+  if (!split) return line;
+  const params = split.head.slice(1).filter(p => paramName(p) !== 'SCHEDULE-STATUS').map(p => `${paramName(p)}=${paramValue(p)}`);
+  return [...params.sort(), asciiLower(split.value)].join(';');
+};
 
 /**
  * Whether a record read back holds what `written` does. Compared by meaning, since Cyrus stores
  * its own serialisation of what it is sent (a length of 5400 seconds comes back as 1 hour 30). The
- * number this write raised on every block tells it from the record before it.
+ * number this write raised on every block tells it from the record before it. Covers which
+ * occurrences there are and who is on the event, beside the fields a change can set.
  */
 function storesSeriesAs(held: string, written: string, configuredZone: string): boolean {
+  const each = (block: string, name: string, stateOf: (line: string) => string) =>
+    [...new Set(parseAllICalProperties(block, name).map(line => `${name} ${stateOf(line)}`))].sort();
   const state = (data: string) => extractVEventBlocks(data).map(block => [
-    ...parseAllICalProperties(block, 'RECURRENCE-ID').map(occurrenceNameKey),
+    ...each(block, 'RECURRENCE-ID', occurrenceNameKey),
+    appliesToRange(block),
+    ...each(block, 'DTSTART', startState),
     ...Object.values(occurrenceContent(block, configuredZone)),
     ...[...new Set(exclusionLines(block).map(occurrenceNameKey))].sort(),
-    ruleState(parseICalValue(block, 'RRULE')),
+    ...['RRULE', 'EXRULE'].flatMap(name => each(block, name, ruleState)),
+    // A series that has one is refused, so any here is the server's.
+    ...each(block, 'RDATE', line => line),
+    ...['ORGANIZER', 'ATTENDEE'].flatMap(name => each(block, name, personState)),
     Number(parseICalValue(block, 'SEQUENCE') ?? 0),
   ].join('\n')).sort().join('\n\n');
   return state(held) === state(written);
@@ -4790,9 +4815,11 @@ class UnreadableDavAnswerError extends Error {
  * or one cut short, as an empty calendar, so this throws `UnreadableDavAnswerError` on one. RFC
  * 4791 sections 7.8 and 7.9 require a multistatus, so an empty body fails too. A non-2xx answer
  * passes untouched, for tsdav's own throw and `isAddressedResourceMissing`. Always a function: an
- * explicit `undefined` would override the client's `fetchOverride`.
+ * explicit `undefined` would override the client's `fetchOverride`. `onAnswer` gets each answer passed on as read.
  */
-function checkedReadFetch(client: DAVClient, calendar: DAVCalendar): typeof globalThis.fetch {
+function checkedReadFetch(
+  client: DAVClient, calendar: DAVCalendar, onAnswer?: (body: string, status: number, contentType: string | null) => void,
+): typeof globalThis.fetch {
   const baseFetch = client.fetchOverride ?? globalThis.fetch;
   return async (input, init) => {
     const response = await baseFetch(input, init);
@@ -4803,8 +4830,23 @@ function checkedReadFetch(client: DAVClient, calendar: DAVCalendar): typeof glob
       || !multistatusClosesWhole(body)) {
       throw new UnreadableDavAnswerError(calendar);
     }
+    onAnswer?.(body, response.status, response.headers.get('content-type'));
     return response;
   };
+}
+
+/** An answer already received, as tsdav's own `davRequest` reads it. */
+function readMultistatus(body: string, status: number, contentType: string | null, url: string): Promise<DAVResponse[]> {
+  return davRequest({
+    url,
+    init: { method: 'REPORT', body: undefined },
+    convertIncoming: false,
+    // The `Response` constructor throws on a body for a null-body status.
+    fetch: async () => new Response(status === 204 || status === 205 ? null : body, {
+      status,
+      headers: contentType === null ? {} : { 'content-type': contentType },
+    }),
+  });
 }
 
 /**
@@ -4815,16 +4857,7 @@ function checkedReadFetch(client: DAVClient, calendar: DAVCalendar): typeof glob
 async function parsesAsMultistatus(body: string, status: number, contentType: string | null, url: string): Promise<boolean> {
   let entries: DAVResponse[];
   try {
-    entries = await davRequest({
-      url,
-      init: { method: 'REPORT', body: undefined },
-      convertIncoming: false,
-      // The `Response` constructor throws on a body for a null-body status.
-      fetch: async () => new Response(status === 204 || status === 205 ? null : body, {
-        status,
-        headers: contentType === null ? {} : { 'content-type': contentType },
-      }),
-    });
+    entries = await readMultistatus(body, status, contentType, url);
   } catch {
     return false;
   }
@@ -8320,11 +8353,28 @@ export class CalDAVCalendarClient {
     };
   }
 
-  /** The record's own url read again. */
-  private async readRecord(client: DAVClient, { calendar, object }: CalendarObjectMatch): Promise<DAVCalendarObject | undefined> {
-    return (await client.fetchCalendarObjects({
-      calendar, objectUrls: [object.url], urlFilter: calendarResourceUrlFilter(calendar.url), fetch: checkedReadFetch(client, calendar),
-    }))[0];
+  /**
+   * The record's own url read again. `gone` only when a read that succeeded says so of this
+   * record, or holds no record at all; tsdav raises one error for that and for a read that itself
+   * got a 404, so the answer is looked at again. Neither is set when the answer does not say.
+   */
+  private async readRecord(client: DAVClient, { calendar, object }: CalendarObjectMatch): Promise<{ held?: DAVCalendarObject; gone?: true }> {
+    const wanted = addressComparisonKey(object.url);
+    const isWanted = (url: unknown) => typeof url === 'string' && addressComparisonKey(resolveResponseHref(url, calendar.url)) === wanted;
+    let answer: [body: string, status: number, contentType: string | null] | undefined;
+    try {
+      const objects = await client.fetchCalendarObjects({
+        calendar, objectUrls: [object.url], urlFilter: calendarResourceUrlFilter(calendar.url),
+        fetch: checkedReadFetch(client, calendar, (body, status, contentType) => { answer = [body, status, contentType]; }),
+      });
+      const held = objects.find(o => isWanted(o.url));
+      return held ? { held } : answer && objects.length === 0 ? { gone: true } : {};
+    } catch (err) {
+      if (!answer || !isAddressedResourceMissing(err)) throw err;
+      const entries = await readMultistatus(...answer, calendar.url);
+      if (entries.some(entry => isWanted(entry.href) && (entry.status === 404 || entry.status === 410))) return { gone: true };
+      throw err;
+    }
   }
 
   /**
@@ -8351,21 +8401,24 @@ export class CalDAVCalendarClient {
 
     let why = 'what the calendar server now holds is neither the series as it was nor what was asked for';
     try {
-      const held = (await this.readRecord(client, match))?.data;
-      if (typeof held !== 'string') {
+      const read = await this.readRecord(client, match);
+      const held = read.held?.data;
+      if (read.gone) {
+        if (written === undefined) return undefined;
+        why = 'the calendar server no longer holds the event';
+      } else if (typeof held !== 'string') {
         why = 'the read that would show it did not return the event';
       } else if (written !== undefined && storesSeriesAs(held, written, configuredZone)) {
         return undefined;
       } else if (recordText(held) === recordText(before)) {
-        throw failed(sendError
-          ? `${sendError.message}. The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again.`
-          : `Nothing was ${OCCURRENCE_DONE[verb]}: the calendar server answered the ${verb} as a success, but still holds "${echoCallerText(title)}" as it was.`);
+        throw failed((sendError
+          ? `${sendError.message}. The series read as unchanged just afterwards, but the write`
+          : `The calendar server answered the ${verb} as a success, but "${echoCallerText(title)}" read as unchanged just afterwards. The write`)
+          + ' may still land: check it with list_calendar_events before trying again.');
       }
     } catch (err) {
       if (err instanceof SeriesWriteError) throw err;
-      const gone = isAddressedResourceMissing(err);
-      if (gone && written === undefined) return undefined;
-      why = gone ? 'the calendar server no longer holds the event' : 'the read that would show it failed';
+      why = 'the read that would show it failed';
     }
     return `Not confirmed: the ${verb} of every occurrence of "${echoCallerText(title)}" ${sendError ? `gave an error (${sendError.message})` : 'was sent'}, `
       + `and ${why}, so whether it was done is unknown; check it with list_calendar_events.`;
@@ -8385,7 +8438,7 @@ export class CalDAVCalendarClient {
   ): Promise<string | undefined> {
     const { object } = match;
     const text = recordText;
-    const readRecord = () => davCall(() => this.readRecord(client, match));
+    const readRecord = async () => (await davCall(() => this.readRecord(client, match))).held;
     try {
       let etag = (answer as { headers?: { get?: (name: string) => string | null } })?.headers?.get?.('etag');
       if (!etag) {

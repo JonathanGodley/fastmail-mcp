@@ -3,11 +3,12 @@
 
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import type { DAVClient } from 'tsdav';
+import { fetchCalendarObjects, type DAVClient } from 'tsdav';
 import { CalDAVCalendarClient, SeriesWriteError, deleteCalendarEventContent, seriesWriteErrorResult, updateCalendarEventContent } from './caldav-client.js';
 import type { UpdateEventFields } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
+import { dataProp, etagProp, makeFakeCalDAVServer, multistatus, resp, type FakeOverride } from './testing/caldav-fake-server.js';
 import { makeMockDAVClient, scheduleAddressStubs } from './testing/caldav-mock.js';
 
 type PutParams = Parameters<DAVClient['updateCalendarObject']>[0];
@@ -72,7 +73,7 @@ const definitionOf = (data: string) => data.split('BEGIN:VEVENT')[0];
 type OnWrite = (land: (as?: string) => void, sent: string | undefined) => unknown;
 const lands: OnWrite = (land) => { land(); return { status: 204 }; };
 
-function makeServer(stored: string, addresses: string[] | Error = [`mailto:${LOGIN}`], onWrite: OnWrite = lands) {
+function makeServer(stored: string, addresses: string[] | Error = [`mailto:${LOGIN}`], onWrite: OnWrite = lands, onReadBack?: () => FakeOverride) {
   let held: string | undefined = stored;
   const puts: PutParams[] = [];
   const deletes: DeleteParams[] = [];
@@ -80,10 +81,12 @@ function makeServer(stored: string, addresses: string[] | Error = [`mailto:${LOG
   (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: CAL_URL }], {
     ...scheduleAddressStubs(addresses instanceof Error ? [] : addresses),
     ...(addresses instanceof Error ? { propfind: mock.fn(async () => { throw addresses; }) } : {}),
-    fetchCalendarObjects: mock.fn(async () => {
-      if (held == null) throw new Error('Collection query failed: 404 Not Found. ');
-      return [{ data: held, url: EVENT_URL, etag: '"v0"' }];
-    }),
+    // The read after a write names the record's url, and goes through the library's own code.
+    fetchOverride: ((...request) => makeFakeCalDAVServer(
+      { [CAL_URL]: held == null ? [] : [{ href: EVENT_URL, data: held, etag: '"v0"' }] }, onReadBack,
+    ).fetch(...request)) as typeof globalThis.fetch,
+    fetchCalendarObjects: mock.fn(async (p: Parameters<typeof fetchCalendarObjects>[0]) =>
+      (p.objectUrls ? fetchCalendarObjects(p) : [{ data: held!, url: EVENT_URL, etag: '"v0"' }])),
     updateCalendarObject: mock.fn(async (p: PutParams) => {
       puts.push(p);
       const sent = p.calendarObject.data as string;
@@ -725,8 +728,8 @@ describe('a whole-series write judged by what the server then stores', () => {
 
   it('a success answer that stored nothing is not reported as done', async () => {
     for (const status of [202, 204, 207]) {
-      await assert.rejects(() => remove(answers(status, false)), failsWithRecord(/^Nothing was deleted: the calendar server answered the delete as a success, but still holds "Planning" as it was\.$/));
-      for (const fields of UPDATES) await assert.rejects(() => update(fields, answers(status, false)), failsWithRecord(/^Nothing was changed: the calendar server answered the update as a success, /));
+      await assert.rejects(() => remove(answers(status, false)), failsWithRecord(/^The calendar server answered the delete as a success, but "Planning" read as unchanged just afterwards\. The write may still land: check it with list_calendar_events before trying again\.$/));
+      for (const fields of UPDATES) await assert.rejects(() => update(fields, answers(status, false)), failsWithRecord(/^The calendar server answered the update as a success, [\s\S]*may still land/));
     }
   });
 
@@ -761,6 +764,72 @@ describe('a whole-series write judged by what the server then stores', () => {
     assert.equal((await accepted(update({ end: '2027-01-07T10:30:00' }, respell))).unconfirmed, undefined);
     const dropsExclusion: OnWrite = (land, sent) => { land(sent!.replace(/^EXDATE.*\r\n/m, '')); return { status: 204 }; };
     assert.match((await accepted(update({ title }, dropsExclusion))).unconfirmed?.failure ?? '', /^Not confirmed/);
+  });
+
+  const readsAs = async (stored: string, fields: UpdateEventFields, alter: (sent: string) => string) => {
+    const { client } = makeServer(stored, undefined, (land, sent) => { land(alter(sent!)); return { status: 204 }; });
+    return (await accepted(client.updateCalendarEvent(UID, { series: true, ...fields }))).unconfirmed?.failure;
+  };
+
+  it('a stored copy with other occurrences or other people than were sent is not confirmed', async () => {
+    const intoMaster = (line: string) => (sent: string) => sent.replace('RRULE:FREQ=WEEKLY\r\n', `RRULE:FREQ=WEEKLY\r\n${line}\r\n`);
+    const own = record([inserted(SERIES, OURS, `ATTENDEE;CN="Owner";PARTSTAT=ACCEPTED:mailto:${LOGIN}`), OWN]);
+    const cases: Array<[string, string, (sent: string) => string]> = [
+      ['an extra date', EDITED, intoMaster(at('RDATE', '20270301T090000'))],
+      ['an exclusion rule', EDITED, intoMaster('EXRULE:FREQ=MONTHLY')],
+      ['a second rule', EDITED, intoMaster('RRULE:FREQ=DAILY')],
+      ['a range', EDITED, sent => sent.replace('RECURRENCE-ID;', 'RECURRENCE-ID;RANGE=THISANDFUTURE;')],
+      ['an organizer', EDITED, intoMaster('ORGANIZER:mailto:boss@example.com')],
+      ['a guest', EDITED, intoMaster(GUEST)],
+      ['another answer from a person', own, sent => sent.replace('PARTSTAT=ACCEPTED', 'PARTSTAT=DECLINED')],
+      ['a zone with the same time that day', EDITED, sent => sent.replace(at('DTSTART', '20270107T090000'), 'DTSTART;TZID=Asia/Magadan:20270107T090000')],
+    ];
+    for (const [name, stored, alter] of cases) {
+      assert.match(await readsAs(stored, { title }, alter) ?? 'reported as done', /^Not confirmed/, name);
+      assert.equal(await readsAs(stored, { title }, sent => sent), undefined, name);
+    }
+    // The same person as the server may write them back.
+    assert.equal(await readsAs(own, { title }, sent => sent.replace(/ATTENDEE;.*/, `ATTENDEE;PARTSTAT=ACCEPTED;SCHEDULE-STATUS=1.1;CN=Owner:MAILTO:${LOGIN}`)), undefined);
+  });
+
+  it('a start that names no instant is compared as it is written', async () => {
+    const floating = record([vevent('DTSTART:20270105T090000', 'DTEND:20270105T100000', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3')], []);
+    const fields = { start: '2027-01-05T11:00:00', end: '2027-01-05T12:00:00' };
+    assert.match(await readsAs(floating, fields, sent => sent.replace('DTSTART:20270105T110000', 'DTSTART:20270105T030000')) ?? 'reported as done', /^Not confirmed/);
+    assert.equal(await readsAs(floating, fields, sent => sent), undefined);
+  });
+
+  it('a rule\'s weekdays compare in any order, with or without a plus sign', async () => {
+    const weekly = record([swapped(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;BYDAY=TU,TH', EXDATE: undefined })]);
+    assert.equal(await readsAs(weekly, { title }, sent => sent.replace('BYDAY=TU,TH', 'BYDAY=TH,TU')), undefined);
+    assert.match(await readsAs(weekly, { title }, sent => sent.replace('BYDAY=TU,TH', 'BYDAY=TH,WE')) ?? 'reported as done', /^Not confirmed/);
+    const monthly = record([swapped(SERIES, { RRULE: 'RRULE:FREQ=MONTHLY;BYDAY=+1TH', EXDATE: undefined })]);
+    assert.equal(await readsAs(monthly, { title }, sent => sent.replace('+1TH', '1TH')), undefined);
+    assert.match(await readsAs(monthly, { title }, sent => sent.replace('+1TH', '-1TH')) ?? 'reported as done', /^Not confirmed/);
+  });
+
+  it('the read after the write is judged on the record it asked for, not on another in the answer', async () => {
+    const path = new URL(EVENT_URL).pathname;
+    const other = resp(path.replace('series.ics', 'b.ics'), etagProp('"b"') + dataProp(EDITED));
+    let sent: string | undefined;
+    const store: OnWrite = (land, data) => { land(); sent = data; return { status: 204 }; };
+    const back = (body: () => string) => makeServer(EDITED, undefined, store, () => ({ body: multistatus(body()) })).client;
+    const updated = await accepted(back(() => other + resp(path, etagProp('"v1"') + dataProp(sent!))).updateCalendarEvent(UID, { series: true, title }));
+    assert.equal(updated.unconfirmed, undefined);
+    const missing = (at: string) => `<d:response><d:href>${at}</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>`;
+    const remove = (body: string) => accepted(back(() => body).deleteCalendarEvent(UID, undefined, undefined, { series: true }));
+    assert.equal((await remove(other + missing(path))).series?.failure, undefined, 'its own not-found, beside another record');
+    assert.match((await remove(other)).series?.failure ?? '', /^Not confirmed: .*the read that would show it did not return the event/);
+    assert.match((await remove(missing(path.replace('series.ics', 'b.ics')))).series?.failure ?? '', /^Not confirmed/, 'the not-found of another record');
+    assert.equal((await remove('')).series?.failure, undefined, 'an empty answer holds no record');
+  });
+
+  it('a read after the write that itself fails never shows a delete done', async () => {
+    for (const status of [404, 410, 503]) {
+      const { client } = makeServer(EDITED, undefined, () => ({ status: 204 }), () => ({ status, body: 'no', contentType: 'text/plain' }));
+      const removed = await accepted(client.deleteCalendarEvent(UID, undefined, undefined, { series: true }));
+      assert.match(removed.series?.failure ?? '', /^Not confirmed: .*the read that would show it failed/, String(status));
+    }
   });
 
   it('the failure\'s result is an error holding the record as data', () => {
