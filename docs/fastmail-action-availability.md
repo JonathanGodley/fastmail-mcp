@@ -908,9 +908,11 @@ One new record without the default-reminders flag and one with it, each then cha
   the absence of a response.
 - **An edited occurrence is listed where it is, not where it was.** For one moved three days, a window
   on its new start listed it, and one on its original start answered with the record and no event.
-- **One occurrence is listed at any instant.** With occurrence 2 of a daily series moved onto the
-  start of occurrence 3, the server listed one block there, the moved occurrence 2. Occurrence 3 was
-  not listed at all.
+- **An occurrence moved forward onto the next one's start hides it.** With occurrence 2 of a daily
+  series moved onto the start of occurrence 3, which was unedited, the server listed one block there,
+  the moved occurrence 2, and occurrences 1, 2 and 4 in all. That only one occurrence is listed at any
+  instant, whichever way they came to share it, is derived from the Cyrus source: an occurrence moved
+  back onto an earlier one, and two edited occurrences at one start, were not measured.
 - **One record can be expanded alone**, by a `calendar-multiget` carrying `expand`, or by a
   `calendar-query` filtered to its `UID`, with or without a time range beside the filter. Each answered
   that record only, with the same occurrences as a query over the whole calendar.
