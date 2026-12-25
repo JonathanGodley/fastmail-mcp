@@ -180,6 +180,9 @@ export function menuRuleProblem(rule: CalendarRecurrenceRule, at: SeriesStart): 
   if (count !== undefined && !isPositiveInteger(count)) return { part: 'count', problem: 'must be a whole number of 1 or more' };
   if (until !== undefined) {
     const end = readUntil(until, first, at);
+    if (!first.allDay && at.zone === undefined && isInstantText(until)) {
+      return { part: 'until', problem: 'must be a real date, or a date and time with no Z or offset, because the times of this event have no time zone' };
+    }
     if (!end) return { part: 'until', problem: `must be a real date${first.allDay ? '' : ', or a date and time'}` };
     if (isPast(first.wallMs, end, at)) return { part: 'until', problem: 'is before the start' };
   }

@@ -1370,7 +1370,9 @@ function withoutVEvents(icalData: string, drop: (block: string) => boolean): str
 function ruleEndingWithItsDay(line: string, series: DatePropertyFrame): string | undefined {
   const until = /(?:^|[;:])UNTIL=([^;]*)/i.exec(line)?.[1];
   if (until === undefined || series.frame === 'date') return line;
-  const wallMs = /^\d{8}$/.test(until) ? msFromICalDateTime(`${until}T000000`) : seriesWallMs(`UNTIL:${until}`, series);
+  if (series.frame === 'floating' && /T235959Z?$/.test(until)) return line;
+  const wallMs = /^\d{8}$/.test(until) ? msFromICalDateTime(`${until}T000000`)
+    : seriesWallMs(`UNTIL:${series.frame === 'floating' ? until.replace(/Z$/, '') : until}`, series);
   if (wallMs === undefined) return undefined;
   if (!WALL_CLOCK_ISO_RE.test(formatWallClockIso(wallMs))) return line;
   let end: string;
@@ -1605,7 +1607,7 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
   if (startLine === undefined || seriesWallMs(startLine, describeDateProperty(startLine)) === undefined) throw refuse('its start cannot be read');
   const zoneChange = (stored: string) => refuse(`that would change the time zone the series is stored in (${stored}), which this server does not do. `
     + 'Pass start and end with no Z or offset and no timeZone, on the clock list_calendar_events shows');
-  const callerZone = fields.timeZone === undefined ? undefined : validateCallerTimezone(fields.timeZone);
+  const callerZone = fields.timeZone === undefined ? undefined : changedEventCallerZone(fields.timeZone, master);
   // Both sides are judged by the start's frame: a length ends in it too, and an end stored in another is refused or replaced.
   const d = describeDateProperty(startLine);
   for (const label of ['start', 'end'] as const) {
@@ -1619,7 +1621,9 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
       if (d.frame === 'zoned' && !isUsableTimezone(d.tzid!)) {
         throw refuse(`its times are in time zone "${describeUntrustedAt(d.tzid, ZONE_ECHO_LIMIT)}", which this server cannot resolve`);
       }
-      if (d.frame === 'floating' && written.endsWith('Z')) throw zoneChange('none: its times are floating');
+      if (d.frame === 'floating' && written.endsWith('Z')) {
+        throw refuse(`its times have no time zone, and the ${label} passed carries Z or an offset, which would give it one. Pass start and end with no Z or offset`);
+      }
     }
     const storedZone = d.frame === 'utc' ? 'UTC' : d.tzid;
     // With both sides, timeZone re-zones an event; with one it only says how to read that one.
@@ -1704,7 +1708,7 @@ function describeDateMove(before: string[], after: string[], keepsRule: boolean,
   const extra = editedNames(before).filter((key, i) => isLeft(key, nowNamed[i])).length;
 
   const was = old && lastOccurrence(old.rule, old.at);
-  const until = parseRecurrenceRule(parseICalValue(master(after), 'RRULE')?.trim() ?? '', configuredZone, now.at.start.length === 10)?.until;
+  const until = parseRecurrenceRule(parseICalValue(master(after), 'RRULE')?.trim() ?? '', configuredZone, describeDateProperty(parseAllICalProperties(master(after), 'DTSTART')[0]).frame)?.until;
   const isFewer = keepsRule && until !== undefined && was?.kind === 'last' && last.kind === 'last' && last.position < was.position;
   return {
     ...(undeleted.size ? { undeleted: [...undeleted.values()] } : {}),
@@ -1776,7 +1780,7 @@ function planWholeSeries(
     const line = parseAllICalProperties(b, prop)[0];
     return line === undefined ? undefined : seriesWallMs(line, frame);
   };
-  const storedRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', frame.tzid ?? configuredZone, frame.frame === 'date');
+  const storedRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', frame.tzid ?? configuredZone, frame.frame);
   const blocks = extractVEventBlocks(stored);
   let byMs = 0;
   let isMoved = false;
@@ -1789,7 +1793,7 @@ function planWholeSeries(
     }
   }
 
-  const shownRule = (b: string) => parseRecurrenceRule(parseICalValue(b, 'RRULE')?.trim() ?? '', configuredZone, frame.frame === 'date');
+  const shownRule = (b: string) => parseRecurrenceRule(parseICalValue(b, 'RRULE')?.trim() ?? '', configuredZone, frame.frame);
   // A rule left ending before its start, which no new one may, is still no change when passed back.
   if (rule && byMs === 0 && ruleEnded(blocks, configuredZone) && sameRule(rule, shownRule(master) ?? { frequency: '' })) rule = undefined;
 
@@ -1908,16 +1912,16 @@ function isRemakeable(master: string, configuredZone: string): boolean {
   if (startLine === undefined || times === undefined) return false;
   const d = describeDateProperty(startLine);
   const start = formatICalDate(d.value)?.replace(/Z$/, '');
-  // Create writes no floating time.
-  if (start === undefined || d.frame === 'floating') return false;
+  if (start === undefined) return false;
   const endMs = times.startMs + times.lengthMs;
-  const zone = d.frame === 'utc' ? 'UTC' : d.tzid!;
+  // `blockTimes` counts a floating clock as UTC.
+  const zone = d.frame === 'zoned' ? d.tzid! : 'UTC';
   const endClock = d.frame === 'date' ? '' : plainClockIn(endMs, zone);
   // Create takes an end in the second pass of a repeated hour with its offset, which goes with no `timeZone`.
   const timed = endClock === 'second-pass' && zoneNamesEqual(zone, configuredZone) ? { start, end: displayInstant(endMs, zone) }
-    : { start, end: endClock, timeZone: canonicalZoneName(zone) };
+    : { start, end: endClock, timeZone: d.frame === 'floating' ? FLOATING : canonicalZoneName(zone) };
   try {
-    const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', configuredZone, d.frame === 'date');
+    const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', configuredZone, d.frame);
     if (rule === undefined) return false;
     planNewTimes(d.frame === 'date' ? { start, end: formatWallClockIso(endMs).slice(0, 10) } : timed, rule);
     return true;
@@ -1931,6 +1935,8 @@ function isRemakeable(master: string, configuredZone: string): boolean {
 const ruleState = (line: string) => line.slice(findValueBoundary(line) + 1).trim().toUpperCase().split(';')
   .filter(part => part !== 'INTERVAL=1' && part !== 'WKST=MO').map((part) => {
     const [name, values = ''] = part.split('=');
+    // The end of a floating series is stored with a Z or without.
+    if (name === 'UNTIL') return `UNTIL=${values.replace(/Z$/, '')}`;
     return `${name}=${values.split(',').map(value => value.replace(/^\+/, '')).sort().join()}`;
   }).sort().join(';');
 
@@ -2983,7 +2989,7 @@ export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone:
   for (const [key, value] of Object.entries(row)) {
     if (key === 'start' && start) out.start = start.shown;
     else if (key === 'recurrenceRule') {
-      const rule = parseRecurrenceRule(value as string, configuredZone, DATE_ONLY_EVENT_VALUE.test(event.start?.trim() ?? ''));
+      const rule = parseRecurrenceRule(value as string, configuredZone, DATE_ONLY_EVENT_VALUE.test(event.start?.trim() ?? '') ? 'date' : extras.floating ? 'floating' : 'zoned');
       if (rule) out.recurrenceRule = rule;
       else out.unparsedRecurrenceRule = value;
     }
@@ -3486,7 +3492,7 @@ function ruleNumbers(value: string, min: number, max: number, signed: boolean): 
  * On an all-day series the date an UNTIL is written with is the last day, whatever time follows
  * it: the web app stores midnight UTC, which on the configured clock can be the day before.
  */
-function parseRecurrenceRule(text: string, configuredZone: string, allDay: boolean): CalendarRecurrenceRule | undefined {
+function parseRecurrenceRule(text: string, configuredZone: string, frame: DateFrame): CalendarRecurrenceRule | undefined {
   const parts = new Map<string, string>();
   for (const part of text.split(';')) {
     // A part with no `=` has an empty value, which no part accepts; an empty name is unknown.
@@ -3565,7 +3571,8 @@ function parseRecurrenceRule(text: string, configuredZone: string, allDay: boole
     if (!/^\d{8}(T\d{6}Z?)?$/i.test(value)) return false;
     const iso = formatICalDate(value.toUpperCase());
     if (iso === undefined || rollsOver(iso) || Number.isNaN(Date.parse(iso.endsWith('Z') || iso.length === 10 ? iso : `${iso}Z`))) return false;
-    rule.until = allDay ? iso.slice(0, 10) : iso.endsWith('Z') ? displayInstant(Date.parse(iso), configuredZone) : iso;
+    // A floating series' end is a moment on its own clock, which is stored with a Z all the same (measured, #146).
+    rule.until = frame === 'date' ? iso.slice(0, 10) : frame === 'floating' ? iso.replace(/Z$/, '') : iso.endsWith('Z') ? displayInstant(Date.parse(iso), configuredZone) : iso;
     return true;
   });
   read('WKST', (value) => {
@@ -3690,8 +3697,8 @@ function ruleUntilValue(until: string, at: SeriesStart): string {
   const compact = (iso: string) => iso.replace(/[-:]/g, '');
   if (DATE_ONLY_EVENT_VALUE.test(at.start)) return `${compact(until)}T000000Z`;
   const wholeDay = DATE_ONLY_EVENT_VALUE.test(until);
-  // RFC 5545 §3.3.10: a floating series ends on a floating clock, never an instant.
-  if (at.zone === undefined && wholeDay) return `${compact(until)}T235959`;
+  // A floating series ends on its own clock, written with a Z as the web app writes it.
+  if (at.zone === undefined) return `${compact(until)}${wholeDay ? 'T235959' : ''}Z`;
   let ms: number;
   if (wholeDay) {
     // Counted back from the next day, since the last hour of a day can come twice.
@@ -3699,9 +3706,6 @@ function ruleUntilValue(until: string, at: SeriesStart): string {
     ms = next === undefined ? resolveCalendarInstantMs(`${until}T23:59:59`, at.zone) : resolveCalendarInstantMs(next, at.zone) - 1000;
   } else {
     ms = resolveCalendarInstantMs(until, at.untilZone ?? at.zone);
-  }
-  if (at.zone === undefined) {
-    return compact(WALL_CLOCK_ISO_RE.test(until) ? until : formatWallClockIso(ms + zoneOffsetMsAt(ms, at.untilZone!)));
   }
   if (ms >= MAX_SPAN_END_MS) throw new SeriesTooLongError('year');
   return icalUtc(ms);
@@ -6489,7 +6493,7 @@ function seriesOfOneRule(vevents: string[], floatingZone: string): SteppableSeri
   const { start, zone } = seriesStart(d);
   if (zone !== undefined && !isUsableTimezone(zone)) return undefined;
   const untilZone = zone ?? floatingZone;
-  const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', untilZone, d.frame === 'date');
+  const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', untilZone, d.frame);
   return rule && { master, rule, at: { start, zone, untilZone } };
 }
 
@@ -6535,6 +6539,18 @@ export function seriesEndMs(icalData: string, configuredZone: string): number | 
     latest = Math.max(latest ?? end, end);
   }
   return latest;
+}
+
+/** The `timeZone` that asks for times with no zone; no zone has this name. */
+const FLOATING = 'floating';
+const asksFloating = (timeZone: unknown) => typeof timeZone === 'string' && asciiLower(timeZone.trim()) === FLOATING;
+
+/** The zone a change names for an event: undefined for `FLOATING` on one that has none already, where it says nothing new. */
+function changedEventCallerZone(timeZone: unknown, vevent: string): string | undefined {
+  if (!asksFloating(timeZone)) return validateCallerTimezone(timeZone);
+  if (describeDateProperty(parseAllICalProperties(vevent, 'DTSTART')[0] ?? 'DTSTART:').frame === 'floating') return undefined;
+  throw new InvalidInputError('timeZone "floating" is taken only by create_calendar_event, or for an event whose times have no time zone already. '
+    + 'This server does not take the time zone off an event. Nothing was changed.');
 }
 
 /** Times a single event may have and a series may not. */
@@ -6597,24 +6613,26 @@ function toldSkippedStart(startLine: string | undefined, configuredZone: string)
 /** A new event's `timeZone`, refused beside a start or end that names its own zone (#157). */
 function newEventCallerZone(event: NewEventTimes): string | undefined {
   if (event.timeZone === undefined) return undefined;
-  const callerZone = validateCallerTimezone(event.timeZone);
-  rejectTimezoneConflict(event.start, 'start', callerZone);
-  rejectTimezoneConflict(event.end, 'end', callerZone);
+  const callerZone = asksFloating(event.timeZone) ? FLOATING : validateCallerTimezone(event.timeZone);
+  rejectTimezoneConflict(event.start, 'start');
+  rejectTimezoneConflict(event.end, 'end');
   return callerZone;
 }
 
 /**
  * The start and end lines a new event is stored with. A plain clock is read in `callerZone`, else
- * the configured zone, and written in that zone; a Z/offset value names its own instant and is
- * written as that zone's clock (#257). A `repeating` event's go by `settleSeriesClock`, and it is
+ * the configured zone, and written in that zone, or as given with none where that is `FLOATING`;
+ * a Z/offset value names its own instant and is written as that zone's clock (#257). A `repeating` event's go by `settleSeriesClock`, and it is
  * stored with a length, the time that passes, in place of an end.
  */
 function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, configuredZone: string, repeating: boolean) {
-  const zone = callerZone ?? configuredZone;
-  const target: WriteTarget = { kind: 'zone', tzid: zone, zone, source: callerZone ? 'caller' : 'default' };
+  const isFloating = callerZone === FLOATING;
+  const zone = isFloating ? configuredZone : callerZone ?? configuredZone;
+  const target: WriteTarget = isFloating ? { kind: 'floating' } : { kind: 'zone', tzid: zone, zone, source: callerZone ? 'caller' : 'default' };
+  const readZone = isFloating ? null : zone;
   const sides: WrittenSides = [
-    { label: 'start', propName: 'DTSTART', formatted: formatDateTimeProperty('DTSTART', event.start, target, zone, configuredZone, '\r\n') },
-    { label: 'end', propName: 'DTEND', formatted: formatDateTimeProperty('DTEND', event.end, target, zone, configuredZone, '\r\n') },
+    { label: 'start', propName: 'DTSTART', formatted: formatDateTimeProperty('DTSTART', event.start, target, readZone, configuredZone, '\r\n') },
+    { label: 'end', propName: 'DTEND', formatted: formatDateTimeProperty('DTEND', event.end, target, readZone, configuredZone, '\r\n') },
   ];
   if (repeating) settleSeriesClock(sides, 'A repeating event', zone, () => zone, target);
   else settleSecondPass(sides, [], () => zone, '\r\n');
@@ -6643,7 +6661,7 @@ function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, con
  */
 function planNewTimes(event: NewEventTimes, rule: CalendarRecurrenceRule | undefined) {
   const callerZone = newEventCallerZone(event);
-  // Create's default for a designator-less value, so it is never written floating (#157).
+  // Create's default for a designator-less value, so it is written floating only when asked (#157).
   const configuredZone = resolveUsableTimezone(getDefaultTimezone());
   const times = writeNewTimes(event, callerZone, configuredZone, rule !== undefined);
   const { startLine, endLine, startFrame, endFrame } = times;
@@ -6665,7 +6683,7 @@ function planNewTimes(event: NewEventTimes, rule: CalendarRecurrenceRule | undef
     const covered = regenerateVTimezones(bare.join('\r\n'), '\r\n', 'refuse').split('\r\n');
     definitionLines = covered.slice(1, covered.findIndex(isVEventBegin));
   }
-  return { ...times, configuredZone, zone: callerZone ?? configuredZone, ruleLine, definitionLines };
+  return { ...times, configuredZone, zone: seriesStart(startFrame).zone, ruleLine, definitionLines };
 }
 
 /**
@@ -6696,9 +6714,9 @@ export function newSeriesRule(
   return { ...ruleOnClockOf(rule, zone, configuredZone), ...toldSkippedStart(startLine, configuredZone) };
 }
 
-/** A rule for the approval preview, a time in its `until` given on the clock of the series' `zone`. */
-function ruleOnClockOf(rule: CalendarRecurrenceRule, zone: string, configuredZone: string): { rule: CalendarRecurrenceRule; untilZone?: string } {
-  if (rule.until === undefined || DATE_ONLY_EVENT_VALUE.test(rule.until)) return { rule };
+/** A rule for the approval preview, a time in its `until` given on the clock of the series' `zone`, or as it is where there is none. */
+function ruleOnClockOf(rule: CalendarRecurrenceRule, zone: string | undefined, configuredZone: string): { rule: CalendarRecurrenceRule; untilZone?: string } {
+  if (rule.until === undefined || zone === undefined || DATE_ONLY_EVENT_VALUE.test(rule.until)) return { rule };
   const until = displayInstant(resolveCalendarInstantMs(rule.until, configuredZone), zone);
   return { rule: { ...rule, until }, ...(WALL_CLOCK_ISO_RE.test(until) ? { untilZone: zone } : {}) };
 }
@@ -7325,7 +7343,7 @@ export function seriesWriteErrorResult(message: string, err: SeriesWriteError): 
  * Validates under `start`/`end`, as the formatting call downstream does, so a malformed date
  * gets one rejection sentence whether or not `timeZone` was passed.
  */
-function rejectTimezoneConflict(value: string, label: 'start' | 'end', callerZone: string): void {
+function rejectTimezoneConflict(value: string, label: 'start' | 'end'): void {
   const serialized = validateAndFormatICalDate(value, label);
   // Echoed although validated: validation tested `value.trim()`, and `.trim()` strips U+2028,
   // so leading line separators survive into `value` itself.
@@ -7434,17 +7452,18 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
   // timeZone validation (#157), before any patching.
   let callerZone: string | undefined;
   if (fields.timeZone !== undefined) {
-    callerZone = validateCallerTimezone(fields.timeZone);
+    callerZone = changedEventCallerZone(fields.timeZone, originalVevent);
+    const named = callerZone ?? FLOATING;
     if (fields.start === undefined && fields.end === undefined) {
       throw new InvalidInputError(
-        `timeZone was supplied ('${callerZone}'${etcGmtOffsetNote(callerZone)}) but neither start nor end was. timeZone only ` +
+        `timeZone was supplied ('${named}'${etcGmtOffsetNote(named)}) but neither start nor end was. timeZone only ` +
         "qualifies a start/end value being written in this same call — it cannot be applied to a " +
         "stored value on its own. Pass both start and end, as that zone's clock times, alongside timeZone to re-zone the event, " +
         "or drop timeZone."
       );
     }
-    if (fields.start !== undefined) rejectTimezoneConflict(fields.start, 'start', callerZone);
-    if (fields.end !== undefined) rejectTimezoneConflict(fields.end, 'end', callerZone);
+    if (fields.start !== undefined) rejectTimezoneConflict(fields.start, 'start');
+    if (fields.end !== undefined) rejectTimezoneConflict(fields.end, 'end');
   }
 
   if (fields.title !== undefined) {
@@ -8434,7 +8453,7 @@ export class CalDAVCalendarClient {
       // Before the rule there was nothing to exclude, so a stray exclusion is not one of its occurrences.
       data = removeAllICalProperties(data, 'EXDATE');
       data = replaceICalProperty(data, 'RRULE', fold(recurrenceRuleLine(rule, { ...start, untilZone: configuredZone })));
-      repeats = ruleOnClockOf(rule, start.zone ?? configuredZone, configuredZone);
+      repeats = ruleOnClockOf(rule, start.zone, configuredZone);
     }
 
     // "Ended" is judged on the end this write leaves. Guests added to an event with no guest of its
@@ -8656,7 +8675,7 @@ export class CalDAVCalendarClient {
           ...(change.unchanged ? { unchanged: { of: 'series' as const } } : {}),
           ...(endsRepeat ? {} : toldSkippedStart(startLine, configuredZone)),
           series: { firstStart, ...(endsRepeat ? { stopsRepeating: true as const } : {}), ...(dropped ? { dropped } : {}), ...shift },
-          ...(rule ? { repeats: ruleOnClockOf(rule, (start && seriesStart(describeDateProperty(start)).zone) ?? configuredZone, configuredZone) } : {}),
+          ...(rule ? { repeats: ruleOnClockOf(rule, start && seriesStart(describeDateProperty(start)).zone, configuredZone) } : {}),
           ...(reminderChanges ? { reminders: reminderChanges } : {}),
         },
       };

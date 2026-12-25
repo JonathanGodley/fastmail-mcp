@@ -171,8 +171,8 @@ describe('the menu-rule stepper', () => {
       assert.deepEqual(last({ frequency: 'daily', until: '2027-03-12T09:00:00' }, { start: '2027-03-10T09:00:00' }), ['2027-03-12T09:00:00', 3]);
       const at = { start: '2027-03-10T09:00:00', untilZone: 'America/New_York' };
       assert.deepEqual(last({ frequency: 'daily', until: '2027-03-12T09:00:00' }, at), ['2027-03-12T09:00:00', 3]);
-      assert.deepEqual(last({ frequency: 'daily', until: '2027-03-12T14:00:00Z' }, at), ['2027-03-12T09:00:00', 3]);
-      assert.deepEqual(last({ frequency: 'daily', until: '2027-03-12T13:59:59Z' }, at), ['2027-03-11T09:00:00', 2]);
+      const problem = 'must be a real date, or a date and time with no Z or offset, because the times of this event have no time zone';
+      assert.deepEqual(menuRuleProblem({ frequency: 'daily', until: '2027-03-12T14:00:00Z' }, at), { part: 'until', problem });
     });
 
     it('decides by instant beside a clock change', () => {

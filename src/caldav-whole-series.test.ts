@@ -496,9 +496,66 @@ describe('update_calendar_event series: a move', () => {
     const edited = vevent('RECURRENCE-ID:20270128T090000', 'DTSTART:20270128T090000', 'DTEND:20270128T100000', 'SEQUENCE:3');
     const float = await changeAll(record([floating, edited], []), { start: '2027-01-07T11:00:00', end: '2027-01-07T13:00:00' });
     assert.deepEqual(sorted(float.blocks), sorted([
-      changed(floating, { DTSTART: 'DTSTART:20270107T110000', DTEND: 'DURATION:PT2H', EXDATE: 'EXDATE:20270121T110000', RRULE: 'RRULE:FREQ=WEEKLY;UNTIL=20270204T235959' }),
+      changed(floating, { DTSTART: 'DTSTART:20270107T110000', DTEND: 'DURATION:PT2H', EXDATE: 'EXDATE:20270121T110000', RRULE: 'RRULE:FREQ=WEEKLY;UNTIL=20270204T235959Z' }),
       changed(edited, { RECURRENCE: 'RECURRENCE-ID:20270128T110000', DTSTART: 'DTSTART:20270128T110000', DTEND: 'DURATION:PT2H' }),
     ]));
+  });
+
+  describe('a floating series', () => {
+    const floating = (rule: string, ...lines: string[]) => vevent('DTSTART:20270107T090000', 'DURATION:PT1H', `RRULE:${rule}`, ...lines, 'SUMMARY:Planning', 'SEQUENCE:3');
+    const own = { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' };
+
+    it('keeps an end that is a whole day\'s, and its own values are no change, with timeZone "floating" or without', async () => {
+      for (const until of ['20270204T235959Z', '20270204T235959']) {
+        const stored = floating(`FREQ=WEEKLY;UNTIL=${until}`);
+        const { blocks, result } = await changeAll(record([stored], []), { start: '2027-01-07T11:00:00' });
+        assert.ok(blocks[0].includes(`RRULE:FREQ=WEEKLY;UNTIL=${until}`), blocks[0].join('\n'));
+        assert.equal(result.series?.ruleEnd, undefined);
+        const { client, puts } = makeServer(record([stored], []));
+        const { event } = await accepted(client.getCalendarEventById(UID));
+        assert.deepEqual(event.recurrenceRule, { frequency: 'weekly', until: '2027-02-04T23:59:59' });
+        for (const timeZone of [undefined, 'floating']) {
+          const fields: UpdateEventFields = { series: true, ...own, timeZone, recurrenceRule: event.recurrenceRule };
+          assert.deepEqual((await accepted(client.updateCalendarEvent(UID, fields))).unchanged, { of: 'series' });
+        }
+        assert.equal(puts.length, 0);
+      }
+    });
+
+    it('moves to another date by the clock, its rule following and its end on its day', async () => {
+      const stored = floating('FREQ=WEEKLY;BYDAY=TU,TH;UNTIL=20270204T090000Z', 'EXDATE:20270112T090000');
+      const { blocks, result, data } = await changeAll(record([stored], []), { start: '2027-01-08T09:00:00', moveSeriesTo: true });
+      assert.deepEqual(sorted(blocks), sorted([changed(stored, { DTSTART: 'DTSTART:20270108T090000', EXDATE: 'EXDATE:20270113T090000', RRULE: 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;UNTIL=20270204T235959Z' })]));
+      assert.ok(!data.includes('VTIMEZONE'));
+      assert.deepEqual(result.series?.ruleEnd, { before: '2027-02-04T09:00:00', after: '2027-02-04T23:59:59' });
+      assert.equal(result.start?.kind, 'floating');
+    });
+
+    it('refuses a time with Z or an offset, and an until with one', async () => {
+      const stored = record([floating('FREQ=WEEKLY')], []);
+      const none = /its times have no time zone, and the (start|end) passed carries Z or an offset, which would give it one\. Pass start and end with no Z or offset\. Nothing was changed\.$/;
+      await refusesAll(stored, { start: '2027-01-06T23:00:00Z' }, none);
+      await refusesAll(stored, { end: '2027-01-07T11:00:00+11:00' }, none);
+      await refusesAll(stored, { recurrenceRule: { frequency: 'weekly', until: '2027-02-04T09:00:00Z' } }, /^recurrenceRule\.until must be a real date, or a date and time with no Z or offset/);
+    });
+  });
+
+  it('timeZone "floating" is refused on a series and an event whose times are not', async () => {
+    const no = /^timeZone "floating" is taken only by create_calendar_event, or for an event whose times have no time zone already\. This server does not take the time zone off an event\. Nothing was changed\.$/;
+    const both = { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00', timeZone: 'floating' };
+    await refusesAll(record([SERIES]), both, no);
+    await refusesAll(record([SERIES]), { start: both.start, timeZone: 'Floating' }, no);
+    const utc = vevent('DTSTART:20270106T220000Z', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
+    await refusesAll(record([utc], []), both, no);
+    for (const [name, line] of [['zoned', at('DTSTART', '20270107T090000')], ['UTC', 'DTSTART:20270106T220000Z'], ['all-day', 'DTSTART;VALUE=DATE:20270107']]) {
+      const { client, puts } = makeServer(record([vevent(line, 'SUMMARY:One')], []));
+      await assert.rejects(client.updateCalendarEvent(UID, both), (err: Error) => no.test(err.message), name);
+      assert.equal(puts.length, 0);
+    }
+    const { client, puts } = makeServer(record([vevent('DTSTART:20270107T090000', 'DTEND:20270107T100000', 'SUMMARY:One')], []));
+    await accepted(client.updateCalendarEvent(UID, { ...both, end: '2027-01-07T11:00:00' }));
+    assert.match(puts[0].calendarObject.data, /DTSTART:20270107T090000\r?\nDTEND:20270107T110000/);
+    await assert.rejects(client.updateCalendarEvent(UID, { title, timeZone: 'floating' }), /timeZone was supplied \('floating'\) but neither start nor end was/);
   });
 
   it('timeZone naming the series\' own zone only says how to read the times, and the stored spelling stays', async () => {
@@ -773,7 +830,7 @@ describe('update_calendar_event series: a move that is refused', () => {
     const end = '2027-01-07T12:00:00';
     await refusesAll(EDITED, { start, end, timeZone: 'Asia/Tokyo' }, /would change the time zone the series is stored in \("Australia\/Sydney"\)/);
     const floating = record([swapped(SERIES, { DTSTART: 'DTSTART:20270107T090000', EXDATE: undefined })], []);
-    await refusesAll(floating, { start: '2027-01-07T11:00:00Z' }, /none: its times are floating/);
+
     await refusesAll(floating, { start, end, timeZone: SYDNEY }, /none: its times are floating/);
     await refusesAll(EDITED, { start: '2027-01-07', end: '2027-01-08' }, /it is timed and the start passed is a date alone, and this server does not switch/);
     const allDay = record([vevent('DTSTART;VALUE=DATE:20270117', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3')], []);
@@ -1435,7 +1492,9 @@ describe('what a whole-series write says and refuses', () => {
       ['an end in the second pass', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20270404T013000'), DURATION: 'DURATION:PT2H' }), true],
       ['a skipped end', swapped(SERIES, { ...plain, DTSTART: at('DTSTART', '20271003T013000'), DURATION: at('DTEND', '20271003T023000') }), true],
       ['no end', swapped(SERIES, { ...plain, DURATION: undefined }), false],
-      ['floating', swapped(SERIES, { ...plain, DTSTART: 'DTSTART:20270107T090000' }), false],
+      ['floating', swapped(SERIES, { ...plain, DTSTART: 'DTSTART:20270107T090000' }), true],
+      // Read in a zone, that end would be before the start.
+      ['floating, ending with its first occurrence', swapped(SERIES, { ...plain, DTSTART: 'DTSTART:20270107T090000', RRULE: 'RRULE:FREQ=WEEKLY;UNTIL=20270107T090000Z' }), true],
       ['an alias of a zone', SERIES.map(l => l.replace(SYDNEY, 'NZ')), true],
       ['plain', SERIES, true],
     ];
@@ -1461,8 +1520,7 @@ describe('what a whole-series write says and refuses', () => {
   it('a time move is refused where the rule\'s end cannot be placed on the series\' clock', async () => {
     const cannot = /the end of its repeat rule is stored in a form that cannot be moved with the series\. Nothing was changed\.$/;
     await refusesAll(record([until('20270210T090000')]), { start }, cannot);
-    const floating = swapped(until('20270210T090000Z'), { DTSTART: 'DTSTART:20270107T090000', EXDATE: undefined });
-    await refusesAll(record([floating], []), { start }, cannot);
+
     await changeAll(record([until('20270210T090000')]), { title });
   });
 
