@@ -454,7 +454,7 @@ const CALENDAR_READ_TIMES =
 
 // How a call names one occurrence (#146), for the read and the update; `resolveOccurrence` in caldav-client.ts.
 const CALENDAR_OCCURRENCE_DESC =
-  `pass that occurrence's \`recurrenceId\` from list_calendar_events, or for the first occurrence, whose row has none, the row's \`start\`. Spellings: a date (YYYY-MM-DD) for an all-day series and only for one, a Z or offset instant, or a time with no Z/offset read on the ${CONFIGURED_TIMEZONE} clock, as list_calendar_events shows it. One the calendar server does not list for the series, a deleted one included, is refused. null reads as omitted.`;
+  `pass that occurrence's \`recurrenceId\` from list_calendar_events, or for the first occurrence, whose row has none, the row's \`start\`. Spellings: a date (YYYY-MM-DD) for an all-day series and only for one, a Z or offset instant, or a time with no Z/offset read on the ${CONFIGURED_TIMEZONE} clock, as list_calendar_events shows it; for a floating series, its own clock as the row shows it, never Z or an offset. One the calendar server does not list for the series, a deleted one included, is refused. null reads as omitted.`;
 
 // What a write to a repeating event does with values it already has (#146).
 const CALENDAR_NO_CHANGE_DESC = ' Where it already has every value passed, nothing is written and the response says so.';
@@ -1589,7 +1589,7 @@ const TOOLS = [
             occurrence: {
               // 'null' is admitted because it reads as omitted; a validating client would refuse it first.
               type: ['string', 'null'],
-              description: 'Read one occurrence of a repeating event, with its own start, end and content whether or not it has been edited on its own: ' + CALENDAR_OCCURRENCE_DESC + ' Refused on an event that does not repeat, and on a series this server cannot read one occurrence of (a start with no time zone, `recurrenceDates`, among others); the error says why.',
+              description: 'Read one occurrence of a repeating event, with its own start, end and content whether or not it has been edited on its own: ' + CALENDAR_OCCURRENCE_DESC + ' Refused on an event that does not repeat, and on a series this server cannot read one occurrence of (one with `recurrenceDates`, among others); the error says why.',
             },
           },
           required: ['eventId'],
@@ -1674,7 +1674,7 @@ const TOOLS = [
               // 'null' is admitted because it reads as omitted; a validating client would refuse it first.
               type: ['string', 'null'],
               description: 'Change one occurrence of the repeating event eventId names and leave the others as they are: ' + CALENDAR_OCCURRENCE_DESC + CALENDAR_NO_CHANGE_DESC +
-                ' Not with participants; every other field applies to that occurrence alone, `start` and `end` being its own new times. A new start daylight saving skips is kept as given and falls later, as `recurrenceRule` says. A new end it skips, or a start another occurrence already has or in the second pass of an hour daylight saving repeats, is refused, never moved. ' +
+                ' Not with participants; every other field applies to that occurrence alone, `start` and `end` being its own new times. A new start daylight saving skips is kept as given and falls later, as `recurrenceRule` says. A new end it skips, or a start another occurrence already has or in the second pass of an hour daylight saving repeats, is refused, never moved. On a floating series new times are plain clocks, and Z, an offset or `timeZone` is refused. ' +
                 'Refused on an event with guests or one someone else organises, among others; the error says why. It mails no one, whatever `notify` says. ' +
                 'The calendar server is asked before the write whether the occurrence exists, and after it whether that occurrence, and no other within 14 hours of where it was or went, reads as changed, reminders included. If not, the write is undone and the call fails. A result that starts "Not confirmed" (that check could not be made, or the write gave an error and may not be stored) or "Not as asked" (the write was stored wrongly and was not shown to be undone) carries the record from before the call, raw, as `previousICalendar`.',
             },

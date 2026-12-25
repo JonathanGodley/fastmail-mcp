@@ -664,13 +664,14 @@ function readOccurrenceKey(line: string): OccurrenceKey | undefined {
 
 /** A series one occurrence of which can be written or read; see `assessOccurrenceSeries`. */
 interface OccurrenceSeries {
-  frame: 'date' | 'utc' | 'zoned';
+  frame: DateFrame;
   /** The master DTSTART's value: `YYYYMMDD`, `YYYYMMDDTHHMMSS` or `…Z`. */
   value: string;
   /** The master's TZID as stored (quotes kept), which the EXDATE repeats; zoned only. */
   storedTzid?: string;
   /** The same TZID unquoted, as ICU resolves it; zoned only. */
   zone?: string;
+  /** This and the keys below hold a floating series' clocks as if they were UTC, as the server's expansion gives them. */
   start: OccurrenceKey;
   overrides: OccurrenceKey[];
   /** Every occurrence the master's EXDATEs already exclude, where it can be read. */
@@ -801,8 +802,9 @@ function assessOccurrenceSeries(icalData: string, action: OccurrenceAction): { s
   const beyond = beyondRuleReason(ruled.count, 'verify');
   if (beyond !== undefined) return { reason: beyond };
   const starts = parseAllICalProperties(master, 'DTSTART');
-  const start = starts.length === 1 ? readOccurrenceKey(starts[0]) : undefined;
   const d = starts.length === 1 ? describeDateProperty(starts[0]) : undefined;
+  const readKey = d?.frame === 'floating' ? placedKey : readOccurrenceKey;
+  const start = starts.length === 1 ? readKey(starts[0]) : undefined;
   // Before the frame: a parameter that cannot be read hides a TZID, so the start reads as floating.
   let storedTzid: string | undefined;
   if (d?.frame === 'zoned' || d?.frame === 'floating') {
@@ -812,7 +814,7 @@ function assessOccurrenceSeries(icalData: string, action: OccurrenceAction): { s
       return { reason: 'the time zone parameter on its start cannot be read' };
     }
   }
-  if (d?.frame === 'floating') {
+  if (d?.frame === 'floating' && action === 'delete') {
     return { reason: 'its start is a time with no time zone, so the occurrences have no fixed instant' };
   }
   if (d?.frame === 'zoned') {
@@ -830,7 +832,7 @@ function assessOccurrenceSeries(icalData: string, action: OccurrenceAction): { s
     if (boundary !== -1 && /;RANGE=/i.test(ids[0].slice(0, boundary))) {
       return { reason: 'an edited occurrence applies to a range of occurrences' };
     }
-    const key = ids.length === 1 ? readOccurrenceKey(ids[0]) : undefined;
+    const key = ids.length === 1 ? readKey(ids[0]) : undefined;
     if (!key || key.kind !== start.kind) {
       const valueAt = ids[0] === undefined ? -1 : findValueBoundary(ids[0]);
       const raw = valueAt === -1 ? '' : ` "${describeUntrustedAt(ids[0].slice(valueAt + 1), ZONE_ECHO_LIMIT)}"`;
@@ -845,7 +847,7 @@ function assessOccurrenceSeries(icalData: string, action: OccurrenceAction): { s
     const boundary = findValueBoundary(line);
     if (boundary === -1) continue;
     for (const value of line.slice(boundary + 1).split(',')) {
-      const key = readOccurrenceKey(`${line.slice(0, boundary)}:${value.trim()}`);
+      const key = readKey(`${line.slice(0, boundary)}:${value.trim()}`);
       if (key) exclusions.push(key);
     }
   }
@@ -944,16 +946,18 @@ function resolveOccurrence(
     return { target: { kind: 'date', date: serialized }, params: ';VALUE=DATE', value: serialized, display, written: { kind: 'allday' } };
   }
   if (isDate) throw refuse('the series has a time of day, so a date alone does not say which occurrence; pass the row\'s recurrenceId or start');
+  const isFloating = series.frame === 'floating';
+  if (isFloating && serialized.endsWith('Z')) throw refuse('the times of this series have no time zone, so pass its clock as the row shows it, with no Z or offset');
 
-  const ms = serialized.endsWith('Z')
+  const ms = serialized.endsWith('Z') || isFloating
     ? msFromICalDateTime(serialized)
     : resolveCalendarInstantMs(wallClockIso(serialized), configuredZone);
   // Read forward by the gap, a skipped clock would name the next occurrence after it instead.
-  if (!serialized.endsWith('Z') && plainClockIn(ms, configuredZone) !== wallClockIso(serialized)) {
+  if (!isFloating && !serialized.endsWith('Z') && plainClockIn(ms, configuredZone) !== wallClockIso(serialized)) {
     throw refuse(`that clock does not exist in the configured time zone "${configuredZone}"${etcGmtOffsetNote(configuredZone)}, `
       + 'which skips it when daylight saving starts');
   }
-  const display = displayInstant(ms, configuredZone);
+  const display = isFloating ? wallClockIso(serialized) : displayInstant(ms, configuredZone);
 
   // One the zone's clocks skip is shown where it falls, and named by the series' own clock.
   const clockMs = series.frame === 'zoned' ? seriesClockAt(ms, series.value, series.zone!) ?? ms + zoneOffsetMsAt(ms, series.zone) : ms;
@@ -966,6 +970,7 @@ function resolveOccurrence(
   if (series.frame === 'utc') {
     return { target: { kind: 'instant', ms }, params: '', value: `${wall}Z`, display, written: { kind: 'utc' }, writtenAs: formatICalDate(`${wall}Z`)! };
   }
+  if (isFloating) return { target: { kind: 'instant', ms }, params: '', value: wall, display, written: { kind: 'floating' } };
   if (resolveCalendarInstantMs(wallClockIso(wall), series.zone) !== ms) {
     if (action === 'read') return { target: { kind: 'instant', ms }, params: '', value: icalUtc(ms), display, written: { kind: 'utc' } };
     throw decline(`falls in the second pass through an hour the clocks repeat, which ${action === 'delete' ? 'an exclusion' : 'a clock'} in the series' zone cannot name`);
@@ -980,15 +985,15 @@ function resolveOccurrence(
   };
 }
 
-/** Where a block of a series starts, by the date it is on where it is all-day; undefined where that cannot be read. */
-function blockStart(block: string): OccurrenceKey | undefined {
+/** Where a block of a series starts, by the date it is on where it is all-day; undefined where that cannot be read, a clock with no zone included unless the series `isFloating`. */
+function blockStart(block: string, isFloating: boolean): OccurrenceKey | undefined {
   const line = parseAllICalProperties(withItsDates(block), 'DTSTART')[0];
-  return line === undefined ? undefined : readOccurrenceKey(line);
+  return line === undefined ? undefined : isFloating ? placedKey(line) : readOccurrenceKey(line);
 }
 
 /** `blockStart` where the server's expansion puts it, which shows one occurrence at any instant: a clock with no zone is at that clock in UTC. */
-function expandedStart(block: string): OccurrenceKey | undefined {
-  if (!isDayStoredAsClock(block) || secondsIntoDay(block) === 0) return blockStart(block);
+function expandedStart(block: string, isFloating: boolean): OccurrenceKey | undefined {
+  if (!isDayStoredAsClock(block) || secondsIntoDay(block) === 0) return blockStart(block, isFloating);
   return { kind: 'instant', ms: msFromICalDateTime(parseICalValue(block, 'DTSTART')!.trim()) };
 }
 
@@ -1068,13 +1073,13 @@ interface OccurrenceContent {
   reminders: string;
 }
 
-function occurrenceContent(block: string, configuredZone: string, login: string): OccurrenceContent {
-  const start = blockStart(block);
+function occurrenceContent(block: string, configuredZone: string, login: string, isFloating: boolean): OccurrenceContent {
+  const start = blockStart(block, isFloating);
   const text = (name: string) => unescapeICalText(parseICalValue(block, name) ?? '').trim();
   return {
     start: start && occurrenceMapKey(start),
     // Dates are compared as dates: two of them can be one midnight in a zone that skipped a day.
-    endMs: veventEnd(withItsDates(block), start?.kind === 'date' ? 'UTC' : configuredZone, 0).endMs,
+    endMs: veventEnd(withItsDates(block), start?.kind === 'date' || isFloating ? 'UTC' : configuredZone, 0).endMs,
     title: text('SUMMARY'),
     description: text('DESCRIPTION'),
     location: text('LOCATION'),
@@ -1219,7 +1224,9 @@ function occurrenceBlock(master: string, resolved: ResolvedOccurrence, expandedB
   }
   const { endMs } = veventEnd(expandedBlock, configuredZone, 0);
   if (endMs === undefined) throw unreadable();
-  return replaceICalProperty(block, 'DTEND', fold(timedEndLine(endLine, resolved.target.ms, endMs)));
+  const isFloating = resolved.written.kind === 'floating' && describeDateProperty(endLine).frame === 'floating';
+  const end = isFloating ? `DTEND:${icalUtc(endMs).slice(0, -1)}` : timedEndLine(endLine, resolved.target.ms, endMs);
+  return replaceICalProperty(block, 'DTEND', fold(end));
 }
 
 /** The end line of a timed event from `startMs` to `endMs`, in the form the stored `endLine` has. */
@@ -1763,7 +1770,7 @@ function refuseSharedStarts(before: string[], after: string[], configuredZone: s
   const named = (block: string) => parseAllICalProperties(block, 'RECURRENCE-ID')[0];
   const edited = after.flatMap((block, i) => {
     if (!hasRecurrenceId(block)) return [];
-    const start = isDayStoredAsClock(block) ? expandedStart(block) : placedKey(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:');
+    const start = expandedStart(block, true);
     return [{ block, start, name: placedKey(named(block)), of: `the edited occurrence of ${classifyWrittenLine(named(before[i]), configuredZone).time}` }];
   });
   // One where the series puts it stands in for the rule's own occurrence there.
@@ -4218,7 +4225,8 @@ function writeUpdatedTimes(
       if (!isUsableTimezone(zone)) throw unresolvable(ownProp, stored.tzid!, `the new ${label} cannot be converted into it`);
       return put({ kind: 'zone', tzid, zone, source: 'stored' }, readZone);
     }
-    if (stored?.frame === 'floating' && !/Z$/.test(validateAndFormatICalDate(value, label))) {
+    const isFloating = stored?.frame === 'floating' || (ofSeries === 'occurrence' && isWrittenFloating(vevent));
+    if (isFloating && !/Z$/.test(validateAndFormatICalDate(value, label))) {
       return put({ kind: 'floating' }, callerZone ?? null);
     }
     // A UTC side beside a side left alone in a named zone goes into that zone, not a third one.
@@ -7609,6 +7617,28 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
 }
 
 /**
+ * Whether new times on an occurrence of a floating series have no zone either, which they have
+ * unless it was edited to a start in one. An all-day one given a time takes the series' form.
+ */
+const isWrittenFloating = (block: string) => {
+  const [start, named] = ['DTSTART', 'RECURRENCE-ID'].map(name => describeDateProperty(parseAllICalProperties(block, name)[0] ?? `${name}:`).frame);
+  return start === 'floating' || (start === 'date' && named === 'floating');
+};
+
+/** Refuses a zone, or a time that names a moment, for an occurrence of a floating series, whose times have none. */
+function refuseZoneOnFloating(block: string, fields: UpdateEventFields): void {
+  if (!isWrittenFloating(block)) return;
+  const refuse = (what: string, advice: string) => new InvalidInputError(`${what} cannot be passed for this occurrence: the times of its series have no time zone. ${advice}. Nothing was changed.`);
+  if (fields.timeZone !== undefined && !asksFloating(fields.timeZone)) {
+    throw refuse('timeZone', 'Pass start and end with no Z or offset and no timeZone; to give every occurrence a time zone, pass both and timeZone with series: true in place of occurrence');
+  }
+  for (const label of ['start', 'end'] as const) {
+    const value = fields[label];
+    if (value !== undefined && validateAndFormatICalDate(value, label).endsWith('Z')) throw refuse(`${label === 'start' ? 'A start' : 'An end'} with Z or an offset`, 'Pass start and end with neither');
+  }
+}
+
+/**
  * `patchEventFields` for one occurrence's block. New dates replace the start, the length and the
  * mark of an `isDayStoredAsClock` one together; the dates a read already shows leave all three.
  */
@@ -8802,6 +8832,7 @@ export class CalDAVCalendarClient {
     const assessed = assessOccurrenceSeries(data, action);
     if ('reason' in assessed) throw occurrenceSeriesRefusal(action, title, assessed.reason);
     const { series } = assessed;
+    const isFloating = series.frame === 'floating';
     const named = requireOccurrenceText(occurrence, action);
     const resolved = resolveOccurrence(named, series, title, configuredZone, action);
     const { target } = resolved;
@@ -8816,7 +8847,7 @@ export class CalDAVCalendarClient {
     if (editedAt === undefined) {
       if (series.exclusions.some(excluded => sameOccurrence(excluded, target))) throw notAnOccurrence(action, title, named);
     } else {
-      currentStart = blockStart(blocks[editedAt]);
+      currentStart = blockStart(blocks[editedAt], isFloating);
       if (currentStart === undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and its own start cannot be read');
     }
 
@@ -8824,8 +8855,8 @@ export class CalDAVCalendarClient {
     if ('unusable' in around) throw unusableExpansion(action, title, named, around.unusable);
     const expandedBlock = around.shown.get(occurrenceMapKey(target));
     if (expandedBlock === undefined) {
-      const standsAt = editedAt === undefined ? target : expandedStart(blocks[editedAt])!;
-      const isHidden = blocks.some((block, at) => at !== editedAt && hasRecurrenceId(block) && sameOccurrence(expandedStart(block), standsAt));
+      const standsAt = editedAt === undefined ? target : expandedStart(blocks[editedAt], isFloating)!;
+      const isHidden = blocks.some((block, at) => at !== editedAt && hasRecurrenceId(block) && sameOccurrence(expandedStart(block, isFloating), standsAt));
       if (isHidden) {
         throw occurrenceSeriesRefusal(action, title, 'another occurrence of the series is stored at the same start, and the calendar server shows only one of them');
       }
@@ -8931,6 +8962,10 @@ export class CalDAVCalendarClient {
 
     const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone);
     const { resolved, editedAt, currentStart } = proven;
+    const isFloating = proven.series.frame === 'floating';
+    // A floating clock is held as if it were UTC, which only the block it came from says.
+    const displayStart = (key: OccurrenceKey, of: string) => (isFloating && !startsOnADate(of) ? shownStart(of, configuredZone) : displayOccurrence(key, configuredZone));
+    if (isFloating) refuseZoneOnFloating(proven.block, fields);
     if (editedAt === undefined) refuseMixedForms(proven.master, 'This event', 'Change the series first, passing both start and end with series: true');
     const patched = patchOccurrence(proven.block, fields, configuredZone);
     const { startSide, endSide, lineEnding } = patched;
@@ -8949,7 +8984,7 @@ export class CalDAVCalendarClient {
       occurrence: {
         on: resolved.display,
         title: unescapeICalText(parseICalValue(proven.block, 'SUMMARY') ?? ''),
-        ...(sameOccurrence(currentStart, resolved.target) ? {} : { now: displayOccurrence(currentStart, configuredZone) }),
+        ...(sameOccurrence(currentStart, resolved.target) ? {} : { now: displayStart(currentStart, proven.block) }),
       },
     };
     const isMainChange = raisesNumber(proven.block, block);
@@ -8974,7 +9009,7 @@ export class CalDAVCalendarClient {
     });
     if (startSide || endSide) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever'));
 
-    const newStart = blockStart(block)!;
+    const newStart = blockStart(block, isFloating)!;
     const checked = [resolved.target, currentStart, newStart];
     const targetKey = occurrenceMapKey(resolved.target);
     const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
@@ -8983,9 +9018,9 @@ export class CalDAVCalendarClient {
       const there = await this.expandAround(client, match, [newStart], proven.series.start);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
       // The server's expansion holds one occurrence at any instant, so one of the two would vanish.
-      if ([...there.shown].some(([key, shown]) => key !== targetKey && sameOccurrence(expandedStart(shown), newStart))) {
+      if ([...there.shown].some(([key, shown]) => key !== targetKey && sameOccurrence(expandedStart(shown, isFloating), newStart))) {
         throw new InvalidInputError(
-          `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)} cannot be moved to start at "${displayOccurrence(newStart, configuredZone)}": `
+          `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)} cannot be moved to start at "${displayStart(newStart, block)}": `
           + 'another occurrence of the series starts then, and the calendar server would show only one of them. Nothing was changed.',
         );
       }
@@ -9008,7 +9043,7 @@ export class CalDAVCalendarClient {
     }
 
     // Times this call did not write are expected where the server itself showed them.
-    const contentOf = (shown: string) => occurrenceContent(shown, configuredZone, username);
+    const contentOf = (shown: string) => occurrenceContent(shown, configuredZone, username, isFloating);
     const was = contentOf(before.get(targetKey)!);
     const wanted = contentOf(block);
     if (!startSide && !endSide) Object.assign(wanted, { start: was.start, endMs: was.endMs });
