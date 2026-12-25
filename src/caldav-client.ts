@@ -5958,7 +5958,16 @@ function applyStoredRecord(entry: Pick<StoredReadEntry, 'blocks' | 'rows'>, ical
   // `parseVEventBlocks` makes one row per expanded block, in order.
   if (!expanded || entry.rows.length !== entry.blocks.length) return;
   const storedBlocks = extractVEventBlocks(ical);
-  entry.rows.forEach((row, i) => applyStoredFrame(row, entry.blocks[i], storedBlocks, configuredZone));
+  const master = storedBlocks.find(b => !hasRecurrenceId(b));
+  // Read once, not once a row: a record can hold thousands of edited occurrences.
+  const overrides = new Map<string, string>();
+  for (const block of storedBlocks) {
+    const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
+    const key = line === undefined ? undefined : occurrenceKey(describeDateProperty(line));
+    if (key !== undefined && !overrides.has(key)) overrides.set(key, block);
+  }
+  const stored = { master, overrides, rdates: master === undefined ? new Map<string, DatePropertyFrame>() : rdateFrames(master) };
+  entry.rows.forEach((row, i) => applyStoredFrame(row, entry.blocks[i], stored, configuredZone));
 }
 
 const UTC_EVENT_VALUE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
@@ -6008,7 +6017,10 @@ function rdateFrames(master: string): Map<string, DatePropertyFrame> {
   return frames;
 }
 
-function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, storedBlocks: string[], configuredZone: string): void {
+function applyStoredFrame(
+  row: ParsedCalendarEvent, expandedBlock: string,
+  { master, overrides, rdates }: { master?: string; overrides: Map<string, string>; rdates: Map<string, DatePropertyFrame> }, configuredZone: string,
+): void {
   const ridLine = parseAllICalProperties(expandedBlock, 'RECURRENCE-ID')[0];
   const ridKey = ridLine === undefined ? undefined : occurrenceKey(describeDateProperty(ridLine));
   let start: DatePropertyFrame | undefined;
@@ -6016,17 +6028,13 @@ function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, store
   // What the occurrence's RECURRENCE-ID is written in: the stored override's own, else the
   // value that produced the occurrence.
   let ridFrame: DatePropertyFrame | undefined;
-  const override = ridKey === undefined ? undefined : storedBlocks.find(b => {
-    const line = parseAllICalProperties(b, 'RECURRENCE-ID')[0];
-    return line !== undefined && occurrenceKey(describeDateProperty(line)) === ridKey;
-  });
-  const master = storedBlocks.find(b => !hasRecurrenceId(b));
+  const override = ridKey === undefined ? undefined : overrides.get(ridKey);
   if (override) {
     start = storedFrame(override, 'DTSTART');
     end = storedFrame(override, 'DTEND');
     ridFrame = describeDateProperty(parseAllICalProperties(override, 'RECURRENCE-ID')[0]);
   } else if (master) {
-    const rdate = ridKey === undefined ? undefined : rdateFrames(master).get(ridKey);
+    const rdate = ridKey === undefined ? undefined : rdates.get(ridKey);
     if (rdate) {
       start = rdate;
     } else {

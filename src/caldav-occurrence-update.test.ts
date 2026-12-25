@@ -1408,6 +1408,17 @@ describe('two occurrences at one start', () => {
     assert.equal((await rows(crowded, ['20270218T090000'], undefined, ['2027-02-18', '2027-02-18'])).length, 1);
   });
 
+  it('are listed without reading the whole record again for every row', async () => {
+    const days = Array.from({ length: 2500 }, (_, i) => new Date(Date.UTC(2010, 0, 1 + i)).toISOString().slice(0, 10).replace(/-/g, ''));
+    const daily = SERIES.filter(l => !l.startsWith('EXDATE')).map(l => (l.startsWith('RRULE') ? 'RRULE:FREQ=DAILY' : l.startsWith('DTSTART') ? `DTSTART;TZID=${SYDNEY}:20100101T090000` : l));
+    const { client, dav } = makeServer(record([daily, ...days.map(day => at(day, '20270202T150000'))]), []);
+    (dav as any).calendarMultiGet = mock.fn(async ({ objectUrls }: { objectUrls: string[] }) => objectUrls.map(href => ({ href, props: { getetag: '"v0"', calendarData: record([daily, ...days.map(day => at(day, '20270202T150000'))]) } })));
+    const began = performance.now();
+    assert.equal((await accepted(client.getCalendarEvents(undefined, 1, '2027-02-02', '2027-02-02'))).total, days.length);
+    // About a second; a read of every block for every row takes most of a minute.
+    assert.ok(performance.now() - began < 15_000);
+  });
+
   it('are both read by the starts the series gave them', async () => {
     const { client } = makeServer(record([SERIES, OVER]), THURSDAYS);
     for (const [occurrence, wanted] of [[FOURTH, 'Planning'], [FIFTH, 'Moved']]) {
