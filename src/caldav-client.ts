@@ -3,7 +3,7 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 // Caller-fixable input must throw coerce.ts's tagged InvalidInputError, which the CallTool
 // boundary maps to InvalidParams; a plain Error surfaces as InternalError. See
 // docs/conventions.md.
-import { InvalidInputError, PathAccessError, coerceBool, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson, relativeDateResolutions } from './coerce.js';
+import { InvalidInputError, PathAccessError, coerceBool, coerceStringArrayStrict, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson, relativeDateResolutions } from './coerce.js';
 import type { RelativeDateResolution } from './coerce.js';
 import { trimEnd } from './trim-end.js';
 import { foldICalLine } from './ical-fold.js';
@@ -527,14 +527,12 @@ export type EventWriteAction = 'update' | 'delete' | 'respond';
 const actionVerb = (action: EventWriteAction) => (action === 'respond' ? 'answer' : action);
 
 /**
- * The refusal update, delete and respond raise on a whole repeating event. It refuses outright because
- * `create_calendar_event` cannot make a repeating event, so this server must not destroy or
- * rewrite one (CONTRIBUTING.md, "A destroy must not remove what the server cannot recreate").
- * There is deliberately NO override parameter, and the message says so, or an LLM caller spends
- * turns hunting for one. Delete's message offers `occurrence` only when `assessOccurrenceSeries`
- * would accept the series, so a caller is never sent to a parameter the next call refuses
- * (#146); otherwise it gives that function's reason. Respond refuses for its own reason: an
- * answer would answer every occurrence, and one occurrence cannot be answered here.
+ * The refusal update, delete and respond raise on a whole repeating event: no tool can say yet
+ * which occurrences a write is for (#146). There is no override parameter, and the message says
+ * so, or an LLM caller spends turns hunting for one. Delete's message offers `occurrence` only
+ * when `assessOccurrenceSeries` would accept the series, so a caller is never sent to a parameter
+ * the next call refuses; otherwise it gives that function's reason. Respond refuses for its own
+ * reason: an answer would answer every occurrence, and one occurrence cannot be answered here.
  */
 export function recurringSeriesRefusal(
   action: EventWriteAction,
@@ -553,15 +551,14 @@ export function recurringSeriesRefusal(
       + 'get_calendar_event still works on this id and is read-only.',
     );
   }
-  const cannotCreate = 'this server cannot create a repeating event (create_calendar_event writes single events only), '
-    + 'so it will not destroy or rewrite one it has no way to put back. ';
+  const notWhole = 'this server can create a repeating event, but cannot change or delete a whole one. ';
   const readOnly = 'get_calendar_event still works on this id and is read-only.';
   if (action === 'update') {
     return new InvalidInputError(
       `${name} is a repeating event, and this server will not update it. `
       + 'Changing it would move every occurrence, and where single occurrences have already been edited on their own there is no agreed answer for what should happen to them. '
       + 'There is no parameter, flag or confirmation that overrides this, so do not look for one: '
-      + cannotCreate
+      + notWhole
       + 'Use the Fastmail web interface to change a repeating event, including a single occurrence of one. '
       + readOnly,
     );
@@ -573,7 +570,7 @@ export function recurringSeriesRefusal(
     `${name} is a repeating event, and this server will not delete the whole series. `
     + 'Deleting it would remove every occurrence, past and future, and the server would mail a cancellation to every attendee. '
     + 'There is no parameter, flag or confirmation that deletes the whole series, so do not look for one: '
-    + cannotCreate
+    + notWhole
     + oneOccurrence
     + readOnly,
   );
@@ -2384,6 +2381,98 @@ function parseRecurrenceRule(text: string, configuredZone: string, allDay: boole
     'BYSECOND', 'BYSETPOS', 'COUNT', 'UNTIL', 'WKST', 'RSCALE', 'SKIP']);
   if ([...parts.keys()].some(name => !known.has(name))) return undefined;
   return fields.every(apply => apply()) ? rule : undefined;
+}
+
+/**
+ * The `recurrenceRule` parameter as an object, or undefined when it was not passed: a blank string
+ * is not a rule, as for `reminders`. A null part reads as left out. Spellings are settled here and
+ * the values are not checked: `recurrenceRuleLine` does that, against the start.
+ */
+export function coerceRecurrenceRule(value: unknown): CalendarRecurrenceRule | undefined {
+  if (value === undefined || value === null) return undefined;
+  const shapeError = () => new InvalidInputError('recurrenceRule must be an object such as {"frequency": "weekly", "byDay": ["monday"], "count": 10}.');
+  let raw: unknown = value;
+  if (typeof value === 'string') {
+    if (!value.trim()) return undefined;
+    try { raw = JSON.parse(value); } catch { throw shapeError(); }
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw shapeError();
+
+  const rule: Record<string, unknown> = Object.fromEntries(Object.entries(raw).filter(([, part]) => part !== null));
+  if (typeof rule.frequency === 'string') rule.frequency = rule.frequency.trim().toLowerCase();
+  if (typeof rule.until === 'string') rule.until = rule.until.trim();
+  for (const part of ['interval', 'count']) {
+    const text = rule[part];
+    if (typeof text === 'string' && /^\d+$/.test(text.trim())) rule[part] = Number(text);
+  }
+  rule.byDay = coerceStringArrayStrict(rule.byDay, 'recurrenceRule.byDay')?.map(day => day.toLowerCase());
+  return rule as unknown as CalendarRecurrenceRule;
+}
+
+// The largest interval `parseRecurrenceRule` reads back.
+const MAX_RULE_INTERVAL = 999_999_999;
+const WRITABLE_RULE_PARTS = new Set(['frequency', 'interval', 'byDay', 'count', 'until']);
+
+/**
+ * The RRULE line, unfolded, for a rule a caller passed on a series starting at `at`, as the Fastmail
+ * web app writes the same choice (docs/fastmail-action-availability.md, "Authoring the rest of the
+ * repeat menu"). `at.untilZone` is the zone a plain clock in `until` is read in, the one a read
+ * shows it on. Throws an `InvalidInputError` naming the part for a rule the app's menu cannot make,
+ * and `SeriesTooLongError` for one that ends more than a time zone definition's span away, though
+ * an all-day, floating or UTC series needs no definition (#146).
+ */
+export function recurrenceRuleLine(rule: CalendarRecurrenceRule, at: SeriesStart): string {
+  const fault = menuRuleProblem(rule, at);
+  if (fault && fault.part !== 'start' && !WRITABLE_RULE_PARTS.has(fault.part)) {
+    throw new InvalidInputError(`recurrenceRule "${describeUntrusted(fault.part)}" is not supported. A new series takes frequency, interval, byDay, and count or until.`);
+  }
+  if (fault) throw new InvalidInputError(`${fault.part === 'start' ? 'start' : `recurrenceRule.${fault.part}`} ${fault.problem}.`);
+  const { frequency, interval = 1, byDay, count, until } = rule;
+  if (interval > MAX_RULE_INTERVAL) throw new InvalidInputError(`recurrenceRule.interval must be at most ${MAX_RULE_INTERVAL}.`);
+
+  const last = lastOccurrence(rule, at);
+  const dayMs = (iso: string) => Date.parse(iso.slice(0, 10));
+  const longestMs = dayMs(at.start) + MAX_VTIMEZONE_SPAN_DAYS * 24 * 60 * 60 * 1000;
+  if (last.kind === 'limit' || (last.kind === 'last' && dayMs(last.start) > longestMs)) {
+    throw new SeriesTooLongError(longestMs >= MAX_SPAN_END_MS ? 'year' : 'span');
+  }
+
+  const parts = [`FREQ=${frequency.toUpperCase()}`];
+  if (interval > 1) parts.push(`INTERVAL=${interval}`);
+  const codeOf = (day: string) => Object.keys(RULE_WEEKDAYS).find(code => RULE_WEEKDAYS[code] === day)!;
+  if (byDay && frequency === 'monthly') {
+    const [ordinal, day] = byDay[0].split(' ');
+    parts.push(`BYDAY=${ordinal === 'last' ? -1 : ordinal[0]}${codeOf(day)}`);
+  } else if (byDay) {
+    const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].filter(day => byDay.includes(day));
+    // The one day a rule always holds is the start's own, which the app leaves to the start.
+    if (days.length > 1) parts.push(`BYDAY=${days.map(codeOf).join(',')}`);
+  }
+  if (count !== undefined) parts.push(`COUNT=${count}`);
+  if (until !== undefined) parts.push(`UNTIL=${ruleUntilValue(until, at)}`);
+  return `RRULE:${parts.join(';')}`;
+}
+
+/** UNTIL's value for an `until` that `menuRuleProblem` has accepted for this start. */
+function ruleUntilValue(until: string, at: SeriesStart): string {
+  const compact = (iso: string) => iso.replace(/[-:]/g, '');
+  if (DATE_ONLY_EVENT_VALUE.test(at.start)) return `${compact(until)}T000000Z`;
+  const wholeDay = DATE_ONLY_EVENT_VALUE.test(until);
+  // RFC 5545 §3.3.10: a floating series ends on a floating clock, never an instant.
+  if (at.zone === undefined && wholeDay) return `${compact(until)}T235959`;
+  let ms: number;
+  if (wholeDay) {
+    // Counted back from the next day, since the last hour of a day can come twice.
+    const next = nextDay(until);
+    ms = next === undefined ? resolveCalendarInstantMs(`${until}T23:59:59`, at.zone) : resolveCalendarInstantMs(next, at.zone) - 1000;
+  } else {
+    ms = resolveCalendarInstantMs(until, at.untilZone ?? at.zone);
+  }
+  if (at.zone === undefined) {
+    return compact(WALL_CLOCK_ISO_RE.test(until) ? until : formatWallClockIso(ms + zoneOffsetMsAt(ms, at.untilZone!)));
+  }
+  if (ms >= MAX_SPAN_END_MS) throw new SeriesTooLongError('year');
+  return icalUtc(ms);
 }
 
 function addParticipantsToEvent(event: ParsedCalendarEvent, vevent: string): void {
@@ -4959,6 +5048,11 @@ function veventEnd(vevent: string, configuredZone: string, nowMs: number): { end
   return Number.isFinite(ms) ? { endMs: ms, ended: ms < nowMs } : { ended: false };
 }
 
+/** A series' DTSTART as the menu-rule stepper takes it. */
+function seriesStart(d: DatePropertyFrame): SeriesStart {
+  return { start: (formatICalDate(d.value) ?? '').replace(/Z$/, ''), zone: d.frame === 'utc' ? 'UTC' : d.tzid };
+}
+
 interface SteppableSeries {
   master: string;
   rule: CalendarRecurrenceRule;
@@ -4983,11 +5077,11 @@ function steppableSeries(vevents: string[], floatingZone: string): SteppableSeri
   const startLine = parseAllICalProperties(master, 'DTSTART')[0];
   if (rules.length !== 1 || startLine === undefined) return undefined;
   const d = describeDateProperty(startLine);
-  const zone = d.frame === 'utc' ? 'UTC' : d.tzid;
+  const { start, zone } = seriesStart(d);
   if (zone !== undefined && !isUsableTimezone(zone)) return undefined;
   const untilZone = zone ?? floatingZone;
   const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', untilZone, d.frame === 'date');
-  const at = { start: (formatICalDate(d.value) ?? '').replace(/Z$/, ''), zone, untilZone };
+  const at = { start, zone, untilZone };
   return rule && !menuRuleProblem(rule, at) ? { master, rule, at } : undefined;
 }
 
@@ -5033,6 +5127,52 @@ export function seriesEndMs(icalData: string, configuredZone: string): number | 
     latest = Math.max(latest ?? end, end);
   }
   return latest;
+}
+
+type NewEventTimes = { start: string; end: string; timeZone?: string | null };
+
+/** A new event's `timeZone`, refused beside a start or end that names its own zone (#157). */
+function newEventCallerZone(event: NewEventTimes): string | undefined {
+  if (event.timeZone === undefined) return undefined;
+  const callerZone = validateCallerTimezone(event.timeZone);
+  rejectTimezoneConflict(event.start, 'start', callerZone);
+  rejectTimezoneConflict(event.end, 'end', callerZone);
+  return callerZone;
+}
+
+/**
+ * The start and end lines a new event is stored with. A plain clock is read in `callerZone`, else
+ * the configured zone, and written in that zone; a Z/offset value names its own instant and is
+ * written as that zone's clock (#257).
+ */
+function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, configuredZone: string) {
+  const zone = callerZone ?? configuredZone;
+  const target: WriteTarget = { kind: 'zone', tzid: zone, zone, source: callerZone ? 'caller' : 'default' };
+  const sides: WrittenSides = [
+    { label: 'start', propName: 'DTSTART', formatted: formatDateTimeProperty('DTSTART', event.start, target, zone, configuredZone, '\r\n') },
+    { label: 'end', propName: 'DTEND', formatted: formatDateTimeProperty('DTEND', event.end, target, zone, configuredZone, '\r\n') },
+  ];
+  settleSecondPass(sides, [], () => zone, '\r\n');
+  const [startFormatted, endFormatted] = sides.map(side => side.formatted);
+
+  // Classified from the serialized lines, as update does, so both reject the same pairs.
+  const startFrame = describeWrittenSide(startFormatted);
+  const endFrame = describeWrittenSide(endFormatted);
+  validateDateConsistency(startFrame, endFrame);
+  return { startLine: startFormatted.line, endLine: endFormatted.line, startFrame, endFrame };
+}
+
+/**
+ * The repeat rule a create with these arguments would write, or undefined for none; throws what
+ * the create would throw for the rule or the times.
+ */
+export function newSeriesRule(event: NewEventTimes & { recurrenceRule?: unknown }): CalendarRecurrenceRule | undefined {
+  const rule = coerceRecurrenceRule(event.recurrenceRule);
+  if (!rule) return undefined;
+  const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+  const { startFrame } = writeNewTimes(event, newEventCallerZone(event), configuredZone);
+  recurrenceRuleLine(rule, { ...seriesStart(startFrame), untilZone: configuredZone });
+  return rule;
 }
 
 /** A property's first SCHEDULE-AGENT parameter, whole: the one Cyrus reads. */
@@ -6113,10 +6253,13 @@ export class CalDAVCalendarClient {
     notify?: unknown;
     /** The event's reminders (#200); omitted, it follows its calendar's defaults. */
     reminders?: unknown;
+    /** A `CalendarRecurrenceRule` (#146); omitted, the event does not repeat. Coerced leniently. */
+    recurrenceRule?: unknown;
   }): Promise<CreateCalendarEventResult> {
     const notifyArg = coerceBool(event.notify, 'notify');
     const notify = notifyArg ?? true;
     const reminders = coerceReminders(event.reminders);
+    const rule = coerceRecurrenceRule(event.recurrenceRule);
     if (reminders?.some(spec => spec.action === 'email')) validateOrganizerUsername(this.config.username);
     // Before discovery, and by update's rules.
     assertTextType('title', event.title);
@@ -6137,14 +6280,7 @@ export class CalDAVCalendarClient {
     const uid = `${Date.now()}-${Math.random().toString(36).slice(2)}@fastmail-mcp`;
     const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
 
-    // The conflict rules need the start/end values, so they run here rather than in
-    // validateCallerTimezone (#157).
-    let callerZone: string | undefined;
-    if (event.timeZone !== undefined) {
-      callerZone = validateCallerTimezone(event.timeZone);
-      rejectTimezoneConflict(event.start, 'start', callerZone);
-      rejectTimezoneConflict(event.end, 'end', callerZone);
-    }
+    const callerZone = newEventCallerZone(event);
 
     const callerTransparency = event.transparency !== undefined
       ? normalizeTransparency(event.transparency)
@@ -6153,23 +6289,8 @@ export class CalDAVCalendarClient {
     // Create's default for a designator-less value, so it is never written floating (#157).
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
 
-    // A plain clock is read in `timeZone`, else the configured zone, and written in that zone;
-    // a Z/offset value names its own instant and is written as that zone's clock (#257).
-    const zone = callerZone ?? configuredZone;
-    const target: WriteTarget = { kind: 'zone', tzid: zone, zone, source: callerZone ? 'caller' : 'default' };
-    const sides: Parameters<typeof settleSecondPass>[0] = [
-      { label: 'start', propName: 'DTSTART', formatted: formatDateTimeProperty('DTSTART', event.start, target, zone, configuredZone, '\r\n') },
-      { label: 'end', propName: 'DTEND', formatted: formatDateTimeProperty('DTEND', event.end, target, zone, configuredZone, '\r\n') },
-    ];
-    settleSecondPass(sides, [], () => zone, '\r\n');
-    const [startFormatted, endFormatted] = sides.map(side => side.formatted);
-    const startLine = startFormatted.line;
-    const endLine = endFormatted.line;
-
-    // Classified from the serialized lines, as update does, so both reject the same pairs.
-    const startFrame = describeWrittenSide(startFormatted);
-    const endFrame = describeWrittenSide(endFormatted);
-    validateDateConsistency(startFrame, endFrame);
+    const { startLine, endLine, startFrame, endFrame } = writeNewTimes(event, callerZone, configuredZone);
+    const ruleLine = rule && recurrenceRuleLine(rule, { ...seriesStart(startFrame), untilZone: configuredZone });
     const newReminders = reminders && newEventReminders(reminders, startFrame.frame === 'date');
 
     // RFC 5545 §3.6.5 requires a VTIMEZONE for every TZID a component uses. A `text/calendar`
@@ -6197,6 +6318,7 @@ export class CalDAVCalendarClient {
       `LAST-MODIFIED:${now}`,
       startLine,
       endLine,
+      ...(ruleLine ? [foldICalLine(ruleLine)] : []),
       foldICalLine(`SUMMARY:${escapeICalText(title)}`),
     ];
 
@@ -6264,7 +6386,9 @@ export class CalDAVCalendarClient {
     icalLines.push('END:VCALENDAR');
 
     // Trailing CRLF per RFC 5545 §3.1.
-    const ical = icalLines.join('\r\n') + '\r\n';
+    const record = icalLines.join('\r\n') + '\r\n';
+    // A series' definition has to reach its last occurrence.
+    const ical = ruleLine ? regenerateVTimezones(record, '\r\n', 'refuse') : record;
 
     const createResp = await davCall(() => client.createCalendarObject({
       calendar: targetCal,

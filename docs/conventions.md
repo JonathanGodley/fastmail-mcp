@@ -2299,8 +2299,9 @@ year. A stored definition with no `TZUNTIL`, the web app's own form for such a s
 alone and assumed not to run out: only that line is looked for, not whether the definition's own
 yearly rules end or it has none. A menu rule whose end lies past either limit is refused
 with `SeriesTooLongError`, or treated as having no end where the caller says it was already
-stored. A record carrying `RDATE` is refused outright. No tool reaches any of this yet:
-`update_calendar_event` refuses every repeating event first (`recurringSeriesRefusal`).
+stored. A record carrying `RDATE` is refused outright. Only `create_calendar_event` reaches
+any of this yet: `update_calendar_event` refuses every repeating event first
+(`recurringSeriesRefusal`).
 
 ### A calendar window's DAY is a local day
 

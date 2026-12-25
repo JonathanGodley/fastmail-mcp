@@ -6172,7 +6172,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
         assert.ok(isInvalidInput(err));
         assert.match(err.message, /will not delete the whole series/);
         assert.match(err.message, /To delete one occurrence other than the first, pass occurrence: the recurrenceId of that occurrence's list_calendar_events row\./);
-        assert.match(err.message, /this server cannot create a repeating event \(create_calendar_event writes single events only\), so it will not destroy/);
+        assert.match(err.message, /so do not look for one: this server can create a repeating event, but cannot change or delete a whole one\. To delete one/);
         return true;
       });
       assertNothingWritten(mockDAVClient);

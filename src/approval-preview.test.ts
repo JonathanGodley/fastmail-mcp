@@ -1,7 +1,7 @@
 // The approval preview, exercised through injected sources: what each tool's prompt shows, and
 // that a call is refused when those details are not what this server would show now.
 
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PREVIEWED_TOOLS, approvalPreview, assertPreviewMatches, splitPreview,
@@ -9,6 +9,7 @@ import {
 import type { PreviewSources } from './approval-preview.js';
 import { AddressSetUnreadableError, UpdateNotOrganisedError } from './caldav-client.js';
 import type { GuestFate, SchedulingFacts, WritePlan } from './caldav-client.js';
+import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { ReminderRemovalError } from './calendar-reminders.js';
 import type { MemoAccess } from './memo.js';
 
@@ -202,6 +203,54 @@ const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<stri
     shows: { '1_delete': 'Archive/Receipts' },
   },
 };
+
+describe('a create\'s approval states its repeat rule', () => {
+  const event = { calendarId: 'Work', title: 'x', start: '2027-01-02T09:00:00Z', end: '2027-01-02T10:00:00Z' };
+  const allDay = { ...event, start: '2027-01-02', end: '2027-01-03' };
+  // The start's weekday is read on the configured clock.
+  const configured = getDefaultTimezone();
+  before(() => setDefaultTimezone('Europe/London'));
+  after(() => setDefaultTimezone(configured));
+  const shown = async (recurrenceRule: unknown, input: object = event) => preview('create_calendar_event', { ...input, recurrenceRule });
+
+  for (const [rule, words] of [
+    [{ frequency: 'weekly', byDay: ['saturday', 'sunday'], count: 10 }, 'weekly on Saturday and Sunday, 10 times'],
+    [{ frequency: 'weekly', interval: 2, byDay: ['monday', 'saturday', 'sunday', 'monday'] }, 'every 2 weeks on Monday, Saturday and Sunday, with no end'],
+    [{ frequency: 'monthly', byDay: ['1st saturday'], until: '2027-06-30' }, 'monthly on the 1st Saturday, until 2027-06-30'],
+    [{ frequency: 'daily', count: 1 }, 'daily, 1 time'],
+    [{ frequency: 'daily', interval: 2 }, 'every 2 days, with no end'],
+    [{ frequency: 'monthly', interval: 6 }, 'every 6 months, with no end'],
+    ['{"frequency":"Yearly","interval":"3"}', 'every 3 years, with no end'],
+  ] as Array<[unknown, string]>) {
+    it(`${words}, with no decision when it mails nobody`, async () => {
+      const out = await shown(rule);
+      assert.equal(out.updatedInput['3_repeats'], words);
+      assert.equal(out.permissionDecision, undefined);
+      assert.deepEqual(out.updatedInput.recurrenceRule, rule);
+    });
+  }
+  it('asks when the series invites a guest', async () => {
+    const out = await shown({ frequency: 'daily' }, { ...event, participants: ['sam@example.com'] });
+    assert.equal(out.permissionDecision, 'ask');
+    assert.equal(out.updatedInput['3_repeats'], 'daily, with no end');
+  });
+  it('gives the write\'s own refusal, and asks', async () => {
+    for (const [rule, input, refusal] of [
+      [{ frequency: 'weekly', byDay: ['monday'] }, event, 'recurrenceRule.byDay must include the weekday of the start.'],
+      [{ frequency: 'daily', until: '2027-01-05T09:00:00' }, allDay, 'recurrenceRule.until must be a real date.'],
+      ['often', event, /^recurrenceRule must be an object such as/],
+    ] as Array<[unknown, object, string | RegExp]>) {
+      const out = await shown(rule, input);
+      assert.equal(out.permissionDecision, 'ask');
+      assert.equal(out.updatedInput['3_repeats'], undefined);
+      if (typeof refusal === 'string') assert.equal(out.updatedInput['3_refused'], refusal);
+      else assert.match(out.updatedInput['3_refused'], refusal);
+    }
+  });
+  it('is absent from an event that does not repeat', async () => {
+    assert.ok(!('3_repeats' in (await shown(undefined)).updatedInput));
+  });
+});
 
 describe('approval_preview', () => {
   it('has a case below for every previewed tool', () => {

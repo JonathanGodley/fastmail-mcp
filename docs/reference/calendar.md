@@ -170,6 +170,19 @@ Both read tools show a series' `RRULE` as `recurrenceRule`, written out for the 
 
 A rule this server cannot carry whole (a part RFC 5545 and RFC 7529 do not define, a value outside its range, a part given twice, no `FREQ`, or both `COUNT` and `UNTIL`) comes back as stored, in `unparsedRecurrenceRule`, with no `recurrenceRule`. The row is still a series: `isRecurring` is set, and the listing's window filter keeps it as it keeps any series master.
 
+### Making a repeating event
+
+`create_calendar_event` takes `recurrenceRule` in the same shape, for the rules the Fastmail web app's repeat menu can make ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)):
+
+- `frequency` (required): `daily`, `weekly`, `monthly` or `yearly`. On its own, a weekly rule repeats on the start's weekday and a monthly one on its day of the month. A month or year without the start's date (the 31st, 29 February) has no occurrence.
+- `interval`: every how many days, weeks, months or years. On a weekly rule a week runs Monday to Sunday.
+- `byDay`: on a weekly rule, the weekdays by name; on a monthly rule, one weekday from `1st` to `4th` or `last`, such as `2nd tuesday`. It must include the day `start` falls on in the event's zone, and is refused on a daily or yearly rule.
+- `count` (occurrences, the first included) or `until`, never both; with neither, the series has no end. `until` as a date includes that whole day in the event's zone. As a time with no `Z`/offset it is on the configured zone's clock, whatever `timeZone` says, because that is how a read shows it; an all-day series takes a date only.
+
+Any other part, `firstDayOfWeek` and `byMonth` included, is refused by name, so the rule of a series made elsewhere cannot always be passed back. A rule read from a series made here can be, and stores the same rule. The whole object may also be sent as a JSON string.
+
+What is stored is what the web app stores for the same choice ([measured](../fastmail-action-availability.md#authoring-the-rest-of-the-repeat-menu)). Every occurrence keeps the start's clock time in the event's zone across daylight saving; an event written in UTC (see [Writing calendar times](#writing-calendar-times)) repeats at its UTC time. A series with an end more than 36,600 days (about 100 years) after its start, or past the year 9999, is refused. One with no end carries a time zone definition covering that span.
+
 ## Writing calendar times
 
 `create_calendar_event` and `update_calendar_event` never write an offset, and neither asks you to compute one. Each value is read, then written:
@@ -282,7 +295,7 @@ The read tools still list and return such an event, read block by block, so its 
 
 **A record whose event data this server could not read is listed, marked `unreadable: true`** ([#239](https://github.com/JonathanGodley/fastmail-mcp/issues/239)). `list_calendar_events` gives it the `"Untitled"` row carrying only its `id` and `url`, and adds one trailing `Note:`: its title, times, free/busy and whether it repeats are unknown. The calendar server returns such a record when its `calendar-data` failed, came back empty, or came back as something other than text, and a retry may then read it. Three layouts give the same row on every read, so a retry does not help them: `calendar-data` split across two CDATA sections, which a server can send for an event whose own text contains `]]>` (so such an invitation lists as `unreadable`, and update and delete refuse it), `calendar-data` mixing plain text with a CDATA section, and a record whose only `BEGIN:VEVENT` line is legally folded, which the block reader above does not unfold.
 
-`create_calendar_event` cannot make a repeating event, so this server will not rewrite or destroy a series it could not put back.
+`create_calendar_event` can make a repeating event (see [Making a repeating event](#making-a-repeating-event)), so once made it can be changed, answered or deleted whole only in Fastmail itself.
 
 ### Deleting one occurrence
 
@@ -309,13 +322,13 @@ Refused, with nothing deleted:
 - The first occurrence of any series, so no series is left empty: a rule can match no date at all, leaving the start as the only occurrence.
 - Any occurrence while the calendar server does not list the first occurrence, unedited, at the start this server reads from the stored record: once the first is gone or has been edited on its own, and also when the record's own time zone definition disagrees with this server's zone data, which would put the exclusion on the wrong occurrence.
 
-Changing a repeating event, or one occurrence of it, is done in the Fastmail web interface, whose occurrence picker offers "This event only", "This and all future occurrences" and "All occurrences", without the second on a series' first and last occurrence ([measured](../fastmail-action-availability.md#editing-a-whole-series)). Whole-series delete with a recovery artifact, a recurrence-rule parameter on create and series-aware update are still open on [#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146).
+Changing a repeating event, or one occurrence of it, is done in the Fastmail web interface, whose occurrence picker offers "This event only", "This and all future occurrences" and "All occurrences", without the second on a series' first and last occurrence ([measured](../fastmail-action-availability.md#editing-a-whole-series)). Whole-series delete with a recovery artifact and series-aware update are still open on [#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146).
 
 Single (non-repeating) events are unaffected.
 
 ## Calendar known limitations
 
 - **Recurring events, on read**: `list_calendar_events` always expands recurrences, while `get_calendar_event` returns the series master at its original date. How rows are windowed, and the cases that put a row outside the window or keep one out of it, are in the `list_calendar_events` and `get_calendar_event` entries in [tools.md](tools.md#calendar-tools).
-- **Recurring events, on write**: only deleting one occurrence is supported — see [Repeating events: only one occurrence can be deleted](#repeating-events-only-one-occurrence-can-be-deleted) above.
-- **Reminders**: not shown on `list_calendar_events` rows, and not settable on a repeating event, since `update_calendar_event` refuses one — see [Reminders](#reminders).
+- **Recurring events, on write**: only making a series and deleting one occurrence are supported — see [Making a repeating event](#making-a-repeating-event) and [Repeating events: only one occurrence can be deleted](#repeating-events-only-one-occurrence-can-be-deleted) above.
+- **Reminders**: not shown on `list_calendar_events` rows, and settable on a repeating event only when it is created, since `update_calendar_event` refuses one — see [Reminders](#reminders).
 - **Attendee parameters**: RSVP, ROLE, CUTYPE and other attendee parameters are parsed on read but not settable on create/update — only `email` and `name` are accepted.

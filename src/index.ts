@@ -1556,7 +1556,7 @@ const TOOLS = [
       },
       {
         name: 'create_calendar_event',
-        description: `Create a single (non-repeating) event. A date-only start and end make an all-day event, and end is exclusive: a one-day event on 2026-04-01 has end 2026-04-02. An all-day event is created free and a timed one busy, unless \`transparency\` says otherwise. start and end are both dates or both times, end later than start. A time with no Z or offset is a wall clock in \`timeZone\`, or else the configured zone; one with Z or an offset names its own instant. Both are written in that one zone, so an event whose ends sit in different zones cannot be made here. A wall clock the zone skips when daylight saving starts is moved forward by the gap (02:30 is written as 03:30); one it repeats is read as its first pass. A Z/offset value in the second pass of a repeated hour has no clock there: with both values Z/offset, both are written in UTC; beside a wall clock it is refused. Spellings are as \`start\` gives them. The response gives the stored start and end on the configured clock, each with where it was written: a zone (and its clock there, where not the configured one), UTC, or all-day. ` +
+        description: `Create an event, repeating when \`recurrenceRule\` is given. A date-only start and end make an all-day event, and end is exclusive: a one-day event on 2026-04-01 has end 2026-04-02. An all-day event is created free and a timed one busy, unless \`transparency\` says otherwise. start and end are both dates or both times, end later than start. A time with no Z or offset is a wall clock in \`timeZone\`, or else the configured zone; one with Z or an offset names its own instant. Both are written in that one zone, so an event whose ends sit in different zones cannot be made here. A wall clock the zone skips when daylight saving starts is moved forward by the gap (02:30 is written as 03:30); one it repeats is read as its first pass. A Z/offset value in the second pass of a repeated hour has no clock there: with both values Z/offset, both are written in UTC; beside a wall clock it is refused. Spellings are as \`start\` gives them. The response gives the stored start and end on the configured clock, each with where it was written: a zone (and its clock there, where not the configured one), UTC, or all-day. ` +
           `Participants are emailed an invitation unless notify: false (see \`notify\`). With no \`reminders\`, the event follows its calendar's default reminders (see \`reminders\`). Text over ${MAX_ICAL_FIELD_KB}KB in a field, more than ${MAX_ICAL_PARTICIPANTS} participants, or over ${MAX_ICAL_TOTAL_KB}KB of text in all is refused, never truncated. ` +
           'A collection broken in the calendar listing cannot be the target: naming it is refused as "Calendar not found", listing the calendars that answered and its path. A write elsewhere succeeds with a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" naming it.',
         inputSchema: {
@@ -1607,6 +1607,24 @@ const TOOLS = [
               description: lenientBool('Whether the participants are emailed an invitation. Default true: the server invites them as soon as the event is written. false writes each attendee silent (get_calendar_event shows `silent: true`), so the server mails them nothing now and nothing on any later update or delete, until update_calendar_event with notify: true invites them. Ignored without participants. The response says which was asked of the server; it cannot say whether mail went'),
             },
             reminders: remindersSchemaProperty('Omitted, the event follows its calendar\'s default reminders, if the calendar has any, as an event made in Fastmail does; [] makes an event with none.'),
+            recurrenceRule: {
+              type: ['object', 'string'],
+              description: 'Makes the event repeat, in the shape get_calendar_event shows: { frequency, interval?, byDay?, count? or until? }, as an object or as one JSON string. With neither count nor until it repeats forever. Any other part is refused. Each occurrence keeps the clock time of `start` in the zone the event is written in, or its UTC time where the response says it was written in UTC. A month or year without the start\'s date (the 31st, 29 February) has no occurrence. Once made, a series cannot be changed, or deleted whole, with this server\'s tools; delete_calendar_event can delete some single occurrences.',
+              properties: {
+                frequency: { type: 'string', description: '"daily", "weekly", "monthly" or "yearly". Weekly alone repeats on the weekday of `start`, monthly alone on its day of the month.' },
+                interval: { type: ['integer', 'string'], description: 'Every how many days, weeks, months or years; default 1. On a weekly rule a week runs Monday to Sunday.' },
+                byDay: {
+                  type: ['array', 'string'],
+                  items: { type: 'string' },
+                  description: 'Weekly: every weekday it repeats on, by name (["saturday", "sunday"]). Monthly: one weekday of the month, "1st" to "4th" or "last" (["2nd tuesday"]). It must include the day `start` falls on in the event\'s zone. Not for daily or yearly.' + LENIENT_LIST_DESC,
+                },
+                count: { type: ['integer', 'string'], description: 'How many occurrences, the first included. Not with until.' },
+                until: {
+                  type: 'string',
+                  description: `When the series ends. A date includes that whole day in the event's zone, and is the only form an all-day event takes; a time with no Z or offset is on the ${CONFIGURED_TIMEZONE} clock, as reads show it, whatever \`timeZone\` says, and an occurrence starting at that time is included.`,
+                },
+              },
+            },
           },
           required: ['calendarId', 'title', 'start', 'end'],
         },
@@ -2321,7 +2339,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'create_calendar_event': {
-        const { calendarId, title, description, start, end, location, timeZone, transparency, notify, reminders } = args as any;
+        const { calendarId, title, description, start, end, location, timeZone, transparency, notify, reminders, recurrenceRule } = args as any;
         // Coerce BEFORE the size guard below, so it measures the real array rather than a
         // lenient client's JSON string, which would slip through unmeasured.
         const participants = coerceParticipants((args as any).participants);
@@ -2335,7 +2353,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD in the environment or in ~/.fastmail-mcp/.env.');
         }
         const result = await davClient.createCalendarEvent({
-          calendarId, title, description, start, end, location, participants, timeZone, transparency, notify, reminders,
+          calendarId, title, description, start, end, location, participants, timeZone, transparency, notify, reminders, recurrenceRule,
         });
         return { content: [{ type: 'text', text: `Calendar event created. Event ID: ${result.eventId}.${describeCreateCalendarEventResult(result)}${buildBrokenCollectionNote(result.brokenCollections, 'create')}` }] };
       }

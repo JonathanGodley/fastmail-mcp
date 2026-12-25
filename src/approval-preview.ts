@@ -7,8 +7,8 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError } from './caldav-client.js';
-import type { CalDAVCalendarClient, CalendarEvent, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, newSeriesRule } from './caldav-client.js';
+import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
 import { memoCallState } from './memo.js';
@@ -303,6 +303,18 @@ async function memoFields(args: any, sources: PreviewSources): Promise<PreviewFi
   return fields;
 }
 
+const REPEAT_UNIT: Record<string, string> = { daily: 'days', weekly: 'weeks', monthly: 'months', yearly: 'years' };
+
+/** A rule the write accepts, in words that follow "repeats". */
+function repeatWords({ frequency, interval = 1, byDay, count, until }: CalendarRecurrenceRule): string {
+  const every = interval === 1 ? frequency : `every ${interval} ${REPEAT_UNIT[frequency]}`;
+  const days = [...new Set(byDay)].map(day => day.replace(/[a-z]+$/, name => name[0].toUpperCase() + name.slice(1)));
+  const listed = days.length > 1 ? `${days.slice(0, -1).join(', ')} and ${days.at(-1)}` : days[0];
+  const on = listed === undefined ? '' : ` on ${frequency === 'monthly' ? 'the ' : ''}${listed}`;
+  const end = count !== undefined ? `${count} ${count === 1 ? 'time' : 'times'}` : until !== undefined ? `until ${until}` : 'with no end';
+  return `${every}${on}, ${end}`;
+}
+
 async function newEventFields(args: any, sources: PreviewSources): Promise<BuiltFields> {
   const { calendars } = await sources.calendar().getCalendars();
   const wanted = String(args.calendarId).trim();
@@ -312,6 +324,8 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Built
   const fields: BuiltFields = { '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found' };
   let refused = false;
   try {
+    const rule = newSeriesRule(args);
+    if (rule) fields['3_repeats'] = repeatWords(rule);
     const reminders = coerceReminders(args.reminders);
     // A date-only start is the one spelling create makes an all-day event from.
     const allDay = /^\d{4}-\d{2}-\d{2}$/.test(String(args.start).trim());

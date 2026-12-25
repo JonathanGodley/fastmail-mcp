@@ -433,8 +433,8 @@ describe('edit_draft advertises the clearFields enum on its array elements', () 
 //
 // Four things, each lost independently by a different mistake:
 //
-//   1. Every top-level parameter admitting `array` also admits `string`.
-//   2. No top-level parameter carries `items` with no declared `type` at all: that shape
+//   1. Every parameter admitting `array` also admits `string`.
+//   2. No parameter carries `items` with no declared `type` at all: that shape
 //      admits no `array`, so it slips past assertion 1 unseen.
 //   3. Every array-admitting parameter keeps `items` and states which string forms it accepts,
 //      in one of the sentences below, matched by SENTENCE TEXT rather than parameter name, so
@@ -447,9 +447,9 @@ describe('edit_draft advertises the clearFields enum on its array elements', () 
 //      `coerceRecipients(a)` names none of to/cc/bcc/replyTo, and `fields` is read by
 //      `parseEmailFields`.
 //
-// Scoped to TOP-LEVEL tool parameters only. Nothing below the top level declared an array type
-// when this was written, and no test enforces that bound: a nested array parameter would need
-// this walk extended to reach it.
+// The walk covers top-level tool parameters and the properties of one that is itself an object
+// (`recurrenceRule.byDay`). It does not reach inside an array's items, and no test enforces that
+// bound.
 
 // The accepted string-form sentences, matched by substring. LENIENT_LIST_DESC and
 // LENIENT_OBJECT_LIST_DESC (src/index.ts) are copied verbatim because index.ts has no
@@ -460,7 +460,7 @@ const ARRAY_STRING_FORM_SENTENCES = [
   'The whole array may also be sent as a JSON string',
 ];
 
-// Every array-admitting top-level parameter, named against the coercer that reads its string
+// Every array-admitting parameter the walk reaches, named against the coercer that reads its string
 // form, derived by reading each call site in index.ts and the handler modules.
 const ARRAY_PARAM_COERCERS: Record<string, string> = {
   'list_emails.fields': 'index.ts parseEmailFields() -> coerceStringArrayStrict',
@@ -494,6 +494,7 @@ const ARRAY_PARAM_COERCERS: Record<string, string> = {
   'create_calendar_event.participants': 'index.ts coerceParticipants',
   'update_calendar_event.participants': 'index.ts coerceParticipants',
   'create_calendar_event.reminders': 'caldav-client.ts createCalendarEvent() -> coerceReminders',
+  'create_calendar_event.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
   'update_calendar_event.reminders': 'caldav-client.ts updateCalendarEvent() -> coerceReminders',
   'update_calendar_event.clearFields': 'index.ts coerceStringArrayStrict',
   'archive_email.emailIds': 'index.ts coerceStringArrayStrict',
@@ -540,11 +541,14 @@ describe('array-side schema drift guard (#98)', () => {
     }
   });
 
-  function topLevelParams(): { key: string; declared: any }[] {
+  function walkedParams(): { key: string; declared: any }[] {
     const out: { key: string; declared: any }[] = [];
     for (const tool of tools) {
       for (const [param, declared] of Object.entries<any>(tool.inputSchema.properties ?? {})) {
         out.push({ key: `${tool.name}.${param}`, declared });
+        for (const [part, nested] of Object.entries<any>(declared.properties ?? {})) {
+          out.push({ key: `${tool.name}.${param}.${part}`, declared: nested });
+        }
       }
     }
     return out;
@@ -581,15 +585,15 @@ describe('array-side schema drift guard (#98)', () => {
   }
 
   it('never advertises array without also admitting string', () => {
-    const params = topLevelParams();
+    const params = walkedParams();
     // A floor on the ARRAY-ADMITTING set, not the total walked: re-spelling every array
     // parameter as a narrow `type: 'string'` still walks every parameter, so a floor on the
     // walk would stay green through exactly the regression this guard catches. Pinned to the
     // exact count, like the tool floor above.
     const arrayAdmitting = params.filter((p) => admittedTypes(p.declared).includes('array'));
     assert.ok(
-      arrayAdmitting.length >= 44,
-      `found only ${arrayAdmitting.length} array-admitting top-level parameters (expected 44); ` +
+      arrayAdmitting.length >= 45,
+      `found only ${arrayAdmitting.length} array-admitting parameters (expected 45); ` +
         'either admittedTypes() has stopped matching the live schema, or an array-admitting ' +
         'parameter was removed or narrowed with this floor not yet lowered to match',
     );
@@ -629,7 +633,7 @@ describe('array-side schema drift guard (#98)', () => {
   });
 
   it('never advertises items with no declared type at all', () => {
-    const offenders = topLevelParams()
+    const offenders = walkedParams()
       .filter(({ declared }) => declared.items !== undefined && admittedTypes(declared).length === 0)
       .map((p) => p.key);
     assert.deepEqual(
@@ -644,7 +648,7 @@ describe('array-side schema drift guard (#98)', () => {
 
   it('keeps items and a documented string-form sentence on every array-admitting parameter', () => {
     const offenders: string[] = [];
-    for (const { key, declared } of topLevelParams()) {
+    for (const { key, declared } of walkedParams()) {
       if (!admittedTypes(declared).includes('array')) continue;
       const missing: string[] = [];
       if (!arrayItems(declared)) missing.push('items');
@@ -664,7 +668,7 @@ describe('array-side schema drift guard (#98)', () => {
 
   it('names a coercer for every array-admitting parameter, matched to the wire in both directions', () => {
     const wireKeys = new Set(
-      topLevelParams()
+      walkedParams()
         .filter((p) => admittedTypes(p.declared).includes('array'))
         .map((p) => p.key),
     );
