@@ -285,9 +285,10 @@ function splitLine(line: string): PropertyLine | undefined {
  * Classify one stored VALARM from its unfolded lines, BEGIN and END excluded, on an event of
  * the frame `allDay` gives. It is writable (`key` set) only when every line is one this server
  * could write back (see `PLAIN_PROPERTIES`; an email reminder must go to `login` alone) and
- * its offset reads in plain fields. `nested` says the alarm holds a component.
+ * its offset reads in plain fields. `nested` says the alarm holds a component. `startsAt` is how
+ * many seconds into its day an all-day event's stored start is, which its offsets count from.
  */
-export function classifyAlarm(lines: string[], login: string, followsDefaults: boolean, nested: boolean, allDay: boolean): StoredReminder {
+export function classifyAlarm(lines: string[], login: string, followsDefaults: boolean, nested: boolean, allDay: boolean, startsAt = 0): StoredReminder {
   const props = lines.filter(l => l.trim() !== '').map(splitLine);
   const all = (name: string) => props.filter((p): p is PropertyLine => p?.name === name);
   const [actionLine] = all('ACTION');
@@ -306,7 +307,7 @@ export function classifyAlarm(lines: string[], login: string, followsDefaults: b
       ? attendees.length === 1 && attendees[0].value.toLowerCase() === `mailto:${login.toLowerCase()}`
       : attendees.length === 0);
   const stored = plain ? parseDuration(trigger) : undefined;
-  const offset = stored && clientOffset(stored);
+  const offset = stored && clientOffset({ days: stored.days, seconds: stored.seconds + startsAt });
   const fields = offset && plainFields(offset, allDay, relativeTo.relativeTo);
   const marks = isDefault ? { default: true as const } : {};
   if (!offset || !fields) {
@@ -370,13 +371,14 @@ export function planReminders(stored: StoredReminder[], wanted: ReminderSpec[], 
  * The unfolded lines of a new VALARM, exactly as the Fastmail web client writes one
  * (docs/fastmail-action-availability.md). An email reminder goes to `login` and, as the
  * client's does, carries no SUMMARY or DESCRIPTION though RFC 5545 §3.6.6 asks for both: the
- * server composes the mail, and text written here could only replace what it would say.
+ * server composes the mail, and text written here could only replace what it would say. `startsAt`
+ * is as `classifyAlarm` takes it, in whole minutes.
  */
-export function reminderLines(spec: WritableReminderSpec, login: string, uid: string): string[] {
+export function reminderLines(spec: WritableReminderSpec, login: string, uid: string, startsAt = 0): string[] {
   return [
     'BEGIN:VALARM',
     `UID:${uid}`,
-    `TRIGGER;RELATED=${spec.relativeTo === 'end' ? 'END' : 'START'}:${formatDuration(spec.offset)}`,
+    `TRIGGER;RELATED=${spec.relativeTo === 'end' ? 'END' : 'START'}:${formatDuration(clientOffset({ days: spec.offset.days, seconds: spec.offset.seconds - startsAt })!)}`,
     `ACTION:${spec.action.toUpperCase()}`,
     spec.action === 'email' ? `ATTENDEE:mailto:${login}` : 'DESCRIPTION:Reminder',
     'END:VALARM',

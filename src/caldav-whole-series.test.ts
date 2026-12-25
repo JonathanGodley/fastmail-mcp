@@ -1334,3 +1334,39 @@ describe('what a whole-series write says and refuses', () => {
     assert.ok(await formatters(60) < 60, 'fewer than one for each edited occurrence');
   });
 });
+
+describe('a whole all-day series with an edited occurrence stored as a clock with no zone', () => {
+  const alarm = (trigger: string) => ['BEGIN:VALARM', 'UID:alarm-1', `TRIGGER;RELATED=START:${trigger}`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+  const CAMP = vevent('DTSTART;VALUE=DATE:20270201', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Camp', 'TRANSP:TRANSPARENT', 'SEQUENCE:3');
+  const edited = (clock = '20270208T133000', length = 'P1D', ...more: string[]) =>
+    vevent('RECURRENCE-ID;VALUE=DATE:20270208', `DTSTART:${clock}`, `DURATION:${length}`, 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE', 'SUMMARY:Camp', 'TRANSP:TRANSPARENT', 'SEQUENCE:3', ...more);
+
+  it('a move of the dates changes only which occurrence it is, midnight included', async () => {
+    for (const clock of ['20270208T133000', '20270208T000000']) {
+      const { blocks, data } = await changeAll(record([CAMP, edited(clock)], []), { start: '2027-02-03', moveSeriesTo: true });
+      assert.deepEqual(sorted(blocks), sorted([changed(CAMP, { DTSTART: 'DTSTART;VALUE=DATE:20270203' }), changed(edited(clock), { RECURRENCE: 'RECURRENCE-ID;VALUE=DATE:20270210' })]));
+      assert.ok(!data.includes('VTIMEZONE'), 'nothing in it is in a time zone');
+    }
+  });
+
+  it('it takes a new title and length where it had the series\' own', async () => {
+    const [, block] = (await changeAll(record([CAMP, edited()], []), { title, start: '2027-02-01', end: '2027-02-03' })).blocks;
+    assert.deepEqual([...block].sort(), [...changed(edited(), { DURATION: 'DURATION:P2D', SUMMARY: 'SUMMARY:New' })].sort());
+    const own = await changeAll(record([CAMP, edited('20270208T133000', 'PT2H')], []), { start: '2027-02-01', end: '2027-02-03' });
+    assert.ok(own.blocks[1].includes('DURATION:PT2H'));
+    assert.equal(own.result.series?.length?.keepOwn, 1);
+  });
+
+  it('a stored copy without its mark, which would show a time, is not confirmed', async () => {
+    const { client } = makeServer(record([CAMP, edited()], []), undefined, (land, sent) => { land(sent!.replace(/^SHOW-WITHOUT-TIME.*\r\n/m, '')); return { status: 204 }; });
+    assert.match((await accepted(client.updateCalendarEvent(UID, { series: true, title }))).unconfirmed?.failure ?? '', /^Not confirmed/);
+  });
+
+  it('it takes new reminders where its own go off at the series\' day and clock', async () => {
+    const triggers = (block: string[]) => block.filter(l => l.startsWith('TRIGGER')).map(l => l.split(':')[1]);
+    const run = async (own: string) => (await changeAll(record([inserted(CAMP, ...alarm('-PT15H')), edited('20270208T133000', 'P1D', ...alarm(own))], []),
+      { reminders: [{ daysBefore: 0, at: '08:00' }] as any, replaceReminders: true })).blocks.map(triggers);
+    assert.deepEqual(await run('-PT28H30M'), [['PT8H'], ['-PT5H30M']]);
+    assert.deepEqual(await run('-PT15H'), [['PT8H'], ['-PT15H']]);
+  });
+});

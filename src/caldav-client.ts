@@ -14,7 +14,7 @@ import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './v
 import { SeriesTooLongError, lastOccurrence, menuRuleProblem } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
-import { assertReminderForms, classifyAlarm, coerceReminders, newEventReminders, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
+import { assertReminderForms, classifyAlarm, clientOffset, coerceReminders, formatDuration, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
 
@@ -980,6 +980,18 @@ function resolveOccurrence(
   };
 }
 
+/** Where a block of a series starts, by the date it is on where it is all-day; undefined where that cannot be read. */
+function blockStart(block: string): OccurrenceKey | undefined {
+  const line = parseAllICalProperties(withItsDates(block), 'DTSTART')[0];
+  return line === undefined ? undefined : readOccurrenceKey(line);
+}
+
+/** `blockStart` where the server's expansion puts it, which shows one occurrence at any instant: a clock with no zone is at that clock in UTC. */
+function expandedStart(block: string): OccurrenceKey | undefined {
+  if (!isDayStoredAsClock(block) || secondsIntoDay(block) === 0) return blockStart(block);
+  return { kind: 'instant', ms: msFromICalDateTime(parseICalValue(block, 'DTSTART')!.trim()) };
+}
+
 /** What `CalDAVCalendarClient.expandSeries` read of one series. */
 type ExpandedSeries = { blocks: string[] } | { absent: true } | { unusable: string };
 
@@ -1047,13 +1059,12 @@ interface OccurrenceContent {
 }
 
 function occurrenceContent(block: string, configuredZone: string, login: string): OccurrenceContent {
-  const startLine = parseAllICalProperties(block, 'DTSTART')[0];
-  const start = startLine === undefined ? undefined : readOccurrenceKey(startLine);
+  const start = blockStart(block);
   const text = (name: string) => unescapeICalText(parseICalValue(block, name) ?? '').trim();
   return {
     start: start && occurrenceMapKey(start),
     // Dates are compared as dates: two of them can be one midnight in a zone that skipped a day.
-    endMs: veventEnd(block, start?.kind === 'date' ? 'UTC' : configuredZone, 0).endMs,
+    endMs: veventEnd(withItsDates(block), start?.kind === 'date' ? 'UTC' : configuredZone, 0).endMs,
     title: text('SUMMARY'),
     description: text('DESCRIPTION'),
     location: text('LOCATION'),
@@ -2462,18 +2473,72 @@ function followsDefaultReminders(vevent: string): boolean {
   return parseICalValue(vevent, 'X-JMAP-USEDEFAULTALERTS')?.trim().toUpperCase() === 'TRUE';
 }
 
-// A reminder reads and writes in the all-day form exactly when DTSTART is a date (#200).
-function startsOnADate(vevent: string): boolean {
-  const start = parseAllICalProperties(vevent, 'DTSTART')[0];
-  return start !== undefined && describeDateProperty(start).frame === 'date';
+/**
+ * Whether a block is an edited occurrence of an all-day series that the web app stores as a clock
+ * with no zone, marked to be shown without it (measured, docs/fastmail-action-availability.md,
+ * "Editing a whole series"). It is all-day on the date of that clock. A date in its RECURRENCE-ID
+ * is what says the series is all-day.
+ */
+function isDayStoredAsClock(block: string): boolean {
+  if (parseICalValue(block, 'SHOW-WITHOUT-TIME')?.trim().toUpperCase() !== 'TRUE') return false;
+  const [start, named] = ['DTSTART', 'RECURRENCE-ID'].map(name => parseAllICalProperties(block, name)[0]);
+  if (start === undefined || named === undefined || storedParamFault(start) !== undefined) return false;
+  const d = describeDateProperty(start);
+  return d.frame === 'floating' && /^\d{8}T\d{6}$/.test(d.value) && describeDateProperty(named).frame === 'date';
 }
 
-function storedReminders(text: string, login: string): { stored: StoredReminder[]; followsDefaults: boolean; allDay: boolean } {
+/**
+ * An `isDayStoredAsClock` block with the date, and the length in days, it is read and rewritten
+ * with; any other block as it is. A length stored in hours is the one day: the clock it would run
+ * from is one nobody is shown.
+ */
+function withItsDates(block: string): string {
+  if (!isDayStoredAsClock(block)) return block;
+  const lengthMs = parseICalValue(block, 'DURATION')?.toUpperCase().includes('T') ? 0 : blockTimes(block)?.lengthMs ?? 0;
+  const days = lengthMs > 0 && lengthMs % DAY_MS === 0 ? lengthMs / DAY_MS : 1;
+  const dated = replaceICalProperty(block, 'DTSTART', `DTSTART;VALUE=DATE:${parseICalValue(block, 'DTSTART')!.trim().slice(0, 8)}`);
+  return withLength(removeAllICalProperties(dated, 'SHOW-WITHOUT-TIME'), days * DAY_MS);
+}
+
+/** The seconds from midnight to the clock an `isDayStoredAsClock` block stores, which its reminders count from; 0 for any other block. */
+function secondsIntoDay(block: string): number {
+  if (!isDayStoredAsClock(block)) return 0;
+  const clock = parseICalValue(block, 'DTSTART')!.trim();
+  // A reminder is given in whole minutes.
+  return Number(clock.slice(9, 11)) * 3600 + Number(clock.slice(11, 13)) * 60;
+}
+
+/** `block`, which now starts `by` seconds earlier in its day, with each reminder of its own at the moment it was. */
+function remindersHeld(block: string, by: number): string {
+  const lines = block.split(/\r?\n/);
+  const { stored } = storedReminders(block, '');
+  scanAlarmBlocks(lines).blocks.map((alarm, i) => ({ ...alarm, isDefault: stored[i].reminder.default })).reverse().forEach(({ start, end, isDefault }) => {
+    // The server places the ones it supplies by itself.
+    if (isDefault) return;
+    const alarm = unfoldLines(lines.slice(start, end + 1)).map((line) => {
+      const split = /^TRIGGER[;:]/i.test(line) && !/;RELATED=END[;:]/i.test(line) ? splitPropertyLine(line) : undefined;
+      const offset = split && parseDuration(split.value);
+      const moved = offset && clientOffset({ days: offset.days, seconds: offset.seconds + by });
+      return moved ? `${split!.head.join(';')}:${formatDuration(moved)}` : line;
+    });
+    lines.splice(start, end - start + 1, ...alarm.flatMap(line => foldICalLine(line, '\n').split('\n')));
+  });
+  return lines.join(detectLineEnding(block));
+}
+
+// A reminder reads and writes in the all-day form exactly when the event is all-day (#200).
+function startsOnADate(vevent: string): boolean {
+  const start = parseAllICalProperties(vevent, 'DTSTART')[0];
+  return start !== undefined && (describeDateProperty(start).frame === 'date' || isDayStoredAsClock(vevent));
+}
+
+function storedReminders(text: string, login: string): { stored: StoredReminder[]; followsDefaults: boolean; allDay: boolean; startsAt: number } {
   const vevent = extractVEvent(text) ?? '';
   const followsDefaults = followsDefaultReminders(vevent);
   const allDay = startsOnADate(vevent);
+  const startsAt = secondsIntoDay(vevent);
   const { blocks } = scanAlarmBlocks(text.split(/\r?\n/));
-  return { stored: blocks.map(b => classifyAlarm(b.lines, login, followsDefaults, b.nested, allDay)), followsDefaults, allDay };
+  return { stored: blocks.map(b => classifyAlarm(b.lines, login, followsDefaults, b.nested, allDay, startsAt)), followsDefaults, allDay, startsAt };
 }
 
 /** The reminders a write adds and removes, as a read shows them, for the approval preview (#200). */
@@ -2509,7 +2574,7 @@ export function applyReminders(
   const lines = data.split(/\r?\n/);
   refuseFoldedComponentMarkers(lines);
   const { blocks, veventEnd } = scanAlarmBlocks(lines);
-  const { stored, followsDefaults, allDay } = storedReminders(data, login);
+  const { stored, followsDefaults, allDay, startsAt } = storedReminders(data, login);
   assertReminderForms(wanted, allDay);
   const plan = planReminders(stored, wanted, replace);
   const changes = { added: plan.add.map(specReminder), removed: plan.remove.map(at => stored[at].reminder) };
@@ -2523,7 +2588,7 @@ export function applyReminders(
     lines.splice(blocks[at].start, count);
     insertAt -= count;
   }
-  const added = plan.add.flatMap(spec => reminderLines(spec, login, newUid()))
+  const added = plan.add.flatMap(spec => reminderLines(spec, login, newUid(), startsAt))
     .flatMap(line => foldICalLine(line, lineEnding).split(/\r?\n/));
   lines.splice(insertAt, 0, ...added);
   return {
@@ -2989,9 +3054,10 @@ function parseVEvent(
 ): ParsedCalendarEvent {
   const title = parseICalValue(vevent, 'SUMMARY') || 'Untitled';
   const description = parseICalValue(vevent, 'DESCRIPTION');
+  const dated = withItsDates(vevent);
   // Trimmed here because both feed formatICalDate, which anchors its pattern.
-  const rawStart = parseICalValue(vevent, 'DTSTART')?.trim();
-  let rawEnd = parseICalValue(vevent, 'DTEND')?.trim();
+  const rawStart = parseICalValue(dated, 'DTSTART')?.trim();
+  let rawEnd = parseICalValue(dated, 'DTEND')?.trim();
   const location = parseICalValue(vevent, 'LOCATION');
   // Trimmed because findCalendarObjectByUID matches it by exact equality.
   const uid = parseICalValue(vevent, 'UID')?.trim() || obj.url || '';
@@ -3001,11 +3067,11 @@ function parseVEvent(
 
   if (!rawEnd && rawStart) {
     // Trimmed here because this feeds parseICalDuration, which anchors its pattern.
-    const rawDuration = parseICalValue(vevent, 'DURATION')?.trim();
+    const rawDuration = parseICalValue(dated, 'DURATION')?.trim();
     if (rawDuration) {
       const startIso = formatICalDate(rawStart);
       if (startIso) {
-        const startDesc = classifyZoneFromLines(parseAllICalProperties(vevent, 'DTSTART'));
+        const startDesc = classifyZoneFromLines(parseAllICalProperties(dated, 'DTSTART'));
         const startTzid = startDesc.kind === 'tzid' ? normalizeZoneForComparison(startDesc.name) : undefined;
         const computedEnd = parseICalDuration(rawDuration, startIso, startTzid);
         if (computedEnd) {
@@ -3019,7 +3085,7 @@ function parseVEvent(
             location: location ? unescapeICalText(location) : undefined,
           };
           // Start's zone only, never attachZoneFields: see its doc comment.
-          attachStartZone(event, vevent, configuredZone);
+          attachStartZone(event, dated, configuredZone);
           event.endOnZone = true;
           attachTransparency(event, vevent, options?.includeDefaultTransparency);
           addRecurrenceToEvent(event, vevent);
@@ -3043,7 +3109,7 @@ function parseVEvent(
     location: location ? unescapeICalText(location) : undefined,
   };
 
-  attachZoneFields(event, vevent, configuredZone);
+  attachZoneFields(event, dated, configuredZone);
   attachTransparency(event, vevent, options?.includeDefaultTransparency);
   addRecurrenceToEvent(event, vevent);
   if (options?.includeParticipants) {
@@ -5342,6 +5408,13 @@ function applyStoredFrame(row: ParsedCalendarEvent, expandedBlock: string, store
     row.recurrenceIdZone = null;
   }
 
+  if (override && isDayStoredAsClock(override) && (!master || startsOnADate(master))) {
+    const dated = withItsDates(override);
+    row.start = formatICalDate(parseICalValue(dated, 'DTSTART'));
+    row.end = parseICalDuration(parseICalValue(dated, 'DURATION')!, row.start!);
+    return;
+  }
+
   // A block whose start is not a `Z` value carries its own frame, and an all-day one has none.
   if (!start || !row.start || !UTC_EVENT_VALUE.test(row.start)) return;
 
@@ -6250,7 +6323,7 @@ function occurrenceEndMs(master: string, start: string, configuredZone: string):
  */
 export function seriesEndMs(icalData: string, configuredZone: string): number | undefined {
   const vevents = extractVEventBlocks(icalData);
-  const ends = vevents.map(vevent => veventEnd(vevent, configuredZone, 0).endMs);
+  const ends = vevents.map(vevent => veventEnd(withItsDates(vevent), configuredZone, 0).endMs);
   if (vevents.some(vevent => ['RRULE', 'RDATE'].some(name => hasICalProperty(vevent, name)))) {
     const series = steppableSeries(vevents, configuredZone);
     const last = series && lastOccurrence(series.rule, series.at);
@@ -6456,7 +6529,7 @@ export function eventSchedulingFacts(
   const isSelf = (key: string) => key === organizerKey || own(key);
   const guests = [...attendeesByAddress(vevent)].filter(([key]) => !isSelf(key)).map(([, entry]) => entry.guest);
   const scheduled = role !== 'none' && !organizerSilent;
-  const { endMs, ended } = veventEnd(vevent, configuredZone, nowMs);
+  const { endMs, ended } = veventEnd(withItsDates(vevent), configuredZone, nowMs);
   return {
     role,
     mailed: scheduled ? guests.filter(g => !g.silent) : [],
@@ -7222,6 +7295,17 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
     setField('LOCATION', fold(`LOCATION:${escapeICalText(location)}`));
   }
   return { data, startSide, endSide, lineEnding };
+}
+
+/**
+ * `patchEventFields` for one occurrence's block. A start or end passed, the ones a read shows
+ * included, replaces the start, the length and the mark of an `isDayStoredAsClock` one together.
+ */
+function patchOccurrence(block: string, fields: UpdateEventFields, configuredZone: string): ReturnType<typeof patchEventFields> {
+  const givesTimes = fields.start !== undefined || fields.end !== undefined;
+  const patched = patchEventFields(givesTimes ? withItsDates(block) : block, fields, configuredZone, 'occurrence');
+  if (!givesTimes || !isDayStoredAsClock(block)) return patched;
+  return startsOnADate(patched.data) ? { ...patched, data: remindersHeld(patched.data, secondsIntoDay(block)) } : patched;
 }
 
 /** Apply an update's `reminders` to the first VEVENT of `data`, whose times before the update are `stored`'s. */
@@ -8412,8 +8496,7 @@ export class CalDAVCalendarClient {
     if (editedAt === undefined) {
       if (series.exclusions.some(excluded => sameOccurrence(excluded, target))) throw notAnOccurrence(action, title, named);
     } else {
-      const startLine = parseAllICalProperties(blocks[editedAt], 'DTSTART')[0];
-      currentStart = startLine === undefined ? undefined : readOccurrenceKey(startLine);
+      currentStart = blockStart(blocks[editedAt]);
       if (currentStart === undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and its own start cannot be read');
     }
 
@@ -8421,10 +8504,8 @@ export class CalDAVCalendarClient {
     if ('unusable' in around) throw unusableExpansion(action, title, named, around.unusable);
     const expandedBlock = around.shown.get(occurrenceMapKey(target));
     if (expandedBlock === undefined) {
-      const isHidden = blocks.some((block, at) => {
-        const startLine = at === editedAt || !hasRecurrenceId(block) ? undefined : parseAllICalProperties(block, 'DTSTART')[0];
-        return startLine !== undefined && sameOccurrence(readOccurrenceKey(startLine), currentStart);
-      });
+      const standsAt = editedAt === undefined ? target : expandedStart(blocks[editedAt])!;
+      const isHidden = blocks.some((block, at) => at !== editedAt && hasRecurrenceId(block) && sameOccurrence(expandedStart(block), standsAt));
       if (isHidden) {
         throw occurrenceSeriesRefusal(action, title, 'another occurrence of the series is stored at the same start, and the calendar server shows only one of them');
       }
@@ -8446,17 +8527,22 @@ export class CalDAVCalendarClient {
     client: DAVClient, match: CalendarObjectMatch, keys: OccurrenceKey[], seriesStart: OccurrenceKey,
   ): Promise<{ shown: Map<string, string> } | { unusable: string }> {
     const shown = new Map<string, string>();
+    const daysAsClocks = new Set(extractVEventBlocks(match.object.data ?? '').filter(isDayStoredAsClock)
+      .map(block => occurrenceMapKey(expandedOccurrenceKey(block)!)));
     for (const window of occurrenceWindows(keys)) {
       const expanded = await this.expandSeries(client, match.calendar, match.object.url, window);
       if ('unusable' in expanded) return expanded;
       if ('absent' in expanded) continue;
       const answered = new Set<string>();
-      for (const block of expanded.blocks) {
-        const occurrence = expandedOccurrenceKey(block)!;
-        if (!hasRecurrenceId(block) && !sameOccurrence(occurrence, seriesStart)) {
+      for (const given of expanded.blocks) {
+        const occurrence = expandedOccurrenceKey(given)!;
+        if (!hasRecurrenceId(given) && !sameOccurrence(occurrence, seriesStart)) {
           return { unusable: 'the answer does not say which occurrence one of its entries is' };
         }
         const key = occurrenceMapKey(occurrence);
+        // The expansion writes a clock with no zone as that clock in UTC (measured), which reads as a time.
+        const asStored = daysAsClocks.has(key) ? mapICalProperties(given, 'DTSTART', line => line.replace(/Z$/, '')) : given;
+        const block = isDayStoredAsClock(asStored) ? asStored : given;
         // One long enough to reach two windows is in both answers, the same in each.
         if (answered.has(key) || (shown.has(key) && shown.get(key) !== block)) {
           return { unusable: 'the answer holds one occurrence more than once' };
@@ -8526,7 +8612,7 @@ export class CalDAVCalendarClient {
     const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone);
     const { resolved, editedAt, currentStart } = proven;
     if (editedAt === undefined) refuseMixedForms(proven.master, 'This event', 'Change the series first, passing both start and end with series: true');
-    const patched = patchEventFields(proven.block, fields, configuredZone, 'occurrence');
+    const patched = patchOccurrence(proven.block, fields, configuredZone);
     const { startSide, endSide, lineEnding } = patched;
     let { data: block } = patched;
     let reminderOutcome: ReminderOutcome | undefined;
@@ -8568,7 +8654,7 @@ export class CalDAVCalendarClient {
     });
     if (startSide || endSide) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever'));
 
-    const newStart = readOccurrenceKey(parseAllICalProperties(block, 'DTSTART')[0])!;
+    const newStart = blockStart(block)!;
     const checked = [resolved.target, currentStart, newStart];
     const targetKey = occurrenceMapKey(resolved.target);
     const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
@@ -8577,7 +8663,7 @@ export class CalDAVCalendarClient {
       const there = await this.expandAround(client, match, [newStart], proven.series.start);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
       // The server's expansion holds one occurrence at any instant, so one of the two would vanish.
-      if ([...there.shown].some(([key, shown]) => key !== targetKey && sameOccurrence(readOccurrenceKey(parseAllICalProperties(shown, 'DTSTART')[0]), newStart))) {
+      if ([...there.shown].some(([key, shown]) => key !== targetKey && sameOccurrence(expandedStart(shown), newStart))) {
         throw new InvalidInputError(
           `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)} cannot be moved to start at "${displayOccurrence(newStart, configuredZone)}": `
           + 'another occurrence of the series starts then, and the calendar server would show only one of them. Nothing was changed.',

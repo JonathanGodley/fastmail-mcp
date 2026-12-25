@@ -61,6 +61,8 @@ const length = (block: string[]) => {
   if (end) return instant(end) - instant(property(block, 'DTSTART')!);
   const line = property(block, 'DURATION');
   if (!line) return isDate(valueOf(property(block, 'DTSTART')!)) ? 86_400_000 : 0;
+  const week = /^DURATION:P(\d+)W$/.exec(line);
+  if (week) return Number(week[1]) * 7 * 86_400_000;
   const [, days, hours, minutes, seconds] = /^DURATION:P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(line)!;
   return ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds ?? 0)) * 1000;
 };
@@ -100,7 +102,9 @@ function expand(data: string, starts: string[], from: number, to: number): strin
     if (start >= to || start + length(source) <= from) return [];
     const ownDay = isDate(valueOf(property(source, 'DTSTART')!));
     const rest = without(source, 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID').slice(1);
-    return [['BEGIN:VEVENT', show('DTSTART', start, ownDay), show('DTEND', start + length(source), ownDay),
+    // Measured for this block alone, whose clock with no zone comes back written as UTC (probe of 25 December 2026).
+    const end = property(source, 'SHOW-WITHOUT-TIME') ? `DURATION:PT${length(source) / 1000}S` : show('DTEND', start + length(source), ownDay);
+    return [['BEGIN:VEVENT', show('DTSTART', start, ownDay), end,
       ...(source !== series || names !== instant(startLine) ? [show('RECURRENCE-ID', names, day)] : []), ...rest]];
   });
 }
@@ -1048,5 +1052,142 @@ describe('get_calendar_event occurrence', () => {
     await cannot(record([SERIES]), THURSDAYS, '2027-01-29T09:00:00', /is not a current occurrence of "Planning"/);
     await cannot(record([vevent('DTSTART:20270107T090000Z', 'SUMMARY:Once')]), [], FOURTH, /"Once" is not a repeating event, so it has no occurrences to read\. Call again without occurrence\./);
     await cannot(record([vevent('DTSTART:20270107T090000', 'DURATION:PT1H', 'RRULE:FREQ=DAILY', 'SUMMARY:x')]), [], FOURTH, /one occurrence of it cannot be read here: its start is a time with no time zone/);
+  });
+});
+
+describe('an edited occurrence of an all-day series stored as a clock with no zone', () => {
+  const alarm = (trigger: string) => ['BEGIN:VALARM', 'UID:alarm-1', `TRIGGER;RELATED=START:${trigger}`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+  const times = (block: string[]) => block.filter(l => /^(DTSTART|DTEND|DURATION|SHOW-WITHOUT-TIME|RECURRENCE-ID)/.test(l));
+  const triggers = (block: string[]) => block.filter(l => l.startsWith('TRIGGER')).map(valueOf);
+  const DAYS = ['20270201', '20270208', '20270215', '20270222'];
+  const EIGHTH = '2027-02-08';
+  const CAMP = vevent('DTSTART;VALUE=DATE:20270201', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Camp', 'TRANSP:TRANSPARENT', 'SEQUENCE:3');
+  // 13:30 read as UTC is on the ninth in Sydney, so a date taken from the instant would be wrong.
+  const CLOCK = 'DTSTART:20270208T133000';
+  const MARK = 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE';
+  const edited = (length = 'DURATION:P1D', start = CLOCK, ...more: string[]) =>
+    vevent('RECURRENCE-ID;VALUE=DATE:20270208', start, length, MARK, 'SUMMARY:Stocktake', 'TRANSP:TRANSPARENT', 'SEQUENCE:3', ...more);
+  const stored = (block = edited(), series = CAMP) => record([series, block], []);
+  const read = async (data: string, starts = DAYS, occurrence = EIGHTH) =>
+    (await accepted(makeServer(data, starts).client.getCalendarEventById(UID, occurrence))).event;
+  const update = async (block: string[], fields: UpdateEventFields) => {
+    const { blocks, result } = await change(stored(block), DAYS, { occurrence: EIGHTH, ...fields });
+    assert.equal(result.unconfirmed, undefined);
+    return { block: blocks[1], result };
+  };
+
+  /** What the listing makes of the server's expansion of `data` and of the stored record. */
+  async function listed(data: string, starts: string[], day: string, options?: ServerOptions) {
+    const { client, dav } = makeServer(data, starts, options);
+    (dav as any).calendarMultiGet = mock.fn(async ({ objectUrls }: { objectUrls: string[] }) => objectUrls.map(href => ({ href, props: { getetag: '"v0"', calendarData: data } })));
+    return (await client.getCalendarEvents(undefined, 50, day, day)).events;
+  }
+
+  it('is listed as all-day on the date of that clock, and on no other', async () => {
+    const [row, ...others] = await listed(stored(), DAYS, EIGHTH);
+    assert.deepEqual(others, []);
+    assert.deepEqual([row.title, row.start, row.end, row.recurrenceId, row.floating, row.native], ['Stocktake', EIGHTH, '2027-02-09', EIGHTH, undefined, undefined]);
+    assert.deepEqual(await listed(stored(), DAYS, '2027-02-09'), []);
+  });
+
+  it('is read as all-day, a length in hours being its one day and one in days those days', async () => {
+    for (const [length, end] of [['DURATION:P1D', '2027-02-09'], ['DURATION:PT2H', '2027-02-09'], ['DURATION:PT26H', '2027-02-09'], ['DURATION:PT48H', '2027-02-09'], ['DURATION:P2D', '2027-02-10'], ['DURATION:P1W', '2027-02-15'], ['DTEND:20270210T133000', '2027-02-10']]) {
+      const event = await read(stored(edited(length)));
+      assert.deepEqual([event.title, event.start, event.end, event.floating, event.isRecurring], ['Stocktake', EIGHTH, end, undefined, true], length);
+      assert.equal((await listed(stored(edited(length)), DAYS, EIGHTH))[0].end, end, length);
+    }
+    const { scheduling } = await makeServer(stored(edited('DURATION:PT2H')), DAYS).client.getCalendarEventById(UID, EIGHTH);
+    assert.equal(scheduling.endMs, Date.parse('2027-02-08T13:00:00Z'), 'it ends with its day in Sydney');
+  });
+
+  it('is read as before where the series is timed, the mark is missing or false, or the clock has a zone', async () => {
+    // Refused, as an edited start that cannot be placed.
+    for (const block of [without(edited(), 'SHOW'), edited().map(l => l.replace('BOOLEAN:TRUE', 'BOOLEAN:FALSE'))]) {
+      await assert.rejects(() => makeServer(stored(block), DAYS).client.getCalendarEventById(UID, EIGHTH), /its own start cannot be read/);
+      assert.equal((await listed(stored(block), DAYS, EIGHTH))[0].floating, true);
+    }
+    const zoned = edited('DURATION:P1D', `DTSTART;TZID=${SYDNEY}:20270208T133000`);
+    assert.equal((await read(stored(zoned))).start, '2027-02-08T13:30:00');
+    assert.equal((await listed(stored(zoned), DAYS, EIGHTH))[0].start, '2027-02-08T13:30:00');
+    const timed = [`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, 'DTSTART:20270128T133000', 'DURATION:P1D', MARK];
+    await assert.rejects(() => makeServer(record([SERIES, vevent(...timed)]), THURSDAYS).client.getCalendarEventById(UID, FOURTH), /its own start cannot be read/);
+    const [row] = (await listed(record([SERIES, vevent(...timed)]), THURSDAYS, '2027-01-28')).filter(r => r.recurrenceId === FOURTH);
+    assert.deepEqual([row.start, row.floating], ['2027-01-28T13:30:00', true]);
+  });
+
+  it('a date named in a series that is itself timed is listed as before', async () => {
+    const floating = vevent('DTSTART:20270201T133000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Camp');
+    // Such a name comes back as the date it is stored as.
+    const shows = (blocks: string[][]) => blocks.map(b => b.map(l => l.replace('RECURRENCE-ID:20270208T000000Z', 'RECURRENCE-ID;VALUE=DATE:20270208')));
+    const [row] = await listed(record([floating, edited()], []), ['20270201T133000'], EIGHTH, { shows });
+    assert.equal(row.recurrenceId, EIGHTH);
+    assert.deepEqual([row.start, row.floating], ['2027-02-08T13:30:00', true]);
+  });
+
+  it('a change with no dates leaves its start, its length and its mark as stored', async () => {
+    const { block } = await update(edited(), { title: 'Count', location: 'Shed', transparency: 'busy' });
+    assert.deepEqual(times(block), times(edited()));
+    assert.ok(['SUMMARY:Count', 'LOCATION:Shed', 'TRANSP:OPAQUE', 'SEQUENCE:4'].every(l => block.includes(l)), block.join('\n'));
+  });
+
+  it('new dates replace the start and the length, and take the mark away', async () => {
+    const as = (start: string, days: string) => ['RECURRENCE-ID;VALUE=DATE:20270208', `DTSTART;VALUE=DATE:${start}`, `DURATION:${days}`];
+    const cases: Array<[string, UpdateEventFields, string[]]> = [
+      ['DURATION:P1D', { start: '2027-02-10', end: '2027-02-13' }, as('20270210', 'P3D')],
+      ['DURATION:P1D', { start: '2027-02-10' }, as('20270210', 'P1D')],
+      ['DURATION:PT2H', { start: '2027-02-10' }, as('20270210', 'P1D')],
+      ['DURATION:P2D', { start: '2027-02-10' }, as('20270210', 'P2D')],
+      ['DURATION:PT2H', { end: '2027-02-11' }, as('20270208', 'P3D')],
+      // The dates a read shows are dates given like any others.
+      ['DURATION:PT2H', { start: EIGHTH }, as('20270208', 'P1D')],
+      ['DURATION:P1D', { start: EIGHTH, end: '2027-02-09', title: 'Count' }, as('20270208', 'P1D')],
+    ];
+    for (const [length, fields, expected] of cases) {
+      const { block } = await update(edited(length), fields);
+      assert.deepEqual(times(block), expected, JSON.stringify([length, fields]));
+      assert.ok(block.includes('SEQUENCE:4'));
+    }
+    const { block, result } = await update(edited(), { start: '2027-02-10' });
+    assert.equal(result.start?.time, '2027-02-10');
+    assert.equal(block.filter(l => l.startsWith('DTSTART')).length, 1);
+  });
+
+  it('can be given a time, with both start and end, and not with one', async () => {
+    const { block } = await update(edited('DURATION:P1D', CLOCK, ...alarm('-PT1H')), { start: '2027-02-08T15:00:00', end: '2027-02-08T16:00:00' });
+    assert.deepEqual(times(block), ['RECURRENCE-ID;VALUE=DATE:20270208', `DTSTART;TZID=${SYDNEY}:20270208T150000`, 'DURATION:PT1H']);
+    assert.deepEqual(triggers(block), ['-PT1H'], 'a reminder stays as long before the start');
+    await refuses(stored(), DAYS, { occurrence: EIGHTH, start: '2027-02-08T15:00:00' }, /^start "2027-02-08T15:00:00" is a time and the event is all-day, so its length cannot be kept\. Pass end as well\. Nothing was changed\.$/);
+  });
+
+  it('its reminders are given in the all-day form, on the clock they go off at', async () => {
+    const withAlarm = edited('DURATION:P1D', CLOCK, ...alarm('-PT1H'));
+    const atHalfPastTwelve = { daysBefore: 0, at: '12:30', action: 'display' };
+    assert.deepEqual((await read(stored(withAlarm))).reminders, [atHalfPastTwelve]);
+    const added = await update(withAlarm, { reminders: [atHalfPastTwelve, { daysBefore: 1, at: '09:00' }] as any });
+    assert.deepEqual(triggers(added.block), ['-PT1H', '-PT28H30M']);
+    assert.ok(added.block.includes('SEQUENCE:3'), 'reminders alone raise nothing');
+    assert.deepEqual((await read(stored(added.block))).reminders?.map(r => [r.daysBefore, r.at]), [[0, '12:30'], [1, '09:00']]);
+    await refuses(stored(withAlarm), DAYS, { occurrence: EIGHTH, reminders: [{ amount: 1, unit: 'hours' }] }, /this event is all-day: give /);
+  });
+
+  it('its reminders keep their day and clock when new dates replace that start', async () => {
+    const own = edited('DURATION:P1D', CLOCK, ...alarm('-PT1H'));
+    const { block } = await update(own, { start: '2027-02-10' });
+    assert.deepEqual(triggers(block), ['PT12H30M']);
+    const both = await update(own, { start: '2027-02-10', reminders: [{ daysBefore: 0, at: '12:30' }, { daysBefore: 1, at: '09:00' }] as any });
+    assert.deepEqual(triggers(both.block), ['PT12H30M', '-PT15H']);
+    // One the server supplies from the calendar's defaults is the server's own to place.
+    const byDefault = edited('DURATION:P1D', CLOCK, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE', ...alarm('-PT1H').flatMap((l, i) => (i ? [l] : [l, 'X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE'])));
+    assert.deepEqual(triggers((await update(byDefault, { start: '2027-02-10' })).block), ['-PT1H']);
+  });
+
+  it('is planned with its date, and is no obstacle to a change of another occurrence', async () => {
+    const moved = edited('DURATION:P1D', 'DTSTART:20270210T133000');
+    const { client } = makeServer(stored(moved), DAYS);
+    assert.deepEqual((await client.planCalendarUpdate(UID, { occurrence: EIGHTH, title: 'Count' })).occurrence, { on: EIGHTH, title: 'Stocktake', now: '2027-02-10' });
+    // On the day that one is on, at midnight, where the server shows both; at the same moment it shows one.
+    const other = await change(stored(moved), DAYS, { occurrence: '2027-02-15', start: '2027-02-10' });
+    assert.equal(other.result.unconfirmed, undefined);
+    await refuses(stored(edited('DURATION:PT2H', 'DTSTART:20270210T000000')), DAYS, { occurrence: '2027-02-15', start: '2027-02-10' }, /another occurrence of the series starts then/);
   });
 });

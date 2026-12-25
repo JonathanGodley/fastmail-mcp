@@ -2089,7 +2089,9 @@ the same one-multiget-per-calendar read that settles `isRecurring` (`readStoredR
 override whose `RECURRENCE-ID` names the same occurrence (a floating one compared on its clock),
 else the `RDATE` value that produced it, else the master. A floating start, and a floating
 `RECURRENCE-ID`, drops its `Z` and keeps the clock, because the expansion relabels a floating
-time as UTC without shifting it. `calendar-window-frames.probe.mjs` measures that relabel for a
+time as UTC without shifting it. One kind of floating start is not shown as a clock: an edited
+occurrence of an all-day series that carries `SHOW-WITHOUT-TIME`, which is read as all-day on its
+clock's date (`isDayStoredAsClock`, #146). `calendar-window-frames.probe.mjs` measures that relabel for a
 one-off, for each occurrence of a floating series, for an override's start and for its
 `RECURRENCE-ID`: each comes back as its stored clock with `Z` appended. The row is then judged, sorted and shown on that clock in the configured zone.
 The expanded end is on the start's frame (`get_mydtend`, imap/ical_support.c), so it follows

@@ -132,6 +132,8 @@ An event stored in the configured zone, in UTC or as all-day carries nothing mor
 | Floating: no `TZID` and no `Z` (RFC 5545 §3.3.5, a different instant for every reader) | `floating: true` for `start`, `endFloating: true` for an `end` floating beside a `start` that is not; the clock is shown as written, not converted |
 | In a `TZID` this server cannot resolve, such as a Windows name (`AUS Eastern Standard Time`) | `unresolvedTimeZone` naming it: `start`, and `end` unless it is stored differently, are on **that** zone's clock, unconverted; `unresolvedEndTimeZone` when `end`'s unresolvable zone is another one |
 
+One stored time is shown as a date instead. When a series is changed to all-day in the Fastmail web app, an occurrence that had been edited to a time of its own keeps a time with no zone, marked to be shown without it (`SHOW-WITHOUT-TIME`). Both read tools show it as all-day on that date, with no `floating` mark ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). It lasts one day, or the days its length is stored in. A listing over less than a whole day can miss one, because the server looks for it at the stored time.
+
 `native` is `{ timeZone, start, end, endTimeZone }` and holds only the sides stored in such a zone. `timeZone` names the zone of `native.start`, or of `native.end` when only the end is there; `endTimeZone` appears only when both sides are there in different zones, which is legal (a flight departing one zone and landing in another; see [Start/end agreement](#startend-agreement)). So on an account configured for `Australia/Sydney`, an event stored at `2027-03-10T09:00:00` in `Pacific/Auckland` reads:
 
 ```json
@@ -191,6 +193,7 @@ A repeating event is stored as a start and a length (`DURATION`), never an end, 
 - Changing `start` alone keeps the length, and changing `end` alone sets it from the stored start. For one occurrence, a `start` alone that turns a timed event into an all-day one, or the reverse, is refused: pass `end` as well.
 - Only a block whose own times change is rewritten this way. A stored end or length stays as it is on every other change, and an unchanged length keeps its spelling.
 - An end stored in another zone than the start (UTC counts as one) does not fit in a length. A call that changes one side of such an event is refused, naming both zones, and so is making it repeat; passing both `start` and `end` puts both in one zone.
+- An all-day occurrence stored as [a time with no zone](#calendar-times-shown-on-your-clock) keeps that form until a call passes `start` or `end`, even the ones shown; it is then stored as dates and whole days. `start` alone keeps the days it is shown to last.
 - A date beside a time (a start that is a date and an end that is a time, or the reverse, as another client can store) gives no length. A call that would need one is refused. Passing both `start` and `end` mends an event that does not repeat, a series (with `series: true`) or an occurrence already edited; an occurrence not yet edited cannot be changed until its series is mended.
 
 ## Writing calendar times
@@ -253,6 +256,7 @@ A reminder is written the way the Fastmail web app asks for one, in one of two f
 - `daysBefore` is a whole number of days before the day the event starts; `0` is that day.
 - `at` is a 24-hour clock time on that day: `{ daysBefore: 1, at: "09:00" }` is 9am the day before.
 - A time after the day the event starts, and one counted from its end, cannot be set.
+- `at` is the real time the reminder goes off also where an all-day occurrence is stored as [a time with no zone](#calendar-times-shown-on-your-clock), from which its stored offset counts. New dates for that occurrence keep the day and time of each reminder set on it. That the server counts from the stored time is taken from its source, not measured.
 
 **In both forms**, `action` is `"display"` (a notification on your devices, the default) or `"email"`. An email reminder is mailed by the server to this account's own CalDAV login at that time, with no `send_draft` call; it cannot be addressed to anyone else. A reminder at a fixed date and time cannot be set.
 
@@ -386,7 +390,7 @@ A write that raises the number stamps every block with its own time (`DTSTAMP` a
 
 **`start` and `end` are the first occurrence's own new times**, which `get_calendar_event` shows on the bare id, on the configured zone's clock like any time. When `start` moves:
 
-- Every exclusion, and the original start each edited occurrence is known by, moves by the same amount on the series' own clock, so a deleted occurrence stays deleted and an edited one stays attached. An edited occurrence still at the series' time moves with it; one with a time of its own stays there.
+- Every exclusion, and the original start each edited occurrence is known by, moves by the same amount on the series' own clock, so a deleted occurrence stays deleted and an edited one stays attached. An edited occurrence still at the series' time moves with it; one with a time of its own stays there, as does an all-day one stored as [a time with no zone](#calendar-times-shown-on-your-clock).
 - An end date in the rule that is not already the last second of its day becomes that. Where a series had ended partway through a day (as one split in the web app does), that can let in one more occurrence on that day. The response gives the end before and after. Where the end is stored in a form that cannot be placed on the series' clock (a time with no zone on a series that has one), the move is refused.
 - Another date than the first occurrence's, on the clock of the series' own zone (UTC for a series stored in it), is refused unless `moveSeriesTo: true` says it is meant. Then every occurrence moves by that many days. It is taken only for a series that repeats daily or weekly, with no weekday named in its rule and no end date, because for the others the rule, not the start, decides the dates. Without `series` and `start` it is refused.
 
