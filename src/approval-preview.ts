@@ -216,7 +216,7 @@ function updateEventFields(args: any): UpdateEventFields {
   };
 }
 
-const eventTitle = (event: CalendarEvent) => shown(event.title, TEXT_MAX) || 'an event with no title';
+const eventTitle = (event: { title?: string }) => shown(event.title, TEXT_MAX) || 'an event with no title';
 
 function eventWhen(event: CalendarEvent): string {
   const clock = (time: string | undefined, unresolvedZone: string | undefined) =>
@@ -225,6 +225,8 @@ function eventWhen(event: CalendarEvent): string {
   // The event does not say whether an unlabelled end shares the start's unresolved zone.
   return [clock(start, unresolvedTimeZone), clock(end, unresolvedEndTimeZone)].filter(Boolean).join(' to ');
 }
+
+const occurrenceWhen = ({ on, now }: { on: string; now?: string }) => `one occurrence, on ${now === undefined ? on : `${now}, moved from ${on}`}`;
 
 async function eventFields(
   verb: string, args: any, sources: PreviewSources,
@@ -261,8 +263,8 @@ async function eventFields(
   const cannotTell = scheduling.role === 'unknown' ? 'cannot tell: this account\'s calendar addresses could not be read'
     : 'cannot tell: the server could not plan this write now';
   return {
-    [`1_${verb}`]: `${deletesOne ? 'one occurrence of ' : ''}${eventTitle(event)}`,
-    '2_when': deletesOne ? shown(args.occurrence) : one ? `one occurrence, on ${plan?.occurrence ?? shown(args.occurrence)}` : [eventWhen(event), ends].filter(Boolean).join(', '),
+    [`1_${verb}`]: `${deletesOne ? 'one occurrence of ' : ''}${eventTitle(plan?.occurrence ?? event)}`,
+    '2_when': deletesOne ? shown(args.occurrence) : one ? occurrenceWhen(plan?.occurrence ?? { on: shown(args.occurrence) }) : [eventWhen(event), ends].filter(Boolean).join(', '),
     ...(plan ? { ...planFields(plan, verb === 'change' && args.participants !== undefined), ...reminderFields(plan) }
       : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
     '4_unreadable_guests': plan?.unreadableGuests

@@ -71,7 +71,9 @@ function eventBlocks(data: string): string[][] {
 
 /**
  * The expansion in the form Fastmail's was measured in: UTC values, no rule, and a RECURRENCE-ID
- * on every block but an unedited first instance. `starts` are the rule's own occurrences.
+ * on every block but an unedited first instance. `starts` are the rule's own occurrences. As in
+ * the Cyrus source, one thing stands at any instant: an edited block replaces whatever started
+ * there, and empties the start it was moved from.
  */
 function expand(data: string, starts: string[], from: number, to: number): string[][] {
   const blocks = eventBlocks(data);
@@ -80,52 +82,81 @@ function expand(data: string, starts: string[], from: number, to: number): strin
   const params = startLine.slice(0, startLine.lastIndexOf(':')).replace('DTSTART', '');
   const day = isDate(valueOf(startLine));
   const show = (name: string, ms: number, ofDay: boolean) => (ofDay ? `${name};VALUE=DATE:${stamp(ms).slice(0, 8)}` : `${name}:${stamp(ms)}`);
-  const excluded = series.filter(line => line.startsWith('EXDATE')).map(instant);
-  return starts.map(value => instant(`X${params}:${value}`)).filter(ms => !excluded.includes(ms)).flatMap((ms) => {
-    const own = blocks.find(b => property(b, 'RECURRENCE-ID') && instant(property(b, 'RECURRENCE-ID')!) === ms);
-    const source = own ?? series;
-    const start = own ? instant(property(own, 'DTSTART')!) : ms;
+
+  const at = new Map<number, { source: string[]; names: number } | undefined>();
+  for (const value of starts) at.set(instant(`X${params}:${value}`), { source: series, names: instant(`X${params}:${value}`) });
+  for (const line of series.filter(l => l.startsWith('EXDATE'))) at.set(instant(line), undefined);
+  for (const source of blocks.filter(b => property(b, 'RECURRENCE-ID'))) {
+    const names = instant(property(source, 'RECURRENCE-ID')!);
+    const start = instant(property(source, 'DTSTART')!);
+    if (start !== names) at.set(names, undefined);
+    at.set(start, { source, names });
+  }
+  return [...at].sort(([a], [b]) => a - b).flatMap(([start, shown]) => {
+    if (!shown) return [];
+    const { source, names } = shown;
     if (start >= to || start + length(source) <= from) return [];
     const ownDay = isDate(valueOf(property(source, 'DTSTART')!));
     const rest = without(source, 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID').slice(1);
     return [['BEGIN:VEVENT', show('DTSTART', start, ownDay), show('DTEND', start + length(source), ownDay),
-      ...(own || ms !== instant(startLine) ? [show('RECURRENCE-ID', ms, day)] : []), ...rest]];
+      ...(source !== series || names !== instant(startLine) ? [show('RECURRENCE-ID', names, day)] : []), ...rest]];
   });
 }
 
 interface ServerOptions {
-  /** Alters what the server has stored after the first PUT, as a server that did something else would. */
+  /** Alters what the first PUT stores, as a server that did something else would. */
   stores?: (written: string, previous: string) => string;
+  /** What another client makes of the record between the first PUT and the next read. */
+  other?: (stored: string) => string;
   /** Replaces the answer to an expand query made after the first PUT. */
   answers?: () => Array<{ data?: string; url: string; etag?: string }>;
-  /** The status of each PUT in turn; 204 where it runs out. */
-  statuses?: number[];
-  putEtag?: string;
-  readEtag?: string | null;
-  addresses?: string[];
+  /** Alters every expansion; `puts` is how many PUTs came before it. */
+  shows?: (blocks: string[][], puts: number) => string[][];
+  /** The status of each PUT in turn, or 'lost' for one with no answer; 204 where it runs out. */
+  statuses?: Array<number | 'lost'>;
+  /** Whether a PUT that fails is stored all the same. */
+  storesFailed?: boolean;
+  /** The first PUT's answer carries no etag, as Fastmail's sometimes does not. */
+  noPutEtag?: boolean;
+  /** After the first PUT a plain read of the record fails, or gives no etag. */
+  reread?: 'fails' | 'no etag';
+  addresses?: string[] | Error;
 }
 
+/** A server that stores what it is sent, and answers 412 to a PUT conditional on anything but what it holds now. */
 function makeServer(stored: string, starts: string[], options: ServerOptions = {}) {
   let current = stored;
+  let version = 0;
   let puts = 0;
   const windows: Array<{ start: string; end: string }> = [];
-  const etag = () => (puts === 0 ? '"stored"' : options.readEtag === null ? undefined : options.readEtag ?? '"read-after"');
+  const etag = () => `"v${version}"`;
+  const store = (data: string) => { current = data; version += 1; };
   const client = new CalDAVCalendarClient({ username: LOGIN, password: 'x' });
+  const { addresses = [`mailto:${LOGIN}`] } = options;
   const dav = makeMockDAVClient([{ displayName: 'Personal', url: CAL_URL }], {
-    ...scheduleAddressStubs(options.addresses ?? [`mailto:${LOGIN}`]),
+    ...scheduleAddressStubs(addresses instanceof Error ? [] : addresses),
+    ...(addresses instanceof Error ? { propfind: mock.fn(async () => { throw addresses; }) } : {}),
     fetchCalendarObjects: mock.fn(async (p: FetchParams) => {
-      if (!p.expand) return [{ data: current, url: EVENT_URL, etag: etag() }];
+      if (!p.expand) {
+        if (puts > 0 && options.reread === 'fails') throw new Error('offline');
+        return [{ data: current, url: EVENT_URL, etag: puts > 0 && options.reread === 'no etag' ? undefined : etag() }];
+      }
       if (puts > 0 && options.answers) return options.answers();
       windows.push(p.timeRange!);
-      const blocks = expand(current, starts, Date.parse(p.timeRange!.start), Date.parse(p.timeRange!.end));
+      let blocks = expand(current, starts, Date.parse(p.timeRange!.start), Date.parse(p.timeRange!.end));
+      if (options.shows) blocks = options.shows(blocks, puts);
       return blocks.length === 0 ? [] : [{ data: ['BEGIN:VCALENDAR', ...blocks.flat(), 'END:VCALENDAR'].join('\r\n'), url: EVENT_URL, etag: etag() }];
     }),
     updateCalendarObject: mock.fn(async (p: PutParams) => {
-      const status = options.statuses?.[puts] ?? 204;
+      const status = options.statuses?.[puts] ?? ([undefined, etag()].includes(p.calendarObject.etag) ? 204 : 412);
+      const first = puts === 0;
       puts += 1;
       const data = p.calendarObject.data as string;
-      if (status < 300) current = puts === 1 && options.stores ? options.stores(data, current) : data;
-      return { status, headers: new Headers(options.putEtag === undefined ? {} : { etag: options.putEtag }) };
+      if (status === 204 || options.storesFailed) store(first && options.stores ? options.stores(data, current) : data);
+      const headers = new Headers(status !== 204 || (first && options.noPutEtag) ? {} : { etag: etag() });
+      if (first && options.other) store(options.other(current));
+      if (status === 'lost') throw new Error('socket hang up');
+      return { status, headers };
     }),
   });
   (client as any).client = dav;
@@ -170,7 +201,7 @@ describe('update_calendar_event occurrence: what is stored', () => {
         'SUMMARY:Planning\\, long', 'TRANSP:OPAQUE', 'SEQUENCE:4', 'LAST-MODIFIED:now', ...ALARM, 'END:VEVENT'],
     ]);
     const { calendarObject, headers } = putObject(dav);
-    assert.equal(calendarObject.etag, '"stored"');
+    assert.equal(calendarObject.etag, '"v0"');
     assert.equal(calendarObject.url, EVENT_URL);
     assert.equal(headers?.['Scheduling-Enabled'], 'F');
     // A definition that does not run out is the web app's own form, and stays.
@@ -259,6 +290,48 @@ describe('update_calendar_event occurrence: what is stored', () => {
     assert.deepEqual(blocks.map(b => property(b, 'SEQUENCE')), ['SEQUENCE:10', 'SEQUENCE:10', 'SEQUENCE:10']);
   });
 
+  it('a number keeps the parameters on its line, and goes to the highest there is', async () => {
+    const series = SERIES.map(l => (l === 'SEQUENCE:3' ? 'SEQUENCE;X-NOTE="a:b":2147483646' : l));
+    const { blocks } = await change(record([series]), THURSDAYS, { occurrence: FOURTH, title: 'New' });
+    assert.deepEqual(blocks.map(b => property(b, 'SEQUENCE')), ['SEQUENCE;X-NOTE="a:b":2147483647', 'SEQUENCE;X-NOTE="a:b":2147483647']);
+  });
+
+  it('time zone definitions are left alone while no time changes', async () => {
+    const bounded = [...DEFINITION.slice(0, 2), 'TZUNTIL:20270218T000000Z', ...DEFINITION.slice(2)];
+    const unused = DEFINITION.map(l => l.replace(SYDNEY, 'Asia/Tokyo'));
+    const stored = record([SERIES], [...unused, ...bounded]);
+    const { dav } = await change(stored, THURSDAYS, { occurrence: FOURTH, title: 'New' });
+    assert.equal((putObject(dav).calendarObject.data as string).split('BEGIN:VEVENT')[0], stored.split('BEGIN:VEVENT')[0]);
+  });
+
+  it('an all-day end is the date the server gives, across a day the configured zone skipped', async () => {
+    // Apia had no 30 December 2011.
+    setDefaultTimezone('Pacific/Apia');
+    try {
+      const series = vevent('DTSTART;VALUE=DATE:20111227', 'DTEND;VALUE=DATE:20111228', 'RRULE:FREQ=DAILY', 'SUMMARY:Camp');
+      const days = ['20111227', '20111228', '20111229', '20111230', '20111231'];
+      const { blocks } = await change(record([series], []), days, { occurrence: '2011-12-29', title: 'New' });
+      assert.equal(property(blocks[1], 'DTEND'), 'DTEND;VALUE=DATE:20111230');
+      const longer = (bs: string[][], puts: number) => (puts === 0 ? bs : bs.map(b => b.map(l => l.replace('DTEND;VALUE=DATE:20111230', 'DTEND;VALUE=DATE:20111231'))));
+      await assert.rejects(() => makeServer(record([series], []), days, { shows: longer }).client.updateCalendarEvent(UID, { occurrence: '2011-12-29', title: 'New' }),
+        /does not show the change on it/);
+    } finally { setDefaultTimezone(SYDNEY); }
+  });
+
+  it('new reminders on a series that follows its calendar\'s defaults are said to reach the whole of it', async () => {
+    const FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
+    const following = [...without(SERIES, 'SEQUENCE').slice(0, 3), FLAG, ...without(SERIES, 'SEQUENCE').slice(3)];
+    const edited = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H');
+    const said = /The whole repeating event, not only this occurrence, no longer follows its calendar's default reminders: every occurrence now has the reminders stored on it\./;
+    const reminders = [{ amount: 1, unit: 'hours' as const }];
+    for (const blocks of [[following], [following, edited]]) {
+      const { result } = await change(record(blocks), THURSDAYS, { occurrence: FOURTH, reminders, replaceReminders: true });
+      assert.match(updateCalendarEventContent(result, '')[0].text, said);
+    }
+    const { result } = await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, reminders, replaceReminders: true });
+    assert.doesNotMatch(updateCalendarEventContent(result, '')[0].text, /default reminders/);
+  });
+
   it('clearFields and reminders reach that occurrence alone', async () => {
     const series = vevent(...without(SERIES, 'BEGIN:VEVENT', 'UID:series', 'DTSTAMP', 'END:VEVENT').map(l => (l === 'SEQUENCE:3' ? 'DESCRIPTION:Agenda' : l)));
     const { blocks, result } = await change(record([series]), THURSDAYS,
@@ -303,8 +376,10 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     const GUEST = 'ATTENDEE:mailto:guest@example.com';
     const cannot = /one occurrence of it cannot be changed here: it has guests, and an occurrence of an event with guests cannot yet be changed here\. Nothing was changed\./;
     await refuses(record([inserted(`ORGANIZER:mailto:${LOGIN}`, GUEST)]), THURSDAYS, { occurrence: FOURTH, title }, cannot);
-    await refuses(record([inserted(GUEST)]), THURSDAYS, { occurrence: FOURTH, title }, cannot);
-    await refuses(record([inserted('ATTENDEE;CN="unclosed:mailto:guest@example.com')]), THURSDAYS, { occurrence: FOURTH, title }, cannot);
+    const unorganized = /cannot be changed here: it lists attendees but no organizer, so whether anyone would be mailed is unknown\. Nothing/;
+    await refuses(record([inserted(GUEST)]), THURSDAYS, { occurrence: FOURTH, title }, unorganized);
+    await refuses(record([inserted(`ATTENDEE:mailto:${LOGIN}`)]), THURSDAYS, { occurrence: FOURTH, title }, unorganized);
+    await refuses(record([inserted(`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;CN="unclosed:mailto:guest@example.com')]), THURSDAYS, { occurrence: FOURTH, title }, cannot);
     const other = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270204T090000`, 'DURATION:PT1H', `ORGANIZER:mailto:${LOGIN}`, GUEST);
     await refuses(record([SERIES, other]), THURSDAYS, { occurrence: FOURTH, title }, cannot);
 
@@ -312,6 +387,73 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     await refuses(record([invited]), THURSDAYS, { occurrence: FOURTH, transparency: 'free' }, /cannot be changed here: someone else organises it, and this server does not change one occurrence of an invitation\. Nothing/);
     await refuses(record([inserted('ORGANIZER:urn:uuid:x')]), THURSDAYS, { occurrence: FOURTH, title }, /cannot be changed here: its organizer cannot be read\./);
     await refuses(record([SERIES, [...other.slice(0, 5), ';X=1:mailto:boss@example.com', 'END:VEVENT']]), THURSDAYS, { occurrence: FOURTH, title }, /cannot be changed here: it is stored in a malformed form\./);
+  });
+
+  it('a series with a second organizer, or people outside its event blocks\' own lines', async () => {
+    const OWN = `ORGANIZER:mailto:${LOGIN}`;
+    const BOSS = 'ORGANIZER:mailto:boss@example.com';
+    const GUEST = 'ATTENDEE:mailto:guest@example.com';
+    const nested = (...lines: string[]) => inserted(OWN, 'BEGIN:X-PART', ...lines, 'END:X-PART');
+    const sibling = (...lines: string[]) => ['BEGIN:X-PART', ...lines, 'END:X-PART'];
+    const cases: Array<[string[][], RegExp]> = [
+      [[inserted(OWN, BOSS)], /it names more than one organizer\./],
+      [[inserted(OWN, OWN)], /it names more than one organizer\./],
+      [[nested(BOSS)], /someone else organises it/],
+      [[nested(GUEST)], /it has guests/],
+      [[inserted(OWN), sibling(BOSS)], /someone else organises it/],
+      [[inserted(OWN), sibling(GUEST)], /it has guests/],
+      [[SERIES, sibling(BOSS)], /someone else organises it/],
+    ];
+    for (const [blocks, pattern] of cases) await refuses(record(blocks), THURSDAYS, { occurrence: FOURTH, title }, pattern);
+  });
+
+  it('a bare call refuses the series even when this account\'s addresses cannot be read', async () => {
+    const own = inserted(`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE:mailto:guest@example.com');
+    await refuses(record([own]), THURSDAYS, { title }, /will not update it as a whole/, { addresses: new Error('offline') });
+  });
+
+  it('a number that cannot be raised', async () => {
+    for (const lines of [['SEQUENCE:99999999999999999999999'], ['SEQUENCE:2147483647'], ['SEQUENCE:-1'], ['SEQUENCE:x'], ['SEQUENCE:'], ['SEQUENCE:1', 'SEQUENCE:2']]) {
+      const series = SERIES.flatMap(l => (l === 'SEQUENCE:3' ? lines : [l]));
+      const edited = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270204T090000`, 'DURATION:PT1H', ...lines);
+      const why = /cannot be changed here: the revision number stored on it is not one this server can raise\. Nothing/;
+      await refuses(record([series]), THURSDAYS, { occurrence: FOURTH, title }, why);
+      await refuses(record([SERIES, edited]), THURSDAYS, { occurrence: FOURTH, title }, why);
+    }
+    await refuses(record([SERIES.map(l => l.replace('SEQUENCE:3', 'SEQUENCE:x'))]), THURSDAYS, { title }, /cannot be changed here either: the revision number/);
+  });
+
+  it('a new start another occurrence already has', async () => {
+    const taken = /cannot be moved to start at "2027-02-04T09:00:00": another occurrence of the series starts then, and the calendar server would show only one of them\. Nothing was changed\./;
+    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-02-04T09:00:00' }, taken);
+    // The other is one that was itself moved there.
+    const moved = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270211T090000`, `DTSTART;TZID=${SYDNEY}:20270202T150000`, 'DURATION:PT1H');
+    await refuses(record([SERIES, moved]), THURSDAYS, { occurrence: FOURTH, start: '2027-02-02T15:00:00' }, /another occurrence of the series starts then/);
+    // Its own start is no other's.
+    await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: FOURTH, end: '2027-01-28T12:00:00' });
+  });
+
+  it('an occurrence hidden behind another at its start', async () => {
+    const hides = /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/;
+    const at = (rid: string, start: string) => vevent(`RECURRENCE-ID;TZID=${SYDNEY}:${rid}`, `DTSTART;TZID=${SYDNEY}:${start}`, 'DURATION:PT1H', 'SUMMARY:Moved');
+    const over = record([SERIES, at('20270204T090000', '20270128T090000')]);
+    await refuses(over, THURSDAYS, { occurrence: FOURTH, title }, hides);
+    await refuses(record([SERIES, at('20270128T090000', '20270202T150000'), at('20270204T090000', '20270202T150000')]), THURSDAYS, { occurrence: FOURTH, title }, hides);
+    await assert.rejects(() => makeServer(over, THURSDAYS).client.getCalendarEventById(UID, FOURTH), hides);
+    // The one that is shown can be changed where it stands.
+    assert.equal((await change(over, THURSDAYS, { occurrence: '2027-02-04T09:00:00', title })).result.unconfirmed, undefined);
+    // Moved off, it uncovers the other, which is a second change to the series.
+    await assert.rejects(() => makeServer(over, THURSDAYS).client.updateCalendarEvent(UID, { occurrence: '2027-02-04T09:00:00', start: '2027-02-02T15:00:00' }),
+      /the calendar server shows another occurrence at the start this one had, which the two shared/);
+  });
+
+  it('an occurrence taken from an expansion that names none', async () => {
+    const bare = { shows: (blocks: string[][]) => blocks.map(b => without(b, 'RECURRENCE-ID')) };
+    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, title }, /the answer does not say which occurrence one of its entries is\. Nothing/, bare);
+    // The third is deleted, and the fifth was moved to its start.
+    const moved = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270121T090000`, 'DURATION:PT1H');
+    await refuses(record([SERIES, moved]), THURSDAYS, { occurrence: '2027-01-21T09:00:00', title }, /is not a current occurrence of "Planning"/, bare);
+    await assert.rejects(() => makeServer(record([SERIES, moved]), THURSDAYS, bare).client.getCalendarEventById(UID, '2027-01-21T09:00:00'), /is not a current occurrence of "Planning"/);
   });
 
   it('but not a series this account organises with only itself on it, nor one with an email reminder', async () => {
@@ -375,7 +517,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
   const data = record([SERIES]);
   const fields = { occurrence: FOURTH, title: 'New' };
 
-  async function undone(change: UpdateEventFields, options: ServerOptions, why: RegExp, etag = '"read-after"') {
+  async function undone(change: UpdateEventFields, options: ServerOptions, why: RegExp) {
     const { client, dav, stored } = makeServer(data, THURSDAYS, options);
     await assert.rejects(() => client.updateCalendarEvent(UID, change), (err: Error) => {
       assert.match(err.message, /^Nothing was changed: occurrence "2027-01-28T09:00:00" of "Planning" could not be changed as asked/);
@@ -386,7 +528,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     assert.equal(putCount(dav), 2);
     const restore = putObject(dav, 1);
     assert.equal(restore.calendarObject.data, data);
-    assert.equal(restore.calendarObject.etag, etag);
+    assert.equal(restore.calendarObject.etag, '"v1"');
     assert.equal(restore.headers?.['Scheduling-Enabled'], 'F');
     assert.equal(stored(), data);
   }
@@ -404,30 +546,128 @@ describe('update_calendar_event occurrence: the check after the write', () => {
 
   it('undoes a write after which the occurrence is gone', async () => {
     const why = /the calendar server no longer lists that occurrence/;
-    await undone(fields, { stores: written => written.replace(`EXDATE;TZID=${SYDNEY}:20270121T090000`, `EXDATE;TZID=${SYDNEY}:20270128T090000`) }, why);
+    await undone(fields, { stores: (_, previous) => previous.replace(`EXDATE;TZID=${SYDNEY}:20270121T090000`, `EXDATE;TZID=${SYDNEY}:20270128T090000`) }, why);
   });
 
   it('undoes a write that changed another occurrence, where it was or where it went', async () => {
     const why = /shows another occurrence of the series changed too/;
-    // The start moves next to the following occurrence, which the server then shows renamed.
-    const beside = { occurrence: FOURTH, start: '2027-02-04T11:00:00' };
     const other = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270204T090000`, 'DURATION:PT1H', 'SUMMARY:Wrong');
     await undone(beside, { stores: written => written.replace('END:VCALENDAR', [...other, 'END:VCALENDAR'].join('\r\n')) }, why);
     await undone(beside, { stores: written => written.replace('RRULE:FREQ=WEEKLY', `RRULE:FREQ=WEEKLY\r\nEXDATE;TZID=${SYDNEY}:20270204T090000`) }, why);
   });
 
-  it('puts the record back on the etag the write returned, where it returned one', async () => {
-    await undone(fields, { stores: (_, previous) => previous, putEtag: '"written"' }, /does not show the change/, '"written"');
+  // Next to the following occurrence, so that one is in what the check reads.
+  const beside = { occurrence: FOURTH, start: '2027-02-04T11:00:00' };
+  const wrongTitle = (written: string) => written.replace(/SUMMARY:New/, 'SUMMARY:Wrong');
+
+  it('puts the record back without an etag from the write only once a read shows this call\'s own write', async () => {
+    await undone(fields, { noPutEtag: true, shows: blocks => blocks.map(b => b.map(wrongTitle)) }, /does not show the change on it/);
+  });
+
+  it('puts nothing back where the server kept the record as it was', async () => {
+    const { client, dav, stored } = makeServer(data, THURSDAYS, { stores: (_, previous) => previous, noPutEtag: true });
+    await assert.rejects(() => client.updateCalendarEvent(UID, fields),
+      /^Error: Nothing was changed: occurrence "2027-01-28T09:00:00" of "Planning" could not be changed as asked, because after the write the calendar server does not show the change on it\. The series is stored as it was\.$/);
+    assert.equal(putCount(dav), 1);
+    assert.equal(stored(), data);
+  });
+
+  it('never overwrites what another client wrote after it', async () => {
+    const theirs: Array<[string, (stored: string) => string]> = [
+      ['the same occurrence', stored => stored.replace('20270204T110000', '20270204T113000')],
+      ['a neighbour', stored => stored.replace('END:VCALENDAR', [
+        ...vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270204T090000`, 'DURATION:PT1H', 'SUMMARY:Theirs'),
+        'END:VCALENDAR'].join('\r\n'))],
+      ['the series title', stored => stored.replace('SUMMARY:Planning', 'SUMMARY:Theirs')],
+    ];
+    for (const [what, other] of theirs) {
+      for (const noPutEtag of [false, true]) {
+        const { client, dav, stored } = makeServer(data, THURSDAYS, { other, noPutEtag });
+        const label = `${what}, ${noPutEtag ? 'no etag' : 'etag'}`;
+        const result = await client.updateCalendarEvent(UID, beside).catch((err: Error) => assert.fail(`${label}: ${err.message}`));
+        assert.equal(stored(), other(putObject(dav).calendarObject.data as string), label);
+        assert.match(result.unconfirmed?.failure ?? '', /^Not as asked: .* was written, but .*could not be put back/, label);
+        assert.equal(result.unconfirmed?.previousICalendar, data);
+        assert.equal(putCount(dav), noPutEtag ? 1 : 2, label);
+      }
+    }
   });
 
   it('says the change is still stored when it cannot be undone', async () => {
-    for (const options of [{ statuses: [204, 412] }, { readEtag: null }]) {
-      const { client, dav } = makeServer(data, THURSDAYS, { stores: (_, previous) => previous, ...options });
+    const shows = (blocks: string[][]) => blocks.map(b => b.map(wrongTitle));
+    const cases: ServerOptions[] = [{ statuses: [204, 503] }, { noPutEtag: true, reread: 'fails' }, { noPutEtag: true, reread: 'no etag' }];
+    for (const options of cases) {
+      const { client, dav } = makeServer(data, THURSDAYS, { shows, ...options });
       const { unconfirmed } = await accepted(client.updateCalendarEvent(UID, fields));
       assert.match(unconfirmed!.failure, /^Not as asked: occurrence "2027-01-28T09:00:00" of "Planning" was written, but after the write the calendar server does not show the change on it, and the series could not be put back/);
       assert.equal(unconfirmed!.previousICalendar, data);
-      assert.equal(putCount(dav), 'statuses' in options ? 2 : 1);
+      assert.equal(putCount(dav), options.statuses ? 2 : 1);
     }
+  });
+
+  it('undoes a change of reminders alone that the server dropped', async () => {
+    await undone({ occurrence: FOURTH, reminders: [], replaceReminders: true }, { stores: (_, previous) => previous }, /does not show the change on it/);
+  });
+
+  it('takes the write\'s own time as its mark where the expansion gives no number', async () => {
+    const unnumbered = (blocks: string[][]) => blocks.map(b => without(b, 'SEQUENCE'));
+    const change = { occurrence: FOURTH, reminders: [], replaceReminders: true };
+    assert.equal((await accepted(makeServer(data, THURSDAYS, { shows: unnumbered }).client.updateCalendarEvent(UID, change))).unconfirmed, undefined);
+    await undone(change, { stores: (_, previous) => previous, shows: unnumbered }, /does not show the change on it/);
+  });
+
+  it('confirms nothing by an expansion that holds the occurrence twice', async () => {
+    const other = (blocks: string[][]) => blocks.map(b => b.map(l => l.replace('SUMMARY:New', 'SUMMARY:Planning')));
+    for (const second of [other, (blocks: string[][]) => blocks]) {
+      const { client, dav } = makeServer(data, THURSDAYS, { shows: (blocks, puts) => (puts === 0 ? blocks : [...second(blocks), ...blocks]) });
+      assert.match((await accepted(client.updateCalendarEvent(UID, fields))).unconfirmed?.failure ?? '', /^Not confirmed: .* the answer holds one occurrence more than once, so/);
+      assert.equal(putCount(dav), 1);
+    }
+  });
+
+  describe('a write whose answer was an error or was lost', () => {
+    for (const status of [503, 'lost'] as const) {
+      it(`${status}: is a success where the series then reads as asked`, async () => {
+        const { client, dav } = makeServer(data, THURSDAYS, { statuses: [status], storesFailed: true });
+        const result = await client.updateCalendarEvent(UID, beside).catch((err: Error) => assert.fail(err.message));
+        assert.equal(result.unconfirmed, undefined);
+        assert.equal(result.start?.time, '2027-02-04T11:00:00');
+        assert.equal(putCount(dav), 1);
+      });
+      it(`${status}: fails where the series then reads as it did`, async () => {
+        for (const change of [fields, beside, { occurrence: FOURTH, reminders: [], replaceReminders: true }]) {
+          const { client, dav, windows } = makeServer(data, THURSDAYS, { statuses: [status] });
+          await assert.rejects(() => client.updateCalendarEvent(UID, change), status === 'lost' ? /socket hang up/ : /Failed to change one occurrence: server returned 503/);
+          assert.equal(putCount(dav), 1);
+          assert.equal(windows.length, change === beside ? 4 : 2, 'the series was read again');
+        }
+      });
+      it(`${status}: is not confirmed otherwise, and nothing is undone`, async () => {
+        const cases: Array<[ServerOptions, RegExp]> = [
+          [{ stores: wrongTitle, storesFailed: true }, /the calendar server does not show the change on it/],
+          [{ other: stored => stored.replace('SUMMARY:Planning', 'SUMMARY:Theirs') }, /the calendar server does not show the change on it/],
+          [{ answers: () => { throw new Error('offline'); } }, /the read that would confirm it failed/],
+          [{ answers: () => [{ url: EVENT_URL }] }, /the answer holds the series without any event data/],
+        ];
+        for (const [options, why] of cases) {
+          const { client, dav } = makeServer(data, THURSDAYS, { statuses: [status], ...options });
+          const { unconfirmed } = await client.updateCalendarEvent(UID, fields).catch((err: Error) => assert.fail(err.message));
+          assert.match(unconfirmed!.failure, /^Not confirmed: the write that changes occurrence "2027-01-28T09:00:00" of "Planning" gave an error \(/);
+          assert.match(unconfirmed!.failure, why);
+          assert.equal(unconfirmed!.previousICalendar, data);
+          assert.equal(putCount(dav), 1);
+        }
+      });
+    }
+
+    it('is not taken for this call\'s write on the number another client\'s write reached', async () => {
+      const other = (stored: string) => stored.replace('END:VCALENDAR', [
+        ...vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H', 'SUMMARY:Planning', 'TRANSP:OPAQUE', 'SEQUENCE:4'),
+        'END:VCALENDAR'].join('\r\n'));
+      const { client } = makeServer(data, THURSDAYS, { statuses: [503], other });
+      const result = await accepted(client.updateCalendarEvent(UID, { occurrence: FOURTH, reminders: [], replaceReminders: true }));
+      assert.match(result.unconfirmed?.failure ?? '', /^Not confirmed: the write that changes/);
+    });
   });
 
   it('reports a check that could not be made, and undoes nothing', async () => {
@@ -448,16 +688,25 @@ describe('update_calendar_event occurrence: the check after the write', () => {
   });
 
   it('fails a write the server refused, with one PUT', async () => {
-    const { client, dav } = makeServer(data, THURSDAYS, { statuses: [412] });
+    const { client, dav, windows } = makeServer(data, THURSDAYS, { statuses: [412] });
     await assert.rejects(() => client.updateCalendarEvent(UID, fields), /Failed to change one occurrence: server returned 412/);
     assert.equal(putCount(dav), 1);
+    assert.equal(windows.length, 1, 'and no read after it');
+  });
+
+  it('plans an edited occurrence under its own title and current start', async () => {
+    const edited = (start: string, summary: string) => vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, start, 'DURATION:PT1H', summary);
+    const plan = async (start: string, summary: string) =>
+      (await makeServer(record([SERIES, edited(start, summary)]), THURSDAYS).client.planCalendarUpdate(UID, { occurrence: FOURTH, location: 'x' })).occurrence;
+    assert.deepEqual(await plan('DTSTART;TZID=Asia/Tokyo:20270129T140000', 'SUMMARY:Offsite\\, long'), { on: FOURTH, title: 'Offsite, long', now: '2027-01-29T16:00:00' });
+    assert.deepEqual(await plan('DTSTART;VALUE=DATE:20270128', 'X-EXAMPLE:1'), { on: FOURTH, title: '', now: '2027-01-28' });
   });
 
   it('plans a write for the approval preview, and sends none', async () => {
     const { client, dav } = makeServer(data, THURSDAYS);
     const plan = await client.planCalendarUpdate(UID, { occurrence: '2027-01-27T22:00:00Z', reminders: [], replaceReminders: true });
     assert.equal(putCount(dav), 0);
-    assert.equal(plan.occurrence, FOURTH);
+    assert.deepEqual(plan.occurrence, { on: FOURTH, title: 'Planning' });
     assert.equal(plan.notify, false);
     assert.deepEqual(plan.guests, []);
     assert.equal(plan.reminders?.removed.length, 1);
