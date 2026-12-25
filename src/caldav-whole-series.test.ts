@@ -183,12 +183,12 @@ describe('update_calendar_event series: a field change', () => {
   });
 
   it('an edited occurrence with reminders of its own keeps them, and one with the same ones in another order does not', async () => {
-    const [first, second] = ['PT30M', 'P1D'].map((before, i) => ['BEGIN:VALARM', `UID:alarm-${i + 2}`, `TRIGGER;RELATED=START:-${before}`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM']);
+    const [first, second, third] = ['PT30M', 'P1D', 'PT45M'].map((before, i) => ['BEGIN:VALARM', `UID:alarm-${i + 2}`, `TRIGGER;RELATED=START:-${before}`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM']);
     const plain = swapped(SERIES.filter(l => !ALARM.includes(l)), {});
-    const own = inserted(OWN, ...first);
+    const own = inserted(OWN, ...first, ...third);
     const same = inserted(swapped(OWN, { RECURRENCE: at('RECURRENCE-ID', '20270218T090000') }), ...second, ...first);
     const { blocks } = await changeAll(record([inserted(plain, ...first, ...second), own, same]), { reminders: [{ amount: 2, unit: 'hours' }], replaceReminders: true });
-    assert.deepEqual(blocks.map(b => b.filter(l => l.startsWith('TRIGGER'))), [['TRIGGER;RELATED=START:-PT2H'], ['TRIGGER;RELATED=START:-PT30M'], ['TRIGGER;RELATED=START:-PT2H']]);
+    assert.deepEqual(blocks.map(b => b.filter(l => l.startsWith('TRIGGER'))), [['TRIGGER;RELATED=START:-PT2H'], ['TRIGGER;RELATED=START:-PT30M', 'TRIGGER;RELATED=START:-PT45M'], ['TRIGGER;RELATED=START:-PT2H']]);
   });
 
   it('leaving the calendar\'s default reminders is said, whichever block followed them', async () => {
@@ -365,6 +365,9 @@ describe('update_calendar_event series: a move that is refused', () => {
     await refusesAll(EDITED, { start: '2027-02-04T11:00:00' }, /its first occurrence starts at 2027-01-07T09:00:00, and the start passed is on another date on the clock of the series' zone, "Australia\/Sydney"\. [\s\S]*pass moveSeriesTo: true as well[\s\S]*Nothing was changed\.$/);
     await refusesAll(EDITED, { start: '2027-02-04T11:00:00', moveSeriesTo: 'false' }, /pass moveSeriesTo: true/);
     await refusesAll(EDITED, { end: '2027-02-04T11:00:00' }, /the end passed is on another date than that occurrence's own end\. [\s\S]*pass start with it/);
+    const overnight = record([swapped(SERIES, { DTSTART: at('DTSTART', '20270107T220000'), DURATION: 'DURATION:PT4H', EXDATE: undefined })]);
+    await refusesAll(overnight, { end: '2027-01-07T23:00:00' }, /the end passed is on another date/);
+    await changeAll(overnight, { end: '2027-01-08T03:00:00' });
   });
 
   it('the date is the one in the series\' own zone', async () => {
