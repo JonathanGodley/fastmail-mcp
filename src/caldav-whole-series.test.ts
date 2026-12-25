@@ -680,7 +680,15 @@ describe('update_calendar_event series: a move to another date', () => {
     assert.equal(rule, 'FREQ=WEEKLY;UNTIL=20270301T125959Z');
     assert.deepEqual(move?.fewer, { before: 5, after: 4, until });
     assert.match(text, /The rule still ends on 2027-03-01T23:59:59, up to which it now gives 4 occurrences, not 5\./);
-    assert.equal((await moveTo([series('20270201T090000', 'FREQ=WEEKLY;UNTIL=20270301T125959Z')], '2027-01-29')).move?.fewer, undefined);
+    assert.deepEqual((await moveTo([series('20270201T090000', 'FREQ=WEEKLY;UNTIL=20270301T125959Z')], '2027-01-29')).move, { from: '2027-02-01T09:00:00' }, 'as many as before');
+    const earlier = await moveTo([series('20270105T090000', 'FREQ=WEEKLY;UNTIL=20270202T125959Z')], '2026-12-01');
+    assert.deepEqual(earlier.move?.more, { before: 5, after: 10, until: '2027-02-02T23:59:59' });
+    assert.match(earlier.text, /The rule still ends on 2027-02-02T23:59:59, up to which it now gives 10 occurrences, not 5\./);
+    // A rule passed in the same call is the caller's own.
+    const passed = { recurrenceRule: { frequency: 'weekly', until: '2027-03-01' } };
+    for (const day of ['2027-02-03', '2027-01-04']) {
+      assert.deepEqual((await moveTo([series('20270201T090000', 'FREQ=WEEKLY;UNTIL=20270301T125959Z')], day, passed)).move, { from: '2027-02-01T09:00:00' }, day);
+    }
     const split = await moveTo([series('20270201T090000', 'FREQ=WEEKLY;UNTIL=20270228T220000Z')], '2027-02-03');
     assert.equal(split.rule, 'FREQ=WEEKLY;UNTIL=20270301T125959Z', 'an end partway through a day becomes the end of that day');
     const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
@@ -730,8 +738,8 @@ describe('update_calendar_event series: a move to another date', () => {
   describe('past the rule\'s end', () => {
     const ended = series('20270201T090000', 'FREQ=WEEKLY;UNTIL=20270222T125959Z', at('EXDATE', '20270208T090000'));
     const edited = vevent(at('RECURRENCE-ID', '20270215T090000'), at('DTSTART', '20270315T090000'), 'DURATION:PT1H', 'SUMMARY:Edited', 'SEQUENCE:3');
-    const said = (listed: string) => ` The end of the repeat rule, 2027-02-22T23:59:59, is now before the first start. The calendar server lists no occurrence of the series${listed}. `
-      + 'The series can still be read by its id, and Fastmail shows it once, on the new date.';
+    const said = (listed: string, shownOnce = ', and Fastmail shows it once, on its first date') => ` The end of the repeat rule, 2027-02-22T23:59:59, is now before the first start. The calendar server lists no occurrence of the series${listed}. `
+      + `The series can still be read by its id${shownOnce}.`;
 
     it('is taken, and what is listed afterwards is told', async () => {
       const { blocks, move, pastEnd, text } = await moveTo([ended, edited], '2027-03-01');
@@ -743,6 +751,17 @@ describe('update_calendar_event series: a move to another date', () => {
       assert.deepEqual(pastEnd, { until: '2027-02-22T23:59:59', edited: 1 });
       assert.ok(text.includes(said(' except its 1 edited one')), text);
       assert.ok((await moveTo([ended], '2027-03-01')).text.includes(said('')));
+      const early = await moveTo([ended, swapped(edited, { DTSTART: at('DTSTART', '20270224T090000') })], '2027-03-01');
+      assert.ok(early.text.includes(said(' except its 1 edited one')), 'one that itself starts before the first start is listed too');
+    });
+
+    it('does not say Fastmail shows it on a first date that is deleted or edited to another start', async () => {
+      const deleted = await moveTo([swapped(ended, { EXDATE: at('EXDATE', '20270201T090000') })], '2027-03-01');
+      assert.deepEqual(deleted.pastEnd, { until: '2027-02-22T23:59:59', edited: 0, firstGone: true });
+      assert.ok(deleted.text.includes(said('', '')), deleted.text);
+      const first = vevent(at('RECURRENCE-ID', '20270201T090000'), at('DTSTART', '20270201T090000'), 'DURATION:PT1H', 'SUMMARY:Edited', 'SEQUENCE:3');
+      assert.deepEqual((await moveTo([ended, swapped(first, { DTSTART: at('DTSTART', '20270401T090000') })], '2027-03-01')).pastEnd, { until: '2027-02-22T23:59:59', edited: 1, firstGone: true });
+      assert.deepEqual((await moveTo([ended, first], '2027-03-01')).pastEnd, { until: '2027-02-22T23:59:59', edited: 1 });
     });
 
     it('leaves a definition that reaches the first occurrence\'s end, or a later edited one\'s', async () => {
@@ -754,7 +773,7 @@ describe('update_calendar_event series: a move to another date', () => {
     it('leaves a series that still takes a field, its own values and a new time, and needs a rule to go to another date', async () => {
       const past = series('20270301T090000', 'FREQ=WEEKLY;UNTIL=20270222T125959Z');
       const follower = vevent(at('RECURRENCE-ID', '20270315T090000'), at('DTSTART', '20270315T090000'), 'DURATION:PT1H', 'SEQUENCE:3');
-      await changeAll(record([past, edited]), { title });
+      assert.deepEqual((await changeAll(record([past, edited]), { title })).result.series, undefined, 'only a move says what is listed');
       const { client, puts } = makeServer(record([past, edited]));
       const same = { start: '2027-03-01T09:00:00', recurrenceRule: { until: '2027-02-22T23:59:59', frequency: 'weekly' } };
       assert.deepEqual((await accepted(client.updateCalendarEvent(UID, { series: true, ...same }))).unchanged, { of: 'series' });

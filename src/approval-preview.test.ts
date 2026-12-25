@@ -747,10 +747,12 @@ describe('bulk and event details', () => {
       assert.equal(changed['4_no_longer_deleted'], '1 deleted occurrence is no longer left out, because its exclusion does not fall on a date the rule now gives: it was deleted from 2026-02-05T12:00:00');
       assert.equal(changed['4_extra'], '1 edited occurrence no longer stands in for one the rule gives, so it is an extra one');
       assert.equal(changed['4_fewer'], 'The rule still ends on 2026-03-01T23:59:59, up to which it now gives 5 occurrences, not 6');
+      const more = await show('update', { series: true, moveSeriesTo: true }, { series: { firstStart, move: { from: move.from, more: { before: 5, after: 10, until: '2026-03-01' } } } });
+      assert.equal(more['4_more'], 'The rule still ends on 2026-03-01, up to which it now gives 10 occurrences, not 5');
       const past = await show('update', { series: true, moveSeriesTo: true }, { series: { firstStart, pastEnd: { until: '2026-01-10', edited: 1 } } });
       assert.equal(past['4_after_the_end'], 'The end of the repeat rule, 2026-01-10, is now before the first start. The calendar server lists no occurrence of the series except its 1 edited one. '
-        + 'The series can still be read by its id, and Fastmail shows it once, on the new date');
-      for (const key of ['3_repeats', '4_no_longer_deleted', '4_extra', '4_fewer']) assert.ok(!(key in past), key);
+        + 'The series can still be read by its id, and Fastmail shows it once, on its first date');
+      for (const key of ['3_repeats', '4_no_longer_deleted', '4_extra', '4_fewer', '4_more']) assert.ok(!(key in past), key);
     });
 
     it('cleans and cuts a start before showing it', async () => {

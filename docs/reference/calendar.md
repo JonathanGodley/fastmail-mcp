@@ -402,9 +402,9 @@ A write that raises the number stamps every block with its own time (`DTSTAMP` a
 - A start in an hour the clocks skip is [stored as given](#making-a-repeating-event), so moving a series from 03:30 to 02:30 on such a morning changes every later occurrence and not the first. Where the stored start is a skipped one, the later time a read shows for it counts as unchanged; to make the series start at that later time, move it to another time first.
 - Another date than the first occurrence's, on the clock of the series' own zone (UTC for a series stored in it), is refused unless `moveSeriesTo: true` says it is meant. Then every occurrence moves by that many days, and [the rule follows](#moving-a-series-to-another-date). Without `series` and `start` it is refused.
 
-**A new time, date or rule may not leave two occurrences on one start** ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). The calendar server lists only one of them ([measured](../fastmail-action-availability.md#what-a-window-lists) for an occurrence moved forward onto an unedited one), so a change that would leave an edited occurrence on the same start as another one, edited or not, is refused, and the error names the edited occurrence. Where the two had one start already, only Fastmail can part them, and the error says that. The rest of how the server compares starts is derived from the Cyrus source, not measured:
+**A new time, date or rule may not leave two occurrences on one start** ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). The calendar server lists only one of them ([measured](../fastmail-action-availability.md#two-occurrences-at-one-start)), so a change that would leave an edited occurrence on the same start as another one, edited or not, is refused, and the error names the edited occurrence. Where the two had one start already, only Fastmail can part them, and the error says that. Starts are compared as the server compares them:
 
-- A date counts as midnight UTC and a time with no zone as that time in UTC, so an all-day occurrence can share a start with a timed one.
+- A date counts as midnight UTC, so an all-day occurrence shares a start with one at 11:00 in Sydney in January. A time with no zone counts as that time in UTC.
 - A deleted occurrence does not count.
 - The start an edited occurrence was moved away from is free only to one stored after it in the record. One stored before it is not listed there, and the change is refused.
 
@@ -412,7 +412,7 @@ Where the rule is one create could not make, the check cannot be done, so a move
 
 #### Moving a series to another date
 
-With `moveSeriesTo: true` the rule changes as in the Fastmail web app ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). The app offers a list of repeat options for the start's date, and a rule that is one of them keeps its place in the list for the new date:
+With `moveSeriesTo: true` the rule changes as in the Fastmail web app ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146); [measured](../fastmail-action-availability.md#editing-a-whole-series)). The app offers a list of repeat options for the start's date, and a rule that is one of them keeps its place in the list for the new date:
 
 | Rule before | Rule after |
 |---|---|
@@ -429,8 +429,8 @@ The response and the approval prompt give the first start and the rule before an
 
 - A deleted occurrence comes back where its exclusion, moved like everything else, no longer falls on a date the rule gives. The dates are the ones it was deleted from.
 - An edited occurrence whose original start no longer falls on such a date is an extra one beside the rule's.
-- The rule may give fewer occurrences up to an `until` that did not move.
-- A start after `until` is taken. The calendar server then lists no occurrence of the series but edited ones, while the bare id still reads it and Fastmail shows it once, on the new date. Moving it to another date again needs a `recurrenceRule`, and for `notify` it has ended when its first occurrence has.
+- The rule may give fewer occurrences up to an `until` that did not move, or, moved to an earlier date, more.
+- A start after `until` is taken. The calendar server then lists no occurrence of the series but edited ones ([measured](../fastmail-action-availability.md#a-rule-that-ends-before-the-series-starts)). The bare id still reads the series, and Fastmail shows it once, on its first date; the response leaves that out where the first occurrence is deleted or edited to another start, which is not measured. Moving it to another date again needs a `recurrenceRule`, and for `notify` it has ended when its first occurrence has.
 
 #### Putting a series in another time zone
 

@@ -1687,7 +1687,7 @@ const TOOLS = [
             },
             moveSeriesTo: {
               type: ['boolean', 'string'],
-              description: lenientBool('Beside series: true, lets `start` put the first occurrence on another date, which moves every occurrence by that many days, except one edited to a time of its own. The rule follows as in the Fastmail web app: weekdays it names are changed for, or joined by, the new start\'s, a "2nd tuesday" becomes the new date\'s own, and `until` keeps its day, even where that is before the new start. The response states the rule before and after, deleted occurrences that come back, and occurrences lost to the unmoved `until`. A rule this server cannot step needs a new recurrenceRule in the same call. Refused without `series` and `start`'),
+              description: lenientBool('Beside series: true, lets `start` put the first occurrence on another date, which moves every occurrence by that many days, except one edited to a time of its own. The rule follows as in the Fastmail web app: weekdays it names are changed for, or joined by, the new start\'s, a "2nd tuesday" becomes the new date\'s own, and `until` keeps its day, even where that is before the new start. The response states the rule before and after, deleted occurrences that come back, and how many occurrences the unmoved `until` leaves where that is fewer or more. A rule this server cannot step needs a new recurrenceRule in the same call. Refused without `series` and `start`'),
             },
             recurrenceRule: recurrenceRuleSchemaProperty(
               'With series: true, the series\' new repeat rule; without it, makes an event that does not repeat into a repeating one',

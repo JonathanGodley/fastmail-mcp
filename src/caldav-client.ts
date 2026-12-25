@@ -998,8 +998,8 @@ function expandedStart(block: string, isFloating: boolean): OccurrenceKey | unde
 }
 
 /**
- * The instant the server's expansion keeps a start at, a date being midnight UTC (derived from the
- * Cyrus source, not measured). It holds one occurrence at any instant, so two starts that share
+ * The instant the server's expansion keeps a start at, a date being midnight UTC (measured,
+ * docs/fastmail-action-availability.md, "Two occurrences at one start"). It holds one occurrence at any instant, so two starts that share
  * one hide one of the two, a date and a time included.
  */
 const expandedMs = (key: OccurrenceKey) => (key.kind === 'date' ? msFromICalDateTime(`${key.date}T000000`) : key.ms);
@@ -1558,8 +1558,17 @@ interface SeriesShift {
   move?: DateMove;
   /** Set where the series goes to another zone. */
   zone?: ZoneChange;
-  /** A move left the first start after the rule's end: that end as a read shows it, and how many edited occurrences there are. */
-  pastEnd?: { until: string; edited: number };
+  /** A move left the first start after the rule's end; see `describePastEnd`. */
+  pastEnd?: PastEnd;
+}
+
+interface PastEnd {
+  /** The rule's end as a read shows it. */
+  until: string;
+  /** How many edited occurrences the server lists: those that stand for one at the first start or after it, wherever they start themselves. */
+  edited: number;
+  /** The first occurrence is deleted, or edited to another start, so Fastmail is not known to show the series. */
+  firstGone?: true;
 }
 
 /** A series' change of zone (#146), `FLOATING` standing for none. */
@@ -1582,8 +1591,15 @@ interface DateMove {
   undeleted?: string[];
   /** How many edited occurrences no longer replace one the rule gives. */
   extra?: number;
-  /** How many occurrences the rule gives, where its unmoved end, as a read shows it, leaves it fewer. */
-  fewer?: { before: number; after: number; until: string };
+  /** How many occurrences the rule gives, where its unmoved end, as a read shows it, leaves it fewer, or more. */
+  fewer?: Recount;
+  more?: Recount;
+}
+
+interface Recount {
+  before: number;
+  after: number;
+  until: string;
 }
 
 /** A whole-series change worked out in full, with nothing written. */
@@ -1762,12 +1778,23 @@ function describeDateMove(before: string[], after: string[], keepsRule: boolean,
 
   const was = old && lastOccurrence(old.rule, old.at);
   const until = parseRecurrenceRule(parseICalValue(master(after), 'RRULE')?.trim() ?? '', configuredZone, describeDateProperty(parseAllICalProperties(master(after), 'DTSTART')[0]).frame)?.until;
-  const isFewer = keepsRule && until !== undefined && was?.kind === 'last' && last.kind === 'last' && last.position < was.position;
+  const recount = keepsRule && until !== undefined && was?.kind === 'last' && last.kind === 'last' && last.position !== was.position
+    ? { before: was.position, after: last.position, until } : undefined;
   return {
     ...(undeleted.size ? { undeleted: [...undeleted.values()] } : {}),
     ...(extra ? { extra } : {}),
-    ...(isFewer ? { fewer: { before: was.position, after: last.position, until } } : {}),
+    ...(recount && { [recount.after < recount.before ? 'fewer' : 'more']: recount }),
   };
+}
+
+/** What is left of a series whose first start is after its rule's end. */
+function describePastEnd(blocks: string[], until: string): PastEnd {
+  const master = blocks.find(block => !hasRecurrenceId(block))!;
+  const msOf = (line: string) => expandedMs(placedKey(line)!);
+  const first = msOf(parseAllICalProperties(master, 'DTSTART')[0]);
+  const edited = blocks.filter(hasRecurrenceId).map(block => ({ start: expandedMs(expandedStart(block, true)!), name: msOf(parseAllICalProperties(block, 'RECURRENCE-ID')[0]) }));
+  const isGone = exclusionLines(master).some(line => msOf(line) === first) || edited.some(({ start, name }) => name === first && start !== first);
+  return { until, edited: edited.filter(({ name }) => name >= first).length, ...(isGone ? { firstGone: true } : {}) };
 }
 
 /** An edited occurrence that is, or hides, one the server does not list, by its block's place in the record; see `hiddenStarts`. */
@@ -1780,9 +1807,10 @@ interface HiddenStart {
 /**
  * Each edited occurrence with a start of its own that the server's expansion would not list beside
  * all the others. The expansion holds one thing at any instant and is filled in this order, a later
- * entry replacing an earlier one (derived from the Cyrus source): each exclusion, as nothing; then
- * each edited block in the record's order, which clears the start it was made from and takes its
- * own. The rule's own occurrences go where nothing is held.
+ * entry replacing an earlier one: each exclusion, as nothing; then each edited block in the
+ * record's order, which clears the start it was made from and takes its own. The rule's own
+ * occurrences go where nothing is held. That the blocks' order counts is measured
+ * (docs/fastmail-action-availability.md, "Two occurrences at one start"); the rest is the Cyrus source's.
  */
 function hiddenStarts(blocks: string[], series: SteppableSeries | undefined, configuredZone: string): HiddenStart[] {
   const placed = (key: OccurrenceKey | undefined) => key && expandedMs(key);
@@ -2009,7 +2037,7 @@ function planWholeSeries(
       ...(ruleEnd ? { ruleEnd } : {}),
       ...(rezones ? { zone: { before: zoneName(frame), after: zoneName(newFrame), from: firstStart.before, ...(retimed.length ? { retimed } : {}) } } : {}),
       ...(isMoved ? { move: { from: firstStart.before, ...(movedRule ? { rule: movedRule } : {}), ...describeDateMove(blocks, next, !rule, configuredZone) } } : {}),
-      ...(isPastEnd ? { pastEnd: { until: shownRule(block)!.until!, edited: overrides.length } } : {}),
+      ...(isPastEnd ? { pastEnd: describePastEnd(next, shownRule(block)!.until!) } : {}),
     },
   };
 }
@@ -7353,8 +7381,9 @@ export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrenc
  * What a move of a series did that its caller may not expect, by the names the approval prompt
  * gives them.
  */
-export function describeMoveEffects({ move, zone, pastEnd }: SeriesShift): { retimed?: string; undeleted?: string; extra?: string; fewer?: string; pastEnd?: string } {
-  const { undeleted, extra, fewer } = move ?? {};
+export function describeMoveEffects({ move, zone, pastEnd }: SeriesShift): { retimed?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
+  const { undeleted, extra, fewer, more } = move ?? {};
+  const recounted = ({ until, before, after }: Recount) => `The rule still ends on ${until}, up to which it now gives ${counted(after, 'occurrence')}, not ${before}`;
   const { retimed } = zone ?? {};
   const [one, edited] = [undeleted?.length === 1, pastEnd?.edited];
   return {
@@ -7363,9 +7392,10 @@ export function describeMoveEffects({ move, zone, pastEnd }: SeriesShift): { ret
     ...(undeleted && { undeleted: `${counted(undeleted.length, 'deleted occurrence')} ${one ? 'is' : 'are'} no longer left out, because ${one ? 'its exclusion does' : 'their exclusions do'} not fall on a date the rule now gives: `
       + `${one ? 'it was' : 'they were'} deleted from ${joinCapped(undeleted, ', ', LISTED_OCCURRENCES)}` }),
     ...(extra && { extra: `${counted(extra, 'edited occurrence')} no longer ${extra === 1 ? 'stands in for one the rule gives, so it is an extra one' : 'stand in for ones the rule gives, so they are extra ones'}` }),
-    ...(fewer && { fewer: `The rule still ends on ${fewer.until}, up to which it now gives ${counted(fewer.after, 'occurrence')}, not ${fewer.before}` }),
+    ...(fewer && { fewer: recounted(fewer) }),
+    ...(more && { more: recounted(more) }),
     ...(pastEnd && { pastEnd: `The end of the repeat rule, ${pastEnd.until}, is now before the first start. The calendar server lists no occurrence of the series`
-      + `${edited ? ` except its ${counted(edited, 'edited one')}` : ''}. The series can still be read by its id, and Fastmail shows it once, on the new date` }),
+      + `${edited ? ` except its ${counted(edited, 'edited one')}` : ''}. The series can still be read by its id${pastEnd.firstGone ? '' : ', and Fastmail shows it once, on its first date'}` }),
   };
 }
 
