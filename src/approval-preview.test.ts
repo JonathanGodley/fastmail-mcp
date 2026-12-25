@@ -663,6 +663,12 @@ describe('bulk and event details', () => {
       assert.equal((await show('update', { series: true, title: 'x' }, { series: { firstStart } }))['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00');
     });
 
+    it('says that a call in which nothing differs will write nothing', async () => {
+      const shown = await show('update', { series: true, title: 'x' }, { unchanged: true, series: { firstStart: { before: firstStart.before, after: firstStart.before } } });
+      assert.equal(shown['3_no_change'], 'everything passed is already what is stored, so nothing will be written');
+      assert.ok(!('3_no_change' in await show('update', { series: true, title: 'x' }, { series: { firstStart } })));
+    });
+
     it('says a rule taken off leaves one event, and what is dropped', async () => {
       const shown = await show('update', { series: true, clearFields: ['recurrenceRule'] }, { series: { firstStart, stopsRepeating: true, dropped: { exclusions: 2, edited: 1 } } });
       assert.equal(shown['3_repeats'], 'no longer: one event is left, on 2026-01-15T12:00:00');

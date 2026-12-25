@@ -500,7 +500,8 @@ input. `src/approval-preview.ts` puts them there
   mails no one and gets no `ask`.
   A write with `series: true` (#146) says "every occurrence" there, with the first one's start and
   where a move puts it, and always gets an `ask`, though it too mails no one: it reaches every
-  occurrence, past ones included. A new repeat rule shows as `3_repeats`, and so does taking the
+  occurrence, past ones included. One in which nothing differs from what is stored says so as
+  `3_no_change`, for one occurrence too. A new repeat rule shows as `3_repeats`, and so does taking the
   rule off; that and a delete count the exclusions and edited occurrences that go, as `4_drops`.
   A new length shows as `3_length`, with how many edited occurrences keep their own, and an `until` a move rewrites as `3_repeat_end`, each before and
   after, and a delete of a series create could not make again says so as `5_cannot_be_remade`.

@@ -236,8 +236,9 @@ const seriesWhen = ({ before, after }: { before: string; after: string }) =>
 const becomes = (change: { before: string; after: string } | undefined) => change && `${shown(change.before)}, which becomes ${shown(change.after)}`;
 
 /** What a write does to the repeat (#146): the rule it sets, and what it does away with. */
-function repeatFields({ series, repeats }: WritePlan): Record<string, string | undefined> {
+function repeatFields({ series, repeats, unchanged }: WritePlan): Record<string, string | undefined> {
   return {
+    '3_no_change': unchanged && 'everything passed is already what is stored, so nothing will be written',
     '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats && repeatWords(repeats.rule, repeats.untilZone),
     '3_length': series?.length && [becomes(series.length), series.length.keepOwn && describeOwnLengths(series.length.keepOwn)].filter(Boolean).join('; '),
     '3_repeat_end': becomes(series?.ruleEnd),

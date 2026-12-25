@@ -192,16 +192,23 @@ async function refuses(stored: string, starts: string[], fields: UpdateEventFiel
 }
 
 const sequenced = (block: string[], n: number) => block.map(line => (line.startsWith('SEQUENCE:') ? `SEQUENCE:${n}` : line));
+/** `block` as a write that raises the number leaves it, whatever else it changes. */
+const raised = (block: string[], n: number) => {
+  const at = block.findIndex(l => l === 'BEGIN:VALARM' || l === 'END:VEVENT');
+  return [...sequenced(block, n).slice(0, at), 'LAST-MODIFIED:now', ...block.slice(at)].map(l => (l.startsWith('DTSTAMP') ? 'DTSTAMP:now' : l));
+};
+/** The same series with no deleted occurrence, so that no one occurrence of it was ever changed. */
+const UNTOUCHED = SERIES.filter(l => !l.startsWith('EXDATE'));
 const FOURTH = '2027-01-28T09:00:00';
 
 describe('update_calendar_event occurrence: what is stored', () => {
-  it('a title change on an untouched occurrence adds a whole block for it, and raises the number on both', async () => {
+  it('a title change on an untouched occurrence adds a whole block for it, with the number and stamps the series has', async () => {
     const { blocks, dav, result, windows } = await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, title: 'Planning, long' });
     assert.deepEqual(blocks, [
-      sequenced(SERIES, 4),
-      ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:now',
+      SERIES,
+      ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:20261225T000000Z',
         `RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H',
-        'SUMMARY:Planning\\, long', 'TRANSP:OPAQUE', 'SEQUENCE:4', 'LAST-MODIFIED:now', ...ALARM, 'END:VEVENT'],
+        'SUMMARY:Planning\\, long', 'TRANSP:OPAQUE', 'SEQUENCE:3', ...ALARM, 'END:VEVENT'],
     ]);
     const { calendarObject, headers } = putObject(dav);
     assert.equal(calendarObject.etag, '"v0"');
@@ -220,7 +227,7 @@ describe('update_calendar_event occurrence: what is stored', () => {
     const { blocks, dav, result, windows } = await change(record([series], bounded), THURSDAYS,
       { occurrence: '2027-01-27T22:00:00Z', start: '2027-05-03T11:00:00', end: '2027-05-03T12:00:00' });
     assert.deepEqual(blocks, [
-      [...series.slice(0, -1), 'SEQUENCE:1', 'END:VEVENT'],
+      [...raised(series, 1).slice(0, -1), 'SEQUENCE:1', 'END:VEVENT'],
       ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:now',
         `RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270503T110000`, `DTEND;TZID=${SYDNEY}:20270503T120000`,
         'SUMMARY:Planning', 'LAST-MODIFIED:now', 'SEQUENCE:1', 'END:VEVENT'],
@@ -241,7 +248,7 @@ describe('update_calendar_event occurrence: what is stored', () => {
       ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:now',
         `RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270131T140000`, 'DURATION:PT2H',
         'SUMMARY:Planning offsite', 'X-EXAMPLE-NOTE:kept', 'SEQUENCE:6', 'TRANSP:TRANSPARENT', 'LOCATION:Room 2', 'LAST-MODIFIED:now', 'END:VEVENT'],
-      sequenced(SERIES, 6),
+      raised(SERIES, 6),
     ]);
   });
 
@@ -250,7 +257,7 @@ describe('update_calendar_event occurrence: what is stored', () => {
       const series = vevent('DTSTART;VALUE=DATE:20270117', length, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Camp', 'TRANSP:TRANSPARENT', 'SEQUENCE:0');
       const { blocks } = await change(record([series], []), ['20270117', '20270124', '20270131'], { occurrence: '2027-01-31', description: 'Bring boots' });
       assert.deepEqual(blocks, [
-        sequenced(series, 1),
+        raised(series, 1),
         ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:now', 'RECURRENCE-ID;VALUE=DATE:20270131', 'DTSTART;VALUE=DATE:20270131', written,
           'SUMMARY:Camp', 'TRANSP:TRANSPARENT', 'SEQUENCE:1', 'DESCRIPTION:Bring boots', 'LAST-MODIFIED:now', 'END:VEVENT'],
       ]);
@@ -263,7 +270,7 @@ describe('update_calendar_event occurrence: what is stored', () => {
     assert.equal(property(first.blocks[0], 'DTSTART'), `DTSTART;TZID=${SYDNEY}:20270107T090000`);
 
     const later = await change(first.stored(), THURSDAYS, { occurrence: FOURTH, title: 'Later' });
-    assert.deepEqual(later.blocks.map(b => property(b, 'SEQUENCE')), ['SEQUENCE:5', 'SEQUENCE:5', 'SEQUENCE:5']);
+    assert.deepEqual(later.blocks.map(b => property(b, 'SEQUENCE')), ['SEQUENCE:3', 'SEQUENCE:3', 'SEQUENCE:3']);
     assert.equal(property(later.blocks[2], 'SUMMARY'), 'SUMMARY:Later');
     const unnumbered = (block: string[]) => without(block, 'SEQUENCE');
     assert.deepEqual(unnumbered(later.blocks[1]), unnumbered(first.blocks[1]));
@@ -287,14 +294,74 @@ describe('update_calendar_event occurrence: what is stored', () => {
     assert.equal(property(blocks[1], 'DURATION'), 'DURATION:PT7200S');
   });
 
-  it('the number goes one above the highest on any block', async () => {
+  it('the number and stamps change as the web app changes them', async () => {
+    const edited = (n: number, ...lines: string[]) => vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H', 'SUMMARY:Mine', `SEQUENCE:${n}`, ...lines);
+    const other = [...edited(3)].map(l => l.replace('20270128', '20270211'));
+    const reminders = { reminders: [{ amount: 1, unit: 'hours' }], replaceReminders: true };
+    const start = { start: '2027-01-28T10:00:00' };
+    const cases: Array<[string, string[][], UpdateEventFields, number]> = [
+      // The first change to one occurrence raises it, whatever the change and the number.
+      ['first, title', [UNTOUCHED], { title: 'New' }, 4], ['first, move', [UNTOUCHED], start, 4],
+      ['first, reminder', [UNTOUCHED], reminders, 4], ['first, free', [UNTOUCHED], { transparency: 'free' }, 4],
+      ['first, from none', [without(UNTOUCHED, 'SEQUENCE')], { title: 'New' }, 1],
+      // After it, a change to an occurrence not edited before does not.
+      ['after a delete, title', [SERIES], { title: 'New' }, 3], ['after an edit, title', [UNTOUCHED, other], { title: 'New' }, 3],
+      ['after an edit, move', [UNTOUCHED, other], start, 3], ['after an edit, reminder', [UNTOUCHED, other], reminders, 3],
+      // One already edited: any field but these two.
+      ['edited, title', [UNTOUCHED, edited(3)], { title: 'New' }, 4], ['edited, location', [UNTOUCHED, edited(3)], { location: 'Room 2' }, 4],
+      ['edited, description', [UNTOUCHED, edited(3)], { description: 'x' }, 4], ['edited, move', [UNTOUCHED, edited(3)], start, 4],
+      ['edited, length', [UNTOUCHED, edited(3)], { end: '2027-01-28T11:00:00' }, 4],
+      ['edited, reminder', [UNTOUCHED, edited(3)], reminders, 3], ['edited, free', [UNTOUCHED, edited(3)], { transparency: 'free' }, 3],
+      ['edited, both', [UNTOUCHED, edited(3)], { ...reminders, transparency: 'free' }, 3], ['edited, mixed', [UNTOUCHED, edited(3)], { ...reminders, title: 'New' }, 4],
+      // By value, not by what was passed.
+      ['edited, its own title beside a reminder', [UNTOUCHED, edited(3)], { ...reminders, title: 'Mine', start: FOURTH, end: '2027-01-28T10:00:00' }, 3],
+      ['levelled without a raise', [UNTOUCHED, edited(7)], reminders, 7], ['levelled and raised', [UNTOUCHED, edited(7)], { title: 'New' }, 8],
+    ];
+    for (const [name, blocks, fields, number] of cases) {
+      const written = (await change(record(blocks), THURSDAYS, { occurrence: FOURTH, ...fields })).blocks;
+      assert.deepEqual(new Set(written.map(b => property(b, 'SEQUENCE'))), new Set([`SEQUENCE:${number}`]), name);
+      const highest = Math.max(...blocks.map(b => Number(property(b, 'SEQUENCE')?.split(':')[1] ?? 0)));
+      const stamps = written.flatMap(b => b.filter(l => /^(DTSTAMP|LAST-MODIFIED):/.test(l)));
+      assert.deepEqual([...new Set(stamps)].sort(), number > highest ? ['DTSTAMP:now', 'LAST-MODIFIED:now'] : ['DTSTAMP:20261225T000000Z'], name);
+    }
+  });
+
+  it('a new block takes the series\' stamps, not another edited occurrence\'s, where the number stays', async () => {
+    const dated = (block: string[], day: string) => block.flatMap(l => (l.startsWith('DTSTAMP') ? [`DTSTAMP:${day}T010000Z`, `LAST-MODIFIED:${day}T020000Z`] : [l]));
+    const other = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270211T090000`, `DTSTART;TZID=${SYDNEY}:20270211T090000`, 'DURATION:PT1H', 'SEQUENCE:3');
+    const { dav } = await change(record([dated(other, '20261203'), dated(SERIES, '20261201')]), THURSDAYS, { occurrence: FOURTH, title: 'New' });
+    const stamps = eventBlocks(putObject(dav).calendarObject.data as string).map(b => b.filter(l => /^(DTSTAMP|LAST-MODIFIED):/.test(l)).map(valueOf));
+    assert.deepEqual(stamps, [['20261203T010000Z', '20261203T020000Z'], ['20261201T010000Z', '20261201T020000Z'], ['20261201T010000Z', '20261201T020000Z']]);
+  });
+
+  it('a call in which nothing differs writes nothing and says so', async () => {
+    const mine = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, `DTEND;TZID=${SYDNEY}:20270128T100000`, 'SUMMARY:Mine', 'LOCATION:Room 2', 'TRANSP:OPAQUE', 'SEQUENCE:3', ...ALARM);
+    const same: Array<[string[][], UpdateEventFields]> = [
+      [[SERIES], { title: ' Planning ' }], [[SERIES], { transparency: 'busy' }], [[SERIES], { clearFields: ['transparency', 'location', 'description'] }],
+      [[SERIES], { reminders: [{ amount: 15, unit: 'minutes' }] }], [[SERIES], { start: FOURTH }], [[SERIES], { end: '2027-01-28T10:00:00' }],
+      [[SERIES, mine], { title: 'Mine', location: 'Room 2', start: '2027-01-27T22:00:00Z', end: '2027-01-27T23:00:00Z' }],
+      [[SERIES, mine], { start: FOURTH, end: '2027-01-28T10:00:00', timeZone: SYDNEY }], [[SERIES, mine], { clearFields: ['transparency'] }],
+    ];
+    for (const [blocks, fields] of same) {
+      const { client, dav } = makeServer(record(blocks), THURSDAYS);
+      const result = await accepted(client.updateCalendarEvent(UID, { occurrence: FOURTH, ...fields }));
+      assert.equal(putCount(dav), 0, JSON.stringify(fields));
+      assert.deepEqual(result, { eventId: UID, unchanged: true, brokenCollections: undefined });
+      assert.equal(updateCalendarEventContent(result, ' NOTE')[0].text, `Nothing was written: everything passed is already what is stored. Event ID: "${UID}" NOTE`);
+      const plan = await accepted(client.planCalendarUpdate(UID, { occurrence: FOURTH, ...fields }));
+      assert.equal(plan.unchanged, true);
+      assert.ok(plan.occurrence);
+    }
+  });
+
+  it('levels blocks that differ at the highest number on any of them', async () => {
     const other = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270204T090000`, 'DURATION:PT1H', 'SEQUENCE:9');
     const { blocks } = await change(record([SERIES, other]), THURSDAYS, { occurrence: FOURTH, title: 'New' });
-    assert.deepEqual(blocks.map(b => property(b, 'SEQUENCE')), ['SEQUENCE:10', 'SEQUENCE:10', 'SEQUENCE:10']);
+    assert.deepEqual(blocks.map(b => property(b, 'SEQUENCE')), ['SEQUENCE:9', 'SEQUENCE:9', 'SEQUENCE:9']);
   });
 
   it('a number keeps the parameters on its line, and goes to the highest there is', async () => {
-    const series = SERIES.map(l => (l === 'SEQUENCE:3' ? 'SEQUENCE;X-NOTE="a:b":2147483646' : l));
+    const series = UNTOUCHED.map(l => (l === 'SEQUENCE:3' ? 'SEQUENCE;X-NOTE="a:b":2147483646' : l));
     const { blocks } = await change(record([series]), THURSDAYS, { occurrence: FOURTH, title: 'New' });
     assert.deepEqual(blocks.map(b => property(b, 'SEQUENCE')), ['SEQUENCE;X-NOTE="a:b":2147483647', 'SEQUENCE;X-NOTE="a:b":2147483647']);
   });
@@ -361,7 +428,7 @@ describe('update_calendar_event occurrence: what is stored', () => {
       { occurrence: FOURTH, clearFields: ['description'], reminders: [{ amount: 1, unit: 'hours' }], replaceReminders: true });
     assert.equal(property(blocks[1].slice(0, blocks[1].indexOf('BEGIN:VALARM')), 'DESCRIPTION'), undefined);
     assert.deepEqual(blocks[1].filter(l => l.startsWith('TRIGGER')), ['TRIGGER;RELATED=START:-PT1H']);
-    assert.deepEqual(blocks[0], [...series.slice(0, series.indexOf('BEGIN:VALARM')), 'SEQUENCE:1', ...series.slice(series.indexOf('BEGIN:VALARM'))]);
+    assert.deepEqual(blocks[0], series);
     assert.equal(result.reminders?.removed.length, 1);
   });
 });
@@ -449,6 +516,8 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
       const why = /cannot be changed here: the revision number stored on it is not one this server can raise\. Nothing/;
       await refuses(record([series]), THURSDAYS, { occurrence: FOURTH, title }, why);
       await refuses(record([SERIES, edited]), THURSDAYS, { occurrence: FOURTH, title }, why);
+      // Even on a write that would not raise it.
+      await refuses(record([series]), THURSDAYS, { occurrence: FOURTH, transparency: 'free' }, why);
     }
     await refuses(record([SERIES.map(l => l.replace('SEQUENCE:3', 'SEQUENCE:x'))]), THURSDAYS, { title }, /occurrence would be refused: the revision number/);
   });
@@ -665,11 +734,27 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     await undone({ occurrence: FOURTH, reminders: [], replaceReminders: true }, { stores: (_, previous) => previous }, /does not show the change on it/);
   });
 
-  it('takes the write\'s own time as its mark where the expansion gives no number', async () => {
-    const unnumbered = (blocks: string[][]) => blocks.map(b => without(b, 'SEQUENCE'));
-    const change = { occurrence: FOURTH, reminders: [], replaceReminders: true };
-    assert.equal((await accepted(makeServer(data, THURSDAYS, { shows: unnumbered }).client.updateCalendarEvent(UID, change))).unconfirmed, undefined);
-    await undone(change, { stores: (_, previous) => previous, shows: unnumbered }, /does not show the change on it/);
+  it('is judged on the content alone, whatever the number and the stamps', async () => {
+    const bare = (blocks: string[][]) => blocks.map(b => without(b, 'SEQUENCE', 'DTSTAMP', 'LAST-MODIFIED'));
+    for (const change of [fields, { occurrence: FOURTH, reminders: [], replaceReminders: true }]) {
+      assert.equal((await accepted(makeServer(data, THURSDAYS, { shows: bare }).client.updateCalendarEvent(UID, change))).unconfirmed, undefined);
+      // The number and stamps say the write was stored, and what it changed does not.
+      const renumbers = (_: string, previous: string) => previous.replace('SEQUENCE:3', 'SEQUENCE:4').replace(/DTSTAMP:\w+/, 'DTSTAMP:20991231T000000Z');
+      await undone(change, { stores: renumbers }, /does not show the change on it/);
+    }
+  });
+
+  it('counts the reminders of every occurrence it reads, but for the alarms that are the calendar\'s own', async () => {
+    const neighbour = (blocks: string[][], edit: (line: string) => string) => blocks.map(b => (property(b, 'RECURRENCE-ID')?.endsWith('20270203T220000Z') ? b.map(edit) : b));
+    const later = (l: string) => l.replace('-PT15M', '-PT20M');
+    await undone(beside, { shows: (blocks, puts) => (puts === 1 ? neighbour(blocks, later) : blocks) }, /shows another occurrence of the series changed too/);
+    // On a block that follows the defaults the marked alarm is the server's; that it still follows them is compared.
+    const follows = [...SERIES.slice(0, SERIES.indexOf('BEGIN:VALARM')), 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE',
+      ...ALARM.slice(0, -1), 'X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE', 'END:VALARM', 'END:VEVENT'];
+    const on = (edit: (line: string) => string) => makeServer(record([follows]), THURSDAYS, { shows: (blocks, puts) => (puts === 1 ? blocks.map(b => b.map(edit)) : blocks) })
+      .client.updateCalendarEvent(UID, fields);
+    assert.equal((await accepted(on(later))).unconfirmed, undefined);
+    await assert.rejects(() => on(l => l.replace(/(ALERTS;VALUE=BOOLEAN):TRUE/, '$1:FALSE')), /does not show the change on it/);
   });
 
   it('confirms nothing by an expansion that holds the occurrence twice', async () => {
@@ -719,15 +804,6 @@ describe('update_calendar_event occurrence: the check after the write', () => {
         }
       });
     }
-
-    it('is not taken for this call\'s write on the number another client\'s write reached', async () => {
-      const other = (stored: string) => stored.replace('END:VCALENDAR', [
-        ...vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H', 'SUMMARY:Planning', 'TRANSP:OPAQUE', 'SEQUENCE:4'),
-        'END:VCALENDAR'].join('\r\n'));
-      const { client } = makeServer(data, THURSDAYS, { statuses: [503], other });
-      const result = await accepted(client.updateCalendarEvent(UID, { occurrence: FOURTH, reminders: [], replaceReminders: true }));
-      assert.match(result.unconfirmed?.failure ?? '', /^Not confirmed: the write that changes/);
-    });
   });
 
   it('reports a check that could not be made, and undoes nothing', async () => {

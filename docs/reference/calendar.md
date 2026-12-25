@@ -223,7 +223,7 @@ The caller-facing values are **`busy`** and **`free`** — what the `transparenc
 
 **On create the default follows the event’s frame, matching the Fastmail client**: an all-day event is created **free**, a timed event **busy** ([#195](https://github.com/JonathanGodley/fastmail-mcp/issues/195), measurements in [docs/fastmail-action-availability.md](../fastmail-action-availability.md)). Pass `transparency` to override that on either frame ([#194](https://github.com/JonathanGodley/fastmail-mcp/issues/194)) — `"busy"` for an all-day event that should block the whole day, `"free"` for a timed one you stay available during.
 
-**`update_calendar_event` changes free/busy only when you ask it to.** `transparency` sets or replaces the value; `clearFields: ["transparency"]` removes the property, which leaves the event reading as busy without saying so. Omit both and the stored value survives everything else the call does — **including a change of frame, in either direction**. An all-day event you convert to a meeting stays marked free, and a timed event you convert to all-day keeps whatever it had, so pass `transparency` alongside the new dates when the converted event should read differently.
+**`update_calendar_event` changes free/busy only when you ask it to.** `transparency` sets or replaces the value; `clearFields: ["transparency"]` removes the property, which leaves the event reading as busy without saying so; on a repeating event that already reads as busy it changes nothing. Omit both and the stored value survives everything else the call does — **including a change of frame, in either direction**. An all-day event you convert to a meeting stays marked free, and a timed event you convert to all-day keeps whatever it had, so pass `transparency` alongside the new dates when the converted event should read differently.
 
 ## Reminders
 
@@ -266,7 +266,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 
 **Changing the reminders of an event that follows its calendar's defaults ends that.** The server stops supplying the defaults to that event, its reminders become the ones stored on it, and the response says so. No tool here puts an event back on its calendar's defaults; do that in Fastmail. On a repeating event this is judged for each event block by itself: a change to one occurrence ends the defaults for that occurrence alone, and one with `series: true` for the series and for each edited occurrence that takes the new reminders. A list equal to the reminders already there changes nothing, and neither does a change to other fields.
 
-A reminder change leaves `SEQUENCE` alone on an event that does not repeat; on a repeating one it is raised as for any other change. On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests for a change to reminders alone is not measured, and `notify: false` rules it out.
+A reminder change leaves `SEQUENCE` alone on an event that does not repeat; on a repeating one see [The number and the stamps](#the-number-and-the-stamps). On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests for a change to reminders alone is not measured, and `notify: false` rules it out.
 
 ## One `eventId` can name more than one record
 
@@ -301,11 +301,11 @@ The read tools still list and return such an event, read block by block, so its 
 
 `update_calendar_event` with `occurrence` changes **one** occurrence and leaves the rest as they are ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). Pass the series id (or the row's `url`) as `eventId`, and as `occurrence` the row's `recurrenceId`, or the row's `start` for the series' first occurrence, whose row has none. The spellings are those of [Deleting one occurrence](#deleting-one-occurrence). It takes `title`, `description`, `location`, `start`, `end` (with `timeZone`), `transparency`, `reminders` and `clearFields`; `start` and `end` are that occurrence's own new times. `participants` is refused. It never sends mail, so `notify` changes nothing.
 
-What is stored has the shape the web app stores ([measured](../fastmail-action-availability.md#editing-one-occurrence-of-a-series)), apart from `SEQUENCE`, the line that says it follows the calendar's default reminders (below) and a new `end`, which is written as `DTEND` in place of any stored length where the app stores a length (`DURATION`): an event block of its own for the occurrence, copied whole from the series without the repeat rule and the exclusions, naming the occurrence's original start in `RECURRENCE-ID`, with the change applied. An occurrence that already has a block has that block patched. Every block of the record then carries the same `SEQUENCE`, one above the highest stored. Time zone definitions are touched only when the occurrence's times change: one that runs out is then regenerated to reach every block, and one nothing uses is removed.
+What is stored has the shape the web app stores ([measured](../fastmail-action-availability.md#editing-one-occurrence-of-a-series)), apart from the line that says it follows the calendar's default reminders (below) and a new `end`, which is written as `DTEND` in place of any stored length where the app stores a length (`DURATION`): an event block of its own for the occurrence, copied whole from the series without the repeat rule and the exclusions, naming the occurrence's original start in `RECURRENCE-ID`, with the change applied. An occurrence that already has a block has that block patched. `SEQUENCE` and the timestamps are in [The number and the stamps](#the-number-and-the-stamps). Time zone definitions are touched only when the occurrence's times change: one that runs out is then regenerated to reach every block, and one nothing uses is removed.
 
 The calendar server's own expansion of the series is read around the occurrence, both where it is and where it goes, before the write, to show that the occurrence exists, and again after it. What that check compares is this, and it is not the whole series:
 
-- The occurrence: its title, description, location, free/busy, start and end, and that what is stored for it came from this write (its `SEQUENCE`, or its `DTSTAMP` where the expansion gives no `SEQUENCE`). Which reminders it has is not compared.
+- The occurrence: its title, description, location, free/busy, start, end and reminders. Neither its `SEQUENCE` nor a timestamp counts, since a write may move neither. On a block that follows the calendar's default reminders, the alarms marked as defaults are the server's own and are not compared; that the block still follows them is.
 - Every other occurrence that falls within 14 hours of where it was, where the series had it, or where it went: the same fields, against the reading before the write. An occurrence outside those windows is not looked at, so a change to one there goes unseen.
 
 When the check fails, the stored record is put back as it was and the call fails saying so. That is done only while the record is still what this write stored: on the etag the server gave the write, or, where it gave none, after reading the record and its etag together and finding this write's own text. Two things the server rewrites by itself are left out of that comparison, on a block that follows the calendar's default reminders: the alarms marked as defaults, and the tag on the line that says it follows them. If anything else has written since, or the server altered the text in any other way, nothing is put back. The record is then read once more, and counts as put back only when it holds the earlier text.
@@ -316,7 +316,7 @@ Refused, with nothing written:
 
 - `occurrence` on an event that does not repeat, a value that is not an occurrence the calendar server lists for the series, which includes a deleted one, and an occurrence away from the series' own start time of day, or in the second pass through an hour the clocks repeat.
 - A series with a guest or another person's organizer line anywhere in the record, more than one organizer on a block, or attendees but no organizer (even if the only one is you). An email reminder's recipient is not a guest.
-- A series whose stored `SEQUENCE` is not a whole number that can go up by one within the format's range (2147483647).
+- A series whose stored `SEQUENCE` is not a whole number that can go up by one within the format's range (2147483647), even where the change would not raise it.
 - A new start another occurrence of the series already has: the server's expansion shows only one occurrence at any instant, so the other would vanish (derived from the Cyrus source; [measured](../fastmail-action-availability.md#what-a-window-lists) for an occurrence moved forward onto the next, unedited one, which vanished). A series already stored that way refuses the hidden occurrence, and undoes a move of the one that hides it.
 - A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE` or an `EXRULE`, a start with no time zone, a time zone this server cannot resolve, or an edited occurrence whose `RECURRENCE-ID` cannot be read, carries `RANGE` or is stored twice.
 - A new start in an hour the clocks skip, and a new start or end in the second pass of one they repeat, as on [making a series](#making-a-repeating-event).
@@ -350,11 +350,29 @@ Refused, with nothing deleted:
 - The first occurrence of any series, so no series is left empty: a rule can match no date at all, leaving the start as the only occurrence.
 - Any occurrence while the calendar server does not list the first occurrence, unedited, at the start this server reads from the stored record: once the first is gone or has been edited on its own, and also when the record's own time zone definition disagrees with this server's zone data, which would put the exclusion on the wrong occurrence.
 
+### The number and the stamps
+
+After a write to one occurrence or to a whole series, every block of the record carries one `SEQUENCE`: the highest any block had, plus one where the change is one the web app raises it for ([measured](../fastmail-action-availability.md#sequence-numbers-on-a-series), except where the last column says otherwise).
+
+| Change | `SEQUENCE` | |
+| --- | --- | --- |
+| Whole series: title, description, location, length, time, date, rule, or the repeat taken off | raised | |
+| Whole series: only reminders, only free/busy, or only those two | not raised | both together, and either on a series with no edited occurrence, inferred |
+| Making an event repeat | raised | |
+| One occurrence, the first time any one occurrence of the series is changed (none is stored as edited or deleted) | raised, whatever the change | the rule is inferred from the cases measured |
+| One occurrence not edited before, after that | not raised | measured for a title |
+| One occurrence edited before: any field but reminders and free/busy | raised | measured for a title |
+| One occurrence edited before: only reminders or free/busy | not raised | measured for reminders |
+
+A change is judged by its value, not by what the call names: the title an event already has, passed beside a new reminder, is a change of reminders. A call in which nothing differs from what is stored writes nothing and says so. Deleting one occurrence leaves the number alone.
+
+A write that raises the number stamps every block with its own time (`DTSTAMP` and `LAST-MODIFIED`). One that does not raise it leaves the stamps as they are, and a new block takes the series' own, as in the web app.
+
 ### Changing or deleting a whole series
 
 `series: true` on `update_calendar_event` or `delete_calendar_event` is for every occurrence, past and future ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). It never sends mail, so `notify` changes nothing. The third choice in the Fastmail web app's picker, "This and all future occurrences" ([measured](../fastmail-action-availability.md#editing-a-whole-series)), has no parameter here.
 
-**What a change reaches.** It is written to the series and to each edited occurrence whose value was the series' old one, field by field; an edited occurrence with a value of its own keeps it. The occurrence's length counts as a field, so a new `end` reaches the edited occurrences that ran as long as the series did. That an occurrence with a new length follows is this server's choice, not measured in the web app. An all-day occurrence of a timed series, or a timed one of an all-day series, keeps its own length. The response gives the series' length before and after, and how many edited occurrences keep their own. Every block of the record then carries the same `SEQUENCE`, one above the highest stored.
+**What a change reaches.** It is written to the series and to each edited occurrence whose value was the series' old one, field by field; an edited occurrence with a value of its own keeps it. The occurrence's length counts as a field, so a new `end` reaches the edited occurrences that ran as long as the series did. That an occurrence with a new length follows is this server's choice, not measured in the web app. An all-day occurrence of a timed series, or a timed one of an all-day series, keeps its own length. The response gives the series' length before and after, and how many edited occurrences keep their own. `SEQUENCE` and the timestamps are in [The number and the stamps](#the-number-and-the-stamps).
 
 **`start` and `end` are the first occurrence's own new times**, which `get_calendar_event` shows on the bare id, on the configured zone's clock like any time. When `start` moves:
 
@@ -376,7 +394,7 @@ Refused, with nothing written:
 - A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE`, an `EXRULE` or an edited occurrence stored with `RANGE=THISANDFUTURE`.
 - A change of the time zone a side of the series is stored in, or between all-day and timed. `timeZone` says how to read the new times.
 - A new start where the rule sets its own times of day (`BYHOUR` and the like, or a rule finer than daily) or cannot be read, or where an exclusion or an edited occurrence's original start cannot be moved with it.
-- On an update, a stored `SEQUENCE` that is not a whole number that can go up by one within the format's range (2147483647).
+- On an update, a stored `SEQUENCE` that is not a whole number that can go up by one within the format's range (2147483647), even where the change would not raise it.
 - A new start or end in the hours [a new series](#making-a-repeating-event) cannot have them, and a series too long for a time zone definition.
 
 The write sends `If-Match` with the etag the lookup read, so a server that honours it refuses the write if the record changed in between.
@@ -387,7 +405,7 @@ The write sends `If-Match` with the etag the lookup read, so a server that honou
 - The record is as it was: an error, even where the answer was a success. The write may still land, and the error says so. A write the server refused (a 4xx) is an error without the read.
 - Anything else, a read that failed or did not return this record included: the result starts `Not confirmed:`.
 
-The error and the `Not confirmed:` result both carry `previousICalendar`, the whole record from before, in a second content item. The comparison covers each block's times, title, description, location, free/busy, exclusions, extra dates, rules, organizer, attendees and `SEQUENCE`, not its reminders. An update of a series is never undone.
+The error and the `Not confirmed:` result both carry `previousICalendar`, the whole record from before, in a second content item. The comparison covers each block's times, title, description, location, free/busy, exclusions, extra dates, rules, organizer, attendees and reminders (but for the default alarms the server supplies). Neither `SEQUENCE` nor a timestamp counts. An update of a series is never undone.
 
 Single (non-repeating) events are unaffected.
 

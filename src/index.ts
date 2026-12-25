@@ -456,6 +456,9 @@ const CALENDAR_READ_TIMES =
 const CALENDAR_OCCURRENCE_DESC =
   `pass that occurrence's \`recurrenceId\` from list_calendar_events, or for the first occurrence, whose row has none, the row's \`start\`. Spellings: a date (YYYY-MM-DD) for an all-day series and only for one, a Z or offset instant, or a time with no Z/offset read on the ${CONFIGURED_TIMEZONE} clock, as list_calendar_events shows it. One the calendar server does not list for the series, a deleted one included, is refused. null reads as omitted.`;
 
+// What a write to a repeating event does with values it already has (#146).
+const CALENDAR_NO_CHANGE_DESC = ' Where nothing passed differs from what is stored, nothing is written and the response says so.';
+
 // How a write says which part of a repeating event it is for (#146); `writeScope` in caldav-client.ts.
 const CALENDAR_SCOPE_DESC =
   'On a repeating event a call names exactly one part: `occurrence` for one occurrence, or `series: true` for every one. None or both is refused, and so is either on an event that does not repeat.';
@@ -1670,14 +1673,14 @@ const TOOLS = [
             occurrence: {
               // 'null' is admitted because it reads as omitted; a validating client would refuse it first.
               type: ['string', 'null'],
-              description: 'Change one occurrence of the repeating event eventId names and leave the others as they are: ' + CALENDAR_OCCURRENCE_DESC +
+              description: 'Change one occurrence of the repeating event eventId names and leave the others as they are: ' + CALENDAR_OCCURRENCE_DESC + CALENDAR_NO_CHANGE_DESC +
                 ' Not with participants; every other field applies to that occurrence alone, `start` and `end` being its own new times. A new start daylight saving skips or another occurrence already has, or a start or end in the second pass of an hour daylight saving repeats, is refused, never moved. ' +
                 'Refused on an event with guests or one someone else organises, among others; the error says why. It mails no one, whatever `notify` says. ' +
-                'The calendar server is asked before the write whether the occurrence exists, and after it whether that occurrence, and no other within 14 hours of where it was or went, reads as changed (which reminders it has is not compared). If not, the write is undone and the call fails. A result that starts "Not confirmed" (that check could not be made, or the write gave an error and may not be stored) or "Not as asked" (the write was stored wrongly and was not shown to be undone) carries the record from before the call, raw, as `previousICalendar`.',
+                'The calendar server is asked before the write whether the occurrence exists, and after it whether that occurrence, and no other within 14 hours of where it was or went, reads as changed, reminders included. If not, the write is undone and the call fails. A result that starts "Not confirmed" (that check could not be made, or the write gave an error and may not be stored) or "Not as asked" (the write was stored wrongly and was not shown to be undone) carries the record from before the call, raw, as `previousICalendar`.',
             },
             series: {
               type: ['boolean', 'string'],
-              description: lenientBool('true changes every occurrence of the repeating event eventId names. A changed field also changes on an occurrence edited on its own whose value was the series\' old one; one with a value of its own keeps it. ' +
+              description: lenientBool('true changes every occurrence of the repeating event eventId names. A changed field also changes on an occurrence edited on its own whose value was the series\' old one; one with a value of its own keeps it.' + CALENDAR_NO_CHANGE_DESC + ' ' +
                 '`start` and `end` are the first occurrence\'s own new times (get_calendar_event shows them), not a later row\'s. When `start` moves, deleted occurrences stay deleted at the new time, an edited occurrence with a time of its own keeps it, and an `until` in the rule becomes the end of its day, which can let in one more occurrence that day. ' +
                 'Refused: another date than the first occurrence\'s without moveSeriesTo, `participants`, a change of the series\' time zone or between all-day and timed, and a series that lists extra dates, among others; the error says why. It mails no one, whatever `notify` says. ' +
                 'The response states a new length of the series and a moved `until`, each before and after, and how many edited occurrences keep a length of their own. The event is read back after the write: a result that starts "Not confirmed" could not be shown to have been stored or not, and it, like an error raised once the write was sent, carries the record from before, raw, as `previousICalendar`'),
@@ -1741,7 +1744,7 @@ const TOOLS = [
             clearFields: {
               type: ['array', 'string'],
               items: { type: 'string', enum: ['description', 'location', 'transparency', 'recurrenceRule'] },
-              description: 'Properties to delete: description, location, transparency, recurrenceRule; a field named here is not also passed as a value. recurrenceRule, only with series: true, stops the event repeating: one event is left, at the first occurrence\'s start, every other occurrence is gone, and the response returns the stored record from before, raw, as `previousICalendar`. It is refused where the first occurrence was deleted or edited on its own. Clearing transparency deletes the stored free/busy statement and leaves the event busy, the shape the Fastmail client writes for an ordinary busy event.' + LENIENT_LIST_DESC,
+              description: 'Properties to delete: description, location, transparency, recurrenceRule; a field named here is not also passed as a value. recurrenceRule, only with series: true, stops the event repeating: one event is left, at the first occurrence\'s start, every other occurrence is gone, and the response returns the stored record from before, raw, as `previousICalendar`. It is refused where the first occurrence was deleted or edited on its own. Clearing transparency deletes the stored free/busy statement and leaves the event busy, the shape the Fastmail client writes for an ordinary busy event; on a repeating event already busy it changes nothing.' + LENIENT_LIST_DESC,
             },
           },
           required: ['eventId'],
