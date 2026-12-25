@@ -11,7 +11,7 @@
 // end: one on the calendar's default reminders, for one occurrence's own reminder, and five for
 // changes to a whole series. It checks each write's SEQUENCE and stamps against the table under
 // "The number and the stamps" in docs/reference/calendar.md, so it needs a build whose
-// update_calendar_event takes `series`, and stops before any write without one. Three more need
+// update_calendar_event takes `series`, and stops before any write without one. Four more need
 // only the calendar `create` minted:
 //
 //   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
@@ -23,6 +23,14 @@
 //           against how this server reads such a time; and what the expansion and this server's own
 //           reads (needs the built server) give for an occurrence of an all-day series stored as a
 //           time with no zone, as the web app stores one. Removes all it makes.
+//   raw4    A: whether a PUT with that header can put a series with its own reminder back on the
+//           calendar's defaults, which settles whether a switch between all-day and timed can return
+//           a series to them. B: whether a new record can hold a series on the defaults and one
+//           occurrence with its own reminder, which settles whether "this and all future" can carry
+//           such an occurrence into the new series. C: what a rule that ends before its series
+//           starts gives in the server's expansion and in this server's own reads (needs the built
+//           server), which settles what a start moved past the rule's end leaves. Each has a
+//           control; removes all it makes.
 //   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
 //           to look at in the web app and for later phases. Refuses to add a second of either.
 //
@@ -47,6 +55,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw     [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw2    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw3    [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw4    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
@@ -99,7 +108,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'invite', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'invite', 'cleanup', 'mail'];
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
@@ -591,7 +600,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw, raw2, raw3, invite: what a write to a stored series does ---------------
+// --- tool, app, raw to raw4, invite: what a write to a stored series does --------------------
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -746,9 +755,9 @@ function verdictOf({ failed, message }) {
   if (message.includes('read as unchanged just afterwards')) return 'write error, series reads unchanged';
   return message.includes('server returned') ? 'write refused by the calendar server' : 'refused';
 }
+const firstClause = message => publishable(message).split(/[.:;](?:\s|$)/)[0];
 /** The verdict, and for anything but a plain success the first clause of what the tool said. */
-const answerClass = (answer, verdict) => (['updated', 'nothing written'].includes(verdict) ? verdict
-  : `${verdict}: ${publishable(answer.message).split(/[.:;](?:\s|$)/)[0]}`);
+const answerClass = (answer, verdict) => (['updated', 'nothing written'].includes(verdict) ? verdict : `${verdict}: ${firstClause(answer.message)}`);
 
 const updateEvent = (client, url, args) => {
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
@@ -1293,12 +1302,12 @@ async function withRawRecords(calendarUrl, run) {
       return { url };
     },
     /** PUT a new record of event blocks; undefined, having said so, when the server refuses it. */
-    async store(name, definition, blocks) {
+    async store(name, definition, blocks, headers = {}) {
       const uid = `mcp-146-raw-${name}-${RUN}`.toLowerCase();
       const url = new URL(`${uid}.ics`, calendarUrl).href;
       const text = recordText(uid, definition, blocks);
       urls.push(url);
-      const put = await writeRaw('PUT', url, text, { 'If-None-Match': '*' });
+      const put = await writeRaw('PUT', url, text, { 'If-None-Match': '*', ...headers });
       if (!succeeded(put)) {
         measured(`raw, ${name}: the new record`, accepted(put));
         return undefined;
@@ -1806,7 +1815,153 @@ async function runRaw3(client, calendarUrl) {
   });
 }
 
-/** `tool`, `app`, `raw2` and `raw3` need the built server; `raw` and `invite` do not. */
+// --- raw4: a return to the default reminders, and a rule that ends before its series starts
+
+const KEEP_FLAG = { 'X-Cyrus-rewrite-usedefaultalerts': 'F' };
+const FLAG_OFF = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE';
+const headerWord = withHeader => (withHeader ? 'with the header' : 'without the header');
+const popUp = (minutes, name) => ['BEGIN:VALARM', `UID:mcp-146-raw4-${name}-${RUN}`, `TRIGGER;RELATED=START:-PT${minutes}M`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+
+/** A block's flag, its alarms, and whether the reminder the probe gave is among them. A default
+ *  alarm's own offset is the account's setting, so it is not printed. */
+const remindersOn = (block, minutes) => (block === undefined ? 'no such block' : `flag ${flagOf(block)}, ${block.alarms.length} alarm(s), ` +
+  `${defaultAlarms(block)} marked as the calendar's default, the ${minutes}-minute one: ${yesNo(triggersOf(block).includes(`-PT${minutes}M`))}`);
+
+/** The same of the stored blocks and of the four occurrences listed, those that agree on one line. */
+async function printReminders(raw, record, label, minutes, edited) {
+  const what = key => (edited === undefined ? '' : key === edited ? 'the edited occurrence: ' : 'the series\' own: ');
+  for (const block of recordBlocks((await raw.read(record)).text)) measured(`${label}, stored`, what(editedKey(block)) + remindersOn(block, minutes));
+  const counts = new Map();
+  const { answer, blocks } = await raw.expand(record);
+  for (const block of blocks) {
+    const said = what(shownKey(block)) + remindersOn(block, minutes);
+    counts.set(said, (counts.get(said) ?? 0) + 1);
+  }
+  if (!counts.size) measured(`${label}, listed by the server's expansion`, `nothing, ${answer}`);
+  for (const [said, count] of counts) measured(`${label}, listed by the server's expansion, ${count} occurrence(s)`, said);
+}
+
+async function measureNewOnDefaults(raw) {
+  const record = await raw.store('new-defaults', FRAMES[0].definition, [[...seriesLines(FRAMES[0], '4 new on defaults'), DEFAULTS_FLAG]]);
+  if (record) await printReminders(raw, record, 'a new series sent with the flag TRUE and no alarm', 47);
+}
+
+/** `flagLine` is the first record's, or undefined for none; `keepsAlarm` leaves the old alarm in the second write. */
+async function measureReturn(raw, name, { flagLine, keepsAlarm, withHeader }) {
+  const record = await raw.store(`return-${name}-${withHeader ? 'header' : 'plain'}`, FRAMES[0].definition,
+    [[...seriesLines(FRAMES[0], `4 return ${name}`), ...(flagLine ? [flagLine] : []), ...popUp(47, 'own')]]);
+  if (!record) return;
+  const label = headerWord(withHeader);
+  await printReminders(raw, record, `${label}: before`, 47);
+  const stored = await raw.read(record);
+  const sent = unfold(stored.text).replace(/^BEGIN:VEVENT\n[\s\S]*?^END:VEVENT$/m, (event) => {
+    const unflagged = event.replace(/^X-JMAP-USEDEFAULTALERTS[;:].*\n/gm, '');
+    return (keepsAlarm ? unflagged : unflagged.replace(/^BEGIN:VALARM\n[\s\S]*?^END:VALARM\n/gm, ''))
+      .replace('BEGIN:VEVENT\n', `BEGIN:VEVENT\n${DEFAULTS_FLAG}\n`);
+  }).replace(/\n/g, '\r\n');
+  measured(`${label}: sent`, remindersOn(seriesBlock(recordBlocks(sent)), 47));
+  const put = await writeRaw('PUT', record.url, sent, { 'If-Match': stored.etag ?? '*', ...(withHeader ? KEEP_FLAG : {}) });
+  measured(`${label}: the PUT`, accepted(put));
+  if (succeeded(put)) await printReminders(raw, record, `${label}: after`, 47);
+}
+
+async function measureNewWithOwnReminder(raw, withHeader) {
+  const { start, end, definition } = FRAMES[0];
+  const own = shiftLine(start, 7 * DAY);
+  const label = headerWord(withHeader);
+  const record = await raw.store(`split-${withHeader ? 'header' : 'plain'}`, definition, [
+    [...seriesLines(FRAMES[0], '4 split'), DEFAULTS_FLAG],
+    [own, shiftLine(end, 7 * DAY), `RECURRENCE-ID${own.slice('DTSTART'.length)}`, 'SUMMARY:MCP-146 raw 4 split', FLAG_OFF, ...popUp(37, 'split')],
+  ], withHeader ? KEEP_FLAG : {});
+  if (!record) return;
+  for (const block of recordBlocks(record.text)) {
+    measured(`${label}: sent`, `${editedKey(block) ? 'the edited occurrence' : 'the series\' own'}: ${remindersOn(block, 37)}`);
+  }
+  measured(`${label}: the PUT`, accepted(record.put));
+  await printReminders(raw, record, label, 37, keyOf(own));
+}
+
+// The series starts on 2027-03-10. A rule that ended with the series' fourth occurrence before a
+// move from 2027-01-27 ends on 2027-02-17.
+const LATE_START = `DTSTART;TZID=${RAW_ZONE}:20270310T090000`;
+const onDay = (name, date) => `${name};TZID=${RAW_ZONE}:${date.replaceAll('-', '')}T090000`;
+const untilDay = date => `RRULE:FREQ=WEEKLY;UNTIL=${keyOf(onDay('DTSTART', date))}`;
+const [LATE_FROM, LATE_TO] = ['2027-01-20', '2027-04-10'];
+
+/** A refused read gives its reason after a colon, so its whole first sentence is kept. */
+const firstSentence = message => publishable(message).split(/\.(?:\s|$)/)[0];
+
+/** This server's list rows of one title, read page by page since the calendar holds other series. */
+async function rowsTitled({ client, calendarUrl }, prefix) {
+  const PAGE = 100;
+  const rows = [];
+  for (let position = 0; ; position += PAGE) {
+    const answer = await callTool(client, 'list_calendar_events', { calendarId: calendarUrl, startDate: LATE_FROM, endDate: LATE_TO, limit: PAGE, position });
+    if (answer.failed) return { refused: firstSentence(answer.message) };
+    const page = /"title"/.test(answer.message) ? [jsonOf(answer.message)].flat() : [];
+    rows.push(...page.filter(row => String(row.title).startsWith(prefix)));
+    if (page.length < PAGE) return { rows };
+  }
+}
+
+async function measureLateStart(context, raw, name, { until, excluded, edited }) {
+  const title = `MCP-146 raw4 ${name}`;
+  const record = await raw.store(name, RAW_ZONE_DEFINITION, [
+    [LATE_START, 'DURATION:PT1H', untilDay(until), ...(excluded ? [onDay('EXDATE', excluded)] : []), `SUMMARY:${title}`],
+    ...(edited ? [[onDay('DTSTART', edited), 'DURATION:PT1H', onDay('RECURRENCE-ID', edited), `SUMMARY:${title} edited`]] : []),
+  ]);
+  if (!record) return;
+  try {
+    measured('the PUT', accepted(record.put));
+    measured('a GET returns', compareText(record.text, (await raw.read(record)).text));
+
+    const { answer, blocks } = await raw.expand(record, daysFrom(LATE_FROM, LATE_TO));
+    measured(`the server's expansion, ${LATE_FROM} to ${LATE_TO}`, `${answer}, ${blocks.filter(block => prop(block, 'SUMMARY') === `SUMMARY:${title} edited`).length} with the edited title`);
+    for (const block of inOrder(blocks)) console.log(`  ${timesOf(block)}  ${shownLine(prop(block, 'SUMMARY') ?? 'SUMMARY:(none)')}`);
+
+    const { rows, refused } = await rowsTitled(context, title);
+    measured(`list_calendar_events, ${LATE_FROM} to ${LATE_TO}, rows of this series`, refused === undefined ? `${rows.length}` : `refused: ${refused}`);
+    for (const row of rows ?? []) console.log(`  ${readFields(row)}`);
+
+    for (const [what, occurrence] of [
+      ['the bare id', undefined], ['the occurrence at its start', keyOf(LATE_START)], ...(edited ? [['the edited occurrence', keyOf(onDay('DTSTART', edited))]] : []),
+    ]) {
+      const read = await callTool(context.client, 'get_calendar_event', { eventId: record.url, ...(occurrence ? { occurrence: isoOf(occurrence) } : {}) });
+      measured(`get_calendar_event, ${what}`, read.failed ? `refused: ${firstSentence(read.message)}` : readFields(jsonOf(read.message)));
+    }
+  } finally {
+    // Now, not only at the end of the phase: a listing that one record makes fail would fail for the next.
+    await writeRaw('DELETE', record.url).catch(() => undefined);
+  }
+}
+
+async function runRaw4(client, calendarUrl) {
+  const context = { client, calendarUrl };
+  await withRawRecords(calendarUrl, async (raw) => {
+    await section('A. Control: a new series on the default reminders, which shows this calendar has one', () => measureNewOnDefaults(raw));
+    for (const [name, what, flagLine, keepsAlarm] of [
+      ['false', 'the flag FALSE before; its alarm removed and the flag sent TRUE', FLAG_OFF, false],
+      ['absent', 'no flag before; its alarm removed and the flag sent TRUE', undefined, false],
+      ['kept', 'the flag FALSE before; its alarm left and the flag sent TRUE', FLAG_OFF, true],
+    ]) {
+      await section(`A. A series with its own reminder, ${what}`, async () => {
+        if (!keepsAlarm) console.log('Recorded in docs/fastmail-action-availability.md for a single event, without the header: such a write left no alarm at all.');
+        for (const withHeader of [true, false]) await measureReturn(raw, name, { flagLine, keepsAlarm, withHeader });
+      });
+    }
+    await section('B. A new record: the series on the default reminders, one edited occurrence with its own', async () => {
+      for (const withHeader of [true, false]) await measureNewWithOwnReminder(raw, withHeader);
+    });
+    for (const [what, name, dates] of [
+      ['Control: a rule ending three weeks after the start', 'end-control', { until: '2027-03-31' }],
+      ['A rule ending three weeks before the start', 'end-bare', { until: '2027-02-17' }],
+      ['The same, with an exclusion and an edited occurrence dated before the rule\'s end', 'end-early', { until: '2027-02-17', excluded: '2027-02-03', edited: '2027-02-10' }],
+      ['The same, with the two moved as far as the start was, so past the rule\'s end', 'end-moved', { until: '2027-02-17', excluded: '2027-03-17', edited: '2027-03-24' }],
+    ]) await section(`C. ${what}`, () => measureLateStart(context, raw, name, dates));
+  });
+}
+
+/** `tool`, `app`, `raw2`, `raw3` and `raw4` need the built server; `raw` and `invite` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -1830,7 +1985,7 @@ async function runWrites() {
       console.error('\nStopping: nothing was written.');
       return;
     }
-    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3 }[MODE](client, calendarUrl, zone);
+    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3, raw4: runRaw4 }[MODE](client, calendarUrl, zone);
   } finally {
     client.close();
   }
