@@ -2879,7 +2879,7 @@ export class SeriesWriteError extends Error {
 /** What became of a write, by a read after it; `held` is what that read gave. */
 type JudgedWrite =
   | { state: 'done'; held?: DAVCalendarObject }
-  /** The server said no, so it will not land later either. */
+  /** The server said no; with `readsRefusal`, a read has also shown the record as it was, or not there where it was to be created. */
   | { state: 'refused'; message: string }
   /** The record is as it was, or not there where it was to be created, but the write may still land. */
   | { state: 'unchanged'; sendError?: Error }
@@ -9739,9 +9739,9 @@ export class CalDAVCalendarClient {
    * change, and the original ends before them, as in the web app.
    *
    * THE NEW SERIES IS WRITTEN FIRST, and the original is cut only once a read has shown it stored, so
-   * that no failure leaves the later occurrences nowhere. The new series is taken away again only
-   * where the server refused the cut: after a lost answer the cut may still land, and would then
-   * have removed them for good.
+   * that no failure leaves the later occurrences nowhere. Once stored as sent, it is taken away again
+   * only where the server refused the cut and a read then shows the original as it was: after a
+   * lost answer the cut may still land, and would then have removed them for good.
    */
   private async updateFromOccurrence(
     client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields, asked: WholeSeriesRequest,
@@ -9812,33 +9812,33 @@ export class CalDAVCalendarClient {
 
     const made = await this.judgeWrite(client, created, undefined, data, () => client.createCalendarObject({
       calendar: match.calendar, filename, iCalString: data, headers: { ...SUPPRESS_SCHEDULING, ...KEEP_DEFAULT_REMINDERS },
-    }));
-    if (made.state === 'refused') throw new Error(`Nothing was changed: ${newSeries} could not be stored. ${made.message}.`);
+    }), { readsRefusal: true });
+    const nothingChanged = (what: string) => new SeriesWriteError(`Nothing was changed: ${what}`, wholeRecord(previousICalendar));
+    if (made.state === 'refused') throw nothingChanged(`${newSeries} could not be stored. ${made.message}.`);
     if (made.state !== 'done') {
       const why = made.state === 'unchanged' ? 'it read as not stored just afterwards, though it may still be stored' : made.why;
       if (made.state === 'unknown' && await this.removeNewSeries(client, created, made.held)) {
-        throw new Error(`Nothing was changed: ${newSeries} was sent, but ${why}, so it was removed again and the original series was left as it is.`);
+        throw nothingChanged(`${newSeries} was sent, but ${why}, so it was removed again and the original series was left as it is.`);
       }
       return unfinished(`Not confirmed: ${newSeries} ${made.sendError ? `gave an error (${made.sendError.message})` : 'was sent'}, and ${why}. The original series was not changed. `
         + `Look for event ID "${newEventId}" with get_calendar_event before trying again: if it is there, those occurrences are listed twice until it is deleted with delete_calendar_event and series: true.`);
     }
 
     const ended = await this.judgeWrite(client, match, previousICalendar, earlier,
-      () => client.updateCalendarObject({ calendarObject: { ...obj, data: earlier }, headers: { ...SUPPRESS_SCHEDULING, ...KEEP_DEFAULT_REMINDERS } }));
+      () => client.updateCalendarObject({ calendarObject: { ...obj, data: earlier }, headers: { ...SUPPRESS_SCHEDULING, ...KEEP_DEFAULT_REMINDERS } }), { readsRefusal: true });
     if (ended.state === 'done') return { ...ids, split: { ...from, newEventId }, ...told.result, ...broken };
     const twice = `listed twice: to finish the change, call delete_calendar_event on the original with fromOccurrence "${from.at}"; `
       + 'to go back, delete the new series with series: true.';
-    const isMade = `${newSeries} is stored, event ID "${newEventId}"`;
     if (ended.state === 'refused') {
       if (await this.removeNewSeries(client, created, made.held)) {
-        throw new SeriesWriteError(`Nothing was changed: the original series could not be ended before the occurrence of ${from.at}, so ${newSeries} was removed again. ${ended.message}. `
-          + 'If the event was changed in the meantime, read it again and repeat the call.', wholeRecord(previousICalendar));
+        throw nothingChanged(`the original series could not be ended before the occurrence of ${from.at}, so ${newSeries} was removed again. ${ended.message}.`);
       }
-      return unfinished(`Not as asked: ${isMade}, but the original series was not ended before it (${ended.message}), and the new one was not shown to be removed again. While it is there, the occurrences from ${from.at} on are ${twice}`);
+      return unfinished(`Not as asked: the original series was not ended before the occurrence of ${from.at} (${ended.message}), so ${newSeries}, event ID "${newEventId}", was to be removed again, `
+        + `and whether it is still there is unknown. Look for that ID with get_calendar_event: if it is not there, nothing was changed. If it is, the occurrences from ${from.at} on are ${twice}`);
     }
     const error = ended.sendError ? `the write gave an error (${ended.sendError.message}), and ` : '';
     const state = ended.state === 'unchanged' ? `${error}the original read as unchanged just afterwards, though the write may still land` : `${error}${ended.why}`;
-    return unfinished(`Not confirmed: ${isMade}, but whether the original series now ends before it is unknown: ${state}. Check both with list_calendar_events. `
+    return unfinished(`Not confirmed: ${newSeries} is stored, event ID "${newEventId}", but whether the original series now ends before it is unknown: ${state}. Check both with list_calendar_events. `
       + `If the original does end before it, the change is done, and the new series must stay. If both are stored in full, the occurrences from ${from.at} on are ${twice}`);
   }
 
@@ -10237,32 +10237,38 @@ export class CalDAVCalendarClient {
    * Send a write of a whole record and judge it by what the server then stores: an error or a lost
    * answer can hide a write that landed, and a success one that did not. `before` is the record as
    * it was, undefined for a create, and `written` the one sent, undefined for a delete.
+   * `readsRefusal` is for a write whose refusal would have another record taken away: a request sent
+   * twice on its way can be stored the first time and refused the second.
    */
   private async judgeWrite(
     client: DAVClient, match: Pick<CalendarObjectMatch, 'calendar' | 'object'>, before: string | undefined, written: string | undefined, send: () => Promise<unknown>,
+    { readsRefusal = false }: { readsRefusal?: boolean } = {},
   ): Promise<JudgedWrite> {
     let answer: unknown;
     let sendError: Error | undefined;
+    let refusal: string | undefined;
     try {
       answer = await davCall(send);
       assertDavOk(answer, `${before === undefined ? 'create' : written === undefined ? 'delete' : 'update'} calendar event`);
     } catch (err) {
       const status = (answer as { status?: number } | undefined)?.status;
-      if (status && status < 500) return { state: 'refused', message: (err as Error).message };
+      if (status && status < 500) refusal = (err as Error).message;
+      if (refusal !== undefined && !readsRefusal) return { state: 'refused', message: refusal };
       sendError = err as Error;
     }
 
+    const asItWas: JudgedWrite = refusal === undefined ? { state: 'unchanged', sendError } : { state: 'refused', message: refusal };
     try {
       const read = await this.readRecord(client, match);
       const { held } = read;
       const told = held?.data;
       if (read.gone) {
         if (written === undefined) return { state: 'done' };
-        return before === undefined ? { state: 'unchanged', sendError } : { state: 'unknown', sendError, why: 'the calendar server no longer holds the event' };
+        return before === undefined ? asItWas : { state: 'unknown', sendError, why: 'the calendar server no longer holds the event' };
       }
       if (typeof told !== 'string') return { state: 'unknown', sendError, why: 'the read that would show it did not return the event' };
       if (written !== undefined && storesSeriesAs(told, written, this.config.username)) return { state: 'done', held };
-      if (before !== undefined && recordText(told) === recordText(before)) return { state: 'unchanged', sendError };
+      if (before !== undefined && recordText(told) === recordText(before)) return asItWas;
       return { state: 'unknown', sendError, held, why: `what the calendar server now holds is ${before === undefined ? 'not' : 'neither the series as it was nor'} what was asked for` };
     } catch {
       return { state: 'unknown', sendError, why: 'the read that would show it failed' };

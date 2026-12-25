@@ -1017,9 +1017,12 @@ give up on one the server goes on to store, so the caller may yet need the recor
 A change from one occurrence on (`fromOccurrence`) is two writes, and nothing makes them one. The new
 series goes first, and the original is ended only once a read shows the new one stored: a failure
 between them leaves occurrences listed twice, which can be seen and put right, where the other order
-would leave them nowhere. The new series is taken back only where the server refused to end the
-original. After a 5xx or a lost answer that write may still land, and with the new series gone the
-later occurrences would be too, so both are left and the result names both.
+would leave them nowhere. A new series stored as sent is taken back only where
+the server refused to end the original and a read then shows the original as it was; a refusal alone
+is not enough, since a request sent twice on its way can be stored and then answered with a 412. After a 5xx or
+a lost answer that write may still land, and with the new series gone the later occurrences would be
+too, so both are left and the result names both. A new series that reads back as something else is
+taken back before the original is touched.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
 the call chain: it runs in the `create_calendar_event` / `update_calendar_event` handlers,

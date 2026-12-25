@@ -65,6 +65,8 @@ const title = 'Planning, long';
 type OnWrite = (land: (as?: string) => void, sent: string) => unknown;
 const lands: OnWrite = (land) => { land(); return { status: 204 }; };
 const answers = (status: number): OnWrite => () => ({ status });
+/** Stores it, then answers as a server does to the same request sent again. */
+const storedButAnswers = (status: number): OnWrite => (land) => { land(); return { status }; };
 const lost = (isStored: boolean): OnWrite => (land) => { if (isStored) land(); throw new Error('socket hang up'); };
 
 interface ServerOptions {
@@ -499,8 +501,11 @@ describe('fromOccurrence: a change that lands in part', () => {
     const server = makeServer(stored, THURSDAYS, options);
     return { ...server, run: () => server.client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, title }) };
   };
-  const textOf = async (server: ReturnType<typeof update>) => {
-    const result = await accepted(server.run());
+  type Outcome = Awaited<ReturnType<ReturnType<typeof update>['run']>> | Error;
+  const outcomeOf = (server: ReturnType<typeof update>): Promise<Outcome> => server.run().catch((err: Error) => err);
+  const textOf = async (server: ReturnType<typeof update>, outcome?: Outcome) => {
+    const result = outcome ?? await accepted(server.run());
+    if (result instanceof Error) assert.fail(result.message);
     assert.equal(result.split, undefined);
     const content = updateCalendarEventContent(result, '');
     // Every result of one that did not finish hands the record back.
@@ -512,17 +517,27 @@ describe('fromOccurrence: a change that lands in part', () => {
   const newUrls = (server: ReturnType<typeof update>) => [...server.held.keys()].filter(url => url !== EVENT_URL);
   const originalIs = (server: ReturnType<typeof update>, data: string) => assert.equal(server.held.get(EVENT_URL)!.data, data);
 
+  /** An undone change: an error that hands the record back, as the SeriesWriteError handler returns it. */
+  const undone = (server: ReturnType<typeof update>, message: RegExp) => assert.rejects(server.run, (err: unknown) => {
+    assert.ok(err instanceof SeriesWriteError, `expected SeriesWriteError, got ${err}`);
+    assert.match(err.message, message);
+    assert.equal(err.previousICalendar.replace(/\r?\n/g, '\n').trim(), EDITED.replace(/\r\n/g, '\n'));
+    return true;
+  });
+  const REFUSALS = [400, 403, 404, 408, 409, 412, 423, 429];
+
   it('the new series is refused: an error, and nothing is touched', async () => {
     const server = update({ onCreate: answers(403) });
-    await assert.rejects(server.run, /^Error: Nothing was changed: the new series for the occurrence of 2027-01-28T09:00:00 and every later one of "Planning" could not be stored\. Failed to create calendar event: server returned 403\.$/);
+    await undone(server, /^Nothing was changed: the new series for the occurrence of 2027-01-28T09:00:00 and every later one of "Planning" could not be stored\. Failed to create calendar event: server returned 403\.$/);
     assert.deepEqual(server.log, ['create']);
   });
 
   it('the new series gets an error but reads back as sent: the change goes on', async () => {
-    for (const onCreate of [lost(true), (land => { land(); return { status: 500 }; }) as OnWrite]) {
+    for (const onCreate of [lost(true), ...[500, ...REFUSALS].map(storedButAnswers)]) {
       const server = update({ onCreate });
-      assert.ok((await accepted(server.run())).split);
+      const result = await outcomeOf(server);
       assert.deepEqual(server.log, ['create', 'update']);
+      assert.ok(!(result instanceof Error) && result.split);
     }
   });
 
@@ -542,10 +557,29 @@ describe('fromOccurrence: a change that lands in part', () => {
     assert.deepEqual(unreadable.log, ['create'], 'nothing is removed that no read has shown');
   });
 
+  it('the new series is refused and no read can show it absent: the new id is given', async () => {
+    const server = update({ onCreate: storedButAnswers(412), onRead: () => ({ status: 500, body: '' }) });
+    const outcome = await outcomeOf(server);
+    assert.ok(!(outcome instanceof Error), 'the new id is lost in an error');
+    const { text } = await textOf(server, outcome);
+    assert.match(text, /^Not confirmed: the new series [\s\S]* gave an error \(Failed to create calendar event: server returned 412\), and the read that would show it failed\. The original series was not changed\. Look for event ID "\S+@fastmail-mcp" with get_calendar_event/);
+    assert.deepEqual([server.log, newUrls(server).length], [['create'], 1]);
+    const other = update({ onCreate: (land, sent) => { land(sent.replace('SUMMARY:Planning', 'SUMMARY:Other')); return { status: 412 }; } });
+    await undone(other, /^Nothing was changed: the new series [\s\S]*so it was removed again/);
+    assert.deepEqual([other.log, newUrls(other)], [['create', 'delete'], []]);
+  });
+
+  it('the new series could not be read at first and is then found: it is removed by what that read showed', async () => {
+    let reads = 0;
+    const server = update({ onCreate: lost(true), onRead: () => { reads += 1; return reads === 1 ? { status: 500, body: '' } : undefined; } });
+    await undone(server, /^Nothing was changed: the new series [\s\S]*the read that would show it failed, so it was removed again/);
+    assert.deepEqual([server.log, newUrls(server)], [['create', 'delete'], []]);
+  });
+
   it('the new series is stored as something else: it is removed again, and nothing was changed', async () => {
     const onCreate: OnWrite = (land, sent) => { land(sent.replace('SUMMARY:Planning', 'SUMMARY:Other')); return { status: 201 }; };
     const server = update({ onCreate });
-    await assert.rejects(server.run, /^Error: Nothing was changed: the new series [\s\S]*was sent, but what the calendar server now holds is not what was asked for, so it was removed again and the original series was left as it is\.$/);
+    await undone(server, /^Nothing was changed: the new series [\s\S]*was sent, but what the calendar server now holds is not what was asked for, so it was removed again and the original series was left as it is\.$/);
     assert.deepEqual([server.log, newUrls(server)], [['create', 'delete'], []]);
     assert.equal(server.deletes[0].headers?.['Scheduling-Enabled'], 'F');
     // One read with no etag is not deleted: the delete would take whatever is there by then.
@@ -557,23 +591,51 @@ describe('fromOccurrence: a change that lands in part', () => {
     originalIs(stuck, EDITED);
   });
 
-  it('the original is refused, as where someone else has changed it: the new series is removed again', async () => {
+  it('the original is refused and reads as it was: the new series is removed again', async () => {
     const server = update({ onUpdate: answers(412) });
-    await assert.rejects(server.run, (err: unknown) => {
-      assert.ok(err instanceof SeriesWriteError);
-      assert.match(err.message, /^Nothing was changed: the original series could not be ended before the occurrence of 2027-01-28T09:00:00, so the new series [\s\S]* was removed again\. Failed to update calendar event: server returned 412\. If the event was changed in the meantime, read it again and repeat the call\.$/);
-      return true;
-    });
+    await undone(server, /^Nothing was changed: the original series could not be ended before the occurrence of 2027-01-28T09:00:00, so the new series [\s\S]* was removed again\. Failed to update calendar event: server returned 412\.$/);
     assert.deepEqual([server.log, newUrls(server)], [['create', 'update', 'delete'], []]);
     originalIs(server, EDITED);
   });
 
-  it('the original is refused and the new series stays: both are named, and what to do', async () => {
-    const server = update({ onUpdate: answers(412), onDelete: answers(503) });
-    const { text } = await textOf(server);
-    assert.match(text, /^Not as asked: the new series [\s\S]* is stored, event ID "\S+@fastmail-mcp", but the original series was not ended before it \(Failed to update calendar event: server returned 412\), and the new one was not shown to be removed again\. While it is there, the occurrences from 2027-01-28T09:00:00 on are listed twice: to finish the change, call delete_calendar_event on the original with fromOccurrence "2027-01-28T09:00:00"; to go back, delete the new series with series: true\./);
-    assert.match(text, /series-146@example\.com/);
-    assert.equal(newUrls(server).length, 1);
+  it('the original is ended though the answer is a refusal: done, and the new series stays', async () => {
+    for (const status of REFUSALS) {
+      const server = update({ onUpdate: storedButAnswers(status) });
+      const result = await outcomeOf(server);
+      assert.deepEqual([server.log, newUrls(server).length], [['create', 'update'], 1], String(status));
+      assert.ok(!(result instanceof Error) && result.split, String(status));
+    }
+  });
+
+  it('the original is refused and does not read as it was: the new series stays, and both are named', async () => {
+    const changed: OnWrite = (land) => { land(EDITED.replace('SUMMARY:Planning', 'SUMMARY:Other')); return { status: 412 }; };
+    for (const [options, why] of [[{ onUpdate: changed }, /server returned 412\), and what the calendar server now holds is neither the series as it was nor what was asked for\./],
+      [{ onUpdate: storedButAnswers(412), onRead: (log: string[]) => (log.includes('update') ? { status: 500, body: '' } : undefined) }, /server returned 412\), and the read that would show it failed\./]] as const) {
+      const server = update(options);
+      const outcome = await outcomeOf(server);
+      assert.deepEqual([server.log, newUrls(server).length], [['create', 'update'], 1]);
+      const { text } = await textOf(server, outcome);
+      assert.match(text, /^Not confirmed: the new series [\s\S]* is stored, event ID "\S+@fastmail-mcp", but whether the original series now ends before it is unknown: /);
+      assert.match(text, why);
+    }
+  });
+
+  it('the original is refused and the removal is not shown: whether the new series is there is unknown', async () => {
+    const said = /^Not as asked: the original series was not ended before the occurrence of 2027-01-28T09:00:00 \(Failed to update calendar event: server returned 412\), so the new series [\s\S]*, event ID "\S+@fastmail-mcp", was to be removed again, and whether it is still there is unknown\. Look for that ID with get_calendar_event: if it is not there, nothing was changed\. If it is, the occurrences from 2027-01-28T09:00:00 on are listed twice: to finish the change, call delete_calendar_event on the original with fromOccurrence "2027-01-28T09:00:00"; to go back, delete the new series with series: true\./;
+    // The delete was done, whatever its answer, and only the read after it failed.
+    for (const onDelete of [lands, storedButAnswers(412), storedButAnswers(503)]) {
+      const gone = update({ onUpdate: answers(412), onDelete, onRead: log => (log.includes('delete') ? { status: 500, body: '' } : undefined) });
+      const outcome = await outcomeOf(gone);
+      assert.ok(!(outcome instanceof Error), 'said to be undone with no read showing it');
+      assert.match((await textOf(gone, outcome)).text, said);
+      assert.deepEqual(newUrls(gone), []);
+      originalIs(gone, EDITED);
+    }
+    const refused = update({ onUpdate: answers(412), onDelete: answers(503) });
+    assert.match((await textOf(refused)).text, said);
+    assert.equal(newUrls(refused).length, 1);
+    const shown = update({ onUpdate: answers(412), onDelete: storedButAnswers(503) });
+    await undone(shown, /was removed again/);
   });
 
   it('the original gives no answer: the new series is never removed, whatever the read shows', async () => {

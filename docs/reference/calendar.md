@@ -557,13 +557,13 @@ The new series keeps an end date, or has the number of occurrences that were lef
 
 | What happened | The result |
 |---|---|
-| The new series was refused | an error starting `Nothing was changed` |
+| The new series was refused, and a read shows no record at its id | an error starting `Nothing was changed` |
 | The new series was stored otherwise than sent | it is removed again: the same error. If the removal could not be shown, `Not confirmed:` with the new id |
-| The new series could not be shown to be stored | `Not confirmed:` with the new id to look for; the original is not touched |
-| The original was refused, as where it was changed in between | the new series is removed again: the same error. If the removal could not be shown, `Not as asked:` with both ids and how to finish or go back |
-| The original could not be shown to have ended, or read as unchanged after an answer that was not a refusal | `Not confirmed:` with both ids. The new series is left, because the original may still end later |
+| The new series could not be shown to be stored, or not to be | `Not confirmed:` with the new id to look for; the original is not touched |
+| Ending the original was refused, and a read shows it as it was | the new series is removed again: the same error. If the removal could not be shown, `Not as asked:` with both ids, how to find out whether the new series is still there, and how to finish or go back if it is |
+| Anything else that does not show the original ended: it was changed in between, it could not be read, or it read as it was after an answer that was not a refusal | `Not confirmed:` with both ids. The new series is left, because the original may have ended or may still end |
 
-Each of those results, and the error where the original was refused, carries `previousICalendar`. A delete is one write and is judged as [a write to a whole series](#changing-or-deleting-a-whole-series) is.
+A write the server refused that a read shows stored all the same counts as stored. Each of those results and errors carries `previousICalendar`. A delete is one write and is judged as [a write to a whole series](#changing-or-deleting-a-whole-series) is.
 
 ## Calendar known limitations
 
