@@ -282,9 +282,8 @@ describe('a create\'s approval states its repeat rule', () => {
     try {
       for (const [rule, input, refusal] of [
         [{ frequency: 'monthly', count: 6 }, at('2029-04-01T02:30:00+10:00', '2029-04-01T03:30:00+10:00'), /in the hour that repeats/],
-        [daily, at('2027-04-04T01:30:00+11:00', '2027-04-04T02:30:00+10:00'), /in the hour that repeats/],
         [daily, at('2027-10-03T02:30:00', '2027-10-03T04:00:00'), /daylight saving skips that time/],
-        [daily, at('2027-10-02T22:00:00', '2027-10-03T06:00:00'), /cannot run across a daylight-saving change/],
+        [daily, at('2027-10-03T01:00:00', '2027-10-03T02:30:00'), /cannot end at '2027-10-03T02:30:00'/],
         [{ frequency: 'daily', count: 36_601 }, at('2027-01-02T09:00:00', '2027-01-02T10:00:00'), /more than 36600 days/],
         [{ frequency: 'weekly' }, at('0001-01-06T09:00:00', '0001-01-06T10:00:00'), /3 January of year 2/],
         [daily, at('9999-12-31T21:00:00', '9999-12-31T22:00:00', { timeZone: 'America/New_York' }), /before year 10000/],

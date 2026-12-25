@@ -54,6 +54,8 @@ const HEAD = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//fastmail-mcp//CalDAV/
 const DEFAULTS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
 const block = (...lines: string[]) => ['BEGIN:VEVENT', 'UID:u', 'DTSTAMP:now', 'LAST-MODIFIED:now', ...lines, 'END:VEVENT'];
 const NINE = ['DTSTART;TZID=Australia/Sydney:20270102T090000', 'DTEND;TZID=Australia/Sydney:20270102T100000'];
+/** The same as a repeating event stores it: a start and a length. */
+const NINE_LONG = [NINE[0], 'DURATION:PT1H'];
 const REMINDER = ['BEGIN:VALARM', 'UID:a', 'TRIGGER;RELATED=START:-PT30M', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
 const ORGANISED = [
   'ORGANIZER;CN=owner@example.com:mailto:owner@example.com',
@@ -166,33 +168,33 @@ describe('create_calendar_event with a repeat rule', () => {
 
     it('weekly, forever', async () => {
       assert.deepEqual(await event({ recurrenceRule: { frequency: 'weekly' } }),
-        block(...NINE, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', DEFAULTS_FLAG));
+        block(...NINE_LONG, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', DEFAULTS_FLAG));
     });
     it('weekly on two weekdays, counted', async () => {
       assert.deepEqual(await event({ recurrenceRule: { frequency: 'weekly', byDay: ['saturday', 'sunday'], count: 10 } }),
-        block(...NINE, 'RRULE:FREQ=WEEKLY;BYDAY=SA,SU;COUNT=10', 'SUMMARY:Planning', DEFAULTS_FLAG));
+        block(...NINE_LONG, 'RRULE:FREQ=WEEKLY;BYDAY=SA,SU;COUNT=10', 'SUMMARY:Planning', DEFAULTS_FLAG));
     });
     it('monthly on an ordinal weekday until a date', async () => {
       assert.deepEqual(await event({ ...TUESDAY, recurrenceRule: { frequency: 'monthly', byDay: ['3rd tuesday'], until: '2027-06-30' } }),
-        block('DTSTART;TZID=Australia/Sydney:20270119T090000', 'DTEND;TZID=Australia/Sydney:20270119T100000',
+        block('DTSTART;TZID=Australia/Sydney:20270119T090000', 'DURATION:PT1H',
           'RRULE:FREQ=MONTHLY;BYDAY=3TU;UNTIL=20270630T135959Z', 'SUMMARY:Planning', DEFAULTS_FLAG));
     });
     it('all-day until a date, free and with no time zone definition', async () => {
       const { lines } = await created({ recurrenceRule: { frequency: 'weekly', until: '2027-02-07' } }, ALL_DAY);
-      assert.deepEqual(lines, [...HEAD, ...block('DTSTART;VALUE=DATE:20270117', 'DTEND;VALUE=DATE:20270118',
+      assert.deepEqual(lines, [...HEAD, ...block('DTSTART;VALUE=DATE:20270117', 'DURATION:P1D',
         'RRULE:FREQ=WEEKLY;UNTIL=20270207T000000Z', 'SUMMARY:Planning', 'TRANSP:TRANSPARENT', DEFAULTS_FLAG), 'END:VCALENDAR', '']);
     });
     it('with guests, who are invited even when the series has ended', async () => {
       const { event: written, data, result } = await created({ recurrenceRule: { frequency: 'weekly', count: 2 }, participants: GUESTS,
         start: '2020-01-04T09:00:00', end: '2020-01-04T10:00:00' });
-      assert.deepEqual(written, block('DTSTART;TZID=Australia/Sydney:20200104T090000', 'DTEND;TZID=Australia/Sydney:20200104T100000',
+      assert.deepEqual(written, block('DTSTART;TZID=Australia/Sydney:20200104T090000', 'DURATION:PT1H',
         'RRULE:FREQ=WEEKLY;COUNT=2', 'SUMMARY:Planning', ...ORGANISED, DEFAULTS_FLAG));
       assert.equal(seriesEndMs(data, 'Australia/Sydney'), Date.UTC(2020, 0, 10, 23));
       assert.deepEqual(result.scheduling, { notify: true, source: 'default', reason: 'create', role: 'organised' });
     });
     it('with reminders', async () => {
       assert.deepEqual(await event({ recurrenceRule: { frequency: 'daily', count: 2 }, reminders: [{ amount: 30, unit: 'minutes' }] }),
-        block(...NINE, 'RRULE:FREQ=DAILY;COUNT=2', 'SUMMARY:Planning', ...REMINDER));
+        block(...NINE_LONG, 'RRULE:FREQ=DAILY;COUNT=2', 'SUMMARY:Planning', ...REMINDER));
     });
   });
 
@@ -211,8 +213,8 @@ describe('create_calendar_event with a repeat rule', () => {
 
   it('takes a series the caller asks for in UTC, which repeats on UTC days', async () => {
     const { event } = await created({ timeZone: 'UTC', recurrenceRule: { frequency: 'weekly', byDay: ['saturday', 'sunday'] } });
-    assert.deepEqual(event.filter(l => /^(DTSTART|DTEND|RRULE)/.test(l)),
-      ['DTSTART;TZID=UTC:20270102T090000', 'DTEND;TZID=UTC:20270102T100000', 'RRULE:FREQ=WEEKLY;BYDAY=SA,SU']);
+    assert.deepEqual(event.filter(l => /^(DTSTART|DTEND|DURATION|RRULE)/.test(l)),
+      ['DTSTART;TZID=UTC:20270102T090000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;BYDAY=SA,SU']);
   });
 
   describe('refuses, writing nothing', () => {
@@ -295,26 +297,20 @@ it('recurrenceRuleLine names a start it cannot read', () => {
 });
 
 describe('a repeating event the write refuses is refused by newSeriesRule in the same words', () => {
-  const SECOND_PASS = (side: string) => new RegExp(`^A repeating event cannot start or end in the hour that repeats when daylight saving ends, and ${side} ".*" falls in its second pass in time zone "Australia/Sydney"\\. Pick another time\\.$`);
+  const SECOND_PASS = /^A repeating event cannot start in the hour that repeats when daylight saving ends, and start ".*" falls in its second pass in time zone "Australia\/Sydney"\. Pick another time\.$/;
   const SKIPPED = /^A repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pick another time\.$/;
-  const ACROSS = /^A repeating event's first occurrence cannot run across a daylight-saving change, as ".*" to ".*" does in time zone "Australia\/Sydney": later ones could end at another clock time\. Pick times whose first occurrence does not cross the change\.$/;
+  const SKIPPED_END = /^A repeating event cannot end at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pass another end\.$/;
   const late = { start: '2027-04-04T02:30:00+10:00', end: '2027-04-04T03:30:00+10:00' };
   const skipped = { start: '2027-10-03T02:30:00', end: '2027-10-03T04:00:00' };
   const cases: Array<[string, Partial<CreateFields>, unknown, RegExp]> = [
-    ['a start in the second pass, monthly', { start: '2029-04-01T02:30:00+10:00', end: '2029-04-01T03:30:00+10:00' }, { frequency: 'monthly', count: 6 }, SECOND_PASS('start')],
-    ['a start in the second pass, weekly', late, { frequency: 'weekly', byDay: ['saturday', 'sunday'], count: 4 }, SECOND_PASS('start')],
-    ['an end in the second pass', { start: '2027-04-04T01:30:00+11:00', end: '2027-04-04T02:30:00+10:00' }, { frequency: 'weekly', byDay: ['saturday', 'sunday'], count: 4 }, SECOND_PASS('end')],
-    ['an end in the second pass, beside a plain start', { start: '2027-04-04T01:30:00', end: '2027-04-04T02:30:00+10:00' }, { frequency: 'daily' }, SECOND_PASS('end')],
-    ['both in the second pass, until that day', { start: late.start, end: '2027-04-04T02:45:00+10:00' }, { frequency: 'daily', until: '2027-04-04' }, SECOND_PASS('start')],
+    ['a start in the second pass, monthly', { start: '2029-04-01T02:30:00+10:00', end: '2029-04-01T03:30:00+10:00' }, { frequency: 'monthly', count: 6 }, SECOND_PASS],
+    ['a start in the second pass, weekly', late, { frequency: 'weekly', byDay: ['saturday', 'sunday'], count: 4 }, SECOND_PASS],
+    ['both in the second pass, until that day', { start: late.start, end: '2027-04-04T02:45:00+10:00' }, { frequency: 'daily', until: '2027-04-04' }, SECOND_PASS],
     ['a start in the skipped hour, counted', skipped, { frequency: 'daily', count: 3 }, SKIPPED],
     ['a start in the skipped hour, until', skipped, { frequency: 'weekly', until: '2027-10-10T02:30:00' }, SKIPPED],
     ['a start in the skipped hour, moved to the end', { start: '2027-10-03T02:00:00', end: '2027-10-03T03:00:00' }, { frequency: 'weekly', count: 10 }, /^A repeating event cannot start at "2027-10-03T02:00:00": daylight saving skips/],
     ['a start in a skipped half hour, moved to the end', { timeZone: 'Australia/Lord_Howe', start: '2027-10-03T02:00:00', end: '2027-10-03T02:30:00' }, { frequency: 'weekly' }, /daylight saving skips .* "Australia\/Lord_Howe"/],
-    ['a first night an hour short', { start: '2027-10-02T22:00:00', end: '2027-10-03T06:00:00' }, { frequency: 'weekly', count: 10 }, ACROSS],
-    ['a first night an hour long', { start: '2027-04-03T22:00:00', end: '2027-04-04T06:00:00' }, { frequency: 'weekly', count: 10 }, ACROSS],
-    ['an end in the skipped hour', { start: '2027-10-03T01:30:00', end: '2027-10-03T02:30:00' }, { frequency: 'weekly', count: 10 }, ACROSS],
-    ['an end after the skipped hour', { start: '2027-10-03T01:30:00', end: '2027-10-03T03:30:00' }, { frequency: 'daily', count: 3 }, ACROSS],
-    ['a first occurrence months long', { start: '2027-03-01T09:00:00', end: '2027-06-01T17:00:00' }, { frequency: 'yearly', count: 3 }, ACROSS],
+    ['an end in the skipped hour', { start: '2027-10-03T01:30:00', end: '2027-10-03T02:30:00' }, { frequency: 'weekly', count: 10 }, SKIPPED_END],
     ['a last end out of reach', {}, { frequency: 'daily', count: 36_601 }, /runs for more than 36600 days/],
     ['a start too early for a time zone definition', { start: '0001-01-06T09:00:00', end: '0001-01-06T10:00:00' }, { frequency: 'weekly' }, /must start on or after 3 January of year 2/],
     ['an end past the year 9999 in UTC', { timeZone: 'America/New_York', start: '9999-12-31T21:00:00', end: '9999-12-31T22:00:00' }, { frequency: 'weekly' }, /must end before year 10000/],
@@ -341,6 +337,40 @@ describe('a repeating event the write refuses is refused by newSeriesRule in the
     assert.ok((await created(skipped)).lines.includes('DTSTART;TZID=Australia/Sydney:20271003T033000'));
     const first = await created({ start: '2027-04-04T02:30:00', end: '2027-04-04T02:45:00', recurrenceRule: { frequency: 'daily' } });
     assert.ok(first.lines.includes('DTSTART;TZID=Australia/Sydney:20270404T023000'));
+  });
+});
+
+describe('the length a repeating event is stored with', () => {
+  const lengthOf = (event: string[]) => event.filter(l => /^(DTEND|DURATION)/.test(l));
+  const crosses = (length: string) => ` Each occurrence lasts ${length}: the first one runs across a daylight-saving change, so others can end at another clock time.`;
+  const weekly = { recurrenceRule: { frequency: 'weekly' } };
+
+  it('is the time that passes, in hours, minutes and seconds, or whole days on an all-day event', async () => {
+    const cases: Array<[Partial<CreateFields>, string, string]> = [
+      [{ end: '2027-01-02T14:00:00' }, 'DURATION:PT5H', ''], [{ end: '2027-01-02T11:30:00' }, 'DURATION:PT2H30M', ''],
+      [{ end: '2027-01-02T09:45:30' }, 'DURATION:PT45M30S', ''],
+      // A day would be 23 or 25 hours across a change.
+      [{ end: '2027-01-03T09:00:00' }, 'DURATION:PT24H', ''], [{ end: '2027-01-03T11:00:00' }, 'DURATION:PT26H', ''],
+      // Sydney has 02:00 to 03:00 twice on 4 April 2027 and not at all on 3 October.
+      [{ start: '2027-04-03T23:00:00', end: '2027-04-04T03:00:00' }, 'DURATION:PT5H', crosses('5 hours')],
+      [{ start: '2027-10-02T23:00:00', end: '2027-10-03T05:30:00' }, 'DURATION:PT5H30M', crosses('5 hours 30 minutes')],
+      [{ start: '2027-10-03T01:00:00', end: '2027-10-04T03:00:00' }, 'DURATION:PT25H', crosses('25 hours')],
+      // The second pass, named by its offset, beside a start of either form.
+      [{ start: '2027-04-04T01:30:00', end: '2027-04-04T02:30:00+10:00' }, 'DURATION:PT2H', crosses('2 hours')],
+      [{ start: '2027-04-04T02:45:00', end: '2027-04-04T02:15:00+10:00' }, 'DURATION:PT30M', crosses('30 minutes')],
+    ];
+    for (const [fields, line, said] of cases) {
+      const { event, result } = await created({ ...fields, ...weekly });
+      assert.deepEqual(lengthOf(event), [line]);
+      assert.equal(describeCreateCalendarEventResult(result).endsWith(said || '").'), true, `${line}: ${describeCreateCalendarEventResult(result)}`);
+    }
+    assert.deepEqual(lengthOf((await created({ start: '2027-10-02', end: '2027-10-05', ...weekly }, ALL_DAY)).event), ['DURATION:P3D']);
+    assert.deepEqual(lengthOf((await created({ start: '2027-04-03T23:00:00', end: '2027-04-04T03:00:00' })).event), ['DTEND;TZID=Australia/Sydney:20270404T030000'], 'a single event keeps its end');
+  });
+
+  it('an end in the second pass is said as the clock and offset it is, in the zone of the event', async () => {
+    const { result } = await created({ start: '2027-04-04T01:30:00', end: '2027-04-04T02:30:00+10:00', ...weekly });
+    assert.deepEqual(result.end, { kind: 'zoned', zone: 'Australia/Sydney', time: '2027-04-04T02:30:00+10:00' });
   });
 });
 

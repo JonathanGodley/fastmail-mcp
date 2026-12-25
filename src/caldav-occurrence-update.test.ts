@@ -59,8 +59,10 @@ function instant(line: string): number {
 const length = (block: string[]) => {
   const end = property(block, 'DTEND');
   if (end) return instant(end) - instant(property(block, 'DTSTART')!);
-  const [, days, hours, seconds] = /^DURATION:P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)S)?)?$/.exec(property(block, 'DURATION')!)!;
-  return ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 3600 + Number(seconds ?? 0)) * 1000;
+  const line = property(block, 'DURATION');
+  if (!line) return isDate(valueOf(property(block, 'DTSTART')!)) ? 86_400_000 : 0;
+  const [, days, hours, minutes, seconds] = /^DURATION:P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(line)!;
+  return ((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 3600 + Number(minutes ?? 0) * 60 + Number(seconds ?? 0)) * 1000;
 };
 function eventBlocks(data: string): string[][] {
   const lines = data.replace(/\r\n[ \t]/g, '').split('\r\n');
@@ -229,7 +231,7 @@ describe('update_calendar_event occurrence: what is stored', () => {
     assert.deepEqual(blocks, [
       [...raised(series, 1).slice(0, -1), 'SEQUENCE:1', 'END:VEVENT'],
       ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:now',
-        `RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270503T110000`, `DTEND;TZID=${SYDNEY}:20270503T120000`,
+        `RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270503T110000`, 'DURATION:PT1H',
         'SUMMARY:Planning', 'LAST-MODIFIED:now', 'SEQUENCE:1', 'END:VEVENT'],
     ]);
     const definitionEnd = /TZUNTIL:(\S+)/.exec(putObject(dav).calendarObject.data as string)?.[1];
@@ -237,6 +239,70 @@ describe('update_calendar_event occurrence: what is stored', () => {
     assert.equal(result.start?.time, '2027-05-03T11:00:00');
     assert.equal(result.end?.time, '2027-05-03T12:00:00');
     assert.equal(windows.length, 4, 'both places are read before and after');
+  });
+
+  describe('a new start or end is stored as a start and a length', () => {
+    const times = (block: string[]) => block.filter(l => /^(DTSTART|DTEND|DURATION)/.test(l));
+    const at = (name: string, clock: string) => `${name};TZID=${SYDNEY}:${clock}`;
+    const ended = vevent(at('DTSTART', '20270107T090000'), at('DTEND', '20270107T103000'), 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning');
+    const daily = vevent('DTSTART;VALUE=DATE:20270117', 'DTEND;VALUE=DATE:20270119', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Camp');
+    const days = ['20270117', '20270124', '20270131'];
+    const run = async (series: string[], fields: UpdateEventFields) => times((await change(record([series]), THURSDAYS, { occurrence: FOURTH, ...fields })).blocks[1]);
+    const lasting = (length?: string) => [...without(ended, 'DTEND', 'END:VEVENT'), ...(length ? [length] : []), 'END:VEVENT'];
+
+    it('a start alone keeps the length, however it is stored', async () => {
+      const start = '2027-01-28T11:00:00';
+      assert.deepEqual(await run(ended, { start }), [at('DTSTART', '20270128T110000'), 'DURATION:PT1H30M']);
+      for (const kept of ['DURATION:P1D', 'DURATION:PT5400S']) assert.deepEqual(await run(lasting(kept), { start }), [at('DTSTART', '20270128T110000'), kept]);
+      assert.deepEqual(await run(lasting(), { start }), [at('DTSTART', '20270128T110000')], 'one with no length gains none');
+      const { blocks } = await change(record([daily], []), days, { occurrence: '2027-01-24', start: '2027-01-25' });
+      assert.deepEqual(times(blocks[1]), ['DTSTART;VALUE=DATE:20270125', 'DURATION:P2D']);
+    });
+
+    it('an end alone sets the length from the start it has', async () => {
+      assert.deepEqual(await run(ended, { end: '2027-01-28T09:45:00' }), [at('DTSTART', '20270128T090000'), 'DURATION:PT45M']);
+      assert.deepEqual(await run(lasting(), { end: '2027-01-28T09:45:00' }), [at('DTSTART', '20270128T090000'), 'DURATION:PT45M']);
+      assert.deepEqual(await run(lasting('DURATION:P1D'), { end: '2027-01-29T08:00:00' }), [at('DTSTART', '20270128T090000'), 'DURATION:PT23H']);
+      await refuses(record([ended]), THURSDAYS, { occurrence: FOURTH, end: FOURTH }, /^end must be later than start/);
+      const utc = vevent('DTSTART:20270107T220000Z', 'DTEND:20270107T230000Z', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Call');
+      const inUtc = await change(record([utc], []), ['20270107T220000Z', '20270114T220000Z'], { occurrence: '2027-01-14T22:00:00Z', end: '2027-01-15T11:00:00' });
+      assert.deepEqual(times(inUtc.blocks[1]), ['DTSTART:20270114T220000Z', 'DURATION:PT2H'], 'the start stays as it was');
+    });
+
+    it('a length across a daylight-saving change is the time that passes', async () => {
+      assert.deepEqual(await run(ended, { start: '2027-04-03T23:00:00', end: '2027-04-04T03:00:00' }), [at('DTSTART', '20270403T230000'), 'DURATION:PT5H']);
+      const { blocks, result } = await change(record([ended]), THURSDAYS, { occurrence: FOURTH, start: '2027-04-04T02:45:00', end: '2027-04-04T02:15:00+10:00' });
+      assert.deepEqual(times(blocks[1]), [at('DTSTART', '20270404T024500'), 'DURATION:PT30M']);
+      assert.equal(result.end?.time, '2027-04-04T02:15:00+10:00');
+      assert.doesNotMatch(updateCalendarEventContent(result, '')[0].text, /others can end/, 'only one occurrence changed');
+    });
+
+    it('a change of no time leaves the form the series has', async () => {
+      assert.deepEqual(await run(ended, { title: 'New', start: FOURTH }), [at('DTSTART', '20270128T090000'), at('DTEND', '20270128T103000')]);
+    });
+
+    it('a start alone in the other form is refused, whichever way the length is stored', async () => {
+      const both = (from: string, to: string) => new RegExp(`^start ".*" is ${from} and the event is ${to}, so its length cannot be kept\\. Pass end as well\\. Nothing was changed\\.$`);
+      for (const series of [ended, lasting('DURATION:P1D'), lasting('DURATION:PT1H')]) {
+        await refuses(record([series]), THURSDAYS, { occurrence: FOURTH, start: '2027-01-28' }, both('a date', 'timed'));
+      }
+      for (const series of [daily, [...without(daily, 'DTEND', 'END:VEVENT'), 'DURATION:P2D', 'END:VEVENT']]) {
+        await refuses(record([series], []), days, { occurrence: '2027-01-24', start: '2027-01-24T09:00:00' }, both('a time', 'all-day'));
+      }
+      assert.deepEqual(await run(ended, { start: '2027-01-28', end: '2027-01-30' }), ['DTSTART;VALUE=DATE:20270128', 'DURATION:P2D']);
+    });
+
+    it('an end in another zone refuses a change of one side, and takes both', async () => {
+      const zones = /starts in time zone "Australia\/Sydney" and ends in "(Asia\/Tokyo|UTC)", and a repeating event keeps a length, which cannot carry the second zone\. Make this change in Fastmail\. Nothing was changed\.$/;
+      for (const end of ['DTEND;TZID=Asia/Tokyo:20270107T170000', 'DTEND:20270107T080000Z']) {
+        const flight = [...without(ended, 'DTEND', 'END:VEVENT'), end, 'END:VEVENT'];
+        await refuses(record([flight]), THURSDAYS, { occurrence: FOURTH, start: '2027-01-28T10:00:00' }, zones);
+        await refuses(record([flight]), THURSDAYS, { occurrence: FOURTH, end: '2027-01-28T19:00:00' }, zones);
+        const both = { start: '2027-01-28T10:00:00', end: '2027-01-28T12:00:00' };
+        assert.deepEqual(await run(flight, { ...both, timeZone: 'Asia/Seoul' }), ['DTSTART;TZID=Asia/Seoul:20270128T100000', 'DURATION:PT2H']);
+        assert.deepEqual(await run(flight, both), [at('DTSTART', '20270128T100000'), 'DURATION:PT2H']);
+      }
+    });
   });
 
   it('a second change to an edited occurrence patches its block in place', async () => {
@@ -291,7 +357,7 @@ describe('update_calendar_event occurrence: what is stored', () => {
     const series = vevent(`DTSTART;TZID=${SYDNEY}:20270328T013000`, `DTEND;TZID=${SYDNEY}:20270328T033000`, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Night');
     const { blocks } = await change(record([series]), ['20270328T013000', '20270404T013000'], { occurrence: '2027-04-04T01:30:00', title: 'New' });
     assert.equal(property(blocks[1], 'DTEND'), undefined);
-    assert.equal(property(blocks[1], 'DURATION'), 'DURATION:PT7200S');
+    assert.equal(property(blocks[1], 'DURATION'), 'DURATION:PT2H');
   });
 
   it('the number and stamps change as the web app changes them', async () => {
@@ -324,6 +390,24 @@ describe('update_calendar_event occurrence: what is stored', () => {
       const stamps = written.flatMap(b => b.filter(l => /^(DTSTAMP|LAST-MODIFIED):/.test(l)));
       assert.deepEqual([...new Set(stamps)].sort(), number > highest ? ['DTSTAMP:now', 'LAST-MODIFIED:now'] : ['DTSTAMP:20261225T000000Z'], name);
     }
+  });
+
+  it('the times an occurrence has, in whatever zone they are stored, are no change', async () => {
+    const utc = vevent('DTSTART:20270107T220000Z', 'DTEND:20270107T230000Z', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Call');
+    const flight = vevent(`DTSTART;TZID=${SYDNEY}:20270107T090000`, 'DTEND;TZID=Asia/Tokyo:20270107T170000', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Flight');
+    const cases: Array<[string[], string[], UpdateEventFields & { occurrence: string }]> = [
+      [utc, ['20270107T220000Z', '20270114T220000Z'], { occurrence: '2027-01-14T22:00:00Z', start: '2027-01-15T09:00:00', end: '2027-01-15T10:00:00' }],
+      [utc, ['20270107T220000Z', '20270114T220000Z'], { occurrence: '2027-01-14T22:00:00Z', start: '2027-01-15T09:00:00' }],
+      [flight, THURSDAYS, { occurrence: FOURTH, start: FOURTH, end: '2027-01-28T19:00:00' }],
+    ];
+    for (const [series, starts, fields] of cases) {
+      const { client, dav } = makeServer(record([series]), starts);
+      assert.equal((await accepted(client.updateCalendarEvent(UID, fields))).unchanged, true, JSON.stringify(fields));
+      assert.equal(putCount(dav), 0);
+    }
+    // Naming a zone for both puts them in it.
+    const moved = await change(record([flight]), THURSDAYS, { occurrence: FOURTH, start: '2027-01-28T07:00:00', end: '2027-01-28T17:00:00', timeZone: 'Asia/Tokyo' });
+    assert.equal(property(moved.blocks[1], 'DTSTART'), 'DTSTART;TZID=Asia/Tokyo:20270128T070000');
   });
 
   it('a new block takes the series\' stamps, not another edited occurrence\'s, where the number stays', async () => {
@@ -569,14 +653,14 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, notify: true, clearFields: [] }, /Nothing to change on that occurrence/);
   });
 
-  it('a new start in an hour daylight saving skips, or a time in the second pass of one it repeats', async () => {
+  it('a new start in an hour daylight saving skips, or a start in the second pass of one it repeats, or an end in a skipped one', async () => {
     // Sydney repeats 02:00 to 03:00 on 4 April 2027 and skips it on 3 October.
     await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-10-03T02:30:00' },
       /An occurrence of a repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"/);
     await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-04-04T02:30:00+10:00', end: '2027-04-04T04:00:00+10:00' },
-      /An occurrence of a repeating event cannot start or end in the hour that repeats when daylight saving ends, and start "2027-04-04T02:30:00\+10:00" falls in its second pass/);
-    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-04-04T01:00:00+11:00', end: '2027-04-04T02:30:00+10:00' },
-      /and end "2027-04-04T02:30:00\+10:00" falls in its second pass/);
+      /An occurrence of a repeating event cannot start in the hour that repeats when daylight saving ends, and start "2027-04-04T02:30:00\+10:00" falls in its second pass/);
+    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-10-03T01:00:00', end: '2027-10-03T02:30:00' },
+      /^An occurrence of a repeating event cannot end at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pass another end\.$/);
   });
 
   it('the series the one-occurrence delete refuses for what they are', async () => {

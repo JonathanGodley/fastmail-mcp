@@ -1194,7 +1194,7 @@ function timedEndLine(endLine: string, startMs: number, endMs: number): string {
   const clock = zone !== undefined && isUsableTimezone(zone) ? plainClockIn(endMs, zone) : undefined;
   if (clock !== undefined && WALL_CLOCK_ISO_RE.test(clock)) return `DTEND;TZID=${extractTzidParam(endLine)}:${clock.replace(/[-:]/g, '')}`;
   // No clock in its zone names this end (the second pass of a repeated hour): a length does.
-  return `DURATION:PT${(endMs - startMs) / 1000}S`;
+  return durationLine(endMs - startMs, false);
 }
 
 // ---- a whole series (#146) ----
@@ -1359,18 +1359,51 @@ function sameLength(a: string, b: string): boolean {
   return blockTimes(a)?.lengthMs === blockTimes(b)?.lengthMs;
 }
 
-/** `block` with its end set `lengthMs` after its start, stated as the end or the length it states now. */
+const lengthParts = (lengthMs: number): [hours: number, minutes: number, seconds: number] =>
+  [Math.floor(lengthMs / 3_600_000), Math.floor(lengthMs / 60_000) % 60, (lengthMs / 1000) % 60];
+
+/**
+ * A repeating event's length as the web app stores one. A day stays 24 hours on a timed event,
+ * since `P1D` is a calendar day, which is 23 or 25 hours long across a daylight-saving change.
+ */
+function durationLine(lengthMs: number, allDay: boolean): string {
+  if (allDay) return `DURATION:P${lengthMs / DAY_MS}D`;
+  const [hours, minutes, seconds] = lengthParts(lengthMs);
+  return `DURATION:PT${[[hours, 'H'], [minutes, 'M'], [seconds, 'S']].map(([n, unit]) => (n ? `${n}${unit}` : '')).join('') || '0S'}`;
+}
+
+/** `block` with `from`'s lines named `name`, where it has none. */
+const withLinesOf = (block: string, from: string, name: string) =>
+  parseAllICalProperties(from, name).slice(0, 1).reduce((out, line) => replaceICalProperty(out, name, foldICalLine(line, detectLineEnding(block))), block);
+
+/** `block` with its length set, in place of any end or length it states. */
 function withLength(block: string, lengthMs: number): string {
-  const lineEnding = detectLineEnding(block);
-  const start = describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0]);
-  const { startMs } = blockTimes(block)!;
-  const endLine = parseAllICalProperties(block, 'DTEND')[0];
-  const length = start.frame === 'date' ? `DURATION:P${lengthMs / DAY_MS}D` : `DURATION:PT${lengthMs / 1000}S`;
-  if (endLine === undefined) return replaceICalProperty(block, 'DURATION', length);
-  const endIso = formatWallClockIso(startMs + lengthMs).replace(/[-:]/g, '');
-  const written = start.frame === 'date' ? `DTEND;VALUE=DATE:${endIso.slice(0, 8)}`
-    : start.frame === 'floating' ? `DTEND:${endIso}` : timedEndLine(endLine, startMs, startMs + lengthMs);
-  return replaceICalProperty(block, 'DTEND', foldICalLine(written, lineEnding));
+  const line = durationLine(lengthMs, startsOnADate(block));
+  if (!hasICalProperty(block, 'DTEND')) return replaceICalProperty(block, 'DURATION', line);
+  return replaceICalProperty(removeAllICalProperties(block, 'DURATION'), 'DTEND', line);
+}
+
+/** Refuses to change one side of a block whose end is stored in another zone than its start, which a length cannot carry. */
+function refuseTwoZones(block: string, what: 'This event' | 'An edited occurrence of this event'): void {
+  const [start, end] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(block, name)[0]);
+  if (start === undefined || end === undefined || zoneState(start) === zoneState(end)) return;
+  const [from, to] = [start, end].map(line => describeDateProperty(line));
+  // A date beside a time is refused as two forms, not as two zones.
+  if (from.frame === 'date' || to.frame === 'date') return;
+  const named = (d: DatePropertyFrame) => (d.frame === 'floating' ? 'no time zone' : `"${d.frame === 'utc' ? 'UTC' : describeUntrustedAt(d.tzid, ZONE_ECHO_LIMIT)}"`);
+  throw new InvalidInputError(`${what} starts in ${from.frame === 'floating' ? '' : 'time zone '}${named(from)} and ends in ${named(to)}, `
+    + 'and a repeating event keeps a length, which cannot carry the second zone. Make this change in Fastmail. Nothing was changed.');
+}
+
+/** How long the first occurrence runs, in hours, where a daylight-saving change falls inside it; else undefined. */
+function crossingLength(block: string): string | undefined {
+  const start = describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:');
+  const times = blockTimes(block);
+  if (start.frame !== 'zoned' || !times || !isUsableTimezone(start.tzid!)) return undefined;
+  const offsetAt = (ms: number) => zoneOffsetMsAt(ms, start.tzid);
+  if (offsetAt(times.startMs) === offsetAt(times.startMs + times.lengthMs)) return undefined;
+  const [hours, minutes, seconds] = lengthParts(times.lengthMs);
+  return ([[hours, 'hour'], [minutes, 'minute'], [seconds, 'second']] as const).filter(([n]) => n).map(([n, unit]) => counted(n, unit)).join(' ');
 }
 
 /** The text fields a whole-series change carries to an edited occurrence, by property. */
@@ -1429,6 +1462,8 @@ interface WholeSeriesChange extends SeriesShift {
   dropped?: DroppedParts;
   /** Nothing asked for differs from what is stored. */
   unchanged?: true;
+  /** Set where the call gave a time or a rule and the first occurrence runs across a daylight-saving change. */
+  crossing?: string;
   reminderOutcome?: ReminderOutcome;
   reminderChanges?: ReminderChanges;
 }
@@ -1468,9 +1503,10 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
   const zoneChange = (stored: string) => refuse(`that would change the time zone the series is stored in (${stored}), which this server does not do. `
     + 'Pass start and end with no Z or offset and no timeZone, on the clock list_calendar_events shows');
   const callerZone = fields.timeZone === undefined ? undefined : validateCallerTimezone(fields.timeZone);
-  for (const [label, prop] of [['start', 'DTSTART'], ['end', 'DTEND']] as const) {
+  // Both sides are judged by the start's frame: a length ends in it too, and an end stored in another is refused or replaced.
+  const d = describeDateProperty(startLine);
+  for (const label of ['start', 'end'] as const) {
     const value = fields[label];
-    const d = describeDateProperty(parseAllICalProperties(master, prop)[0] ?? startLine);
     if (value !== undefined) {
       const written = validateAndFormatICalDate(value, label);
       if (/^\d{8}$/.test(written) !== (d.frame === 'date')) {
@@ -1517,8 +1553,9 @@ function refuseSeriesMove(
   if (sides.end && !sides.start) {
     const endDay = (block: string) => {
       const times = blockTimes(block);
-      const startMs = seriesWallMs(parseAllICalProperties(block, 'DTSTART')[0], series)!;
-      return times && Math.floor((startMs + times.lengthMs) / DAY_MS);
+      if (!times) return undefined;
+      const endMs = times.startMs + times.lengthMs;
+      return Math.floor((endMs + (series.frame === 'zoned' ? zoneOffsetMsAt(endMs, series.tzid) : 0)) / DAY_MS);
     };
     if (endDay(was) !== endDay(is)) {
       throw refuse(`${first}, and the end passed is on another date than that occurrence's own end${clock}. start and end are the first occurrence's own times, `
@@ -1556,7 +1593,6 @@ function planWholeSeries(
   const storedRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', frame.tzid ?? configuredZone, frame.frame === 'date');
   let byMs = 0;
   if (givesTimes) {
-    refuseSeriesCrossing(block, configuredZone);
     byMs = wallOf(block, 'DTSTART')! - wallOf(master, 'DTSTART')!;
     refuseSeriesMove(master, block, frame, { start: !!startSide, end: !!endSide }, [storedRule, ...(rule ? [rule] : [])], request.moveSeriesTo, configuredZone, refuse);
     if (byMs !== 0 && !rule && !endsRepeat && !keepsStartTime(storedRule)) {
@@ -1631,7 +1667,8 @@ function planWholeSeries(
     if (byMs !== 0) out = mapICalProperties(out, 'RECURRENCE-ID', moved);
     if (movesToo) out = mapICalProperties(out, 'DTSTART', moved);
     const takesLength = lengthMs !== undefined && followsLength(edited);
-    if (takesLength || (movesToo && parseAllICalProperties(edited, 'DTEND').length > 0)) {
+    if (takesLength || movesToo) refuseTwoZones(edited, 'An edited occurrence of this event');
+    if (takesLength || (movesToo && hasICalProperty(edited, 'DTEND'))) {
       if (!own) throw refuse('an edited occurrence of it has a start or an end that cannot be read');
       out = withLength(out, takesLength ? lengthMs : own.lengthMs);
     }
@@ -1648,7 +1685,7 @@ function planWholeSeries(
   if (endsRepeat) data = withoutVEvents(data, hasRecurrenceId);
   if (givesTimes || rule || endsRepeat) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, rule ? 'refuse' : 'as-forever'));
   return {
-    data, startSide, endSide, reminderOutcome, reminderChanges, dropped, ruleEnd, ...(unchanged ? { unchanged } : {}),
+    data, startSide, endSide, crossing: endsRepeat || !(startSide || endSide || rule) ? undefined : crossingLength(block), reminderOutcome, reminderChanges, dropped, ruleEnd, ...(unchanged ? { unchanged } : {}),
     ...(lengthMs === undefined ? {}
       : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
     firstStart: { before: shownStart(master, configuredZone), after: shownStart(block, configuredZone) },
@@ -1669,11 +1706,14 @@ function isRemakeable(master: string, configuredZone: string): boolean {
   if (start === undefined || d.frame === 'floating') return false;
   const endMs = times.startMs + times.lengthMs;
   const zone = d.frame === 'utc' ? 'UTC' : d.tzid!;
+  const endClock = d.frame === 'date' ? '' : plainClockIn(endMs, zone);
+  // Create takes an end in the second pass of a repeated hour with its offset, which goes with no `timeZone`.
+  const timed = endClock === 'second-pass' && zoneNamesEqual(zone, configuredZone) ? { start, end: displayInstant(endMs, zone) }
+    : { start, end: endClock, timeZone: canonicalZoneName(zone) };
   try {
     const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', configuredZone, d.frame === 'date');
     if (rule === undefined) return false;
-    planNewTimes(d.frame === 'date' ? { start, end: formatWallClockIso(endMs).slice(0, 10) }
-      : { start, end: plainClockIn(endMs, zone), timeZone: canonicalZoneName(zone) }, rule);
+    planNewTimes(d.frame === 'date' ? { start, end: formatWallClockIso(endMs).slice(0, 10) } : timed, rule);
     return true;
   } catch {
     // Any refusal means create would not make it, and none may stop the delete this is asked for.
@@ -3754,7 +3794,7 @@ export function formatDateTimeProperty(
  * stored sides left as they are: `true` for one stored in UTC.
  */
 function settleSecondPass(
-  sides: Array<{ label: 'start' | 'end'; propName: 'DTSTART' | 'DTEND'; formatted: FormattedDateProperty; rewritten?: boolean }>,
+  sides: Array<{ label: 'start' | 'end'; propName: 'DTSTART' | 'DTEND'; formatted: FormattedDateProperty; rewritten?: boolean; zone?: string }>,
   othersStoredUtc: boolean[],
   zoneOf: (label: 'start' | 'end') => string,
   lineEnding: string,
@@ -3801,7 +3841,7 @@ function writeUpdatedTimes(
   callerZone: string | undefined,
   configuredZone: string,
   lineEnding: string,
-  ofSeries: SeriesTimes | undefined,
+  ofSeries?: SeriesTimes,
 ): WrittenSides {
   const configured: WriteTarget = {
     kind: 'zone', tzid: configuredZone, zone: configuredZone, source: callerZone === undefined ? 'default' : 'configured',
@@ -3831,7 +3871,7 @@ function writeUpdatedTimes(
     const ownProp = storedLine(propName) === undefined ? 'DTSTART' : propName;
     const line = storedLine(ownProp);
     const stored = line === undefined ? undefined : describeDateProperty(line);
-    if (stored?.frame === 'utc' && ofSeries === 'series') return put({ kind: 'utc' }, readZone);
+    if (stored?.frame === 'utc' && (ofSeries === 'series' || (ofSeries === 'occurrence' && start === undefined))) return put({ kind: 'utc' }, readZone);
     // Read before the frame, so a line whose parameters cannot be read is refused, never guessed.
     const tzid = line === undefined || stored?.frame === 'utc' ? undefined : inheritableStoredTzid(ownProp, line);
     if (tzid !== undefined && stored?.frame === 'zoned') {
@@ -3896,9 +3936,66 @@ function writeUpdatedTimes(
     const target = targets.get(label);
     return target?.kind === 'zone' ? target.zone : configuredZone;
   };
-  if (ofSeries) refuseSeriesClock(sides, ofSeries === 'occurrence' ? 'An occurrence of a repeating event' : 'A repeating event', callerZone ?? configuredZone, zoneOf);
-  settleSecondPass(sides, othersStoredUtc, zoneOf, lineEnding);
+  if (ofSeries) {
+    for (const side of sides) side.zone = zoneOf(side.label);
+    refuseSeriesClock(sides, ofSeries === 'occurrence' ? 'An occurrence of a repeating event' : 'A repeating event', callerZone ?? configuredZone, zoneOf);
+  } else settleSecondPass(sides, othersStoredUtc, zoneOf, lineEnding);
   return sides;
+}
+
+/**
+ * New times on a block of a repeating event (#146), which is stored as a start and a length, the
+ * time that really passes between the start and the end given. A start alone keeps the length, an
+ * end alone sets it from the stored start, and an unchanged one stays as it is spelled. Times equal
+ * to the stored ones change nothing, except that an event about to repeat gets its length.
+ */
+function writeSeriesTimes(
+  vevent: string, start: string | undefined, end: string | undefined, callerZone: string | undefined, configuredZone: string, lineEnding: string, ofSeries: SeriesTimes,
+): { sides: WrittenSides; startLine?: string; lengthMs?: number } {
+  const storedStart = parseAllICalProperties(vevent, 'DTSTART')[0];
+  const storedEnd = parseAllICalProperties(vevent, 'DTEND')[0];
+  const storedLength = blockTimes(vevent)?.lengthMs;
+  const givesNone = start === undefined && end === undefined;
+  if ((givesNone && ofSeries === 'new-series') || (!givesNone && (start === undefined || end === undefined))) refuseTwoZones(vevent, 'This event');
+  const asItWas = ofSeries === 'new-series' && storedEnd !== undefined ? { sides: [], lengthMs: storedLength } : { sides: [] };
+  if (givesNone) return asItWas;
+  if (end === undefined && storedEnd !== undefined) {
+    inheritableStoredTzid('DTEND', storedEnd);
+    if (storedLength === undefined) throw new InvalidInputError('The stored end cannot be read, so the length cannot be kept. Pass end as well. Nothing was changed.');
+  }
+
+  const bare = removeAllICalProperties(removeAllICalProperties(vevent, 'DTEND'), 'DURATION');
+  const sides = writeUpdatedTimes(bare, start, end, callerZone, configuredZone, lineEnding, ofSeries);
+  const startSide = sides.find(side => side.label === 'start');
+  const endSide = sides.find(side => side.label === 'end');
+  const moved = startSide ? replaceICalProperty(bare, 'DTSTART', startSide.formatted.line) : bare;
+  let lengthMs = storedLength;
+  if (endSide) {
+    const startFrame = startSide && !startSide.rewritten ? describeWrittenSide(startSide.formatted)
+      : describeStoredSide(parseAllICalProperties(moved, 'DTSTART')[0] ?? 'DTSTART:', configuredZone);
+    // An end in the second pass of a repeated hour is on the start's clock like any other.
+    const endFrame = endSide.formatted.secondPass ? { ...describeWrittenSide(endSide.formatted), frame: startFrame.frame, tzid: startFrame.tzid } : describeWrittenSide(endSide.formatted);
+    const startMs = blockTimes(moved)?.startMs;
+    const endMs = endSide.formatted.ms;
+    validateDateConsistency(startFrame, endFrame, startFrame.frame === 'zoned' && startMs !== undefined && endMs !== undefined ? startMs < endMs : undefined);
+    lengthMs = blockTimes(replaceICalProperty(moved, 'DTEND', endSide.formatted.line))?.lengthMs;
+    if (lengthMs === undefined) throw new InvalidInputError('The stored start cannot be read. Pass both start and end. Nothing was changed.');
+  } else if (startsOnADate(moved) !== startsOnADate(vevent)) {
+    const [passed, stored] = startsOnADate(moved) ? ['a date', 'timed'] : ['a time', 'all-day'];
+    throw new InvalidInputError(`start "${echoCallerText(start!)}" is ${passed} and the event is ${stored}, so its length cannot be kept. Pass end as well. Nothing was changed.`);
+  }
+
+  const keepsLength = lengthMs === storedLength;
+  const next = keepsLength && storedEnd === undefined ? withLinesOf(moved, vevent, 'DURATION') : lengthMs === undefined ? moved : withLength(moved, lengthMs);
+  if (timesState(next) === timesState(vevent)) return asItWas;
+  // The same moments in another zone are a change only where the call names that zone for both.
+  const hasInstants = (block: string) => ['zoned', 'utc'].includes(describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:').frame);
+  if (ofSeries !== 'new-series' && !(callerZone && start !== undefined && end !== undefined) && keepsLength && hasInstants(moved) && hasInstants(vevent)
+    && blockTimes(moved)?.startMs === blockTimes(vevent)?.startMs) return asItWas;
+  return {
+    sides, ...(startSide && startSide.formatted.line !== storedStart ? { startLine: startSide.formatted.line } : {}),
+    ...(keepsLength && storedEnd === undefined ? {} : { lengthMs }),
+  };
 }
 
 function isDateOnlyProperty(rawLine: string): boolean {
@@ -4026,7 +4123,7 @@ function describeFrame(d: DatePropertyFrame): string {
  * invitation wrote it. `describeFrame`'s TZID is quoted the same way.
  * `suggestion` needs no echo: `nextDay` constrains it to `^\d{4}-\d{2}-\d{2}$`.
  */
-function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFrame): void {
+function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFrame, isOrdered?: boolean): void {
   if (start.frame !== end.frame) {
     throw new InvalidInputError(
       `start and end must use the same date/time form — ` +
@@ -4042,7 +4139,10 @@ function validateDateConsistency(start: DatePropertyFrame, end: DatePropertyFram
   // down rather than reject a record the account already holds. `isUsableTimezone` must run
   // first: `zoneOffsetMsAt` throws on a name it cannot resolve.
   let ordered: boolean;
-  if (start.frame === 'zoned' && start.tzid && end.tzid && !zoneNamesEqual(start.tzid, end.tzid)) {
+  if (isOrdered !== undefined) {
+    // Two clocks in a repeated hour say nothing of which comes first.
+    ordered = isOrdered;
+  } else if (start.frame === 'zoned' && start.tzid && end.tzid && !zoneNamesEqual(start.tzid, end.tzid)) {
     if (!isUsableTimezone(start.tzid) || !isUsableTimezone(end.tzid)) return;
     const startMs = resolveCalendarInstantMs(formatICalDate(start.value), start.tzid);
     const endMs = resolveCalendarInstantMs(formatICalDate(end.value), end.tzid);
@@ -5877,6 +5977,8 @@ export interface CreateCalendarEventResult {
   eventId: string;
   start: CalendarZoneWriteInfo;
   end: CalendarZoneWriteInfo;
+  /** How long each occurrence lasts, where the first one runs across a daylight-saving change (#146). */
+  crossing?: string;
   /** Absent when the event has no guests. */
   scheduling?: SchedulingOutcome;
   /** Collections that failed to list at discovery, so were no possible target here (#136). */
@@ -5911,6 +6013,8 @@ export interface UpdateCalendarEventResult {
     /** The whole stored resource before the write, raw. */
     previousICalendar: string;
   };
+  /** How long each occurrence lasts, where this call gave a repeating event times or a rule and its first occurrence runs across a daylight-saving change (#146). */
+  crossing?: string;
   /** Set when a whole-series change gave the occurrences another length or moved the rule's end (#146). */
   series?: SeriesShift;
   /** Collections that failed to list, so were not searched for another copy (#136). */
@@ -6089,52 +6193,35 @@ class SeriesTimesError extends InvalidInputError {}
 type NewEventTimes = { start: string; end: string; timeZone?: string | null };
 
 /**
- * Refuse a start or end no clock in its zone names, and a start daylight saving skips: a single
+ * Refuse a start no clock in its zone names, and a start or end daylight saving skips: a single
  * event is written in UTC or moved forward there, which in a series would be another clock than
  * its other occurrences'. Runs before `settleSecondPass`, which clears the mark.
  */
 function refuseSeriesClock(sides: WrittenSides, what: string, readZone: string, zoneOf: (label: 'start' | 'end') => string): void {
   const named = (zone: string) => describeUntrustedAt(zone, ZONE_ECHO_LIMIT);
-  const secondPass = sides.find(side => side.formatted.secondPass);
-  if (secondPass) {
-    throw new SeriesTimesError(`${what} cannot start or end in the hour that repeats when daylight saving ends, and `
-      + `${secondPass.label} "${echoCallerText(secondPass.formatted.input ?? '')}" falls in its second pass in time zone "${named(zoneOf(secondPass.label))}". Pick another time.`);
+  const [start, end] = (['start', 'end'] as const).map(label => sides.find(side => side.label === label));
+  if (start?.formatted.secondPass) {
+    throw new SeriesTimesError(`${what} cannot start in the hour that repeats when daylight saving ends, and `
+      + `start "${echoCallerText(start.formatted.input ?? '')}" falls in its second pass in time zone "${named(zoneOf('start'))}". Pick another time.`);
   }
-  const start = sides.find(side => side.label === 'start');
   if (start?.formatted.moved) {
     throw new SeriesTimesError(`${what} cannot start at "${echoCallerText(start.formatted.input ?? '')}": daylight saving skips that time that day in time zone "${named(readZone)}". Pick another time.`);
   }
-}
-
-const seriesCrossingError = (start: string, end: string, zone: string) => new SeriesTimesError(
-  `A repeating event's first occurrence cannot run across a daylight-saving change, as "${echoCallerText(start)}" `
-  + `to "${echoCallerText(end)}" does in time zone "${describeUntrustedAt(zone, ZONE_ECHO_LIMIT)}": later ones could end at another clock time. Pick times whose first occurrence does not cross the change.`);
-
-/**
- * Create's refusal of a first occurrence that runs across an offset change, for an event block as
- * stored. One stored with a length instead of an end says how long every occurrence runs.
- */
-function refuseSeriesCrossing(vevent: string, configuredZone: string): void {
-  const [startLine, endLine] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(vevent, name)[0]);
-  if (startLine === undefined || endLine === undefined) return;
-  const start = describeDateProperty(startLine);
-  const times = blockTimes(vevent);
-  if (start.frame !== 'zoned' || !times || !isUsableTimezone(start.tzid!)) return;
-  const offsetAt = (ms: number) => zoneOffsetMsAt(ms, start.tzid);
-  if (offsetAt(times.startMs) === offsetAt(times.startMs + times.lengthMs)) return;
-  const shown = (line: string) => classifyWrittenLine(line, configuredZone).time ?? '';
-  throw seriesCrossingError(shown(startLine), shown(endLine), start.tzid!);
+  if (end?.formatted.moved) {
+    throw new SeriesTimesError(`${what} cannot end at "${echoCallerText(end.formatted.input ?? '')}": daylight saving skips that time that day in time zone "${named(readZone)}". Pass another end.`);
+  }
 }
 
 /**
  * Create's refusals for the times of an event about to repeat, read off the block as it will be
  * stored, whichever call wrote them. An event stored in UTC is refused too: create never makes a
- * series there, whose occurrences would change clock time when daylight saving does.
+ * series there, whose occurrences would change clock time when daylight saving does. `keptEnd` is
+ * the stored end line whose instant the call kept, where it had one.
  */
-function refuseStoredSeriesTimes(vevent: string, configuredZone: string): void {
+function refuseStoredSeriesTimes(vevent: string, keptEnd: string | undefined): void {
   const startLine = parseAllICalProperties(vevent, 'DTSTART')[0];
   const start = startLine === undefined ? undefined : describeDateProperty(startLine);
-  if (start?.frame === 'utc' || describeDateProperty(parseAllICalProperties(vevent, 'DTEND')[0] ?? 'DTEND:').frame === 'utc') {
+  if (start?.frame === 'utc') {
     throw new SeriesTimesError('This event\'s times are stored in UTC, and a repeating event is kept on the clock of a time zone, so that its occurrences keep their time of day. '
       + 'Pass a new start or end too, which writes both in the configured time zone, or pass both with timeZone. Nothing was changed.');
   }
@@ -6143,7 +6230,13 @@ function refuseStoredSeriesTimes(vevent: string, configuredZone: string): void {
     throw new SeriesTimesError(`A repeating event cannot start at "${formatICalDate(start.value)}", as this one is stored: daylight saving skips that time that day in time zone `
       + `"${describeUntrustedAt(start.tzid, ZONE_ECHO_LIMIT)}". Pass another start and end too. Nothing was changed.`);
   }
-  refuseSeriesCrossing(vevent, configuredZone);
+  const end = keptEnd === undefined ? undefined : describeDateProperty(keptEnd);
+  const endKey = keptEnd === undefined ? undefined : readOccurrenceKey(keptEnd);
+  if (end?.frame === 'zoned' && endKey?.kind === 'instant' && plainClockIn(endKey.ms, end.tzid!) !== formatICalDate(end.value)) {
+    throw new SeriesTimesError(`A repeating event cannot end at "${formatICalDate(end.value)}", as this one is stored: daylight saving skips that time that day in time zone `
+      + `"${describeUntrustedAt(end.tzid, ZONE_ECHO_LIMIT)}". Pass another end too. Nothing was changed.`);
+  }
+  if (hasICalProperty(vevent, 'DTEND')) throw new SeriesTimesError('This event\'s start or end cannot be read, so it cannot be made to repeat here. Nothing was changed.');
 }
 
 /** A new event's `timeZone`, refused beside a start or end that names its own zone (#157). */
@@ -6158,9 +6251,9 @@ function newEventCallerZone(event: NewEventTimes): string | undefined {
 /**
  * The start and end lines a new event is stored with. A plain clock is read in `callerZone`, else
  * the configured zone, and written in that zone; a Z/offset value names its own instant and is
- * written as that zone's clock (#257). A `repeating` event is refused where a single one is
- * written in UTC or its start moved forward, since every occurrence would take that other clock,
- * and where it runs across an offset change, since every later one takes its elapsed length.
+ * written as that zone's clock (#257). A `repeating` event is refused where a single one's start is
+ * written in UTC, or a side moved forward, since every occurrence would take that other clock, and
+ * is stored with a length, the time that passes, in place of an end.
  */
 function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, configuredZone: string, repeating: boolean) {
   const zone = callerZone ?? configuredZone;
@@ -6170,21 +6263,24 @@ function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, con
     { label: 'end', propName: 'DTEND', formatted: formatDateTimeProperty('DTEND', event.end, target, zone, configuredZone, '\r\n') },
   ];
   if (repeating) refuseSeriesClock(sides, 'A repeating event', zone, () => zone);
-  settleSecondPass(sides, [], () => zone, '\r\n');
+  else settleSecondPass(sides, [], () => zone, '\r\n');
   const [startFormatted, endFormatted] = sides.map(side => side.formatted);
 
   // Classified from the serialized lines, as update does, so both reject the same pairs.
   const startFrame = describeWrittenSide(startFormatted);
-  const endFrame = describeWrittenSide(endFormatted);
-  validateDateConsistency(startFrame, endFrame);
-  if (repeating && startFrame.frame === 'zoned') {
-    const [startOffset, endOffset] = collectZoneInstants([{ label: 'start', frame: startFrame }, { label: 'end', frame: endFrame }])
-      .map(ms => zoneOffsetMsAt(ms, zone));
-    if (startOffset !== endOffset) {
-      throw seriesCrossingError(event.start, event.end, zone);
-    }
-  }
-  return { startLine: startFormatted.line, endLine: endFormatted.line, startFrame, endFrame };
+  const endFrame = endFormatted.secondPass ? { ...describeWrittenSide(endFormatted), frame: startFrame.frame, tzid: startFrame.tzid } : describeWrittenSide(endFormatted);
+  const instants = repeating && startFormatted.ms !== undefined && endFormatted.ms !== undefined;
+  validateDateConsistency(startFrame, endFrame, instants ? startFormatted.ms! < endFormatted.ms! : undefined);
+  const block = ['BEGIN:VEVENT', startFormatted.line, endFormatted.line, 'END:VEVENT'].join('\r\n');
+  return {
+    startLine: startFormatted.line,
+    endLine: repeating ? durationLine(blockTimes(block)!.lengthMs, startFrame.frame === 'date') : endFormatted.line,
+    startFrame, endFrame,
+    end: classifyWrittenSide({ ...sides[1], zone }, configuredZone),
+    crossing: repeating ? crossingLength(block) : undefined,
+    // A second-pass end has no clock its zone's instants can be read from; the length covers it.
+    zonedSides: endFormatted.secondPass ? [{ label: 'start', frame: startFrame }] : [{ label: 'start', frame: startFrame }, { label: 'end', frame: endFrame }],
+  };
 }
 
 /**
@@ -6204,10 +6300,7 @@ function planNewTimes(event: NewEventTimes, rule: CalendarRecurrenceRule | undef
   // instead (see vtimezone.ts). For what a CalDAV PUT does and does not reach on the platform
   // side, and why, see docs/conventions.md's "The VTIMEZONE residual" (#166).
   const zoneTzids = referencedZoneTzids([startFrame, endFrame]);
-  const instants = collectZoneInstants([
-    { label: 'start', frame: startFrame },
-    { label: 'end', frame: endFrame },
-  ]);
+  const instants = collectZoneInstants(times.zonedSides);
   let definitionLines = instants.length === 0 ? [] : Array.from(
     zoneTzids,
     tzid => generateVTimezone(tzid, Math.min(...instants), Math.max(...instants), '\r\n'),
@@ -6639,6 +6732,13 @@ function classifyWrittenLine(line: string, configuredZone: string): CalendarZone
   }
 }
 
+/** `classifyWrittenLine` for a side as given, whose second pass through a repeated hour a repeating event's length can end in. */
+function classifyWrittenSide({ formatted, zone }: WrittenSides[number], configuredZone: string): CalendarZoneWriteInfo {
+  if (!formatted.secondPass || zone === undefined) return classifyWrittenLine(formatted.line, configuredZone);
+  const time = displayInstant(formatted.ms!, configuredZone);
+  return { kind: 'zoned', zone, time, ...(zoneNamesEqual(zone, configuredZone) ? {} : { native: displayInstant(formatted.ms!, zone) }) };
+}
+
 /** An excluded occurrence as the caller reads it, then where and as what it was written. */
 function describeExcludedOccurrence(excluded: string, written: CalendarZoneWriteInfo, writtenAs: string | undefined): string {
   if (written.kind === 'allday') return `${excluded} (all-day, no time component)`;
@@ -6713,12 +6813,16 @@ function describeWrittenTimes(sides: Array<['start' | 'end', CalendarZoneWriteIn
 // The sentence create_calendar_event appends, from the written result only (#157).
 export function describeCreateCalendarEventResult(result: CreateCalendarEventResult): string {
   const scheduling = describeScheduling(result.scheduling);
-  return ` ${describeWrittenTimes([['start', result.start], ['end', result.end]])}${scheduling ? ` ${scheduling}` : ''}`;
+  return ` ${[describeWrittenTimes([['start', result.start], ['end', result.end]]), scheduling, describeCrossing(result.crossing)].filter(Boolean).join(' ')}`;
 }
+
+/** What an end given by the clock became, where it does not hold for every occurrence. */
+const describeCrossing = (length: string | undefined) => (length === undefined ? ''
+  : `Each occurrence lasts ${length}: the first one runs across a daylight-saving change, so others can end at another clock time.`);
 
 // As above, for the sides the update wrote.
 export function describeUpdateCalendarEventResult(result: UpdateCalendarEventResult): string {
-  const text = [describeStoppedRepeating(result.stoppedRepeating), describeSeriesShift(result.series, result.stoppedRepeating !== undefined), describeWrittenTimes([['start', result.start], ['end', result.end]]), describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
+  const text = [describeStoppedRepeating(result.stoppedRepeating), describeSeriesShift(result.series, result.stoppedRepeating !== undefined), describeWrittenTimes([['start', result.start], ['end', result.end]]), describeCrossing(result.crossing), describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
     .filter(Boolean).join(' ');
   return text === '' ? '' : `. ${text}`;
 }
@@ -6956,13 +7060,20 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
     setField('DESCRIPTION', fold(`DESCRIPTION:${escapeICalText(description)}`));
   }
 
-  const written = fields.start !== undefined || fields.end !== undefined
-    ? writeUpdatedTimes(originalVevent, fields.start, fields.end, callerZone, configuredZone, lineEnding, ofSeries)
-    : [];
-  for (const side of written) {
-    data = replaceICalProperty(data, side.propName, side.formatted.line);
-    // DTEND and DURATION are mutually exclusive (RFC 5545 §3.6.1).
-    if (side.propName === 'DTEND') data = removeAllICalProperties(data, 'DURATION');
+  const givesTimes = fields.start !== undefined || fields.end !== undefined;
+  let written: WrittenSides = [];
+  if (ofSeries) {
+    const times = writeSeriesTimes(originalVevent, fields.start, fields.end, callerZone, configuredZone, lineEnding, ofSeries);
+    written = times.sides;
+    if (times.startLine !== undefined) data = replaceICalProperty(data, 'DTSTART', times.startLine);
+    if (times.lengthMs !== undefined) data = withLength(data, times.lengthMs);
+  } else if (givesTimes) {
+    written = writeUpdatedTimes(originalVevent, fields.start, fields.end, callerZone, configuredZone, lineEnding);
+    for (const side of written) {
+      data = replaceICalProperty(data, side.propName, side.formatted.line);
+      // DTEND and DURATION are mutually exclusive (RFC 5545 §3.6.1).
+      if (side.propName === 'DTEND') data = removeAllICalProperties(data, 'DURATION');
+    }
   }
   const startSide = written.find(side => side.propName === 'DTSTART');
   const endSide = written.find(side => side.propName === 'DTEND');
@@ -6984,8 +7095,9 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
 
   // Judged on the pair that will be WRITTEN, the stored line standing in for an untouched side,
   // which is where single-sided frame flips come from. Skipped when neither side changed, so
-  // a title edit is never blocked by an inconsistency already stored.
-  if (fields.start !== undefined || fields.end !== undefined) {
+  // a title edit is never blocked by an inconsistency already stored. A repeating event's were
+  // judged where its length was worked out.
+  if (givesTimes && !ofSeries) {
     const describeSide = (side: typeof startSide, prop: 'DTSTART' | 'DTEND'): DatePropertyFrame | undefined => {
       if (side && !side.rewritten) return describeWrittenSide(side.formatted);
       const line = side?.formatted.line ?? parseAllICalProperties(originalVevent, prop)[0];
@@ -7661,7 +7773,7 @@ export class CalDAVCalendarClient {
       ? normalizeTransparency(event.transparency)
       : undefined;
 
-    const { startLine, endLine, startFrame, configuredZone, ruleLine, definitionLines } = planNewTimes(event, rule);
+    const { startLine, endLine, end, crossing, startFrame, configuredZone, ruleLine, definitionLines } = planNewTimes(event, rule);
     const newReminders = reminders && newEventReminders(reminders, startFrame.frame === 'date');
 
     const icalLines = [
@@ -7762,7 +7874,8 @@ export class CalDAVCalendarClient {
     return {
       eventId: uid,
       start: classifyWrittenLine(startLine, configuredZone),
-      end: classifyWrittenLine(endLine, configuredZone),
+      end,
+      ...(crossing ? { crossing } : {}),
       ...(scheduling ? { scheduling } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
@@ -7898,9 +8011,11 @@ export class CalDAVCalendarClient {
     let { data } = patched;
     const fold = (line: string) => foldICalLine(line, lineEnding);
     let repeats: WritePlan['repeats'];
+    let crossing: string | undefined;
     if (rule) {
       const vevent = extractVEvent(data)!;
-      refuseStoredSeriesTimes(vevent, configuredZone);
+      refuseStoredSeriesTimes(vevent, startSide || endSide ? undefined : parseAllICalProperties(originalVevent, 'DTEND')[0]);
+      crossing = crossingLength(vevent);
       const start = seriesStart(describeDateProperty(parseAllICalProperties(vevent, 'DTSTART')[0] ?? 'DTSTART:'));
       // Before the rule there was nothing to exclude, so a stray exclusion is not one of its occurrences.
       data = removeAllICalProperties(data, 'EXDATE');
@@ -8079,7 +8194,8 @@ export class CalDAVCalendarClient {
     return {
       eventId: existingUid,
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
-      end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
+      end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
+      ...(crossing ? { crossing } : {}),
       ...(outcome ? { scheduling: { ...outcome, ...(silentGuests ? { silentGuests } : {}), ...(unsilenced ? { unsilenced } : {}) } } : {}),
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
@@ -8111,7 +8227,7 @@ export class CalDAVCalendarClient {
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const series = wholeSeries(previousICalendar) as RuledSeries;
     const change = planWholeSeries(previousICalendar, series, fields, request, configuredZone, refuse);
-    const { data, startSide, endSide, firstStart, dropped, reminderOutcome, reminderChanges, length, ruleEnd } = change;
+    const { data, startSide, endSide, firstStart, dropped, reminderOutcome, reminderChanges, length, ruleEnd, crossing } = change;
     const shift: SeriesShift = { ...(length ? { length } : {}), ...(ruleEnd ? { ruleEnd } : {}) };
     const eventUid = ownUid(obj) || eventId;
     if (dryRun) {
@@ -8138,9 +8254,10 @@ export class CalDAVCalendarClient {
     return {
       eventId: eventUid,
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
-      end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
+      end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       ...(length || ruleEnd ? { series: shift } : {}),
+      ...(crossing ? { crossing } : {}),
       ...(dropped ? { stoppedRepeating: { start: firstStart.after, dropped, previousICalendar: wholeRecord(previousICalendar) } } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
@@ -8428,7 +8545,7 @@ export class CalDAVCalendarClient {
     return {
       eventId: eventUid,
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
-      end: endSide ? classifyWrittenLine(endSide.formatted.line, configuredZone) : undefined,
+      end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) } }),
       brokenCollections: asBrokenCollectionsField(brokenCollections),

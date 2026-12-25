@@ -2186,8 +2186,9 @@ refused, since the pair would otherwise be in two forms. On update, a stored UTC
 rewrite would land in that second pass keeps the pair in UTC. A write moves a skipped clock
 forward and its refusals say so, but a plain `occurrence` in the gap is refused: read forward, it
 would name the next occurrence. A repeating event's start is refused there too, new or moved, and so is the new start
-of one occurrence; both refuse a start or an end in the second pass (#146). An end in the gap is
-moved forward as on any event.
+of one occurrence; both refuse a start in the second pass and an end in the gap. An end in the
+second pass is taken, because a repeating event is stored with the time that passes, not with an
+end (#146).
 
 **The write is canonicalised; the read is not, and that is a real round-trip asymmetry.** A
 `timeZone` argument is written as `validateCallerTimezone`'s canonical spelling, as is the
