@@ -462,6 +462,19 @@ input. `src/approval-preview.ts` puts them there
   them, and where no hook ran the second lookup refuses anything untrue.
 - **A failed lookup still asks.** The prompt then carries one fixed sentence saying so, and the
   tool accepts that sentence only word for word, because it is the one field it cannot check.
+- **A calendar create or update that mails nobody gets the fields and no decision**
+  ([#296](https://github.com/JonathanGodley/fastmail-mcp/issues/296)), which leaves the call
+  to the client's own rules: it runs if the tool is allowed and prompts, fields shown, if it
+  is not. Every other answer says `ask`. "Mails nobody" is read from the write's plan, not from
+  the worded fields: a create with no guest listed, with `notify` false, or whose listed
+  guests are all this account; an update whose plan gives no guest the fate invited, may be
+  told or cancelled, sends no reply to an organizer and holds no guest line this server
+  cannot read (shown as `4_unreadable_guests`, on a delete too). A calendar that is not found,
+  a plan that cannot be made, and a write the preview shows as refused all ask. A refusal the
+  preview does not look for (an end before the start, say) gets no decision, and the write
+  then refuses. A reminder by email goes to this account alone, so it is not counted. Claude Code lets a call run when a hook fails and no `ask` rule
+  matches, so a hook entry for a tool on the `allow` list carries `onFailure: "block"`
+  (measured, in the issue).
 - **This is not a confirmation step for the model.** A flag such as `allowEntryReplace` records
   that a lossy write was meant ([below](#writing-a-record-the-tool-can-only-partly-see)); this
   preview does neither that nor try to stop a model from acting. It keeps what a person reads

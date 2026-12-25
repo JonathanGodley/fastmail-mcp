@@ -142,7 +142,7 @@ If you have Claude Code ask before it sends or deletes, its prompt shows only th
 
 `approval_preview` is a read-only lookup in this server. It turns the ID into the details shown in the prompt. It isn't in the tool list, because only the hook uses it.
 
-Claude Code asks about every tool the `matcher` names, so list the ones you want to be asked about, from the table below. Replace `fastmail` in `matcher` and `server` if you registered the server under another name.
+Claude Code asks about every tool the `matcher` names, except a `create_calendar_event` or `update_calendar_event` call that emails nobody (below). So list the ones you want to be asked about, from the table below. Replace `fastmail` in `matcher` and `server` if you registered the server under another name.
 
 | Tool | Added to the prompt |
 |---|---|
@@ -150,9 +150,46 @@ Claude Code asks about every tool the `matcher` names, so list the ones you want
 | `delete_email`, `bulk_delete`, `move_email`, `bulk_move` | how many emails and where they go, then the sender, subject and date of the first five |
 | `delete_contact`, `update_contact` | the contact's current name and email addresses |
 | `create_calendar_event` | the calendar's name, and the attendees, under "will email" only when `notify` is true |
-| `delete_calendar_event`, `update_calendar_event` | the event's current title and time, whether the call will email and why, what it does to each attendee, and whether the organizer is you |
+| `delete_calendar_event`, `update_calendar_event` | the event's current title and time, whether the call will email and why, what it does to each attendee, how many attendees the server cannot read, and whether the organizer is you |
 | `respond_to_calendar_event` | the event's title and time, the answer being sent, and the organizer, who would be emailed |
 | `set_email_memo` | the message's sender, date and subject, each memo the call would remove (the first five, 300 characters each, and how many more), and the new memo's text or "clear the memo" |
 | `delete_mailbox` | the mailbox's full path |
 
 The tool looks the item up again before it acts, and refuses if the details you were shown no longer match. If the item cannot be looked up, the prompt says so. The hook only adds details and asks; it never approves a call. Keep the `ask` rules: they still prompt, without the details, if the hook cannot run.
+
+### Asking about a calendar write only when it emails someone
+
+For `create_calendar_event` and `update_calendar_event`, the hook asks when the call will email someone, or when it cannot tell (the event or calendar could not be looked up, an attendee is stored in a form the server cannot read, or the prompt shows the call as refused). When the call emails nobody, the hook adds the details and leaves the decision to your own rules: an `ask` rule still prompts, and an `allow` rule lets the call run.
+
+Emailing nobody means: a new event with no attendees, with `notify` false, or whose only attendees are your own addresses; or a change that invites, updates or cancels no attendee. A reminder by email goes only to you, so it does not count.
+
+To be asked only when a calendar write emails someone, put the two tools on your `allow` list, take them off your `ask` list, and give them a hook entry of their own that blocks the call if the hook cannot run:
+
+```json
+{
+  "permissions": {
+    "allow": ["mcp__fastmail__create_calendar_event", "mcp__fastmail__update_calendar_event"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^mcp__fastmail__(create_calendar_event|update_calendar_event)$",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "fastmail",
+            "tool": "approval_preview",
+            "input": { "tool": "${tool_name}", "input": "${tool_input}" },
+            "timeout": 10,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`onFailure: "block"` matters here. With no `ask` rule behind it, Claude Code would otherwise let the call run whenever the hook failed. Name each tool in one hook entry only.
+
+`delete_calendar_event` and `respond_to_calendar_event` are always asked about.

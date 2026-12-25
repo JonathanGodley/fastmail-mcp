@@ -5064,6 +5064,8 @@ export interface WritePlan {
   /** The end could be placed as an instant. */
   endKnown: boolean;
   guests: GuestPlan[];
+  /** ATTENDEE lines `guests` leaves out because this server cannot read them; the calendar server may still mail them. */
+  unreadableGuests: number;
   /** Set when the call passed `reminders`. */
   reminders?: ReminderChanges;
 }
@@ -5076,7 +5078,9 @@ export interface WritePlan {
 function planGuests(
   before: string, after: string | undefined, storedRole: SchedulingRole, role: SchedulingRole, notify: boolean,
   facts: { isSelf: (key: string) => boolean },
-): Pick<WritePlan, 'guests'> {
+): Pick<WritePlan, 'guests' | 'unreadableGuests'> {
+  // The stored event's: a write neither adds such a line nor takes one away.
+  const unreadableGuests = parseAllICalProperties(before, 'ATTENDEE').filter(line => !splitPropertyLine(line)).length;
   const was = attendeesByAddress(before);
   const now = after === undefined ? new Map<string, { line: string; guest: Participant }>() : attendeesByAddress(after);
   const guests: GuestPlan[] = [];
@@ -5095,7 +5099,7 @@ function planGuests(
     const { email, name } = (e ?? b)!.guest;
     guests.push({ email, ...(name ? { name } : {}), change: b && e ? 'kept' : e ? 'added' : 'removed', fate });
   }
-  return { guests };
+  return { guests, unreadableGuests };
 }
 
 /**

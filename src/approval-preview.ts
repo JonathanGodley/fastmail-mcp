@@ -59,6 +59,12 @@ const LOOKUP_FAILED_KEY = '1_lookup_failed';
 // Constant, and accepted only verbatim: this is the one field the server does not look up again.
 const LOOKUP_FAILED = 'Could not look this up, so nothing here says what it affects.';
 
+// Set by a builder, from the write's own plan, when the write mails nobody (#296). Unset asks.
+const MAILS_NOBODY: unique symbol = Symbol('mails nobody');
+type BuiltFields = Record<string, string | undefined> & { [MAILS_NOBODY]?: boolean };
+// The tools whose hook answer leaves the decision to the client's own rules when nobody is mailed.
+const ASK_ONLY_WHEN_MAILING: ReadonlySet<string> = new Set(['create_calendar_event', 'update_calendar_event']);
+
 /** Stored text as shown, '' when it is absent or blank. */
 const shown = (value: unknown, max = NAME_MAX): string => describeUntrustedAt(value, max).trim();
 
@@ -149,6 +155,18 @@ const FATE_TEXT: Record<GuestFate, string> = {
   'not mailed': 'not mailed by this write',
 };
 
+const FATE_MAILS: Record<GuestFate, boolean> = {
+  'invited': true, 'told': true, 'cancelled': true, 'silent': false, 'not mailed': false,
+};
+
+/**
+ * Whether a planned write may ask the server to mail anyone. A reply goes to the organizer, who
+ * is in no guest's fate, and a guest line this server cannot read has no fate at all.
+ */
+const planMails = (plan: WritePlan): boolean =>
+  plan.role === 'unknown' || (plan.role === 'received' && plan.notify) || plan.unreadableGuests > 0
+  || plan.guests.some(g => FATE_MAILS[g.fate]);
+
 const guestList = (guests: GuestPlan[], fate = (g: GuestPlan) => ` (${FATE_TEXT[g.fate]})`) =>
   (guests.length ? joinCapped(guests.map(g => `${person(g)}${fate(g)}`), ', ', LISTED_PEOPLE) : undefined);
 
@@ -210,7 +228,7 @@ function eventWhen(event: CalendarEvent): string {
 
 async function eventFields(
   verb: string, args: any, sources: PreviewSources,
-): Promise<Record<string, string | undefined>> {
+): Promise<BuiltFields> {
   const calendar = sources.calendar();
   const { event, scheduling } = await calendar.getCalendarEventById(args.eventId);
   const one = args.occurrence != null;
@@ -246,8 +264,11 @@ async function eventFields(
     '2_when': one ? shown(args.occurrence) : [eventWhen(event), ends].filter(Boolean).join(', '),
     ...(plan ? { ...planFields(plan, verb === 'change' && args.participants !== undefined), ...reminderFields(plan) }
       : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
+    '4_unreadable_guests': plan?.unreadableGuests
+      ? `${plan.unreadableGuests} this server cannot read, so cannot tell whether the calendar server mails them` : undefined,
     // Deleting someone else's event can send them a decline.
     '6_organizer': event.organizer && `${person(event.organizer)}${whose}`,
+    [MAILS_NOBODY]: plan !== undefined && !planMails(plan),
   };
 }
 
@@ -282,13 +303,14 @@ async function memoFields(args: any, sources: PreviewSources): Promise<PreviewFi
   return fields;
 }
 
-async function newEventFields(args: any, sources: PreviewSources): Promise<Record<string, string | undefined>> {
+async function newEventFields(args: any, sources: PreviewSources): Promise<BuiltFields> {
   const { calendars } = await sources.calendar().getCalendars();
   const wanted = String(args.calendarId).trim();
   const calendar = calendars.find(c => c.id === wanted) ?? calendars.find(c => c.displayName === wanted);
   const listed = coerceParticipants(args.participants) ?? [];
   const notify = coerceBool(args.notify, 'notify') ?? true;
-  const fields: Record<string, string | undefined> = { '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found' };
+  const fields: BuiltFields = { '1_calendar': calendar ? shown(calendar.displayName, TEXT_MAX) : 'not found' };
+  let refused = false;
   try {
     const reminders = coerceReminders(args.reminders);
     // A date-only start is the one spelling create makes an all-day event from.
@@ -296,10 +318,15 @@ async function newEventFields(args: any, sources: PreviewSources): Promise<Recor
     if (reminders) fields['3_reminders'] = reminderList(newEventReminders(reminders, allDay).map(specReminder)) ?? 'none';
   } catch (err) {
     fields['3_refused'] = shown((err as Error).message, REFUSAL_MAX);
+    refused = true;
   }
-  if (!calendar || listed.length === 0) return fields;
+  if (!calendar) return fields;
+  // An email reminder goes to this account alone, so it is not counted.
+  if (listed.length === 0) return { ...fields, [MAILS_NOBODY]: !refused };
   try {
-    fields[notify ? '2_will_email' : '2_will_not_email'] = people(await sources.calendar().planCalendarCreate(wanted, listed));
+    const guests = await sources.calendar().planCalendarCreate(wanted, listed);
+    fields[notify ? '2_will_email' : '2_will_not_email'] = people(guests);
+    fields[MAILS_NOBODY] = !refused && (!notify || guests.length === 0);
   } catch (err) {
     if (err instanceof AddressSetUnreadableError) fields['2_email'] = 'cannot tell: this account\'s calendar addresses could not be read';
     else fields['2_refused'] = shown(err instanceof Error ? err.message : String(err), REFUSAL_MAX);
@@ -328,7 +355,7 @@ async function moveFields(ids: string[], args: any, sources: PreviewSources): Pr
   return emailFields('move', mailboxPath(await sources.mail().getMailboxes(), args.targetMailbox), ids, sources);
 }
 
-const PREVIEWS: Record<string, (args: any, sources: PreviewSources) => Promise<Record<string, string | undefined>>> = {
+const PREVIEWS: Record<string, (args: any, sources: PreviewSources) => Promise<BuiltFields>> = {
   send_draft: sendFields,
   delete_email: (args, sources) => emailFields('delete', 'Trash', [args.emailId], sources),
   bulk_delete: (args, sources) => emailFields('delete', 'Trash', coerceStringArrayStrict(args.emailIds, 'emailIds') ?? [], sources),
@@ -348,9 +375,14 @@ const PREVIEWS: Record<string, (args: any, sources: PreviewSources) => Promise<R
 
 export const PREVIEWED_TOOLS: readonly string[] = Object.keys(PREVIEWS);
 
-async function buildPreview(tool: string, args: any, sources: PreviewSources): Promise<PreviewFields> {
-  const fields = await PREVIEWS[tool](args, sources);
-  return Object.fromEntries(Object.entries(fields).filter((f): f is [string, string] => !!f[1]));
+async function buildPreview(
+  tool: string, args: any, sources: PreviewSources,
+): Promise<{ fields: PreviewFields; mailsNobody: boolean }> {
+  const built = await PREVIEWS[tool](args, sources);
+  return {
+    fields: Object.fromEntries(Object.entries(built).filter((f): f is [string, string] => !!f[1])),
+    mailsNobody: ASK_ONLY_WHEN_MAILING.has(tool) && built[MAILS_NOBODY] === true,
+  };
 }
 
 /** Separates the preview fields from the parameters. Only a previewed tool has any. */
@@ -373,7 +405,7 @@ export async function assertPreviewMatches(
 ): Promise<void> {
   const keys = Object.keys(preview);
   if (keys.length === 1 && preview[LOOKUP_FAILED_KEY] === LOOKUP_FAILED) return;
-  const current = await buildPreview(tool, args, sources);
+  const { fields: current } = await buildPreview(tool, args, sources);
   if (keys.length === Object.keys(current).length && keys.every(key => preview[key] === current[key])) return;
   throw new InvalidInputError(
     'Nothing was done: the details shown for approval do not match the item now. ' +
@@ -392,8 +424,9 @@ export async function approvalPreview(
   if (!Object.hasOwn(PREVIEWS, tool)) throw new InvalidInputError('approval_preview does not cover this tool.');
   const { args } = splitPreview(tool, JSON.parse(request.input));
   let fields: PreviewFields;
+  let mailsNobody = false;
   try {
-    fields = await buildPreview(tool, args, sources);
+    ({ fields, mailsNobody } = await buildPreview(tool, args, sources));
   } catch {
     fields = { [LOOKUP_FAILED_KEY]: LOOKUP_FAILED };
   }
@@ -402,8 +435,7 @@ export async function approvalPreview(
     text: toolJson({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
-        permissionDecision: 'ask',
-        permissionDecisionReason: 'Check the details above before approving.',
+        ...(mailsNobody ? {} : { permissionDecision: 'ask', permissionDecisionReason: 'Check the details above before approving.' }),
         updatedInput: { ...fields, ...args },
       },
     }),

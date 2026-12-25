@@ -638,7 +638,8 @@ async function previewOf(stored: string, tool: string, input: Record<string, unk
   const offline = () => { throw new Error('not used'); };
   const sources = { mail: offline, contacts: offline, calendar: () => made.client } as unknown as PreviewSources;
   const [item] = await approvalPreview({ tool: `mcp__fastmail__${tool}`, input: JSON.stringify({ eventId: 'e1', ...input }) }, sources);
-  return { fields: JSON.parse(item.text).hookSpecificOutput.updatedInput as Record<string, string>, sources, made };
+  const out = JSON.parse(item.text).hookSpecificOutput;
+  return { fields: out.updatedInput as Record<string, string>, asks: out.permissionDecision === 'ask', sources, made };
 }
 
 // Runs `fn` with the configured zone pinned, as the preview shows times on that zone's clock.
@@ -650,6 +651,61 @@ async function inZone<T>(zone: string, fn: () => Promise<T>): Promise<T> {
     setDefaultTimezone(undefined);
   }
 }
+
+describe('the hook\'s answer asks only when the write\'s own plan mails someone (#296)', () => {
+  const NO_GUESTS = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]);
+  const updateAsks = async (stored: string, input: Record<string, unknown> = { title: 'New' }) =>
+    (await previewOf(stored, 'update_calendar_event', input)).asks;
+  const createAsks = async (extra: Record<string, unknown>) => (await previewOf('', 'create_calendar_event', {
+    calendarId: 'Personal', title: 'T', start: '2027-01-10T09:00:00Z', end: '2027-01-10T10:00:00Z', ...extra,
+  })).asks;
+
+  it('gives no decision for an update that mails nobody', async () => {
+    assert.equal(await updateAsks(NO_GUESTS), false);
+    assert.equal(await updateAsks(ical('e1', organised([SILENT_BOB]))), false);
+    assert.equal(await updateAsks(ical('e1', organised([MAILED_ALICE], PAST_END))), false);
+    assert.equal(await updateAsks(ical('e1', organised([MAILED_ALICE])), { title: 'New', notify: false }), false);
+  });
+
+  it('asks for an update that mails a guest', async () => {
+    assert.equal(await updateAsks(ical('e1', organised([MAILED_ALICE]))), true);
+    assert.equal(await updateAsks(NO_GUESTS, { participants: ['carol@example.com'] }), true);
+    assert.equal(await updateAsks(ical('e1', organised([MAILED_ALICE])), { participants: [] }), true);
+    assert.equal(await updateAsks(ical('e1', organised([SILENT_BOB])), { notify: true }), true);
+  });
+
+  // The plan lists only guests it can read, and the write leaves scheduling on for the server.
+  it('asks for an update or delete of an event holding a guest line it cannot read', async () => {
+    const unreadable = 'ATTENDEE;CN="x:mailto:y@example.com';
+    const stored = ical('e1', organised([unreadable]));
+    for (const input of [{ title: 'New', notify: true }, { title: 'New' }, { title: 'New', notify: false }]) {
+      const { fields, asks } = await previewOf(stored, 'update_calendar_event', input);
+      assert.equal(asks, true, JSON.stringify(input));
+      assert.match(fields['4_unreadable_guests'], /^1 this server cannot read/);
+    }
+    const sent = await update(stored, { title: 'New', notify: true });
+    assert.notDeepEqual(sent.params.headers, SUPPRESS);
+    const beside = await previewOf(ical('e1', organised([unreadable, SILENT_BOB])), 'delete_calendar_event', {});
+    assert.match(beside.fields['4_unreadable_guests'], /^1 this server cannot read/);
+    assert.ok(!('4_unreadable_guests' in (await previewOf(ical('e1', organised([SILENT_BOB])), 'update_calendar_event', { title: 'New' })).fields));
+  });
+
+  it('asks for an update the write refuses', async () => {
+    const received = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END, 'ORGANIZER:mailto:boss@example.com', `ATTENDEE:mailto:${ME}`]);
+    assert.equal(await updateAsks(received), true);
+  });
+
+  it('asks for a create only when it invites a guest', async () => {
+    assert.equal(await createAsks({}), false);
+    assert.equal(await createAsks({ participants: [ME] }), false);
+    assert.equal(await createAsks({ participants: ['carol@example.com'], notify: false }), false);
+    assert.equal(await createAsks({ participants: ['carol@example.com'] }), true);
+  });
+
+  it('still asks for a delete that mails nobody', async () => {
+    assert.equal((await previewOf(NO_GUESTS, 'delete_calendar_event', {})).asks, true);
+  });
+});
 
 describe('notify: the preview reads the write\'s own plan', () => {
   it('states the default, its inputs and each guest\'s fate on a delete', async () => {

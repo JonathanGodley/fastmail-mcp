@@ -7,7 +7,8 @@ import {
   PREVIEWED_TOOLS, approvalPreview, assertPreviewMatches, splitPreview,
 } from './approval-preview.js';
 import type { PreviewSources } from './approval-preview.js';
-import type { SchedulingFacts, WritePlan } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError } from './caldav-client.js';
+import type { GuestFate, SchedulingFacts, WritePlan } from './caldav-client.js';
 import { ReminderRemovalError } from './calendar-reminders.js';
 import type { MemoAccess } from './memo.js';
 
@@ -40,7 +41,7 @@ const MAILBOXES = [
   { id: 'mb-b', name: 'Receipts', parentId: 'mb-a' },
 ];
 
-interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; scheduling?: SchedulingFacts; plan?: WritePlan | Error; asked?: string[][]; memos?: Array<string | null>; memoTarget?: Record<string, unknown>; memoUsername?: string; noMemosMailbox?: true; memoLookupFails?: true }
+interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; scheduling?: SchedulingFacts; plan?: WritePlan | Error; createGuests?: unknown[] | Error; asked?: string[][]; memos?: Array<string | null>; memoTarget?: Record<string, unknown>; memoUsername?: string; noMemosMailbox?: true; memoLookupFails?: true }
 
 /** An account holding message m1 and one memo per text, oldest first; null is a memo whose text cannot be read. */
 function memoAccount(
@@ -79,9 +80,9 @@ const ENDED_WITH_SAM: SchedulingFacts = { role: 'organised', mailed: [SAM], sile
 const NO_GUESTS: SchedulingFacts = { role: 'none', mailed: [], silent: [], ended: false };
 const endedPlan = (change: 'kept' | 'removed'): WritePlan => ({
   notify: false, outcome: { notify: false, source: 'default', reason: 'ended', role: 'organised' }, role: 'organised',
-  ended: true, endKnown: true, guests: [{ ...SAM, change, fate: 'not mailed' }],
+  ended: true, endKnown: true, guests: [{ ...SAM, change, fate: 'not mailed' }], unreadableGuests: 0,
 });
-const NOTHING_PLANNED: WritePlan = { notify: false, role: 'none', ended: false, endKnown: false, guests: [] };
+const NOTHING_PLANNED: WritePlan = { notify: false, role: 'none', ended: false, endKnown: false, guests: [], unreadableGuests: 0 };
 function planned(stub: Stub, change: 'kept' | 'removed'): WritePlan {
   if (stub.plan instanceof Error) throw stub.plan;
   return stub.plan ?? (stub.event ? NOTHING_PLANNED : endedPlan(change));
@@ -113,7 +114,10 @@ function sources(stub: Stub = {}): PreviewSources {
       }),
       planCalendarUpdate: async () => planned(stub, 'kept'),
       planCalendarDelete: async () => planned(stub, 'removed'),
-      planCalendarCreate: async <T>(_id: string, participants: T[]) => participants,
+      planCalendarCreate: async <T>(_id: string, participants: T[]) => {
+        if (stub.createGuests instanceof Error) throw stub.createGuests;
+        return (stub.createGuests as T[] | undefined) ?? participants;
+      },
     }),
   };
 }
@@ -130,7 +134,8 @@ async function preview(tool: string, input: object, from: PreviewSources = sourc
   return JSON.parse(item.text).hookSpecificOutput;
 }
 
-const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<string, string> }> = {
+// `leftToRules`: the hook's answer carries no decision for this call (#296).
+const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<string, string>; leftToRules?: true }> = {
   send_draft: {
     input: { emailId: 'd1' },
     shows: {
@@ -182,6 +187,7 @@ const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<stri
       '1_change': 'Lunch', '2_when': '2026-01-15T12:00 to 2026-01-15T13:00, has ended',
       '3_email': 'no by default: the event has ended', '4_guests': 'Sam Lee <sam@example.com> (not mailed by this write)',
     },
+    leftToRules: true,
   },
   respond_to_calendar_event: {
     input: { eventId: 'e1', response: 'Tentative' },
@@ -202,12 +208,12 @@ describe('approval_preview', () => {
     assert.deepEqual(Object.keys(CALLS).sort(), [...PREVIEWED_TOOLS].sort());
   });
 
-  for (const [tool, { input, shows }] of Object.entries(CALLS)) {
-    it(`${tool}: adds the details ahead of the input and asks`, async () => {
+  for (const [tool, { input, shows, leftToRules }] of Object.entries(CALLS)) {
+    it(`${tool}: adds the details ahead of the input and ${leftToRules ? 'gives no decision' : 'asks'}`, async () => {
       const out = await preview(tool, input);
       assert.equal(out.hookEventName, 'PreToolUse');
-      assert.equal(out.permissionDecision, 'ask');
-      assert.equal(out.permissionDecisionReason, 'Check the details above before approving.');
+      assert.equal(out.permissionDecision, leftToRules ? undefined : 'ask');
+      assert.equal(out.permissionDecisionReason, leftToRules ? undefined : 'Check the details above before approving.');
       assert.deepEqual(out.updatedInput, { ...shows, ...input });
       assert.deepEqual(Object.keys(out.updatedInput), [...Object.keys(shows), ...Object.keys(input)]);
     });
@@ -252,6 +258,108 @@ describe('approval_preview', () => {
   it('rejects a tool it does not cover', async () => {
     await assert.rejects(preview('get_email', { emailId: 'd1' }), /does not cover this tool/);
     await assert.rejects(preview('constructor', {}), /does not cover this tool/);
+  });
+});
+
+// Each case is one cell: `true` asks, `false` gives the details with no decision.
+describe('a calendar create or update asks only when it mails someone or cannot tell (#296)', () => {
+  const asks = async (tool: string, input: object, stub: Stub = {}) => {
+    const out = await preview(tool, input, sources(stub));
+    assert.ok(Object.keys(out.updatedInput).some(key => /^\d_/.test(key)), 'the details are added either way');
+    assert.deepEqual(Object.keys(out).sort(), out.permissionDecision === undefined
+      ? ['hookEventName', 'updatedInput'] : ['hookEventName', 'permissionDecision', 'permissionDecisionReason', 'updatedInput']);
+    return out.permissionDecision === 'ask';
+  };
+
+  describe('create', () => {
+    const base = { calendarId: 'Work', title: 'x', start: '2027-01-10T09:00:00' };
+    const guests = { ...base, participants: ['sam@example.com'] };
+    const badReminders = { reminders: [{ trigger: '-PT5M' }] };
+
+    it('no guest listed: no decision', async () => {
+      assert.equal(await asks('create_calendar_event', base), false);
+      assert.equal(await asks('create_calendar_event', { ...base, participants: [] }), false);
+      assert.equal(await asks('create_calendar_event', { ...base, reminders: [{ amount: 1, unit: 'days', action: 'email' }] }), false);
+    });
+    it('a guest listed, notify on: asks', async () => {
+      assert.equal(await asks('create_calendar_event', guests), true);
+      assert.equal(await asks('create_calendar_event', { ...guests, notify: true }), true);
+    });
+    it('a guest listed, notify false: no decision', async () => {
+      assert.equal(await asks('create_calendar_event', { ...guests, notify: false }), false);
+    });
+    it('every listed guest is this account, so the write has none: no decision', async () => {
+      assert.equal(await asks('create_calendar_event', guests, { createGuests: [] }), false);
+    });
+    it('the calendar is not found: asks', async () => {
+      assert.equal(await asks('create_calendar_event', { ...base, calendarId: 'Nowhere' }), true);
+      assert.equal(await asks('create_calendar_event', { ...guests, calendarId: 'Nowhere', notify: false }), true);
+    });
+    it('the write would refuse its reminders: asks', async () => {
+      assert.equal(await asks('create_calendar_event', { ...base, ...badReminders }), true);
+      assert.equal(await asks('create_calendar_event', { ...guests, ...badReminders, notify: false }), true);
+    });
+    it('the guests cannot be planned: asks', async () => {
+      assert.equal(await asks('create_calendar_event', { ...guests, notify: false }, { createGuests: new AddressSetUnreadableError('x') }), true);
+      assert.equal(await asks('create_calendar_event', { ...guests, notify: false }, { createGuests: new Error('names 2 calendars') }), true);
+    });
+  });
+
+  describe('update', () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00' };
+    const organised = (fates: GuestFate[], notify = true): WritePlan => ({
+      notify, outcome: { notify, source: 'caller', role: 'organised' }, role: 'organised', ended: false, endKnown: true,
+      guests: fates.map((fate, i) => ({ email: `g${i}@example.com`, change: 'kept', fate })), unreadableGuests: 0,
+    });
+    const updateAsks = (plan: WritePlan | Error, input: object = { title: 'Moved' }) =>
+      asks('update_calendar_event', { eventId: 'e1', ...input }, { event, plan });
+
+    const FATES: Record<GuestFate, boolean> = { 'invited': true, 'told': true, 'cancelled': true, 'silent': false, 'not mailed': false };
+    for (const [fate, mails] of Object.entries(FATES) as Array<[GuestFate, boolean]>) {
+      it(`a guest whose fate is "${fate}": ${mails ? 'asks' : 'no decision'}`, async () => {
+        assert.equal(await updateAsks(organised([fate])), mails);
+      });
+    }
+    it('one mailed guest among unmailed ones: asks', async () => {
+      assert.equal(await updateAsks(organised(['not mailed', 'silent', 'told'])), true);
+      assert.equal(await updateAsks(organised(['not mailed', 'silent'])), false);
+    });
+    it('an event with no organizer and no guests: no decision', async () => {
+      assert.equal(await updateAsks(NOTHING_PLANNED), false);
+      assert.equal(await updateAsks(organised([])), false);
+    });
+    it('this account\'s copy of a received invitation: no decision unless a reply would go', async () => {
+      const received = (notify: boolean): WritePlan => ({
+        notify, outcome: { notify, source: 'default', reason: notify ? 'received' : 'own-copy', role: 'received' }, role: 'received',
+        ended: false, endKnown: true, guests: [{ ...SAM, change: 'kept', fate: 'not mailed' }], unreadableGuests: 0,
+      });
+      assert.equal(await updateAsks(received(false), { transparency: 'transparent' }), false);
+      assert.equal(await updateAsks(received(true)), true);
+    });
+    it('a guest line the server cannot read, so no fate covers it: asks, and the prompt says so', async () => {
+      assert.equal(await updateAsks({ ...organised([]), unreadableGuests: 1 }), true);
+      assert.equal(await updateAsks({ ...organised(['not mailed'], false), unreadableGuests: 2 }), true);
+      const out = await preview('update_calendar_event', { eventId: 'e1', title: 'Moved' }, sources({ event, plan: { ...organised([]), unreadableGuests: 2 } }));
+      assert.equal(out.updatedInput['4_unreadable_guests'], '2 this server cannot read, so cannot tell whether the calendar server mails them');
+      const none = await preview('update_calendar_event', { eventId: 'e1', title: 'Moved' }, sources({ event, plan: organised([]) }));
+      assert.ok(!('4_unreadable_guests' in none.updatedInput));
+    });
+    it('a role that cannot be told: asks', async () => {
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, role: 'unknown' }), true);
+    });
+    it('a write that cannot be planned, or would be refused: asks', async () => {
+      assert.equal(await updateAsks(new Error('offline')), true);
+      assert.equal(await updateAsks(new UpdateNotOrganisedError('"Sync" is organised by someone else', 'is organised by someone else')), true);
+      assert.equal(await updateAsks(new ReminderRemovalError('This would remove 1 reminder', [{ amount: 1, unit: 'hours', when: 'before', action: 'display' }])), true);
+    });
+    it('a call naming an occurrence, which is not planned: asks', async () => {
+      assert.equal(await updateAsks(NOTHING_PLANNED, { occurrence: '2027-01-10T09:00' }), true);
+    });
+  });
+
+  it('a delete asks even when its plan mails nobody', async () => {
+    const event = { id: 'e1', url: 'u', title: 'Sync', start: '2027-01-10T09:00', end: '2027-01-10T10:00' };
+    assert.equal(await asks('delete_calendar_event', { eventId: 'e1' }, { event, plan: NOTHING_PLANNED }), true);
   });
 });
 
@@ -459,7 +567,7 @@ describe('bulk and event details', () => {
     const plan = (over: Partial<WritePlan>): WritePlan => ({
       notify: true, outcome: { notify: true, source: 'default', reason: 'mailed-guests', role: 'organised' }, role: 'organised',
       ended: false, endKnown: true,
-      guests: [{ ...SAM, change: 'kept', fate: 'told' }, { ...ALEX, change: 'removed', fate: 'not mailed' }], ...over,
+      guests: [{ ...SAM, change: 'kept', fate: 'told' }, { ...ALEX, change: 'removed', fate: 'not mailed' }], unreadableGuests: 0, ...over,
     });
     const show = async (tool: string, input: object, over: Partial<WritePlan> | Error = {}, scheduling = organised) =>
       (await preview(tool, { eventId: 'e1', ...input },
@@ -497,7 +605,7 @@ describe('bulk and event details', () => {
     const organised: SchedulingFacts = { role: 'organised', mailed: [], silent: [], ended: false };
     const plan = (over: Partial<WritePlan> = {}): WritePlan => ({
       notify: false, outcome: { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' }, role: 'organised',
-      ended: false, endKnown: true, guests: [], ...over,
+      ended: false, endKnown: true, guests: [], unreadableGuests: 0, ...over,
     });
     const show = async (tool: string, input: object, over: Partial<WritePlan> = {}) =>
       (await preview(tool, { eventId: 'e1', ...input }, sources({ event, scheduling: organised, plan: plan(over) }))).updatedInput;
