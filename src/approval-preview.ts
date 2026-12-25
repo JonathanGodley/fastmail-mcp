@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, newSeriesRule, newTimesRefused } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, newSeriesRule, newTimesRefused } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -30,7 +30,7 @@ export interface PreviewSources {
   calendar(): {
     getCalendarEventById(id: string): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
     planCalendarUpdate(id: string, fields: UpdateEventFields): Promise<WritePlan>;
-    planCalendarDelete(id: string, notify: unknown): Promise<WritePlan>;
+    planCalendarDelete(id: string, notify: unknown, series?: unknown): Promise<WritePlan>;
     planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
@@ -210,9 +210,11 @@ type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>
  * step by hand: tool-schema.test.ts reads that handler's own destructure as text.
  */
 function updateEventFields(args: any): UpdateEventFields {
-  const { title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders, occurrence } = args;
+  const {
+    title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders, occurrence, series, moveSeriesTo, recurrenceRule,
+  } = args;
   return {
-    title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders, occurrence,
+    title, description, start, end, location, timeZone, transparency, notify, reminders, replaceReminders, occurrence, series, moveSeriesTo, recurrenceRule,
     participants: coerceParticipants(args.participants),
     clearFields: coerceStringArrayStrict(args.clearFields, 'clearFields'),
   };
@@ -230,13 +232,26 @@ function eventWhen(event: CalendarEvent): string {
 
 const occurrenceWhen = ({ on, now }: { on: string; now?: string }) => `one occurrence, on ${now === undefined ? on : `${now}, moved from ${on}`}`;
 
+const seriesWhen = ({ before, after }: { before: string; after: string }) =>
+  `every occurrence, the first on ${before}${after === before ? '' : `, which moves to ${after}`}`;
+
+/** What a write does to the repeat (#146): the rule it sets, and what it does away with. */
+function repeatFields({ series, repeats }: WritePlan): Record<string, string | undefined> {
+  return {
+    '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${series.firstStart.after}` : repeats && repeatWords(repeats.rule, repeats.untilZone),
+    '4_drops': series?.dropped && describeDropped(series.dropped),
+  };
+}
+
 async function eventFields(
   verb: string, args: any, sources: PreviewSources,
 ): Promise<BuiltFields> {
   const calendar = sources.calendar();
   const { event, scheduling } = await calendar.getCalendarEventById(args.eventId);
   const one = args.occurrence != null;
-  const deletesOne = one && verb === 'delete';
+  const all = coerceBool(args.series, 'series');
+  // Beside `series` it is refused, which the plan finds.
+  const deletesOne = one && verb === 'delete' && !all;
   // A single-occurrence delete refuses any series that schedules, so it mails no one.
   let plan: WritePlan | undefined;
   let planned = deletesOne;
@@ -245,7 +260,7 @@ async function eventFields(
     try {
       plan = verb === 'change'
         ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
-        : await calendar.planCalendarDelete(args.eventId, args.notify);
+        : await calendar.planCalendarDelete(args.eventId, args.notify, args.series);
       planned = true;
     } catch (err) {
       // The write will refuse as the plan did; the prompt says why when no argument can fix it,
@@ -266,14 +281,17 @@ async function eventFields(
     : 'cannot tell: the server could not plan this write now';
   return {
     [`1_${verb}`]: `${deletesOne ? 'one occurrence of ' : ''}${eventTitle(plan?.occurrence ?? event)}`,
-    '2_when': deletesOne ? shown(args.occurrence) : one ? occurrenceWhen(plan?.occurrence ?? { on: shown(args.occurrence) }) : [eventWhen(event), ends].filter(Boolean).join(', '),
-    ...(plan ? { ...planFields(plan, verb === 'change' && args.participants !== undefined), ...reminderFields(plan) }
+    '2_when': deletesOne ? shown(args.occurrence) : plan?.series ? seriesWhen(plan.series.firstStart)
+      : all ? `every occurrence, the first on ${eventWhen(event)}`
+      : one ? occurrenceWhen(plan?.occurrence ?? { on: shown(args.occurrence) }) : [eventWhen(event), ends].filter(Boolean).join(', '),
+    ...(plan ? { ...planFields(plan, verb === 'change' && args.participants !== undefined), ...repeatFields(plan), ...reminderFields(plan) }
       : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
     '4_unreadable_guests': plan?.unreadableGuests
       ? `${plan.unreadableGuests} this server cannot read, so cannot tell whether the calendar server mails them` : undefined,
     // Deleting someone else's event can send them a decline.
     '6_organizer': event.organizer && `${person(event.organizer)}${whose}`,
-    [MAILS_NOBODY]: plan !== undefined && !planMails(plan),
+    // A write to a whole series reaches every occurrence, so it asks whoever is mailed.
+    [MAILS_NOBODY]: plan !== undefined && !plan.series && !planMails(plan),
   };
 }
 

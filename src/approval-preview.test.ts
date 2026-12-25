@@ -482,6 +482,15 @@ describe('a calendar create or update asks only when it mails someone or cannot 
       assert.equal(await updateAsks({ ...NOTHING_PLANNED, occurrence: { on: '2027-01-10T09:00:00', title: 'Standup' } }, one), false);
       assert.equal(await updateAsks(new Error('is not a current occurrence'), one), true);
     });
+    it('every occurrence of a series, or taking its rule off: asks, though nobody is mailed (#146)', async () => {
+      const firstStart = { before: '2027-01-10T09:00:00', after: '2027-01-10T09:00:00' };
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, series: { firstStart } }, { series: true, title: 'Moved' }), true);
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, series: { firstStart } }, { series: 'true', title: 'Moved' }), true);
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, series: { firstStart, stopsRepeating: true, dropped: { exclusions: 0, edited: 0 } } }, { series: true, clearFields: ['recurrenceRule'] }), true);
+    });
+    it('a rule on an event that did not repeat, with no guests: no decision', async () => {
+      assert.equal(await updateAsks({ ...NOTHING_PLANNED, repeats: { rule: { frequency: 'daily' } } }, { recurrenceRule: { frequency: 'daily' } }), false);
+    });
   });
 
   it('a delete asks even when its plan mails nobody', async () => {
@@ -629,6 +638,55 @@ describe('bulk and event details', () => {
     assert.equal(unplanned['1_change'], 'Lunch');
     assert.equal(unplanned['2_when'], 'one occurrence, on 2026-02-05T01:00:00Z');
     assert.deepEqual(asked, [input.occurrence, input.occurrence, input.occurrence]);
+  });
+
+  describe('a write to a whole series (#146)', () => {
+    const asked: unknown[][] = [];
+    const from = (plan: Partial<WritePlan> | Error): PreviewSources => {
+      const answer = async (...args: unknown[]) => { asked.push(args); if (plan instanceof Error) throw plan; return { ...NOTHING_PLANNED, ...plan }; };
+      return { ...sources(), calendar: () => ({ ...sources().calendar(), planCalendarUpdate: answer, planCalendarDelete: answer }) };
+    };
+    const show = async (verb: 'update' | 'delete', input: object, plan: Partial<WritePlan> | Error) =>
+      (await preview(`${verb}_calendar_event`, { eventId: 'e1', ...input }, from(plan))).updatedInput;
+    const firstStart = { before: '2026-01-15T12:00:00', after: '2026-01-15T12:00:00' };
+
+    it('says every occurrence, where the first is and where it goes, and passes the whole call on', async () => {
+      asked.length = 0;
+      const input = { series: true, moveSeriesTo: 'true', start: '2026-01-16T12:00', recurrenceRule: { frequency: 'weekly', until: '2026-03-01' } };
+      const shown = await show('update', input, { series: { firstStart: { ...firstStart, after: '2026-01-16T12:00:00' } }, repeats: { rule: { frequency: 'weekly', until: '2026-03-01' } } });
+      assert.equal(shown['1_change'], 'Lunch');
+      assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00, which moves to 2026-01-16T12:00:00');
+      assert.equal(shown['3_repeats'], 'weekly, until 2026-03-01');
+      assert.ok(!('4_drops' in shown));
+      const [, fields] = asked[0] as [string, Record<string, unknown>];
+      for (const [name, value] of Object.entries(input)) assert.deepEqual(fields[name], value, name);
+      assert.equal((await show('update', { series: true, title: 'x' }, { series: { firstStart } }))['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00');
+    });
+
+    it('says a rule taken off leaves one event, and what is dropped', async () => {
+      const shown = await show('update', { series: true, clearFields: ['recurrenceRule'] }, { series: { firstStart, stopsRepeating: true, dropped: { exclusions: 2, edited: 1 } } });
+      assert.equal(shown['3_repeats'], 'no longer: one event is left, on 2026-01-15T12:00:00');
+      assert.equal(shown['4_drops'], '1 edited occurrence and 2 exclusions for deleted occurrences');
+    });
+
+    it('a delete says every occurrence, and is planned as one', async () => {
+      asked.length = 0;
+      const shown = await show('delete', { series: 'true', notify: true }, { series: { firstStart, dropped: { exclusions: 0, edited: 3 } } });
+      assert.equal(shown['1_delete'], 'Lunch');
+      assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00');
+      assert.equal(shown['4_drops'], '3 edited occurrences');
+      assert.ok(!('3_repeats' in shown));
+      assert.deepEqual(asked, [['e1', true, 'true']]);
+    });
+
+    it('one that could not be planned, or names two scopes, still says every occurrence and that it cannot tell', async () => {
+      for (const verb of ['update', 'delete'] as const) {
+        const shown = await show(verb, { series: true, occurrence: '2026-02-05T12:00', title: 'x' }, new Error('both'));
+        assert.equal(shown[verb === 'update' ? '1_change' : '1_delete'], 'Lunch');
+        assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00 to 2026-01-15T13:00');
+        assert.match(shown['3_email'], /^cannot tell/);
+      }
+    });
   });
 
   it('says a new event\'s guests will be emailed unless notify is false (#282)', async () => {
