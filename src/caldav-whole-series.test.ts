@@ -494,7 +494,7 @@ describe('update_calendar_event series: a move', () => {
     assert.equal(await ruleAfter(newYork, { start: '2027-01-08T01:30:00+00:00', moveSeriesTo: undefined }), 'RRULE:FREQ=WEEKLY;UNTIL=99991231T100000Z');
   });
 
-  it('a rule that counts its occurrences, or ends on a date, keeps its end on a move, and a date move keeps an end it may have', async () => {
+  it('a rule keeps its count on a move of the time or the date, and its end is judged on the series\' clock', async () => {
     const ruleOf = (blocks: string[][]) => blocks[0].find(l => l.startsWith('RRULE'));
     const counted = 'RRULE:FREQ=WEEKLY;COUNT=9';
     for (const fields of [{ start: '2027-01-07T11:00:00' }, { start: '2027-01-09T11:00:00', moveSeriesTo: true }]) {
