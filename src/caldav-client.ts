@@ -1007,6 +1007,10 @@ const expandedMs = (key: OccurrenceKey) => (key.kind === 'date' ? msFromICalDate
 /** Whether the server's expansion would list only one of two occurrences with these starts. */
 const startsTogether = (a: OccurrenceKey | undefined, b: OccurrenceKey) => a !== undefined && expandedMs(a) === expandedMs(b);
 
+/** Whether two date lines have the same text after their names, and so one moment: a check that spares a zone conversion for each. */
+const isWrittenAlike = (a: string | undefined, b: string | undefined) =>
+  a !== undefined && b !== undefined && a.slice(a.search(/[;:]/)) === b.slice(b.search(/[;:]/));
+
 /** `readOccurrenceKey`, with a clock that has no zone read as the server's expansion gives it: as that clock in UTC. */
 function placedKey(line: string): OccurrenceKey | undefined {
   const { frame, value } = describeDateProperty(line);
@@ -1821,9 +1825,7 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
     const named = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
     if (named === undefined) return [];
     const name = placed(placedKey(named));
-    // Placing a start costs a zone conversion, which one written as the name is does not need.
-    const isNamed = parseAllICalProperties(block, 'DTSTART')[0]?.slice('DTSTART'.length) === named.slice('RECURRENCE-ID'.length);
-    return [{ at, start: isNamed ? name : placed(expandedStart(block, true)), name }];
+    return [{ at, start: isWrittenAlike(parseAllICalProperties(block, 'DTSTART')[0], named) ? name : placed(expandedStart(block, true)), name }];
   });
   // One where the series puts it stands in for the rule's own occurrence there.
   const moved = edited.filter(({ start, name }) => start === undefined || start !== name);
@@ -2020,7 +2022,10 @@ function planWholeSeries(
     }
     const own = blockTimes(edited);
     const starts = wallOf(edited, 'DTSTART');
-    const isAtItsOwn = starts !== undefined && starts === wallOf(edited, 'RECURRENCE-ID');
+    const [startLine, nameLine] = ['DTSTART', 'RECURRENCE-ID'].map(prop => parseAllICalProperties(edited, prop)[0]);
+    // By the clock alone, a start in the second pass of a repeated hour would be the first's.
+    const isOneMoment = () => isWrittenAlike(startLine, nameLine) || startsTogether(placedKey(startLine), placedKey(nameLine)!);
+    const isAtItsOwn = starts !== undefined && starts === wallOf(edited, 'RECURRENCE-ID') && isOneMoment();
     // One at the series' own moment goes with it, in whatever zone its start is spelled.
     const movesToo = isAtItsOwn ? moves : rezones && onOneClock(describeDateProperty(parseAllICalProperties(edited, 'DTSTART')[0] ?? 'DTSTART:'), frame);
     if (rezones && !movesToo) keepStart++;

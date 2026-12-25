@@ -450,6 +450,22 @@ describe('update_calendar_event series: a move', () => {
     });
   });
 
+  it('leaves an occurrence edited into the second pass of a repeated hour where it is', async () => {
+    // New York has 1:00 to 2:00 twice on 7 November 2027.
+    const ny = (name: string, clock: string) => `${name};TZID=America/New_York:${clock}`;
+    const daily = vevent(ny('DTSTART', '20271105T013000'), 'DURATION:PT30M', 'RRULE:FREQ=DAILY', 'SEQUENCE:3');
+    const edited = (start: string) => vevent(ny('RECURRENCE-ID', '20271107T013000'), start, 'DURATION:PT30M', 'SEQUENCE:3');
+    const startsAt = async (start: string, fields: UpdateEventFields) =>
+      (await changeAll(record([daily, edited(start)]), { timeZone: 'America/New_York', ...fields })).blocks[1].find(line => line.startsWith('DTSTART'));
+    const later = { start: '2027-11-05T03:00:00' };
+    const london = { start: '2027-11-05T01:30:00', end: '2027-11-05T02:00:00', timeZone: 'Europe/London' };
+    assert.equal(await startsAt('DTSTART:20271107T063000Z', later), 'DTSTART:20271107T063000Z');
+    assert.equal(await startsAt('DTSTART:20271107T063000Z', london), 'DTSTART:20271107T063000Z');
+    // The first pass is the series' own.
+    assert.equal(await startsAt('DTSTART:20271107T053000Z', later), 'DTSTART:20271107T080000Z');
+    assert.equal(await startsAt('DTSTART:20271107T053000Z', london), 'DTSTART;TZID=Europe/London:20271107T013000');
+  });
+
   it('two exclusion lines, one of them folded, both move', async () => {
     const list = 'EXDATE;TZID=Australia/Sydney:20270121T090000,20270304T090000,20270311T09\r\n 0000,20270318T090000';
     const series = swapped(SERIES, { EXDATE: list });
