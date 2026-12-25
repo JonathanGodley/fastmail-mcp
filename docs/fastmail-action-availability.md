@@ -275,11 +275,11 @@ a **busy/free control**, and its default follows the event's frame, **free** on 
 **busy** on a timed one. All three all-day rows in the table above carry `TRANSP:TRANSPARENT` (a
 single day, a three-day span, a daily series), but three resources authored through one all-day UI
 are equally consistent with that UI merely happening to set the property; a control whose default
-is *keyed on the frame* makes it a deliberate policy. The timed default, busy, has been seen stored
-two ways: **no timed row in the table above carries `TRANSP` at all**, while every timed
-series of 2026-12-25 whose full record was kept stores `TRANSP:OPAQUE` (see "Authoring the rest of
-the repeat menu" below). What made them differ was not isolated. Both mean busy, since RFC 5545 §3.8.2.7 reads an absent `TRANSP` as
-`OPAQUE`. This server's create path has the same defaults ([#195](https://github.com/JonathanGodley/fastmail-mcp/issues/195)):
+is *keyed on the frame* makes it a deliberate policy. A new timed event has been seen stored as busy
+two ways: **no timed row in the table above carries `TRANSP` at all**, while every timed series of
+2026-12-25 whose full record was kept stores `TRANSP:OPAQUE` (see "Authoring the rest of the repeat
+menu" below). What made them differ was not isolated. Both mean busy, since RFC 5545 §3.8.2.7 reads
+an absent `TRANSP` as `OPAQUE`. This server's create path has the same defaults ([#195](https://github.com/JonathanGodley/fastmail-mcp/issues/195)):
 by **default** a date-only write emits `TRANSP:TRANSPARENT` and a timed write emits nothing.
 
 Only `create_calendar_event`'s default rests on this measurement. `update_calendar_event` writes
@@ -287,13 +287,11 @@ Only `create_calendar_event`'s default rests on this measurement. `update_calend
 how the client spells busy, as `TRANSP:OPAQUE` or as no property at all, never has to be told apart
 on the update path.
 
-**Still unmeasured about the client: what the editor writes when the
-busy/free control is moved OFF its default**, in either direction — a timed event set to free, and
-an all-day event set to busy. The all-day case is the sharper one, because the client has been seen
-to store default busy both ways, so nothing here says whether it would write `TRANSP:OPAQUE` or
-remove the property. No fixture in this file was authored either way. Settle it the
-same way the rest of this file is settled — author one of each in the client and read the resource
-off the wire.
+**Moving the busy/free control off its default** was measured on one kind of event, a timed
+invitation this account received: Free stored `TRANSP:TRANSPARENT`, and back to Busy stored
+`TRANSP:OPAQUE` (see "What each Edit setting writes" under
+["Availability: what the client offers on a received invitation"](#availability-what-the-client-offers-on-a-received-invitation)).
+Still unmeasured: an all-day event set to busy, and a timed event of the account's own set to free.
 
 **Storage serialisation varies by path, within one account.** Among the six, some resources carry
 `PRODID:-//Fastmail/2020.5/EN` and others `PRODID:-//CyrusIMAP.org/Cyrus …//EN`, and the end of an
@@ -321,7 +319,7 @@ only the state after it was kept.
 | All-day, weekly, last occurring on 7 February 2027 † | `DTSTART;VALUE=DATE:20270117` + `RRULE:FREQ=WEEKLY;UNTIL=20270207T000000Z` |
 
 Every timed series was made with the form's "1 hour" length and stores `DURATION:PT1H`. Every one
-whose full record was kept stores `TRANSP:OPAQUE`, with the busy/free control at its default. The
+whose full record was kept stores `TRANSP:OPAQUE`, with the busy/free control at its default †. The
 all-day one stores `DURATION:P1D` and `TRANSP:TRANSPARENT`.
 
 **An all-day series' `UNTIL` is the chosen date at `T000000Z`.**
