@@ -1223,6 +1223,15 @@ describe('an edited occurrence of an all-day series stored as a clock with no zo
     assert.deepEqual(triggers(blocks[1]), ['-PT2H', 'PT12H30M']);
   });
 
+  it('new dates that gave an error and were not stored read as unchanged, whether or not the expansion says so of the defaults', async () => {
+    const shows = (blocks: string[][]) => blocks.map(b => without(b, 'X-JMAP-USEDEFAULTALERTS'));
+    for (const value of ['TRUE', 'FALSE']) {
+      const { client } = makeServer(stored(edited('DURATION:P1D', CLOCK, `X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:${value}`)), DAYS, { shows, statuses: [500] });
+      const { unconfirmed } = await client.updateCalendarEvent(UID, { occurrence: EIGHTH, start: '2027-02-10' }).catch((err: Error) => ({ unconfirmed: { failure: err.message } }));
+      assert.match(unconfirmed?.failure ?? '', /The series read as unchanged just afterwards, but the write may still land/, value);
+    }
+  });
+
   it('is planned with its date, and is no obstacle to a change of another occurrence', async () => {
     const moved = edited('DURATION:P1D', 'DTSTART:20270210T133000');
     const { client } = makeServer(stored(moved), DAYS);

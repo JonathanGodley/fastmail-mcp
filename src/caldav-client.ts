@@ -8762,11 +8762,13 @@ export class CalDAVCalendarClient {
     const check = async (): Promise<{ mismatch?: string; isUnchanged?: boolean } | { unusable: string }> => {
       const after = await this.expandAround(client, match, checked, proven.series.start);
       if ('unusable' in after) return after;
-      const shown = after.shown.get(targetKey);
+      // Only what the answer is judged by: `isUnchanged` compares it as it was given.
+      const judged = new Map(after.shown);
+      const shown = judged.get(targetKey);
       if (leavesClock && shown !== undefined && !hasICalProperty(shown, 'X-JMAP-USEDEFAULTALERTS')) {
-        after.shown.set(targetKey, withLinesOf(shown, block, 'X-JMAP-USEDEFAULTALERTS'));
+        judged.set(targetKey, withLinesOf(shown, block, 'X-JMAP-USEDEFAULTALERTS'));
       }
-      const mismatch = occurrenceMismatch(before, after.shown, targetKey, occurrenceMapKey(currentStart), wanted, contentOf);
+      const mismatch = occurrenceMismatch(before, judged, targetKey, occurrenceMapKey(currentStart), wanted, contentOf);
       if (!isShown && mismatch === undefined) {
         const held = (await this.readRecord(client, match)).held?.data;
         if (typeof held === 'string' && storesSeriesAs(held, data, username)) return { isUnchanged: false };
