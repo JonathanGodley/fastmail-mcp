@@ -241,7 +241,7 @@ The caller-facing values are **`busy`** and **`free`** — what the `transparenc
 
 **On create the default follows the event’s frame, matching the Fastmail client**: an all-day event is created **free**, a timed event **busy** ([#195](https://github.com/JonathanGodley/fastmail-mcp/issues/195), measurements in [docs/fastmail-action-availability.md](../fastmail-action-availability.md)). Pass `transparency` to override that on either frame ([#194](https://github.com/JonathanGodley/fastmail-mcp/issues/194)) — `"busy"` for an all-day event that should block the whole day, `"free"` for a timed one you stay available during.
 
-**`update_calendar_event` changes free/busy only when you ask it to.** `transparency` sets or replaces the value; `clearFields: ["transparency"]` removes the property, which leaves the event reading as busy without saying so; on a repeating event that already reads as busy it changes nothing. Omit both and the stored value survives everything else the call does — **including a change of frame, in either direction**. An all-day event you convert to a meeting stays marked free, and a timed event you convert to all-day keeps whatever it had, so pass `transparency` alongside the new dates when the converted event should read differently.
+**`update_calendar_event` changes free/busy only when you ask it to.** `transparency` sets or replaces the value; `clearFields: ["transparency"]` removes the property, which leaves the event reading as busy without saying so; on a repeating event that already reads as busy it changes nothing. Omit both and the stored value survives everything else the call does — **including a change of frame, in either direction**, except on [a whole series](#making-a-series-all-day-or-timed), where the web app's default for the new kind is written. An all-day event you convert to a meeting stays marked free, and a timed event you convert to all-day keeps whatever it had, so pass `transparency` alongside the new dates when the converted event should read differently.
 
 ## Reminders
 
@@ -274,7 +274,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 - `default: true`: the server supplies this reminder from the calendar's defaults. `usesDefaultReminders: true` on the event says it follows those defaults, which may be none, so the flag can appear with no `reminders` at all.
 - `unsupported: true`: a reminder this server cannot write, shown with its stored `action` and, as `trigger`, its stored offset. That is one neither form can say (a part of a minute; on an all-day event, a time after the day or one counted from the end), one at a fixed time, one that repeats, one with a sound or another action, an email reminder to any address other than this account's login, or one carrying a property this server does not know.
 
-**On update, `reminders` is the whole list.** Read the event, change the list, and pass it back. `default` is accepted and ignored. `unsupported` is not ignored: an entry carrying it stands for the stored reminder it was shown on, and is refused when it matches none, and the same entry without the mark is refused for its `trigger`. A call that also changes the event between all-day and timed is refused: make that change first, read the event again, then pass `reminders`.
+**On update, `reminders` is the whole list.** Read the event, change the list, and pass it back. `default` is accepted and ignored. `unsupported` is not ignored: an entry carrying it stands for the stored reminder it was shown on, and is refused when it matches none, and the same entry without the mark is refused for its `trigger`. A call that also changes the event between all-day and timed is refused: make that change first, read the event again, then pass `reminders`. With `series: true` it is taken, and [replaces every reminder](#making-a-series-all-day-or-timed).
 
 - A reminder that stays keeps everything stored on it. Two entries are the same reminder when they are the same offset (60 minutes and 1 hour, 14 days and 2 weeks, 24 hours and 1 day), with the same `action` and `relativeTo`. Changing a reminder's time or action is therefore a removal and an addition.
 - A call that only adds needs nothing else.
@@ -283,7 +283,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 - A reminder shown as `unsupported` is never removed here and need not be passed; the response says how many were kept. Remove one in Fastmail.
 - Leaving `reminders` out leaves the stored reminders alone. `replaceReminders` without `reminders` is refused.
 
-**Changing the reminders of an event that follows its calendar's defaults ends that.** The server stops supplying the defaults to that event, its reminders become the ones stored on it, and the response says so. No tool here puts an event back on its calendar's defaults; do that in Fastmail. On a repeating event this is judged for each event block by itself: a change to one occurrence ends the defaults for that occurrence alone, and one with `series: true` for the series and for each edited occurrence that takes the new reminders. A list equal to the reminders already there changes nothing, and neither does a change to other fields.
+**Changing the reminders of an event that follows its calendar's defaults ends that.** The server stops supplying the defaults to that event, its reminders become the ones stored on it, and the response says so. Nothing here puts an event back on its calendar's defaults except [making a whole series all-day or timed](#making-a-series-all-day-or-timed); otherwise do that in Fastmail. On a repeating event this is judged for each event block by itself: a change to one occurrence ends the defaults for that occurrence alone, and one with `series: true` for the series and for each edited occurrence that takes the new reminders. A list equal to the reminders already there changes nothing, and neither does a change to other fields.
 
 A reminder change leaves `SEQUENCE` alone on an event that does not repeat; on a repeating one see [The number and the stamps](#the-number-and-the-stamps). On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests when this server changes reminders alone is not measured (the web app's own change to a series' reminders [mailed no one that was seen](../fastmail-action-availability.md#a-series-with-guests)), and `notify: false` rules it out.
 
@@ -402,7 +402,7 @@ A write that raises the number stamps every block with its own time (`DTSTAMP` a
 - A start in an hour the clocks skip is [stored as given](#making-a-repeating-event), so moving a series from 03:30 to 02:30 on such a morning changes every later occurrence and not the first. Where the stored start is a skipped one, the later time a read shows for it counts as unchanged; to make the series start at that later time, move it to another time first.
 - Another date than the first occurrence's, on the clock of the series' own zone (UTC for a series stored in it), is refused unless `moveSeriesTo: true` says it is meant. Then every occurrence moves by that many days, and [the rule follows](#moving-a-series-to-another-date). Without `series` and `start` it is refused.
 
-**A new time, date or rule may not leave two occurrences on one start** ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). The calendar server lists only one of them ([measured](../fastmail-action-availability.md#two-occurrences-at-one-start)), so a change that would leave an edited occurrence on the same start as another one, edited or not, is refused, and the error names the edited occurrence. Where the two had one start already, only Fastmail can part them, and the error says that. Starts are compared as the server compares them:
+**A new time, date, kind or rule may not leave two occurrences on one start** ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). The calendar server lists only one of them ([measured](../fastmail-action-availability.md#two-occurrences-at-one-start)), so a change that would leave an edited occurrence on the same start as another one, edited or not, is refused, and the error names the edited occurrence. Where the two had one start already, only Fastmail can part them, and the error says that. Starts are compared as the server compares them:
 
 - A date counts as midnight UTC, so an all-day occurrence shares a start with one at 11:00 in Sydney in January. A time with no zone counts as that time in UTC.
 - A deleted occurrence does not count.
@@ -444,6 +444,29 @@ The response and the approval prompt give the first start and the rule before an
 
 Refused: a series stored in UTC, and a timed series with an all-day edited occurrence, neither of which the web app can make; a rule that sets its own times of day; and a change that would [leave two occurrences on one start](#changing-or-deleting-a-whole-series). An update cannot take the zone off a series.
 
+#### Making a series all-day or timed
+
+A `start` that is a date makes a timed series all-day, and a `start` with a time makes an all-day series timed ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), as the web app does ([measured](../fastmail-action-availability.md#editing-a-whole-series)). `end` alone in the other form is refused. Another date still needs `moveSeriesTo`, and [the rule follows](#moving-a-series-to-another-date).
+
+| | Made all-day | Made timed |
+|---|---|---|
+| Zone | none | `timeZone`, or the configured zone |
+| Length, with no `end` | one day | one hour |
+| Free/busy, unless passed or cleared | free | busy |
+| `until` | the same date | the last second of the same date |
+| Deleted occurrences | stay deleted | stay deleted |
+| Edited occurrence with neither a start nor a length of its own | follows the series | follows the series |
+| Edited occurrence with a start of its own | keeps its clock time, in its own zone, as [a time with no zone](#calendar-times-shown-on-your-clock) that reads as all-day | starts at midnight on its own date, or, if it was stored as a time with no zone, at that time |
+| Edited occurrence with a length of its own | keeps it | keeps it |
+
+So making a series all-day and then timed again gives an edited occurrence its time back.
+
+**Reminders are replaced on every occurrence**, edited ones included, because a reminder for one kind of event cannot stand on the other. With no `reminders` in the call, every occurrence follows the calendar's defaults for the new kind; with a list, in the new kind's form, every occurrence gets that list. `replaceReminders` is not needed, and an entry shown as `unsupported` cannot be kept, so passing one is refused. The response names the reminders replaced and returns them as stored, as `removedReminders`.
+
+The response also gives the first start and the length before and after, the free/busy where the call did not say it, and the edited occurrences that now start at midnight. The approval prompt says first that every occurrence becomes all-day or timed, and gives each edited occurrence's new start.
+
+Refused: a series with an edited occurrence already of the kind asked for, and a floating series made all-day, neither of which the web app can make; a deleted occurrence stored at another time of day than the series'; and a change that would [leave two occurrences on one start](#changing-or-deleting-a-whole-series).
+
 **`recurrenceRule`** replaces the whole repeat rule, and takes what [create takes](#making-a-repeating-event), checked against the start the series is left with. Deleted and edited occurrences stay as stored, so an edited one on a date the new rule leaves out still shows; one moved to a start the new rule gives [is refused](#changing-or-deleting-a-whole-series). The rule a read shows, passed back in a call that does not also move the times or change the time zone, is no change, even where this server would store it differently; beside such a change it is taken as a new rule. A series whose stored rule create could not make can still be changed in every field except its times where the rule sets times of day of its own.
 
 **`clearFields: ["recurrenceRule"]`** with `series: true` stops the event repeating. One event is left, at the first occurrence's start; every other occurrence, exclusion and edited occurrence goes. The response counts what was dropped and returns the record from before, raw, as `previousICalendar`. The event left is the series' own first occurrence, as the web app leaves it ([measured](../fastmail-action-availability.md#editing-a-whole-series)): one that had been deleted comes back, and one that had been edited loses the edit. The response says so, and says when an exclusion or edited occurrence that cannot be read leaves that unknown.
@@ -458,7 +481,7 @@ Refused, with nothing written:
 
 - A series with a guest or another person's organizer line anywhere in the record, more than one organizer on a block, or attendees but no organizer; and `participants` beside `series`.
 - A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE`, an `EXRULE` or an edited occurrence stored with `RANGE=THISANDFUTURE`.
-- A change between all-day and timed, except on the one event left when the repeat is taken off; and a new time with `Z` or an offset on a floating series.
+- A new time with `Z` or an offset on a floating series.
 - A new start where the rule sets its own times of day (`BYHOUR` and the like, or a rule finer than daily) or cannot be read, or where an exclusion or an edited occurrence's original start cannot be moved with it.
 - On an update, a stored `SEQUENCE` that is not a whole number that can go up by one within the format's range (2147483647), even where the change would not raise it.
 - A new start or end in the hours [a new series](#making-a-repeating-event) cannot have them, and a series too long for a time zone definition.

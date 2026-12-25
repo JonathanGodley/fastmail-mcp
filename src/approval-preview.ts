@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEventLeft, describeMoveEffects, describeNoChange, describeOwnLengths, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEventLeft, describeMoveEffects, describeNoChange, describeOwnLengths, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -197,7 +197,7 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
 }
 
 const reminderFields = (plan: WritePlan): Record<string, string | undefined> => ({
-  '5_reminders_added': plan.reminders && reminderList(plan.reminders.added),
+  '5_reminders_added': plan.reminders?.defaultsFor ? `the calendar's default reminders for ${plan.reminders.defaultsFor} events` : plan.reminders && reminderList(plan.reminders.added),
   '5_reminders_removed': plan.reminders && reminderList(plan.reminders.removed),
 });
 
@@ -244,16 +244,19 @@ const startWords = ({ falls, clock, zone }: SkippedStart, isOneOccurrence: boole
 /** What a write does to the repeat (#146): the rule it sets, and what it does away with. */
 function repeatFields(plan: WritePlan): Record<string, string | undefined> {
   const { series, repeats, unchanged, skippedStart } = plan;
+  const { switched, length } = series ?? {};
   const { retimed, keepStart, undeleted, extra, fewer, more, pastEnd } = describeMoveEffects(series ?? {});
   return {
+    '3_becomes': switched && `every occurrence becomes ${switched.to}`,
     '3_no_change': unchanged && `nothing will be written: ${shown(describeNoChange(unchanged), REFUSAL_MAX)}`,
     '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats ? repeatWords(repeats.rule, repeats.untilZone) : becomes(series?.move?.rule),
     '3_starts': skippedStart && startWords(skippedStart, plan.occurrence !== undefined),
     '3_time_zone': becomes(series?.zone),
-    '3_length': series?.length && [becomes(series.length), series.length.keepOwn && describeOwnLengths(series.length.keepOwn)].filter(Boolean).join('; '),
+    '3_length': length && [length.before === length.after ? length.after : becomes(length), length.keepOwn && describeOwnLengths(length.keepOwn)].filter(Boolean).join('; '),
+    '3_free_busy': switched && `${switched.transparency}, for every occurrence`,
     '3_repeat_end': becomes(series?.ruleEnd),
     '4_after_the_end': pastEnd,
-    '4_edited_times': retimed,
+    '4_edited_times': switched?.edited ? `edited occurrences then start: ${describeStarts(switched.edited)}` : retimed,
     '4_kept_starts': keepStart,
     '4_fewer': fewer,
     '4_more': more,

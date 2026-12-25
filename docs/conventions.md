@@ -505,6 +505,8 @@ input. `src/approval-preview.ts` puts them there
   rule off; that and a delete count the exclusions and edited occurrences that go, as `4_drops`, and
   `4_event_left` says when the event left is a first occurrence that had been deleted or edited.
   A start of a repeating event, or of one occurrence, that daylight saving skips shows as `3_starts`, with when it really falls.
+  A series made all-day or timed says so first, as `3_becomes`, then its free/busy as `3_free_busy` and
+  each edited occurrence's new start as `4_edited_times`.
   A new length shows as `3_length`, with how many edited occurrences keep their own, and an `until` a move rewrites as `3_repeat_end`, each before and
   after, and a delete of a series create could not make again says so as `5_cannot_be_remade`.
   Making an event repeat shows `3_repeats` and follows the rule for any other update.
