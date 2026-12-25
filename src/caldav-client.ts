@@ -1871,7 +1871,7 @@ function refuseSharedStarts(before: string[], after: string[], by: 'move' | 'rul
     const unchecked = `so whether the ${by === 'move' ? 'move' : 'new rule'} would leave it and another occurrence on one start cannot be checked`;
     const { steppable, isEnded } = seriesSteps(after, configuredZone);
     throw refuse(steppable || isEnded ? `the start of ${of} cannot be placed among the series' occurrences, ${unchecked}. Give it another start in Fastmail first`
-      : `its repeat rule is not one this server can step through, and ${of} has a start of its own, ${unchecked}`);
+      : `its repeat rule is not one this server can step through, and ${of} has a start of its own, ${unchecked}. Pass recurrenceRule too, with the whole rule the series is to have`);
   }
   // A write to one occurrence is refused while it hides another, or is hidden, so only the web app can part the two.
   const already = hiddenStarts(before, configuredZone).find(was => was.at === at && was.why !== 'unchecked');

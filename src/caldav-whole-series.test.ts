@@ -1139,7 +1139,7 @@ describe('update_calendar_event series: a move that is refused', () => {
     });
 
     it('is not checked, and so refused, where the rule or a start cannot be read for it', async () => {
-      const cannot = /its repeat rule is not one this server can step through, and the edited occurrence of 2027-02-11T09:00:00 has a start of its own, so whether the move would leave it and another occurrence on one start cannot be checked\. Nothing was changed\.$/;
+      const cannot = /its repeat rule is not one this server can step through, and the edited occurrence of 2027-02-11T09:00:00 has a start of its own, so whether the move would leave it and another occurrence on one start cannot be checked\. Pass recurrenceRule too, with the whole rule the series is to have\. Nothing was changed\.$/;
       const sundays = swapped(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;WKST=SU' });
       await refusesAll(record([sundays, FOLLOWER, OWN]), { start }, cannot);
       await changeAll(record([sundays, FOLLOWER]), { start });
