@@ -2312,16 +2312,19 @@ the changes for `MAX_VTIMEZONE_SPAN_DAYS`, a century, from the record's earliest
 end of the year 9999 if that comes first; after that another client reads the event, and any edited
 occurrence dated later, an hour out for part of the year. A stored definition with no `TZUNTIL`,
 the form the web app and this server both write for such a series, is left alone and assumed not
-to run out: only that line is looked for, not whether the definition's own yearly rules end, it
-has none, or an occurrence now comes before its first change. A menu rule whose end lies past either limit is refused
-with `SeriesTooLongError`, or treated as having no end where the caller says it was already
-stored. A record carrying `RDATE` is refused outright.
+to run out, whoever wrote it, unless a time in the record now comes before the definition's first
+date; then it is replaced. Whether its own yearly rules end, or it has none, is not looked at. A
+menu rule whose end lies past either limit is refused with `SeriesTooLongError`, or treated as
+having no end where the caller says it was already stored. A record carrying `RDATE` is refused outright.
 
 **The form of a definition is the web app's** (measured 2026-12-25, #146): one part for each half of
 the year with a yearly `RRULE`, or a single part from the event's start for a zone that keeps one
 offset. It is written where the runtime's own changes across the span are exactly those of one
-yearly rule. Elsewhere (a span across a change of rule, or a zone such as Africa/Cairo whose change
-no weekday-of-month rule gives) each change is listed on its own. Three things differ from the app's block:
+yearly rule, and the change in force when the span starts is one of them. Otherwise each change is
+listed on its own: for a span across a change of rule, for one that starts before the rule has made
+its first change (New York on 1 February 2007), and for a long span in Africa/Cairo, Asia/Gaza or
+Asia/Hebron, whose changes keep to one weekday rule only for some years at a time (a short event
+there gets the yearly form). Three things differ from the app's block:
 
 - there is no `LAST-MODIFIED`, which is the stamp of the app's server's zone data;
 - both parts start in the first year from which the two together give the runtime's offsets, no

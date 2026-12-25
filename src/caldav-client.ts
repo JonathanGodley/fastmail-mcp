@@ -3532,14 +3532,27 @@ function untilEndMs({ rule, at }: SteppableSeries, last: LastOccurrence, lastEnd
   return resolveCalendarInstantMs(until, at.untilZone ?? at.zone) + lastEndMs - resolveCalendarInstantMs(last.start, at.zone);
 }
 
+/** The first instant a stored definition gives an offset for: the earliest start of its parts. Undefined where one cannot be read. */
+function definitionStartMs(definition: string): number | undefined {
+  const starts = definition.split(/^BEGIN:(?:STANDARD|DAYLIGHT)[ \t]*$/im).slice(1).map(part => {
+    const start = formatICalDate(parseICalValue(part, 'DTSTART')?.trim() ?? '');
+    const offset = /^([+-])(\d{2})(\d{2})(\d{2})?$/.exec(parseICalValue(part, 'TZOFFSETFROM')?.trim() ?? '');
+    if (!start || !offset) return NaN;
+    const [sign, h, m, s] = [offset[1] === '-' ? -1 : 1, ...offset.slice(2).map(n => Number(n ?? 0))];
+    return parseICalDateAsUTC(start).getTime() - sign * (h * 3600 + m * 60 + s) * 1000;
+  });
+  const first = Math.min(...starts);
+  return Number.isFinite(first) ? first : undefined;
+}
+
 /**
  * Recompute the VTIMEZONE block(s) a record's current values need (#166): one span shared by
  * every zone, covering every VEVENT of the record. Must run after every other patch, so it reads
  * the FINAL values, and before `removeOrphanedVTimezones`.
  *
- * On a record that repeats (#146), a definition with no TZUNTIL is left as it is: that is how the
- * web app and this server write one for a series with no end, and it is assumed not to run out;
- * whether its own rules end, or its first change is before every occurrence, is not checked.
+ * On a record that repeats (#146), a definition with no TZUNTIL is left as it is unless it starts
+ * after the record's earliest instant: that is how the web app and this server write one for a
+ * series with no end, and it is assumed not to run out; whether its own rules end is not checked.
  * One that is generated reaches the last occurrence, or the rule's UNTIL plus the length of an
  * occurrence, as the web app bounds one. When there is no end to reach (a rule with none, or one
  * the stepper cannot take), it repeats yearly and has no TZUNTIL; a zone with no yearly rule gets
@@ -3592,7 +3605,7 @@ export function regenerateVTimezones(icalData: string, lineEnding: string, overl
     const stored = extractVTimezoneBlocks(lines).map(b => ({ tzid: b.tzid, text: lines.slice(b.start, b.end + 1).join('\n') }));
     zoneTzids = zoneTzids.filter(tzid => {
       const own = stored.filter(b => b.tzid === tzid);
-      return own.length === 0 || own.some(b => hasICalProperty(b.text, 'TZUNTIL'));
+      return own.length === 0 || own.some(b => hasICalProperty(b.text, 'TZUNTIL') || (definitionStartMs(b.text) ?? earliestMs) > earliestMs);
     });
   }
 
