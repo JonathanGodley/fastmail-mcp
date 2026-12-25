@@ -757,6 +757,14 @@ describe('bulk and event details', () => {
       assert.ok(!('4_edited_times' in same));
     });
 
+    it('states where occurrences then share a start', async () => {
+      const key = '4_shared_starts';
+      assert.equal((await show('update', { series: true, start: 'x' }, { series: { firstStart, sharedStarts: 2 } }))[key], '2 starts now have more than one occurrence');
+      const one = { on: '2026-02-05T12:00:00', title: '' };
+      assert.equal((await show('update', { occurrence: 'x', start: 'y' }, { occurrence: { ...one, sharesStart: true } }))[key], 'another occurrence of the series starts at that time too');
+      assert.ok(!(key in await show('update', { occurrence: 'x' }, { occurrence: one })));
+    });
+
     it('states what moving a series to another date does beside moving it', async () => {
       const move = { from: '2026-01-15T12:00:00', rule: { before: 'monthly on the 3rd Thursday', after: 'weekly on Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday' },
         undeleted: ['2026-02-05T12:00:00'], extra: 1, fewer: { before: 6, after: 5, until: '2026-03-01T23:59:59' } };

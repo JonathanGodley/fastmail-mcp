@@ -803,10 +803,12 @@ describe('update_calendar_event series: a move to another date', () => {
       assert.ok((await changeAll(record([past]), { ...move, recurrenceRule: { frequency: 'weekly' } })).blocks[0].includes('RRULE:FREQ=WEEKLY'));
     });
 
-    it('still may not put an edited occurrence on the new first start', async () => {
-      await refusesAll(record([ended, edited]), { start: '2027-03-15T09:00:00', moveSeriesTo: true }, /the edited occurrence of 2027-02-15T09:00:00, which would then start at 2027-03-15T09:00:00, would have the same start as another occurrence/);
-      await refusesAll(record([ended, edited, vevent(at('RECURRENCE-ID', '20270222T090000'), at('DTSTART', '20270315T090000'), 'DURATION:PT1H', 'SEQUENCE:3')]),
-        { start: '2027-03-01T09:00:00', moveSeriesTo: true }, /already has the same start as another occurrence/);
+    it('may put an edited occurrence on the new first start, and keep two on one', async () => {
+      const first = await changeAll(record([ended, edited]), { start: '2027-03-15T09:00:00', moveSeriesTo: true });
+      assert.equal(first.result.series?.sharedStarts, 1);
+      const two = await changeAll(record([ended, edited, vevent(at('RECURRENCE-ID', '20270222T090000'), at('DTSTART', '20270315T090000'), 'DURATION:PT1H', 'SEQUENCE:3')]),
+        { start: '2027-03-01T09:00:00', moveSeriesTo: true });
+      assert.equal(two.result.series?.sharedStarts, 1);
     });
 
     it('leaves a series whose edited occurrences can be read, and which can be read by its id', async () => {
@@ -938,10 +940,10 @@ describe('update_calendar_event series: another time zone', () => {
     await changeAll(record([SERIES, allDay]), { start: '2027-01-07T11:00:00' });
   });
 
-  it('is refused where two occurrences would share a start, or that cannot be checked', async () => {
+  it('says where two occurrences then share a start, and is refused where that cannot be checked', async () => {
     // 18 February, 9:00 in New York, as an occurrence in a third zone.
     const third = swapped(TOKYO, { DTSTART: 'DTSTART;TZID=Asia/Tokyo:20270218T230000' });
-    await refusesAll(record([SERIES, third]), NINE, /the edited occurrence of 2027-02-25T09:00:00, which would then start at 2027-02-19T01:00:00, would have the same start as another occurrence/);
+    assert.equal((await rezone(record([SERIES, third]))).result.series?.sharedStarts, 1);
     const sundays = swapped(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;WKST=SU' });
     await refusesAll(record([sundays, OWN]), NINE, /whether the move would leave it and another occurrence on one start cannot be checked/);
     assert.ok((await rezone(record([sundays, FOLLOWER]))).blocks[0].includes('RRULE:FREQ=WEEKLY;WKST=SU'));
@@ -1169,10 +1171,10 @@ describe('update_calendar_event series: between all-day and timed', () => {
     await refusesAll(stray, toDays, /a deleted or edited occurrence of it is stored in a form that cannot be moved with the series/);
   });
 
-  it('is refused where two occurrences would share a start, a clock with no zone being that clock in UTC', async () => {
+  it('says where two occurrences then share a start, a clock with no zone being that clock in UTC, and is refused where that cannot be checked', async () => {
     const midnight = timed('20270208', at('DTSTART', '20270215T000000'), 'DURATION:PT1H');
-    await refusesAll(record([TIMED, midnight]), toDays, /the edited occurrence of 2027-02-08T11:00:00, which would then start at 2027-02-15, would have the same start as another occurrence/);
-    await changeAll(record([TIMED, timed('20270208', at('DTSTART', '20270215T001000'), 'DURATION:PT1H')]), toDays);
+    assert.equal((await changeAll(record([TIMED, midnight]), toDays)).result.series?.sharedStarts, 1);
+    assert.equal((await changeAll(record([TIMED, timed('20270208', at('DTSTART', '20270215T001000'), 'DURATION:PT1H')]), toDays)).result.series?.sharedStarts, undefined);
     const sundays = swapped(TIMED, { RRULE: 'RRULE:FREQ=WEEKLY;WKST=SU' });
     await refusesAll(record([sundays, midnight]), toDays, /its repeat rule is not one this server can step through/);
     await changeAll(record([sundays]), toDays);
@@ -1279,78 +1281,79 @@ describe('update_calendar_event series: a move that is refused', () => {
   describe('two occurrences left on one start', () => {
     /** The occurrence of 11 February, edited to start at `clock`. */
     const ownAt = (clock: string) => swapped(OWN, { DTSTART: at('DTSTART', clock) });
-    const shares = (named: string, starts: string) => new RegExp(`the edited occurrence of ${named}, which would then start at ${starts}, would have the same start as another occurrence, and the calendar server shows only one of the two\\. `
-      + 'Give that occurrence another start first, with occurrence in place of series, or move the series to another time\\. Nothing was changed\\.$');
+    /** How many starts the result says are shared after the change. */
+    const shared = async (stored: string, fields: Parameters<typeof changeAll>[1]) => (await changeAll(stored, fields)).result.series?.sharedStarts;
 
-    it('an edited one and one of the rule, whichever date it is on', async () => {
+    it('are told: an edited one and one of the rule, whichever date it is on', async () => {
       const stored = record([SERIES, ownAt('20270218T110000')]);
-      await refusesAll(stored, { start }, shares('2027-02-11T09:00:00', '2027-02-18T11:00:00'));
-      await refusesAll(record([SERIES, ownAt('20270107T110000')]), { start }, shares('2027-02-11T09:00:00', '2027-01-07T11:00:00'));
+      const { result } = await changeAll(stored, { start });
+      assert.equal(result.series?.sharedStarts, 1);
+      assert.match(updateCalendarEventContent(result, '')[0].text, / 1 start now has more than one occurrence\./);
+      assert.equal((await accepted(makeServer(stored).client.planCalendarUpdate(UID, { series: true, start }))).series?.sharedStarts, 1);
+      assert.equal(await shared(record([SERIES, ownAt('20270107T110000')]), { start }), 1);
       const date = { start: '2027-01-08T09:00:00', moveSeriesTo: true };
-      await refusesAll(record([SERIES, ownAt('20270219T090000')]), date, shares('2027-02-11T09:00:00', '2027-02-19T09:00:00'));
+      assert.equal(await shared(record([SERIES, ownAt('20270219T090000')]), date), 1);
+      const other = vevent(at('RECURRENCE-ID', '20270304T090000'), at('DTSTART', '20270225T110000'), 'DURATION:PT1H', 'SEQUENCE:3');
+      const two = await changeAll(record([SERIES, ownAt('20270218T110000'), other]), { start });
+      assert.equal(two.result.series?.sharedStarts, 2);
+      assert.match(updateCalendarEventContent(two.result, '')[0].text, / 2 starts now have more than one occurrence\./);
       // Another time, another date, and the date the edited one itself then stands for.
-      for (const clock of ['20270218T110100', '20270219T110000', '20270211T110000']) await changeAll(record([SERIES, ownAt(clock)]), { start });
-      await changeAll(stored, { title });
-      await changeAll(stored, { start: '2027-01-07T09:00:00', title });
+      for (const clock of ['20270218T110100', '20270219T110000', '20270211T110000']) assert.equal(await shared(record([SERIES, ownAt(clock)]), { start }), undefined);
+      assert.equal(await shared(stored, { title }), undefined);
+      assert.equal(await shared(stored, { start: '2027-01-07T09:00:00', title }), undefined);
     });
 
     it('unless the other one is deleted, edited to another start or past the end of the rule', async () => {
-      const own = ownAt('20270121T110000');
-      await changeAll(record([SERIES, own]), { start });
+      assert.equal(await shared(record([SERIES, ownAt('20270121T110000')]), { start }), undefined);
       const vacates = swapped(FOLLOWER, { DTSTART: at('DTSTART', '20270129T080000') });
-      await changeAll(record([SERIES, vacates, ownAt('20270128T110000')]), { start });
+      assert.equal(await shared(record([SERIES, vacates, ownAt('20270128T110000')]), { start }), undefined);
       const ended = swapped(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;UNTIL=20270212T125959Z' });
-      await changeAll(record([ended, ownAt('20270218T110000')]), { start });
-      await refusesAll(record([ended, ownAt('20270204T110000')]), { start }, shares('2027-02-11T09:00:00', '2027-02-04T11:00:00'));
+      assert.equal(await shared(record([ended, ownAt('20270218T110000')]), { start }), undefined);
+      assert.equal(await shared(record([ended, ownAt('20270204T110000')]), { start }), 1);
     });
 
-    it('an edited one where another, stored after it, was moved from', async () => {
-      const cleared = (starts: string) => new RegExp(`the edited occurrence of 2027-02-11T09:00:00, which would then start at ${starts}, would be where another edited occurrence, stored after it, was moved from, and the calendar server would not show it\\. `
-        + 'Give that occurrence another start first, with occurrence in place of series, or move the series to another time\\. Nothing was changed\\.$');
+    it('one where another, stored after it, was moved from is stored after that other, so that the server lists it', async () => {
       const vacates = swapped(FOLLOWER, { DTSTART: at('DTSTART', '20270130T080000') });
-      await refusesAll(record([SERIES, ownAt('20270128T110000'), vacates]), { start }, cleared('2027-01-28T11:00:00'));
+      const names = (blocks: string[][]) => blocks.slice(1).map(b => b.find(l => l.startsWith('RECURRENCE-ID'))!.slice(-15));
+      const { blocks, result } = await changeAll(record([SERIES, ownAt('20270128T110000'), vacates]), { start });
+      assert.deepEqual(names(blocks), ['20270128T110000', '20270211T110000']);
+      assert.equal(result.series?.sharedStarts, undefined);
       const date = { start: '2027-01-08T09:00:00', moveSeriesTo: true };
-      await refusesAll(record([SERIES, ownAt('20270129T090000'), vacates]), date, cleared('2027-01-29T09:00:00'));
-      await changeAll(record([SERIES, vacates, ownAt('20270129T090000')]), date);
+      assert.deepEqual(names((await changeAll(record([SERIES, ownAt('20270129T090000'), vacates]), date)).blocks), ['20270129T090000', '20270212T090000']);
+      // As they were where neither is there.
+      assert.deepEqual(names((await changeAll(record([SERIES, ownAt('20270128T113000'), vacates]), { start })).blocks), ['20270211T110000', '20270128T110000']);
     });
 
     it('under a new rule with the times as they were', async () => {
       const weekly = vevent(at('DTSTART', '20270105T090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
       const own = (clock: string) => vevent(at('RECURRENCE-ID', '20270112T090000'), at('DTSTART', clock), 'DURATION:PT1H', 'SEQUENCE:3');
       const daily = { recurrenceRule: { frequency: 'daily', count: 20 } };
-      await refusesAll(record([weekly, own('20270115T090000')]), daily,
-        /the edited occurrence of 2027-01-12T09:00:00, which would then start at 2027-01-15T09:00:00, would have the same start as another occurrence, and the calendar server shows only one of the two\. Give that occurrence another start first, with occurrence in place of series, or pass another recurrenceRule\. Nothing was changed\.$/);
-      await changeAll(record([weekly, own('20270115T100000')]), daily);
+      assert.equal(await shared(record([weekly, own('20270115T090000')]), daily), 1);
+      assert.equal(await shared(record([weekly, own('20270115T100000')]), daily), undefined);
       await refusesAll(record([weekly, own('25270115T093000')]), { recurrenceRule: { frequency: 'daily' } }, /so whether the new rule would leave it and another occurrence on one start cannot be checked\. Give it another start in Fastmail first\. Nothing was changed\.$/);
       // The rule it has, passed back, changes nothing, though the two share a start.
-      await changeAll(record([weekly, own('20270119T090000')]), { title, recurrenceRule: { frequency: 'weekly', interval: 1 } });
+      assert.equal(await shared(record([weekly, own('20270119T090000')]), { title, recurrenceRule: { frequency: 'weekly', interval: 1 } }), undefined);
     });
 
-    it('that they had already, without advice this server would refuse', async () => {
+    it('that they had already, but for two edited copies of one occurrence, which are refused', async () => {
       const weekly = vevent(at('DTSTART', '20270121T090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
       const to = (named: string, clock: string) => vevent(at('RECURRENCE-ID', `${named}T090000`), at('DTSTART', clock), 'DURATION:PT1H', 'SEQUENCE:3');
-      const already = /the edited occurrence of 2027-02-04T09:00:00, which starts at 2027-02-06T15:00:00, already has the same start as another occurrence, and the calendar server shows only one of the two\. Give it another start in Fastmail first\. Nothing was changed\.$/;
       const pair = record([weekly, to('20270204', '20270206T150000'), to('20270211', '20270206T150000')]);
-      await refusesAll(pair, { start: '2027-01-21T11:00:00' }, already);
-      await refusesAll(pair, { recurrenceRule: { frequency: 'monthly' } }, already);
-      // One stored on a start that another, stored after it, left.
-      await refusesAll(record([weekly, to('20270204', '20270218T090000'), to('20270218', '20270219T090000')]), { start: '2027-01-28T09:00:00', moveSeriesTo: true },
-        /the edited occurrence of 2027-02-04T09:00:00, which starts at 2027-02-18T09:00:00, is already not shown by the calendar server, because another edited occurrence, stored after it, was moved from there\. Give it another start in Fastmail first\. Nothing/);
+      assert.equal(await shared(pair, { start: '2027-01-21T11:00:00' }), 1);
+      assert.equal(await shared(pair, { recurrenceRule: { frequency: 'monthly' } }), 1);
       // One of the two is where the series puts it, as a day at midnight UTC.
       const elevens = vevent(at('DTSTART', '20270121T110000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
       const onDay = (named: string) => vevent(at('RECURRENCE-ID', `${named}T110000`), 'DTSTART;VALUE=DATE:20270204', 'DURATION:P1D', 'SEQUENCE:3');
-      await refusesAll(record([elevens, onDay('20270204'), onDay('20270211')]), { start: '2027-01-21T12:00:00' },
-        /the edited occurrence of 2027-02-04T11:00:00, which starts at 2027-02-04, already has the same start as another occurrence, and the calendar server shows only one of the two\. Give it another start in Fastmail first\. Nothing was changed\.$/);
-      // Two edited copies of one occurrence, with another edited elsewhere or without.
+      assert.equal(await shared(record([elevens, onDay('20270204'), onDay('20270211')]), { start: '2027-01-21T12:00:00' }), 1);
       const twice = [weekly, to('20270204', '20270204T090000'), to('20270204', '20270204T090000')];
-      const copies = /the edited occurrence of 2027-02-04T09:00:00, which starts at 2027-02-04T09:00:00, already has the same start as another occurrence, and the calendar server shows only one of the two\. Give it another start in Fastmail first\. Nothing was changed\.$/;
-      for (const stored of [record(twice), record([...twice, to('20270211', '20270212T100000')])]) {
+      const copies = /the edited occurrence of 2027-02-04T09:00:00, which starts at 2027-02-04T09:00:00, is stored in two edited copies, and the calendar server would not show both\. Give it another start in Fastmail first\. Nothing was changed\.$/;
+      for (const stored of [record(twice), record([...twice, to('20270211', '20270212T100000')]), record([...twice, to('20270211', '20270218T090000')])]) {
         await refusesAll(stored, { start: '2027-01-21T11:00:00' }, copies);
         await refusesAll(stored, { recurrenceRule: { frequency: 'monthly' } }, copies);
         await changeAll(stored, { title });
       }
       // A move that parts the two is made.
-      await changeAll(record([weekly, to('20270204', '20270211T090000')]), { start: '2027-01-21T11:00:00' });
+      assert.equal(await shared(record([weekly, to('20270204', '20270211T090000')]), { start: '2027-01-21T11:00:00' }), undefined);
     });
 
     it('a day and a time, the day being at midnight UTC', async () => {
@@ -1358,23 +1361,22 @@ describe('update_calendar_event series: a move that is refused', () => {
       const allDay = vevent(day('DTSTART', '20270105'), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=5', 'SEQUENCE:3');
       const timed = (clock: string) => vevent(day('RECURRENCE-ID', '20270112'), at('DTSTART', clock), 'DURATION:PT1H', 'SEQUENCE:3');
       const next = { start: '2027-01-06', end: '2027-01-07', moveSeriesTo: true };
-      await refusesAll(record([allDay, timed('20270120T110000')]), next, shares('2027-01-12', '2027-01-20T11:00:00'));
-      await changeAll(record([allDay, timed('20270120T100000')]), next);
+      assert.equal(await shared(record([allDay, timed('20270120T110000')]), next), 1);
+      assert.equal(await shared(record([allDay, timed('20270120T100000')]), next), undefined);
 
       const daily = vevent(at('DTSTART', '20270105T090000'), 'DURATION:PT30M', 'RRULE:FREQ=DAILY;COUNT=8', 'SEQUENCE:3');
       const onDay = vevent(at('RECURRENCE-ID', '20270107T090000'), day('DTSTART', '20270109'), 'DURATION:P1D', 'SEQUENCE:3');
-      await refusesAll(record([daily, onDay]), { start: '2027-01-05T11:00:00', end: '2027-01-05T11:30:00' }, shares('2027-01-07T09:00:00', '2027-01-09'));
-      await changeAll(record([daily, onDay]), { start: '2027-01-05T12:00:00', end: '2027-01-05T12:30:00' });
+      assert.equal(await shared(record([daily, onDay]), { start: '2027-01-05T11:00:00', end: '2027-01-05T11:30:00' }), 1);
+      assert.equal(await shared(record([daily, onDay]), { start: '2027-01-05T12:00:00', end: '2027-01-05T12:30:00' }), undefined);
 
       const floating = vevent('DTSTART:20270105T090000', 'DURATION:PT1H', 'RRULE:FREQ=DAILY', 'SEQUENCE:3');
       const floatDay = vevent('RECURRENCE-ID:20270107T090000', day('DTSTART', '20270109'), 'DURATION:P1D', 'SEQUENCE:3');
-      await refusesAll(record([floating, floatDay], []), { start: '2027-01-05T00:00:00' }, shares('2027-01-07T09:00:00', '2027-01-09'));
-      await changeAll(record([floating, floatDay], []), { start: '2027-01-05T11:00:00' });
+      assert.equal(await shared(record([floating, floatDay], []), { start: '2027-01-05T00:00:00' }), 1);
+      assert.equal(await shared(record([floating, floatDay], []), { start: '2027-01-05T11:00:00' }), undefined);
     });
 
     it('two edited ones, the one that moves with the series included', async () => {
-      const moved = ownAt('20270128T110000');
-      await refusesAll(record([SERIES, FOLLOWER, moved]), { start }, shares('2027-02-11T09:00:00', '2027-01-28T11:00:00'));
+      assert.equal(await shared(record([SERIES, FOLLOWER, ownAt('20270128T110000')]), { start }), 1);
     });
 
     it('on an all-day and a floating series too', async () => {
@@ -1382,12 +1384,12 @@ describe('update_calendar_event series: a move that is refused', () => {
       const allDay = vevent(day('DTSTART', '20270117'), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
       const onDay = (value: string) => vevent(day('RECURRENCE-ID', '20270124'), day('DTSTART', value), 'DURATION:P1D', 'SEQUENCE:3');
       const move = { start: '2027-01-18', moveSeriesTo: true };
-      await refusesAll(record([allDay, onDay('20270201')], []), move, shares('2027-01-24', '2027-02-01'));
-      await changeAll(record([allDay, onDay('20270202')], []), move);
+      assert.equal(await shared(record([allDay, onDay('20270201')], []), move), 1);
+      assert.equal(await shared(record([allDay, onDay('20270202')], []), move), undefined);
       const floating = vevent('DTSTART:20270107T090000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
       const floats = (clock: string) => vevent('RECURRENCE-ID:20270114T090000', `DTSTART:${clock}`, 'DURATION:PT1H', 'SEQUENCE:3');
-      await refusesAll(record([floating, floats('20270121T110000')], []), { start }, shares('2027-01-14T09:00:00', '2027-01-21T11:00:00'));
-      await changeAll(record([floating, floats('20270121T100000')], []), { start });
+      assert.equal(await shared(record([floating, floats('20270121T110000')], []), { start }), 1);
+      assert.equal(await shared(record([floating, floats('20270121T100000')], []), { start }), undefined);
     });
 
     it('is not checked, and so refused, where the rule or a start cannot be read for it', async () => {

@@ -3,7 +3,7 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, updateCalendarEventContent } from './caldav-client.js';
+import { CALENDAR_MAX_OCCURRENCES_PER_SERIES, CalDAVCalendarClient, updateCalendarEventContent } from './caldav-client.js';
 import type { UpdateEventFields } from './caldav-client.js';
 import { InvalidInputError, resolveCalendarInstantMs } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
@@ -621,39 +621,24 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     await refuses(record([SERIES.map(l => l.replace('SEQUENCE:3', 'SEQUENCE:x'))]), THURSDAYS, { title }, /occurrence would be refused: the revision number/);
   });
 
-  it('a new start another occurrence already has', async () => {
-    const taken = /cannot be moved to start at "2027-02-04T09:00:00": another occurrence of the series starts then, and the calendar server would show only one of them\. Nothing was changed\./;
-    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-02-04T09:00:00' }, taken);
-    // The other is one that was itself moved there.
+  it('a new start another occurrence already has, where the rule cannot be stepped to that other one', async () => {
+    const sundays = record([SERIES.map(l => (l.startsWith('RRULE') ? 'RRULE:FREQ=WEEKLY;WKST=SU' : l))]);
+    await refuses(sundays, THURSDAYS, { occurrence: FOURTH, start: '2027-02-04T09:00:00' },
+      /cannot be moved to start at "2027-02-04T09:00:00": another occurrence of the series starts then, the calendar server would show only one of them, and the repeat rule is not one this server can work the other out from\. Nothing was changed\./);
+    // An edited one is known from its own block, whatever the rule is.
     const moved = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270211T090000`, `DTSTART;TZID=${SYDNEY}:20270202T150000`, 'DURATION:PT1H');
-    await refuses(record([SERIES, moved]), THURSDAYS, { occurrence: FOURTH, start: '2027-02-02T15:00:00' }, /another occurrence of the series starts then/);
-    // Its own start is no other's.
-    await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: FOURTH, end: '2027-01-28T12:00:00' });
+    const added = sundays.replace('END:VCALENDAR', [...moved, 'END:VCALENDAR'].join('\r\n'));
+    assert.equal((await change(added, THURSDAYS, { occurrence: FOURTH, start: '2027-02-02T15:00:00' })).result.sharesStart, true);
   });
 
-  it('a day and a time at midnight UTC, of which the calendar server would show one', async () => {
-    const elevens = THURSDAYS.map(day => day.replace('T090000', 'T110000'));
-    const series = SERIES.map(line => line.replace('T090000', 'T110000'));
-    const named = `RECURRENCE-ID;TZID=${SYDNEY}:20270204T110000`;
-    const moved = { occurrence: '2027-02-04T11:00:00', start: '2027-01-28', end: '2027-01-29' };
-    await refuses(record([series]), elevens, moved, /cannot be moved to start at "2027-01-28": another occurrence of the series starts then/);
-    await change(record([series]), elevens, { ...moved, start: '2027-01-29', end: '2027-01-30' });
-    const over = record([series, vevent(named, 'DTSTART;VALUE=DATE:20270128', 'DURATION:P1D')]);
-    await refuses(over, elevens, { occurrence: '2027-01-28T11:00:00', title }, /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/);
-  });
-
-  it('an occurrence hidden behind another at its start', async () => {
+  it('an occurrence hidden behind another at its start, where the rule cannot be stepped to it', async () => {
+    const over = record([SERIES.map(l => (l.startsWith('RRULE') ? 'RRULE:FREQ=WEEKLY;WKST=SU' : l)),
+      vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H')]);
     const hides = /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/;
-    const at = (rid: string, start: string) => vevent(`RECURRENCE-ID;TZID=${SYDNEY}:${rid}`, `DTSTART;TZID=${SYDNEY}:${start}`, 'DURATION:PT1H', 'SUMMARY:Moved');
-    const over = record([SERIES, at('20270204T090000', '20270128T090000')]);
     await refuses(over, THURSDAYS, { occurrence: FOURTH, title }, hides);
-    await refuses(record([SERIES, at('20270128T090000', '20270202T150000'), at('20270204T090000', '20270202T150000')]), THURSDAYS, { occurrence: FOURTH, title }, hides);
     await assert.rejects(() => makeServer(over, THURSDAYS).client.getCalendarEventById(UID, FOURTH), hides);
-    // The one that is shown can be changed where it stands.
-    assert.equal((await change(over, THURSDAYS, { occurrence: '2027-02-04T09:00:00', title })).result.unconfirmed, undefined);
-    // Moved off, it uncovers the other, which is a second change to the series.
-    await assert.rejects(() => makeServer(over, THURSDAYS).client.updateCalendarEvent(UID, { occurrence: '2027-02-04T09:00:00', start: '2027-02-02T15:00:00' }),
-      /the calendar server shows another occurrence at the start this one had, which the two shared/);
+    // Moving the one shown away uncovers it, which is no other change.
+    assert.equal((await change(over, THURSDAYS, { occurrence: '2027-02-04T09:00:00', start: '2027-02-02T15:00:00' })).result.unconfirmed, undefined);
   });
 
   it('an occurrence taken from an expansion that names none', async () => {
@@ -1097,7 +1082,7 @@ describe('one occurrence of a floating series', () => {
     assert.deepEqual(times(blocks[1]), ['RECURRENCE-ID:20271003T023000', 'DTSTART:20271005T090000', 'DURATION:PT1H']);
     assert.deepEqual((await plan(camp(moved), { occurrence: THIRD, title: 'x' })).occurrence, { on: THIRD, title: 'Camp', now: '2027-10-05T08:00:00' });
     await refuses(camp(), SUNDAYS, { occurrence: '2027-10-10T02:30:00', title: 'x' }, /is not a current occurrence of "Camp"/);
-    await refuses(camp(), SUNDAYS, { occurrence: THIRD, start: '2027-09-26T02:30:00' }, /cannot be moved to start at "2027-09-26T02:30:00": another occurrence of the series starts then/);
+    assert.equal((await change(camp(), SUNDAYS, { occurrence: THIRD, start: '2027-09-26T02:30:00' })).result.sharesStart, true);
   });
 
   it('shown back its own times, changes nothing', async () => {
@@ -1330,10 +1315,162 @@ describe('an edited occurrence of an all-day series stored as a clock with no zo
     const moved = edited('DURATION:P1D', 'DTSTART:20270210T133000');
     const { client } = makeServer(stored(moved), DAYS);
     assert.deepEqual((await client.planCalendarUpdate(UID, { occurrence: EIGHTH, title: 'Count' })).occurrence, { on: EIGHTH, title: 'Stocktake', now: '2027-02-10' });
-    // On the day that one is on, at midnight, where the server shows both; at the same moment it shows one.
+    // On the day that one is on, at midnight, where the server shows both; at the same moment they share a start.
     const other = await change(stored(moved), DAYS, { occurrence: '2027-02-15', start: '2027-02-10' });
-    assert.equal(other.result.unconfirmed, undefined);
-    await refuses(stored(edited('DURATION:PT2H', 'DTSTART:20270210T000000')), DAYS, { occurrence: '2027-02-15', start: '2027-02-10' }, /another occurrence of the series starts then/);
+    assert.deepEqual([other.result.unconfirmed, other.result.sharesStart], [undefined, undefined]);
+    const both = await change(stored(edited('DURATION:PT2H', 'DTSTART:20270210T000000')), DAYS, { occurrence: '2027-02-15', start: '2027-02-10' });
+    assert.deepEqual([both.result.unconfirmed, both.result.sharesStart], [undefined, true]);
+  });
+});
+
+describe('two occurrences at one start', () => {
+  const title = 'New';
+  const at = (rid: string, start: string, ...more: string[]) => vevent(`RECURRENCE-ID;TZID=${SYDNEY}:${rid}T090000`, `DTSTART;TZID=${SYDNEY}:${start}`, 'DURATION:PT1H', ...more);
+  const OVER = at('20270204', '20270128T090000', 'SUMMARY:Moved');
+  const FIFTH = '2027-02-04T09:00:00';
+  /** Every row of a listing of January to March, as [the occurrence, its start, its end, its title]; the first occurrence has no recurrenceId. */
+  async function rows(data: string, starts: string[], options?: ServerOptions, days = ['2027-01-01', '2027-03-01']) {
+    const { client, dav } = makeServer(data, starts, options);
+    (dav as any).calendarMultiGet = mock.fn(async ({ objectUrls }: { objectUrls: string[] }) => objectUrls.map(href => ({ href, props: { getetag: '"v0"', calendarData: data } })));
+    const { events } = await accepted(client.getCalendarEvents(undefined, 50, days[0], days[1]));
+    assert.ok(events.every(e => e.isRecurring));
+    return events.map(e => [e.recurrenceId ?? 'first', e.start, e.end, e.title]);
+  }
+  const both = [[FOURTH, FOURTH, '2027-01-28T10:00:00', 'Planning'], [FIFTH, FOURTH, '2027-01-28T10:00:00', 'Moved']];
+  const at28 = (listed: unknown[][]) => listed.filter(([, start]) => start === FOURTH).sort();
+
+  it('are both listed, the one the server leaves out from the rule or from its own block', async () => {
+    const plain = await rows(record([SERIES]), THURSDAYS);
+    const listed = await rows(record([SERIES, OVER]), THURSDAYS);
+    assert.equal(listed.length, plain.length, 'none is lost, and none is there twice');
+    assert.deepEqual(at28(listed), both);
+    const edited = at('20270128', '20270202T150000', 'SUMMARY:Early');
+    for (const pair of [[edited, at('20270204', '20270202T150000', 'SUMMARY:Late')], [at('20270204', '20270202T150000', 'SUMMARY:Late'), edited]]) {
+      const two = await rows(record([SERIES, ...pair]), THURSDAYS);
+      assert.equal(two.length, plain.length);
+      assert.deepEqual(two.filter(([, start]) => start === '2027-02-02T15:00:00').map(row => row[3]).sort(), ['Early', 'Late']);
+    }
+    // The first occurrence has no name in a listing, hidden or not.
+    assert.deepEqual((await rows(record([SERIES, at('20270204', '20270107T090000', 'SUMMARY:Moved')]), THURSDAYS)).slice(0, 2).sort(),
+      [[FIFTH, '2027-01-07T09:00:00', '2027-01-07T10:00:00', 'Moved'], ['first', '2027-01-07T09:00:00', '2027-01-07T10:00:00', 'Planning']]);
+    // A server that lists both itself has neither added to.
+    const own = expand(record([SERIES]), THURSDAYS, 0, Infinity).find(b => b.includes('RECURRENCE-ID:20270127T220000Z'))!;
+    assert.deepEqual(at28(await rows(record([SERIES, OVER]), THURSDAYS, { shows: blocks => [...blocks, own] })), both);
+    // A deleted occurrence is not one, and a window that holds neither lists neither.
+    assert.equal((await rows(record([SERIES, at('20270204', '20270121T090000')]), THURSDAYS)).filter(([, start]) => start === '2027-01-21T09:00:00').length, 1);
+    assert.deepEqual(await rows(record([SERIES, OVER]), THURSDAYS, undefined, ['2027-02-11', '2027-02-11']), [['2027-02-11T09:00:00', '2027-02-11T09:00:00', '2027-02-11T10:00:00', 'Planning']]);
+  });
+
+  it('are listed on an all-day and a floating series, and where one is a day and the other a time', async () => {
+    const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
+    const days = ['20270104', '20270111', '20270118'];
+    const allDay = vevent(day('DTSTART', days[0]), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=3', 'SUMMARY:Stocktake');
+    assert.deepEqual((await rows(record([allDay, vevent(day('RECURRENCE-ID', days[1]), day('DTSTART', days[2]), 'DURATION:P2D', 'SUMMARY:Moved')], []), days)).sort(), [
+      ['2027-01-11', '2027-01-18', '2027-01-20', 'Moved'], ['2027-01-18', '2027-01-18', '2027-01-19', 'Stocktake'], ['first', '2027-01-04', '2027-01-05', 'Stocktake']]);
+    // 11:00 in Sydney is midnight UTC, where the server has a day start.
+    assert.deepEqual((await rows(record([allDay, vevent(day('RECURRENCE-ID', days[1]), `DTSTART;TZID=${SYDNEY}:20270118T110000`, 'DURATION:PT1H', 'SUMMARY:Moved')]), days)).sort(), [
+      ['2027-01-11', '2027-01-18T11:00:00', '2027-01-18T12:00:00', 'Moved'], ['2027-01-18', '2027-01-18', '2027-01-19', 'Stocktake'], ['first', '2027-01-04', '2027-01-05', 'Stocktake']]);
+    const clocks = days.map(d => `${d}T080000`);
+    const floating = vevent(`DTSTART:${clocks[0]}`, 'DTEND:20270104T093000', 'RRULE:FREQ=WEEKLY;COUNT=3', 'SUMMARY:Camp');
+    assert.deepEqual((await rows(record([floating, vevent(`RECURRENCE-ID:${clocks[1]}`, `DTSTART:${clocks[2]}`, 'DURATION:PT1H', 'SUMMARY:Moved')], []), clocks)).slice(1).sort(), [
+      ['2027-01-11T08:00:00', '2027-01-18T08:00:00', '2027-01-18T09:00:00', 'Moved'], ['2027-01-18T08:00:00', '2027-01-18T08:00:00', '2027-01-18T09:30:00', 'Camp']]);
+    // A clock with no zone in an all-day series, hidden by one stored after it at that time in UTC.
+    const marked = vevent(day('RECURRENCE-ID', days[1]), 'DTSTART:20270113T123000', 'DURATION:PT2H', 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE', 'SUMMARY:Kept');
+    const over = vevent(day('RECURRENCE-ID', days[2]), 'DTSTART:20270113T123000Z', 'DURATION:PT1H', 'SUMMARY:Moved');
+    assert.deepEqual((await rows(record([allDay, marked, over], []), days)).slice(1).sort(), [['2027-01-11', '2027-01-13', '2027-01-14', 'Kept'], ['2027-01-18', '2027-01-13T23:30:00', '2027-01-14T00:30:00', 'Moved']]);
+  });
+
+  it('is told apart where one was moved to the start another left, which the server lists by the order they are stored in', async () => {
+    const [left, took] = [at('20270128', '20270202T150000', 'SUMMARY:Left'), at('20270204', '20270128T090000', 'SUMMARY:Took')];
+    for (const blocks of [[left, took], [took, left]]) assert.equal(at28(await rows(record([SERIES, ...blocks]), THURSDAYS)).map(r => r[3]).join(), 'Took');
+  });
+
+  it('every occurrence is listed once, wherever two edited ones start and in whichever order they are stored', async () => {
+    const series = SERIES.filter(l => !l.startsWith('EXDATE'));
+    const names = ['20270114', '20270121', '20270128'];
+    const starts = [...names.map(day => `${day}T090000`), '20270119T150000'];
+    const iso = (clock: string) => clock.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})$/, '$1-$2-$3T$4:$5:$6');
+    for (const [a, b] of names.flatMap(x => names.filter(y => y !== x).map(y => [x, y]))) {
+      for (const [startA, startB] of starts.flatMap(x => starts.map(y => [x, y]))) {
+        const listed = await rows(record([series, at(a, startA), at(b, startB)]), THURSDAYS, undefined, ['2027-01-08', '2027-02-03']);
+        const wanted = names.map(day => [iso(`${day}T090000`), iso(day === a ? startA : day === b ? startB : `${day}T090000`)]);
+        assert.deepEqual(listed.map(row => row.slice(0, 2)).sort(), wanted.sort(), `${a} at ${startA}, ${b} at ${startB}`);
+      }
+    }
+  });
+
+  it('count towards the most occurrences a listing takes of one series, in the window it is for', async () => {
+    // Daily for longer than that, each edited to one start: the server lists one of them.
+    const days = Array.from({ length: CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1 }, (_, i) => new Date(Date.UTC(2010, 0, 1 + i)).toISOString().slice(0, 10).replace(/-/g, ''));
+    const daily = SERIES.filter(l => !l.startsWith('EXDATE')).map(l => (l.startsWith('RRULE') ? 'RRULE:FREQ=DAILY' : l.startsWith('DTSTART') ? `DTSTART;TZID=${SYDNEY}:20100101T090000` : l));
+    const crowded = record([daily, ...days.map(day => at(day, '20270202T150000'))]);
+    await assert.rejects(() => rows(crowded, ['20270218T090000'], undefined, ['2027-02-02', '2027-02-02']).catch((err: Error) => { throw new Error(err.message); }), /expands to \d+ occurrences in the range searched for this window/);
+    assert.equal((await rows(crowded, ['20270218T090000'], undefined, ['2027-02-18', '2027-02-18'])).length, 1);
+  });
+
+  it('are both read by the starts the series gave them', async () => {
+    const { client } = makeServer(record([SERIES, OVER]), THURSDAYS);
+    for (const [occurrence, wanted] of [[FOURTH, 'Planning'], [FIFTH, 'Moved']]) {
+      const { event } = await accepted(client.getCalendarEventById(UID, occurrence));
+      assert.deepEqual([event.title, event.start, event.end], [wanted, FOURTH, '2027-01-28T10:00:00']);
+    }
+    // Deleted, it is not one that is hidden.
+    await assert.rejects(() => makeServer(record([SERIES, at('20270204', '20270121T090000')]), THURSDAYS).client.getCalendarEventById(UID, '2027-01-21T09:00:00'), /is not a current occurrence/);
+  });
+
+  it('is how one occurrence can be left, with no exclusion, and the result and the plan say so', async () => {
+    const { blocks, result, stored } = await change(record([SERIES]), THURSDAYS, { occurrence: FIFTH, start: FOURTH });
+    assert.deepEqual(blocks[0].filter(l => l.startsWith('EXDATE')), SERIES.filter(l => l.startsWith('EXDATE')));
+    assert.deepEqual(blocks[1].filter(l => /^(RECURRENCE-ID|DTSTART|DURATION)/.test(l)), [`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H']);
+    assert.deepEqual([result.sharesStart, result.unconfirmed], [true, undefined]);
+    assert.match(updateCalendarEventContent(result, '')[0].text, / Another occurrence of the series starts at that time too\./);
+    assert.equal(at28(await rows(stored(), THURSDAYS)).length, 2);
+    const planned = await makeServer(record([SERIES]), THURSDAYS).client.planCalendarUpdate(UID, { occurrence: FIFTH, start: FOURTH });
+    assert.equal(planned.occurrence?.sharesStart, true);
+    // Its own start is no other's.
+    assert.equal((await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: FOURTH, end: '2027-01-28T12:00:00' })).result.sharesStart, undefined);
+  });
+
+  it('can each be changed, and moved apart again', async () => {
+    const over = record([SERIES, OVER]);
+    for (const occurrence of [FOURTH, FIFTH]) {
+      const { result, stored } = await change(over, THURSDAYS, { occurrence, title });
+      assert.equal(result.unconfirmed, undefined, occurrence);
+      assert.deepEqual(at28(await rows(stored(), THURSDAYS)).find(([name]) => name === occurrence)?.[3], title);
+    }
+    for (const occurrence of [FOURTH, FIFTH]) {
+      const { result, stored } = await change(over, THURSDAYS, { occurrence, start: '2027-02-02T15:00:00' });
+      assert.deepEqual([result.unconfirmed, result.sharesStart], [undefined, undefined], occurrence);
+      const listed = await rows(stored(), THURSDAYS);
+      assert.equal(at28(listed).length, 1);
+      assert.equal(listed.find(([name]) => name === occurrence)?.[1], '2027-02-02T15:00:00');
+    }
+  });
+
+  it('a block that takes a start another left is stored after that other, and two that swap starts are still both read', async () => {
+    const [took, left] = [at('20270204', '20270202T150000', 'SUMMARY:Took'), at('20270128', '20270129T100000', 'SUMMARY:Left')];
+    const { blocks, result } = await change(record([SERIES, took, left]), THURSDAYS, { occurrence: FIFTH, start: FOURTH });
+    assert.deepEqual(blocks.slice(1).map(b => b.find(l => l.startsWith('SUMMARY'))), ['SUMMARY:Left', 'SUMMARY:Took']);
+    assert.deepEqual([result.unconfirmed, result.sharesStart], [undefined, undefined]);
+    // One far from the change that the new order brings into the server's listing is no other change.
+    const far = await change(record([SERIES, at('20270225', '20270218T090000'), at('20270218', '20270219T150000')]), THURSDAYS, { occurrence: FOURTH, start: '2027-01-28T11:00:00' });
+    assert.equal(far.result.unconfirmed, undefined);
+    const swap = await change(record([SERIES, at('20270128', '20270204T090000', 'SUMMARY:A')]), THURSDAYS, { occurrence: FIFTH, start: FOURTH });
+    assert.equal(swap.result.unconfirmed, undefined);
+    const listed = await rows(swap.stored(), THURSDAYS);
+    assert.deepEqual(listed.filter(([name]) => [FOURTH, FIFTH].includes(name!)).map(row => row.slice(0, 2)).sort(), [[FOURTH, FIFTH], [FIFTH, FOURTH]]);
+  });
+
+  it('a write that stores the hidden one otherwise than asked is undone, and one that cannot be read again is not confirmed', async () => {
+    const over = record([SERIES, OVER]);
+    const { client } = makeServer(over, THURSDAYS, { stores: written => written.replace('SUMMARY:New', 'SUMMARY:Other') });
+    await assert.rejects(() => client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' }), /Nothing was changed: .* after the write the calendar server does not show the change on it/);
+    const offline = makeServer(over, THURSDAYS, { reread: 'fails' });
+    assert.match((await accepted(offline.client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' }))).unconfirmed?.failure ?? '', /^Not confirmed: /);
+  });
+
+  it('are refused where two edited copies stand for one occurrence', async () => {
+    await refuses(record([SERIES, OVER, OVER]), THURSDAYS, { occurrence: FIFTH, title }, /it stores more than one edited copy of that occurrence/);
   });
 });
 

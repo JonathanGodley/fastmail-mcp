@@ -507,6 +507,7 @@ input. `src/approval-preview.ts` puts them there
   A start of a repeating event, or of one occurrence, that daylight saving skips shows as `3_starts`, with when it really falls.
   A series made all-day or timed says so first, as `3_becomes`, then its free/busy as `3_free_busy` and
   each edited occurrence's new start as `4_edited_times`.
+  Starts that more than one occurrence then has show as `4_shared_starts`, for one occurrence too.
   A new length shows as `3_length`, with how many edited occurrences keep their own, and an `until` a move rewrites as `3_repeat_end`, each before and
   after, and a delete of a series create could not make again says so as `5_cannot_be_remade`.
   Making an event repeat shows `3_repeats` and follows the rule for any other update.
@@ -2702,11 +2703,11 @@ Two properties of that follow-up read are the load-bearing ones.
 It is **one request per calendar**, issued once the calendar has been walked and before the
 window filter — so round trips are bounded by the calendars in the window rather than by the
 rows. Bytes are not. It asks about every single-block resource (a single markerless block is
-exactly what an ordinary one-off event looks like) and, since the read also recovers the zone
-the expansion stripped (#257), every resource with a timed block; on a normal calendar nearly
-every resource qualifies and its stored payload is fetched a second time: budget for roughly
-double the data of the listing alone, in one extra request per calendar. Only a calendar of
-all-day series alone is not asked about.
+exactly what an ordinary one-off event looks like), every resource with a timed block, since the read also
+recovers the zone the expansion stripped (#257), and every series, since the expansion leaves out
+one of two occurrences at one start and the stored record holds it (`hiddenOccurrences`, #146). So
+every stored payload with a url is fetched a second time: budget for roughly double the data of the
+listing alone, in one extra request per calendar.
 
 And an **incomplete answer fails the whole listing** rather than returning the rows with the
 field left off: absence of `isRecurring` is the tool's statement that an event does not
@@ -2757,9 +2758,7 @@ an absence would deny. This is not the silent absence refused above: the row say
 own field, and `buildMalformedStructureNote` states once, in a trailing note, what
 that field means, as `buildEtcGmtZoneNote` does for its rows. `parseCalendarObjects` checks
 the payload it parses; `applyStoredRecord` checks the stored record it re-reads. Every
-resource the follow-up read asks about is judged on its stored record, so only a multi-block
-all-day series stored malformed, which is never re-read, goes unmarked on the listing;
-`get_calendar_event`, which reads the stored record, marks it.
+resource with a url is judged on its stored record, as `get_calendar_event` judges it.
 
 ## Local-time formatting and the U+202F trap
 

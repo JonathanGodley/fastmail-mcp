@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEventLeft, describeMoveEffects, describeNoChange, describeOwnLengths, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEventLeft, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -256,6 +256,7 @@ function repeatFields(plan: WritePlan): Record<string, string | undefined> {
     '3_free_busy': switched && `${switched.transparency}, for every occurrence`,
     '3_repeat_end': becomes(series?.ruleEnd),
     '4_after_the_end': pastEnd,
+    '4_shared_starts': series?.sharedStarts ? describeSharedStarts(series.sharedStarts) : plan.occurrence?.sharesStart && 'another occurrence of the series starts at that time too',
     '4_edited_times': switched?.edited ? `edited occurrences then start: ${describeStarts(switched.edited)}` : retimed,
     '4_kept_starts': keepStart,
     '4_fewer': fewer,
