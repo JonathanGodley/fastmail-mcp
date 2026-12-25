@@ -7,12 +7,17 @@
 // between, as in `server-authored-events.probe.mjs`. Three phases between them measure what a
 // later write to a stored series does: `tool` changes single occurrences of the series `create`
 // made through update_calendar_event, `app` does so on two series made by hand in the web app,
-// and `raw` writes the probe's own records. Two more need only the calendar `create` minted:
+// and `raw` writes the probe's own records. Three more need only the calendar `create` minted:
 //
 //   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
 //           this server generated; and whether the request header `X-Cyrus-rewrite-usedefaultalerts: F`
 //           keeps a series on its calendar's default reminders when a PUT gives one occurrence its
 //           own. Needs the built server, which makes three of its events. Removes all it makes.
+//   raw3    Where the server's expansion puts an occurrence whose clock time daylight saving skips
+//           (02:30 on 2027-03-14 in New York), as a series' first start and as a later one, checked
+//           against how this server reads such a time; and what the expansion and this server's own
+//           reads (needs the built server) give for an occurrence of an all-day series stored as a
+//           time with no zone, as the web app stores one. Removes all it makes.
 //   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
 //           to look at in the web app and for later phases. Refuses to add a second of either.
 //
@@ -36,6 +41,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs app     [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw     [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw2    [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw3    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
@@ -88,7 +94,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'invite', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'invite', 'cleanup', 'mail'];
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
@@ -580,7 +586,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw, raw2, invite: what a write to a stored series does ---------------------
+// --- tool, app, raw, raw2, raw3, invite: what a write to a stored series does ---------------
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -1233,7 +1239,7 @@ async function runRaw(calendarUrl) {
 // The values of these, and of the parameters, are the event's own; any other can be one the server
 // assigned (X-JMAP-ID, a UID, X-JMAP-ATAG), so only its name is printed.
 const SHOWN_PROPERTIES = new Set(['VERSION', 'PRODID', 'CALSCALE', 'METHOD', 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID',
-  'SUMMARY', 'SEQUENCE', 'STATUS', 'TRANSP', 'CLASS', 'ORGANIZER', 'ATTENDEE', 'TRIGGER', 'ACTION', 'DESCRIPTION', 'X-JMAP-USEDEFAULTALERTS', 'X-JMAP-DEFAULT-ALARM']);
+  'SUMMARY', 'SEQUENCE', 'STATUS', 'TRANSP', 'CLASS', 'ORGANIZER', 'ATTENDEE', 'TRIGGER', 'ACTION', 'DESCRIPTION', 'X-JMAP-USEDEFAULTALERTS', 'X-JMAP-DEFAULT-ALARM', 'SHOW-WITHOUT-TIME']);
 const SHOWN_PARAMETERS = new Set(['TZID', 'VALUE', 'PARTSTAT', 'ROLE', 'RSVP', 'CUTYPE', 'RELATED', 'SCHEDULE-AGENT', 'SCHEDULE-STATUS']);
 
 /** A property line fit to print. `people` maps a lower-case address to who it is. */
@@ -1448,7 +1454,97 @@ async function runInvite(calendarUrl) {
   printCleanupCommand();
 }
 
-/** `tool`, `app` and `raw2` need the built server; `raw` and `invite` do not. */
+// --- raw3: a start daylight saving skips, and a zoneless time in an all-day series
+
+const NEW_YORK = 'America/New_York';
+const NEW_YORK_DEFINITION = definitionOf(NEW_YORK,
+  ['DTSTART:20071104T020000', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU', 'TZOFFSETFROM:-0400', 'TZOFFSETTO:-0500'],
+  'BEGIN:DAYLIGHT', 'DTSTART:20070311T020000', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU', 'TZOFFSETFROM:-0500', 'TZOFFSETTO:-0400', 'END:DAYLIGHT');
+const daysFrom = (from, to) => ({ startMs: dateMs(from), endMs: dateMs(to) });
+const timesOf = block => ['DTSTART', 'DTEND', 'DURATION', 'RECURRENCE-ID']
+  .flatMap(name => linesNamed(block?.lines ?? [], name)).map(line => shownLine(line)).join('  ') || 'nothing';
+const inOrder = blocks => blocks.slice().sort((a, b) => (keyOf(prop(a, 'DTSTART')) ?? '').localeCompare(keyOf(prop(b, 'DTSTART')) ?? ''));
+
+/** `expected` holds each occurrence's start in UTC; one with no `what` is reported, never failed. */
+async function measureSkippedStart(raw, name, start, window, expected) {
+  const record = await raw.store(name, NEW_YORK_DEFINITION, [[
+    `DTSTART;TZID=${NEW_YORK}:${start}`, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=3', `SUMMARY:MCP-146 raw3 ${name}`,
+  ]]);
+  if (!record) return;
+  measured('sent', `DTSTART;TZID=${NEW_YORK}:${start}`);
+  measured('stored', timesOf(seriesBlock(recordBlocks((await raw.read(record)).text))));
+  const { answer, blocks } = await raw.expand(record, window);
+  measured('the server\'s expansion', answer);
+  const listed = inOrder(blocks);
+  listed.forEach((block, i) => console.log(`  ${i + 1}: ${timesOf(block)}`));
+  check('three occurrences are listed', listed.length === 3, `${listed.length}`);
+  expected.forEach(({ utc, what }, i) => {
+    const got = keyOf(prop(listed[i], 'DTSTART'));
+    const label = `occurrence ${i + 1} starts at ${utc}, as this server reads it`;
+    if (what) check(`${label} (${what})`, got === utc, `got ${got ?? 'none'}`);
+    else measured(`${label} (a later start the zone skips)`, `${yesNo(got === utc)}, got ${got ?? 'none'}`);
+  });
+}
+
+/** What this server's own read gives for an event; `all-day` is read off a start with no clock,
+ *  which is how it says so. */
+const readFields = event => ['title', 'start', 'end', 'recurrenceId', 'floating', 'endFloating', 'unreadable', 'malformedStructure']
+  .filter(name => event[name] !== undefined).map(name => `${name} ${publishable(event[name])}`).join(', ') +
+  `, all-day: ${event.start === undefined ? 'no start given' : yesNo(/^\d{4}-\d\d-\d\d$/.test(event.start))}`;
+
+async function measureZonelessTime({ client, calendarUrl }, raw) {
+  // The edited occurrence as the web app stores it: "Editing a whole series" in
+  // docs/fastmail-action-availability.md.
+  const record = await raw.store('zoneless', [], [
+    ['DTSTART;VALUE=DATE:20270201', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=4', 'TRANSP:TRANSPARENT', 'SUMMARY:MCP-146 raw3 all-day'],
+    ['DTSTART:20270208T123000', 'RECURRENCE-ID;VALUE=DATE:20270208', 'DURATION:P1D', 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE', 'TRANSP:TRANSPARENT',
+      'SUMMARY:MCP-146 raw3 zoneless'],
+  ]);
+  if (!record) return;
+  measured('the PUT', accepted(record.put));
+  printBeside(record.text, (await raw.read(record)).text);
+
+  const flag = block => linesNamed(block.lines, 'SHOW-WITHOUT-TIME').map(line => shownLine(line)).join(' ') || 'no SHOW-WITHOUT-TIME';
+  for (const [what, from, to] of [
+    ['2027-02-07 to 2027-02-10', '2027-02-07', '2027-02-10'], ['the whole series, the control for an empty answer', '2027-01-31', '2027-02-24'],
+  ]) {
+    const { answer, blocks } = await raw.expand(record, daysFrom(from, to));
+    measured(`the server's expansion, ${what}`, answer);
+    for (const block of inOrder(blocks)) console.log(`  ${timesOf(block)}  ${flag(block)}`);
+  }
+
+  for (const [occurrence, what] of [['2027-02-08', 'the edited occurrence'], ['2027-02-15', 'an unedited one, the control']]) {
+    const answer = await callTool(client, 'get_calendar_event', { eventId: record.url, occurrence });
+    measured(`get_calendar_event, occurrence ${occurrence}, ${what}`, answer.failed ? `refused: ${publishable(answer.message)}` : readFields(jsonOf(answer.message)));
+
+    // One day at a time: the calendar holds other series, and a list is cut at its limit.
+    const list = await callTool(client, 'list_calendar_events', { calendarId: calendarUrl, startDate: occurrence, endDate: occurrence, limit: 100 });
+    const label = `list_calendar_events on ${occurrence}, rows of this series`;
+    if (list.failed) {
+      measured(label, `refused: ${publishable(list.message)}`);
+      continue;
+    }
+    const rows = (/"title"/.test(list.message) ? [jsonOf(list.message)].flat() : []).filter(row => String(row.title).startsWith('MCP-146 raw3 '));
+    measured(label, `${rows.length}`);
+    for (const row of rows) console.log(`  ${readFields(row)}`);
+  }
+}
+
+async function runRaw3(client, calendarUrl) {
+  await withRawRecords(calendarUrl, async (raw) => {
+    await section('1. A weekly series whose first start is a time the zone skips', () =>
+      measureSkippedStart(raw, 'skipped', '20270314T023000', daysFrom('2027-03-13', '2027-03-29'), [
+        { utc: '20270314T073000Z', what: 'the skipped start' }, { utc: '20270321T063000Z', what: 'a real time' }, { utc: '20270328T063000Z', what: 'a real time' },
+      ]));
+    await section('1. Control: the same series from a week earlier, a real time', () =>
+      measureSkippedStart(raw, 'skipped-second', '20270307T023000', daysFrom('2027-03-06', '2027-03-22'), [
+        { utc: '20270307T073000Z', what: 'a real time' }, { utc: '20270314T073000Z' }, { utc: '20270321T063000Z', what: 'a real time' },
+      ]));
+    await section('2. An all-day series with an edited occurrence stored as a time with no zone', () => measureZonelessTime({ client, calendarUrl }, raw));
+  });
+}
+
+/** `tool`, `app`, `raw2` and `raw3` need the built server; `raw` and `invite` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -1469,7 +1565,7 @@ async function runWrites() {
       console.error('\nStopping: nothing was written.');
       return;
     }
-    await { tool: runTool, app: runApp, raw2: runRaw2 }[MODE](client, calendarUrl, zone);
+    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3 }[MODE](client, calendarUrl, zone);
   } finally {
     client.close();
   }
