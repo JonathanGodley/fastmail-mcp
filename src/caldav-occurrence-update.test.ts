@@ -631,6 +631,17 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: FOURTH, end: '2027-01-28T12:00:00' });
   });
 
+  it('a day and a time at midnight UTC, of which the calendar server would show one', async () => {
+    const elevens = THURSDAYS.map(day => day.replace('T090000', 'T110000'));
+    const series = SERIES.map(line => line.replace('T090000', 'T110000'));
+    const named = `RECURRENCE-ID;TZID=${SYDNEY}:20270204T110000`;
+    const moved = { occurrence: '2027-02-04T11:00:00', start: '2027-01-28', end: '2027-01-29' };
+    await refuses(record([series]), elevens, moved, /cannot be moved to start at "2027-01-28": another occurrence of the series starts then/);
+    await change(record([series]), elevens, { ...moved, start: '2027-01-29', end: '2027-01-30' });
+    const over = record([series, vevent(named, 'DTSTART;VALUE=DATE:20270128', 'DURATION:P1D')]);
+    await refuses(over, elevens, { occurrence: '2027-01-28T11:00:00', title }, /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/);
+  });
+
   it('an occurrence hidden behind another at its start', async () => {
     const hides = /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/;
     const at = (rid: string, start: string) => vevent(`RECURRENCE-ID;TZID=${SYDNEY}:${rid}`, `DTSTART;TZID=${SYDNEY}:${start}`, 'DURATION:PT1H', 'SUMMARY:Moved');
@@ -688,7 +699,7 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     const NINE = `DTSTART;TZID=${SYDNEY}:20270107T090000`;
     const edited = (rid: string, start = NINE) => vevent(rid, start, 'DURATION:PT1H');
     const cases: Array<[string[][], RegExp]> = [
-      [[as('DTSTART:20270107T090000', RULE)], /its start is a time with no time zone, so the occurrences have no fixed instant\./],
+
       [[as(NINE, `RDATE;TZID=${SYDNEY}:20270114T090000`)], /it is not one series with a single repeat rule on one main event\./],
       [[as(NINE, RULE, `RDATE;TZID=${SYDNEY}:20270115T090000`)], /it lists extra occurrence dates/],
       [[as(NINE, RULE, 'EXRULE:FREQ=MONTHLY')], /it excludes occurrences by a rule/],
@@ -1049,7 +1060,90 @@ describe('get_calendar_event occurrence', () => {
     await cannot(record([SERIES]), THURSDAYS, '2027-01-21T09:00:00', /is not a current occurrence of "Planning"/);
     await cannot(record([SERIES]), THURSDAYS, '2027-01-29T09:00:00', /is not a current occurrence of "Planning"/);
     await cannot(record([vevent('DTSTART:20270107T090000Z', 'SUMMARY:Once')]), [], FOURTH, /"Once" is not a repeating event, so it has no occurrences to read\. Call again without occurrence\./);
-    await cannot(record([vevent('DTSTART:20270107T090000', 'DURATION:PT1H', 'RRULE:FREQ=DAILY', 'SUMMARY:x')]), [], FOURTH, /one occurrence of it cannot be read here: its start is a time with no time zone/);
+  });
+});
+
+describe('one occurrence of a floating series', () => {
+  // Weekly from Sunday 19 September 2027. In Sydney 2:30 on 3 October does not exist; on this series it does.
+  const CAMP = vevent('DTSTART:20270919T023000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'EXDATE:20271010T023000', 'SUMMARY:Camp', 'SEQUENCE:3');
+  const SUNDAYS = ['20270919', '20270926', '20271003', '20271010', '20271017'].map(d => `${d}T023000`);
+  const THIRD = '2027-10-03T02:30:00';
+  const edit = (...lines: string[]) => vevent('RECURRENCE-ID:20271003T023000', ...lines, 'SUMMARY:Camp', 'SEQUENCE:3');
+  const camp = (...edited: string[][]) => record([CAMP, ...edited], []);
+  const times = (block: string[]) => block.filter(l => /^(RECURRENCE-ID|DTSTART|DTEND|DURATION)/.test(l));
+  const plan = async (stored: string, fields: UpdateEventFields) => accepted(makeServer(stored, SUNDAYS).client.planCalendarUpdate(UID, fields));
+
+  it('is stored with no zone anywhere, on its own clock', async () => {
+    const titled = await change(camp(), SUNDAYS, { occurrence: THIRD, title: 'Late camp' });
+    assert.deepEqual(titled.blocks, [CAMP, ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:20261225T000000Z', 'RECURRENCE-ID:20271003T023000', 'DTSTART:20271003T023000', 'DURATION:PT1H',
+      'SUMMARY:Late camp', 'SEQUENCE:3', 'END:VEVENT']]);
+    const { blocks, result, stored } = await change(camp(), SUNDAYS, { occurrence: THIRD, start: '2027-10-03T02:45:00', end: '2027-10-03T04:45:00' });
+    assert.deepEqual(times(blocks[1]), ['RECURRENCE-ID:20271003T023000', 'DTSTART:20271003T024500', 'DURATION:PT2H']);
+    assert.ok(!stored().includes('VTIMEZONE'));
+    assert.deepEqual([result.start, result.end], [{ kind: 'floating', time: '2027-10-03T02:45:00' }, { kind: 'floating', time: '2027-10-03T04:45:00' }]);
+    assert.equal(result.unconfirmed, undefined);
+  });
+
+  it('keeps the end of a series stored with one', async () => {
+    const ended = without(CAMP, 'DURATION', 'END:VEVENT');
+    const { blocks } = await change(record([[...ended, 'DTEND:20270919T033000', 'END:VEVENT']], []), SUNDAYS, { occurrence: THIRD, title: 'New' });
+    assert.deepEqual(times(blocks[1]), ['RECURRENCE-ID:20271003T023000', 'DTSTART:20271003T023000', 'DTEND:20271003T033000']);
+  });
+
+  it('is found by its clock once edited, deleted or moved, and says where it was on that clock', async () => {
+    const moved = edit('DTSTART:20271005T080000', 'DURATION:PT1H');
+    const { blocks } = await change(camp(moved), SUNDAYS, { occurrence: THIRD, start: '2027-10-05T09:00:00', timeZone: 'floating' });
+    assert.equal(blocks.length, 2);
+    assert.deepEqual(times(blocks[1]), ['RECURRENCE-ID:20271003T023000', 'DTSTART:20271005T090000', 'DURATION:PT1H']);
+    assert.deepEqual((await plan(camp(moved), { occurrence: THIRD, title: 'x' })).occurrence, { on: THIRD, title: 'Camp', now: '2027-10-05T08:00:00' });
+    await refuses(camp(), SUNDAYS, { occurrence: '2027-10-10T02:30:00', title: 'x' }, /is not a current occurrence of "Camp"/);
+    await refuses(camp(), SUNDAYS, { occurrence: THIRD, start: '2027-09-26T02:30:00' }, /cannot be moved to start at "2027-09-26T02:30:00": another occurrence of the series starts then/);
+  });
+
+  it('shown back its own times, changes nothing', async () => {
+    const { client, dav } = makeServer(camp(), SUNDAYS);
+    const same = await accepted(client.updateCalendarEvent(UID, { occurrence: THIRD, start: THIRD, end: '2027-10-03T03:30:00' }));
+    assert.deepEqual(same.unchanged, { of: 'occurrence' });
+    assert.equal(putCount(dav), 0);
+  });
+
+  it('is read on its own clock, marked floating', async () => {
+    for (const [stored, start, end] of [[camp(), THIRD, '2027-10-03T03:30:00'], [camp(edit('DTSTART:20271005T080000', 'DTEND:20271005T100000')), '2027-10-05T08:00:00', '2027-10-05T10:00:00']]) {
+      const { event } = await accepted(makeServer(stored, SUNDAYS).client.getCalendarEventById(UID, THIRD));
+      assert.deepEqual([event.start, event.end, event.floating, event.native], [start, end, true, undefined]);
+    }
+  });
+
+  it('goes to all-day and back to a time with no zone', async () => {
+    const { blocks } = await change(camp(), SUNDAYS, { occurrence: THIRD, start: '2027-10-03', end: '2027-10-04' });
+    assert.deepEqual(times(blocks[1]), ['RECURRENCE-ID:20271003T023000', 'DTSTART;VALUE=DATE:20271003', 'DURATION:P1D']);
+    const back = await change(camp(edit('DTSTART;VALUE=DATE:20271003', 'DURATION:P1D')), SUNDAYS, { occurrence: THIRD, start: '2027-10-03T09:00:00', end: '2027-10-03T10:00:00' });
+    assert.deepEqual(times(back.blocks[1]), ['RECURRENCE-ID:20271003T023000', 'DTSTART:20271003T090000', 'DURATION:PT1H']);
+  });
+
+  it('refuses a name, a time or a zone that would place it, unless it was edited to a start in a zone', async () => {
+    await refuses(camp(), SUNDAYS, { occurrence: '2027-10-03T02:30:00Z', title: 'x' }, /does not name an occurrence of "Camp": the times of this series have no time zone, so pass its clock as the row shows it, with no Z or offset\./);
+    const both = { occurrence: THIRD, start: '2027-10-03T09:00:00', end: '2027-10-03T10:00:00' };
+    for (const start of ['2027-10-03T09:00:00Z', '2027-10-03T09:00:00+10:00']) {
+      await refuses(camp(), SUNDAYS, { occurrence: THIRD, start }, /^A start with Z or an offset cannot be passed for this occurrence: the times of its series have no time zone\. Pass start and end with neither\. Nothing was changed\.$/);
+    }
+    await refuses(camp(), SUNDAYS, { occurrence: THIRD, end: '2027-10-03T09:00:00Z' }, /^An end with Z or an offset cannot/);
+    const zone = /^timeZone cannot be passed for this occurrence: the times of its series have no time zone\. Pass start and end with no Z or offset and no timeZone; to give every occurrence a time zone, pass both and timeZone with series: true in place of occurrence\. Nothing was changed\.$/;
+    await refuses(camp(), SUNDAYS, { ...both, timeZone: SYDNEY }, zone);
+    await refuses(camp(), SUNDAYS, { occurrence: THIRD, start: both.start, timeZone: 'Asia/Tokyo' }, zone);
+    await refuses(camp(edit('DTSTART;VALUE=DATE:20271003', 'DURATION:P1D')), SUNDAYS, { ...both, timeZone: SYDNEY }, zone);
+    const zoned = record([CAMP, edit(`DTSTART;TZID=${SYDNEY}:20271005T080000`, 'DURATION:PT1H')]);
+    for (const start of ['2027-10-05T09:00:00', '2027-10-04T22:00:00Z']) {
+      const { blocks } = await change(zoned, SUNDAYS, { occurrence: THIRD, start });
+      assert.ok(blocks[1].includes(`DTSTART;TZID=${SYDNEY}:20271005T090000`), blocks[1].join('\n'));
+    }
+    assert.equal((await plan(zoned, { occurrence: THIRD, title: 'x' })).occurrence?.now, '2027-10-05T08:00:00');
+  });
+
+  it('is not deleted by itself', async () => {
+    const { client, dav } = makeServer(camp(), SUNDAYS);
+    await assert.rejects(() => client.deleteCalendarEvent(UID, THIRD), /cannot be deleted here: its start is a time with no time zone, so the occurrences have no fixed instant\./);
+    assert.equal(putCount(dav), 0);
   });
 });
 

@@ -732,6 +732,30 @@ describe('bulk and event details', () => {
       for (const key of ['3_length', '3_repeat_end', '5_cannot_be_remade']) assert.ok(!(key in plain), key);
     });
 
+    it('states a new time zone and the edited occurrences it puts at another time', async () => {
+      const zone = { before: 'floating', after: 'America/New_York', from: '2026-01-15T12:00:00', retimed: [{ of: '2026-02-05T12:00:00', start: '2026-02-06T04:00:00' }], keepStart: 2 };
+      const changed = await show('update', { series: true, timeZone: 'America/New_York' }, { series: { firstStart, zone } });
+      assert.equal(changed['3_time_zone'], 'floating, which becomes America/New_York');
+      assert.equal(changed['4_edited_times'], '1 edited occurrence now starts at another time: the one of 2026-02-05T12:00:00 at 2026-02-06T04:00:00');
+      assert.equal(changed['4_kept_starts'], '2 edited occurrences keep their own starts, which are not in the series\' old time zone');
+    });
+
+    it('states what moving a series to another date does beside moving it', async () => {
+      const move = { from: '2026-01-15T12:00:00', rule: { before: 'monthly on the 3rd Thursday', after: 'weekly on Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday' },
+        undeleted: ['2026-02-05T12:00:00'], extra: 1, fewer: { before: 6, after: 5, until: '2026-03-01T23:59:59' } };
+      const changed = await show('update', { series: true, moveSeriesTo: true }, { series: { firstStart, move } });
+      assert.equal(changed['3_repeats'], 'monthly on the 3rd Thursday, which becomes weekly on Monday, Tuesday, Wednesday, Thursday, Friday, Saturday and Sunday');
+      assert.equal(changed['4_no_longer_deleted'], '1 deleted occurrence is no longer left out, because its exclusion does not fall on a date the rule now gives: it was deleted from 2026-02-05T12:00:00');
+      assert.equal(changed['4_extra'], '1 edited occurrence no longer stands in for one the rule gives, so it is an extra one');
+      assert.equal(changed['4_fewer'], 'The rule still ends on 2026-03-01T23:59:59, up to which it now gives 5 occurrences, not 6');
+      const more = await show('update', { series: true, moveSeriesTo: true }, { series: { firstStart, move: { from: move.from, more: { before: 5, after: 10, until: '2026-03-01' } } } });
+      assert.equal(more['4_more'], 'The rule still ends on 2026-03-01, up to which it now gives 10 occurrences, not 5');
+      const past = await show('update', { series: true, moveSeriesTo: true }, { series: { firstStart, pastEnd: { until: '2026-01-10', edited: 1 } } });
+      assert.equal(past['4_after_the_end'], 'The end of the repeat rule, 2026-01-10, is now before the first start. The calendar server lists no occurrence of the series except its 1 edited one. '
+        + 'The series can still be read by its id, and Fastmail shows it once, on its first date');
+      for (const key of ['3_repeats', '4_no_longer_deleted', '4_extra', '4_fewer', '4_more']) assert.ok(!(key in past), key);
+    });
+
     it('cleans and cuts a start before showing it', async () => {
       const [override, isolate, bell] = [0x202e, 0x2066, 0x07].map(c => String.fromCharCode(c));
       const dirty = `2026${override}${isolate}${bell}${'x'.repeat(3000)}`;

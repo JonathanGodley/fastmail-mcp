@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_RECURRENCE_STEPS, lastOccurrence, menuRuleProblem, occurrencePosition } from './recurrence-step.js';
+import { MAX_RECURRENCE_STEPS, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt } from './recurrence-step.js';
 import type { SeriesStart } from './recurrence-step.js';
 import type { CalendarRecurrenceRule } from './caldav-client.js';
 
@@ -12,6 +12,70 @@ const last = (rule: CalendarRecurrenceRule, at: SeriesStart) => {
 /** Every occurrence's start, by asking for the last one of ever higher counts. */
 const starts = (rule: CalendarRecurrenceRule, at: SeriesStart, n: number) =>
   Array.from({ length: n }, (_, i) => (last({ ...rule, count: i + 1 }, at) as [string, number])[0]);
+
+describe('a rule after its series moves to another date', () => {
+  // 1 February 2027 is a Monday, and 1 to 7 February one of each weekday.
+  const WEEK = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+  const SECOND = [['monday', 'wednesday', 'friday'], ['tuesday', 'thursday'], ['monday', 'wednesday', 'friday'], ['tuesday', 'thursday'],
+    ['monday', 'wednesday', 'friday'], ['saturday', 'sunday'], ['saturday', 'sunday']];
+  const feb = (i: number) => `2027-02-0${i + 1}`;
+  const weekly = (byDay: string[] | undefined, from: string, to: string) => byDayAfterMove({ frequency: 'weekly', byDay }, from, to);
+  const monthly = (byDay: string | undefined, from: string, to: string) => byDayAfterMove({ frequency: 'monthly', byDay: byDay === undefined ? undefined : [byDay] }, from, to);
+
+  it('a weekly rule with no weekday named, a daily, a yearly and a monthly one on the day of the month stay', () => {
+    for (const frequency of ['daily', 'weekly', 'monthly', 'yearly']) assert.equal(byDayAfterMove({ frequency }, feb(0), feb(3)), undefined, frequency);
+  });
+
+  it('the second weekly choice becomes the second one of the new weekday, from and to every weekday', () => {
+    for (const [i, from] of SECOND.entries()) {
+      for (const [j, to] of SECOND.entries()) assert.deepEqual(weekly(from, feb(i), j === i ? '2027-02-15' : feb(j)), j === i ? SECOND[0] : to, `${WEEK[i]} to ${WEEK[j]}`);
+    }
+  });
+
+  it('Monday to Friday stays from any of those days to another, and is dropped at the weekend', () => {
+    for (const i of [0, 1, 2, 3, 4]) {
+      for (const j of [0, 1, 2, 3, 4]) assert.deepEqual(weekly(WEEK.slice(0, 5), feb(i), feb(j)), WEEK.slice(0, 5), `${i} ${j}`);
+      for (const j of [5, 6]) assert.equal(weekly(WEEK.slice(0, 5), feb(i), feb(j)), undefined, `${i} ${j}`);
+    }
+  });
+
+  it('any other weekly set keeps its days and gains the new one, a single named day included', () => {
+    assert.deepEqual(weekly(['monday', 'wednesday', 'thursday'], feb(2), feb(4)), ['monday', 'wednesday', 'thursday', 'friday']);
+    assert.deepEqual(weekly(['tuesday'], feb(1), feb(3)), ['tuesday', 'thursday']);
+    assert.deepEqual(weekly(['sunday', 'friday'], feb(4), feb(0)), ['monday', 'friday', 'sunday']);
+    assert.deepEqual(weekly(['tuesday'], feb(1), '2027-02-09'), ['tuesday'], 'a day it has already');
+    // The second choice of another weekday is not one of this start's.
+    assert.deepEqual(weekly(['monday', 'tuesday', 'thursday'], feb(0), feb(2)), ['monday', 'tuesday', 'wednesday', 'thursday']);
+  });
+
+  it('an ordinal weekday becomes the new date\'s own, up to the 5th', () => {
+    for (const [to, expected] of [['2027-01-26', '4th tuesday'], ['2027-01-29', '5th friday'], ['2027-02-01', '1st monday'], ['2027-02-07', '1st sunday'],
+      ['2027-02-08', '2nd monday'], ['2027-02-14', '2nd sunday'], ['2027-02-15', '3rd monday'], ['2027-02-28', '4th sunday']]) {
+      assert.deepEqual(monthly('2nd tuesday', '2027-01-12', to), [expected], to);
+    }
+    assert.deepEqual(monthly('5th friday', '2027-01-29', '2027-02-22'), ['4th monday']);
+  });
+
+  it('the last of a weekday stays the last where the new date is one, and is the day of the month elsewhere', () => {
+    assert.deepEqual(monthly('last tuesday', '2027-01-26', '2027-01-28'), ['last thursday']);
+    assert.equal(monthly('last tuesday', '2027-01-26', '2027-01-21'), undefined);
+    assert.deepEqual(monthly('last tuesday', '2027-01-26', '2027-01-25'), ['last monday']);
+    assert.equal(monthly('last tuesday', '2027-01-26', '2027-01-24'), undefined);
+    assert.deepEqual(monthly('last tuesday', '2027-01-26', '2027-02-22'), ['last monday']);
+  });
+
+  it('a new time on the same date changes nothing', () => {
+    assert.deepEqual(byDayAfterMove({ frequency: 'weekly', byDay: ['friday', 'monday'] }, '2027-02-01T09:00:00', '2027-02-01T11:00:00'), ['friday', 'monday']);
+  });
+
+  it('is known to end before its start, by the date or by the instant', () => {
+    const at = { start: '2027-02-06T09:00:00', zone: SYDNEY };
+    assert.equal(endsBeforeStart({ frequency: 'weekly', until: '2027-02-05T23:59:59' }, at), true);
+    assert.equal(endsBeforeStart({ frequency: 'weekly', until: '2027-02-06' }, at), false);
+    assert.equal(endsBeforeStart({ frequency: 'weekly', count: 1 }, at), false);
+    assert.equal(endsBeforeStart({ frequency: 'weekly', until: '2027-02-05' }, { start: '2027-02-06' }), true);
+  });
+});
 
 describe('the menu-rule stepper', () => {
   describe('lastOccurrence, by count', () => {
@@ -67,6 +131,13 @@ describe('the menu-rule stepper', () => {
       assert.deepEqual(starts({ frequency: 'monthly', byDay: ['last sunday'] }, { start: '2027-01-31' }, 2), ['2027-01-31', '2027-02-28']);
     });
 
+    it('finds the 5th of a weekday, skipping the months that have four', () => {
+      assert.deepEqual(starts({ frequency: 'monthly', byDay: ['5th friday'] }, { start: '2027-01-29' }, 4),
+        ['2027-01-29', '2027-04-30', '2027-07-30', '2027-10-29']);
+      assert.deepEqual(last({ frequency: 'monthly', byDay: ['5th friday'], until: '2027-07-29' }, { start: '2027-01-29' }), ['2027-04-30', 2]);
+      assert.deepEqual(occurrencePosition({ frequency: 'monthly', byDay: ['5th friday'] }, { start: '2027-01-29' }, '2027-02-26'), { kind: 'not-an-occurrence' });
+    });
+
     it('steps dates before 1970, whose weekdays count back from it', () => {
       assert.deepEqual(starts({ frequency: 'weekly', byDay: ['sunday', 'monday'] }, { start: '1969-12-22T09:00:00' }, 3),
         ['1969-12-22T09:00:00', '1969-12-28T09:00:00', '1969-12-29T09:00:00']);
@@ -100,8 +171,8 @@ describe('the menu-rule stepper', () => {
       assert.deepEqual(last({ frequency: 'daily', until: '2027-03-12T09:00:00' }, { start: '2027-03-10T09:00:00' }), ['2027-03-12T09:00:00', 3]);
       const at = { start: '2027-03-10T09:00:00', untilZone: 'America/New_York' };
       assert.deepEqual(last({ frequency: 'daily', until: '2027-03-12T09:00:00' }, at), ['2027-03-12T09:00:00', 3]);
-      assert.deepEqual(last({ frequency: 'daily', until: '2027-03-12T14:00:00Z' }, at), ['2027-03-12T09:00:00', 3]);
-      assert.deepEqual(last({ frequency: 'daily', until: '2027-03-12T13:59:59Z' }, at), ['2027-03-11T09:00:00', 2]);
+      const problem = 'must be a real date, or a date and time with no Z or offset, because the times of this event have no time zone';
+      assert.deepEqual(menuRuleProblem({ frequency: 'daily', until: '2027-03-12T14:00:00Z' }, at), { part: 'until', problem });
     });
 
     it('decides by instant beside a clock change', () => {
@@ -261,7 +332,10 @@ describe('the menu-rule stepper', () => {
       assert.equal(why({ frequency: 'weekly', byDay: ['1st monday'] }), 'byDay must list weekdays by name, such as "monday", on a weekly rule');
       assert.equal(why({ frequency: 'weekly', byDay: ['monday'] }), 'byDay must include the weekday of the start');
       assert.equal(why({ frequency: 'monthly', byDay: ['monday'] }),
-        'byDay must be one weekday from "1st" to "4th" or "last", such as "2nd tuesday", on a monthly rule');
+        'byDay must be one weekday from "1st" to "5th" or "last", such as "2nd tuesday", on a monthly rule');
+      assert.equal(why({ frequency: 'monthly', byDay: ['6th monday'] }),
+        'byDay must be one weekday from "1st" to "5th" or "last", such as "2nd tuesday", on a monthly rule');
+      assert.equal(why({ frequency: 'monthly', byDay: ['5th wednesday'] }), 'byDay must be the weekday of the month the start falls on');
       assert.equal(why({ frequency: 'monthly', byDay: ['1st monday'] }), 'byDay must be the weekday of the month the start falls on');
       assert.equal(why({ byDay: ['monday'] }), 'byDay is supported only on a weekly or monthly rule');
       assert.equal(why({ count: 2, until: '2027-06-30' }), 'count cannot be given together with until');
@@ -321,5 +395,35 @@ describe('the menu-rule stepper', () => {
         assert.throws(() => occurrencePosition(rule, at, at.start), /was not checked before it was stepped/);
       }
     });
+  });
+});
+
+describe('the occurrences a rule gives at a set of instants', () => {
+  const utc = (text: string) => Date.parse(`${text}Z`);
+
+  it('are the ones it gives one at a time, in a zone, with none, and for dates', () => {
+    const sydney = { start: '2027-10-01T02:30:00', zone: SYDNEY };
+    const rule = { frequency: 'daily', count: 5 };
+    // 3 October 2027 skips 2:00 to 3:00, so that day's is at 3:30.
+    const asked: Array<[string, 'occurrence' | 'none']> = [
+      ['2027-09-30T16:30:00', 'occurrence'], ['2027-10-02T16:30:00', 'occurrence'], ['2027-10-03T15:30:00', 'occurrence'], ['2027-10-02T15:30:00', 'none'],
+      ['2027-10-05T15:30:00', 'none'], ['2027-09-29T16:30:00', 'none'],
+    ];
+    const given = occurrencesAt(rule, sydney, asked.map(([at]) => utc(at)));
+    for (const [at, is] of asked) {
+      assert.equal(given(utc(at)), is, at);
+      assert.equal(occurrencePosition(rule, sydney, `${at}Z`).kind, is === 'occurrence' ? 'position' : 'not-an-occurrence', at);
+    }
+    const floating = occurrencesAt(rule, { start: '2027-10-01T02:30:00' }, [utc('2027-10-03T02:30:00'), utc('2027-10-03T03:30:00')]);
+    assert.deepEqual([floating(utc('2027-10-03T02:30:00')), floating(utc('2027-10-03T03:30:00'))], ['occurrence', 'none']);
+    const days = occurrencesAt({ frequency: 'weekly' }, { start: '2027-10-01' }, [utc('2027-10-08T00:00:00'), utc('2027-10-08T01:00:00')]);
+    assert.deepEqual([days(utc('2027-10-08T00:00:00')), days(utc('2027-10-08T01:00:00'))], ['occurrence', 'none']);
+  });
+
+  it('are not known past the most steps taken', () => {
+    const near = Date.parse('2027-01-01') + 86_400_000 * (MAX_RECURRENCE_STEPS - 5);
+    const [off, far] = [near + 3_600_000, near + 86_400_000 * 10];
+    const given = occurrencesAt({ frequency: 'daily' }, { start: '2027-01-01' }, [off, near, far]);
+    assert.deepEqual([given(near), given(off), given(far)], ['occurrence', 'none', 'limit']);
   });
 });

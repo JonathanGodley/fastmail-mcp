@@ -704,9 +704,9 @@ function zoneRejectionReason(zoneCandidate: string): ZoneRejectionReason | null 
  * write. `isUsableTimezone` alone is the WRONG gate: ICU resolves `"+10:00"` and similar, which
  * would bake an offset into a TZID. The rule and its order are `zoneRejectionReason`'s.
  *
- * Fails closed on `null` and blank rather than reading them as "write floating": a read marks a
- * floating event `floating: true` (#257), never `timeZone: null`, so a `null` here is not an
- * echo of anything and names no zone. Nothing here writes a zone-less time (docs/conventions.md).
+ * Fails closed on `null` and blank rather than reading them as "write floating", which has a word
+ * of its own its callers take first: a read marks a floating event `floating: true` (#257), never
+ * `timeZone: null`, so a `null` here is not an echo of anything and names no zone.
  *
  * A Windows zone id ("AUS Eastern Standard Time") rejects: ICU cannot resolve it, so there is
  * nothing to canonicalise against. A known round-trip limit, stated in both tools' descriptions.
@@ -714,9 +714,9 @@ function zoneRejectionReason(zoneCandidate: string): ZoneRejectionReason | null 
 export function validateCallerTimezone(value: unknown): string {
   if (value === null || (typeof value === 'string' && value.trim().length === 0)) {
     throw new InvalidInputError(
-      'timeZone cannot be null, empty, or whitespace-only. A floating time (no zone at all) cannot ' +
-      'be written through this parameter. Omit timeZone instead: on create that writes the ' +
-      "account's configured zone, and on update it leaves whatever the event already has unchanged."
+      'timeZone cannot be null, empty, or whitespace-only. Omit timeZone instead: on create that writes the ' +
+      "account's configured zone, and on update it leaves whatever the event already has unchanged. " +
+      'A new event whose times have no zone at all is made with timeZone: "floating".'
     );
   }
   if (typeof value !== 'string') {

@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEventLeft, describeNoChange, describeOwnLengths, newSeriesRule, newTimesRefused } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEventLeft, describeMoveEffects, describeNoChange, describeOwnLengths, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -233,7 +233,7 @@ const occurrenceWhen = ({ on, now }: { on: string; now?: string }) => `one occur
 const seriesWhen = ({ before, after }: { before: string; after: string }) =>
   `every occurrence, the first on ${shown(before)}${after === before ? '' : `, which moves to ${shown(after)}`}`;
 
-const becomes = (change: { before: string; after: string } | undefined) => change && `${shown(change.before)}, which becomes ${shown(change.after)}`;
+const becomes = (change: { before: string; after: string } | undefined) => change && `${shown(change.before, OPENING_MAX)}, which becomes ${shown(change.after, OPENING_MAX)}`;
 
 /** When a start daylight saving skips really falls (#146), and what the rest of the series does. */
 const startWords = ({ falls, clock, zone }: SkippedStart, isOneOccurrence: boolean) => {
@@ -244,12 +244,21 @@ const startWords = ({ falls, clock, zone }: SkippedStart, isOneOccurrence: boole
 /** What a write does to the repeat (#146): the rule it sets, and what it does away with. */
 function repeatFields(plan: WritePlan): Record<string, string | undefined> {
   const { series, repeats, unchanged, skippedStart } = plan;
+  const { retimed, keepStart, undeleted, extra, fewer, more, pastEnd } = describeMoveEffects(series ?? {});
   return {
     '3_no_change': unchanged && `nothing will be written: ${shown(describeNoChange(unchanged), REFUSAL_MAX)}`,
-    '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats && repeatWords(repeats.rule, repeats.untilZone),
+    '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats ? repeatWords(repeats.rule, repeats.untilZone) : becomes(series?.move?.rule),
     '3_starts': skippedStart && startWords(skippedStart, plan.occurrence !== undefined),
+    '3_time_zone': becomes(series?.zone),
     '3_length': series?.length && [becomes(series.length), series.length.keepOwn && describeOwnLengths(series.length.keepOwn)].filter(Boolean).join('; '),
     '3_repeat_end': becomes(series?.ruleEnd),
+    '4_after_the_end': pastEnd,
+    '4_edited_times': retimed,
+    '4_kept_starts': keepStart,
+    '4_fewer': fewer,
+    '4_more': more,
+    '4_no_longer_deleted': undeleted,
+    '4_extra': extra,
     '4_drops': series?.dropped && describeDropped(series.dropped),
     '4_event_left': series?.dropped && describeEventLeft(series.dropped, 'is'),
     '5_cannot_be_remade': series?.notRemakeable && 'create_calendar_event cannot make a series with these times and this repeat rule again',
@@ -339,17 +348,12 @@ async function memoFields(args: any, sources: PreviewSources): Promise<PreviewFi
   return fields;
 }
 
-const REPEAT_UNIT: Record<string, string> = { daily: 'days', weekly: 'weeks', monthly: 'months', yearly: 'years' };
-
 /** A rule the write accepts, in words that follow "repeats"; `untilZone` is the clock `until` is on. */
-function repeatWords({ frequency, interval = 1, byDay, count, until }: CalendarRecurrenceRule, untilZone: string | undefined): string {
-  const every = interval === 1 ? frequency : `every ${interval} ${REPEAT_UNIT[frequency]}`;
-  const days = [...new Set(byDay)].map(day => day.replace(/[a-z]+$/, name => name[0].toUpperCase() + name.slice(1)));
-  const listed = days.length > 1 ? `${days.slice(0, -1).join(', ')} and ${days.at(-1)}` : days[0];
-  const on = listed === undefined ? '' : ` on ${frequency === 'monthly' ? 'the ' : ''}${listed}`;
+function repeatWords(rule: CalendarRecurrenceRule, untilZone: string | undefined): string {
+  const { count, until } = rule;
   const clock = untilZone === undefined ? '' : ` (${untilZone} time${etcGmtOffsetNote(untilZone)})`;
   const end = count !== undefined ? `${count} ${count === 1 ? 'time' : 'times'}` : until !== undefined ? `until ${until}${clock}` : 'with no end';
-  return `${every}${on}, ${end}`;
+  return `${ruleInWords(rule)}, ${end}`;
 }
 
 async function newEventFields(args: any, sources: PreviewSources): Promise<BuiltFields> {

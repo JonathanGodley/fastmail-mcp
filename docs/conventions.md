@@ -2099,9 +2099,9 @@ The expanded end is on the start's frame (`get_mydtend`, imap/ical_support.c), s
 the start's stored frame except where the stored `DTEND` names its own zone beside a start that
 is not floating. A resource whose stored record does not answer fails the listing, as the
 `isRecurring` settle always has; a resource with no url cannot be asked about and keeps what
-the expansion said. `create_calendar_event` never writes a floating value, and
-`update_calendar_event` writes one only on an event whose stored `DTSTART` is already floating
-(#157).
+the expansion said. `create_calendar_event` writes a floating value only for
+`timeZone: "floating"` (#146), and `update_calendar_event` only on an event whose stored
+`DTSTART` is already floating (#157).
 
 **A second row is lost before this filter ever sees it, and it is not the recurrence carrier.** For a
 resource whose recurrence is stated only as `RDATE` — no `RRULE` — Fastmail's `time-range`
@@ -2253,10 +2253,14 @@ at beside it where the two differ, since the frame named after it is the stored 
 - **`timeZone` combined with a date-only `start` or `end`** (same function) — an all-day value
   has no time component for a zone to qualify.
 - **`timeZone` that is `null`, empty, or whitespace-only** (`validateCallerTimezone`, `src/coerce.ts`)
-  — there is no way to ask this server to force a
-  FLOATING write via `timeZone`, on either tool, ever. A caller who explicitly sends `null`
-  meaning "make it floating" gets a clear rejection instead of a silent write that looks
-  identical to the omitted-argument case.
+  — a caller who sends `null` meaning "make it floating" gets a rejection naming the word that
+  does, `"floating"`, instead of a silent write that looks identical to the omitted-argument case.
+- **`timeZone: "floating"` on an update of an event that is not floating**
+  (`changedEventCallerZone`, #146) — what the web app stores for that change is not measured. On a
+  floating event it says what the event already is, so it reads as omitted.
+- **Any other `timeZone`, or a `Z`/offset time, for one occurrence of a floating series**
+  (`refuseZoneOnFloating`, #146) — the series' times name no instant for it to be converted to. A
+  zone is given to the whole series.
 - **`timeZone` that does not contain a region-qualifying slash, and is not `"UTC"` in any case**
   (`zoneRejectionReason`, `src/coerce.ts`, [#157](https://github.com/JonathanGodley/fastmail-mcp/issues/157))
   - a bare abbreviation or alias such as `"EST"`, `"NZ"`, `"PST"`, `"MST"`, `"GMT"` or

@@ -88,6 +88,10 @@ describe('create_calendar_event without a repeat rule', () => {
       block('DTSTART:20270403T163000Z', 'DTEND:20270403T164500Z', 'SUMMARY:Planning', DEFAULTS_FLAG)],
     ['in another zone', { timeZone: 'America/New_York' }, TIMED, [...NEW_YORK,
       ...block('DTSTART;TZID=America/New_York:20270102T090000', 'DTEND;TZID=America/New_York:20270102T100000', 'SUMMARY:Planning', DEFAULTS_FLAG)]],
+    ['floating', { timeZone: ' Floating ' }, TIMED, block('DTSTART:20270102T090000', 'DTEND:20270102T100000', 'SUMMARY:Planning', DEFAULTS_FLAG)],
+    // Sydney skips 02:00 to 03:00 that day and repeats it on 4 April; a clock with no zone does neither.
+    ['floating, at a time daylight saving skips', { timeZone: 'floating', start: '2027-10-03T02:30:00', end: '2027-10-03T02:45:00' }, TIMED,
+      block('DTSTART:20271003T023000', 'DTEND:20271003T024500', 'SUMMARY:Planning', DEFAULTS_FLAG)],
   ];
   for (const [name, fields, base, expected] of cases) {
     it(`writes this whole record: ${name}`, async () => {
@@ -95,6 +99,12 @@ describe('create_calendar_event without a repeat rule', () => {
     });
   }
 });
+
+/** The id of the one event `client` created. */
+async function onlyId(client: CalDAVCalendarClient): Promise<string> {
+  const [object] = await (client as any).client.fetchCalendarObjects();
+  return /^UID:(.*)$/m.exec(object.data)![1].trim();
+}
 
 /** The stored rule, without its property name. */
 const storedRule = (event: string[]) => event.join('\r\n').replace(/\r\n[ \t]/g, '').split('\r\n').filter(l => l.startsWith('RRULE')).join('|').replace('RRULE:', '');
@@ -117,6 +127,7 @@ describe('create_calendar_event with a repeat rule', () => {
     ['the largest interval', { frequency: 'daily', interval: 999_999_999 }, 'FREQ=DAILY;INTERVAL=999999999'],
     ['an ordinal weekday', { frequency: 'monthly', byDay: ['3rd tuesday'], until: '2027-06-30' }, 'FREQ=MONTHLY;BYDAY=3TU;UNTIL=20270630T135959Z', TUESDAY],
     ['the last weekday', { frequency: 'monthly', byDay: ['last friday'] }, 'FREQ=MONTHLY;BYDAY=-1FR', LAST_FRIDAY],
+    ['the 5th of a weekday, which not every month has', { frequency: 'monthly', byDay: ['5th friday'], count: 3 }, 'FREQ=MONTHLY;BYDAY=5FR;COUNT=3', LAST_FRIDAY],
     ['an interval', { frequency: 'weekly', interval: 2, byDay: ['saturday', 'sunday'], count: 4 }, 'FREQ=WEEKLY;INTERVAL=2;BYDAY=SA,SU;COUNT=4'],
     ['an interval of 1', { frequency: 'weekly', interval: 1 }, 'FREQ=WEEKLY'],
     ['an end date, in summer time', { frequency: 'weekly', until: '2027-02-27' }, 'FREQ=WEEKLY;UNTIL=20270227T125959Z'],
@@ -396,24 +407,45 @@ it('an all-day series and a single event may run across a daylight-saving change
   assert.ok(night.lines.includes('DTEND;TZID=Australia/Sydney:20271003T060000'));
 });
 
-// Create writes no floating event, so only the rule itself is reached.
-describe('recurrenceRuleLine for a floating series', () => {
-  const at = { start: '2027-01-02T09:00:00', untilZone: 'Australia/Sydney' };
-  it('ends on the series\' own clock', () => {
-    const line = (until: string) => recurrenceRuleLine({ frequency: 'daily', until }, at);
-    assert.equal(line('2027-02-07'), 'RRULE:FREQ=DAILY;UNTIL=20270207T235959');
-    assert.equal(line('2027-02-07T09:00:00'), 'RRULE:FREQ=DAILY;UNTIL=20270207T090000');
-    assert.equal(line('2027-02-06T22:00:00Z'), 'RRULE:FREQ=DAILY;UNTIL=20270207T090000');
+describe('a floating series', () => {
+  const FLOATING = { timeZone: 'floating' };
+
+  it('is stored as a clock and a length, with no zone and no definition', async () => {
+    const { lines, result } = await created({ ...FLOATING, recurrenceRule: { frequency: 'weekly', until: '2027-02-06' } });
+    assert.deepEqual(lines, [...HEAD, ...block('DTSTART:20270102T090000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;UNTIL=20270206T235959Z', 'SUMMARY:Planning', DEFAULTS_FLAG), 'END:VCALENDAR', '']);
+    assert.equal(describeCreateCalendarEventResult(result), ' Start 2027-01-02T09:00:00 (written floating, with no zone); end 2027-01-02T10:00:00 (written floating, with no zone).');
   });
-  it('reads back as a rule that stores the same again', async () => {
-    const { client, dav } = makeClient();
-    const rule = recurrenceRuleLine({ frequency: 'daily', until: '2027-02-07' }, at);
-    dav.fetchCalendarObjects.mock.mockImplementation(async () => [{ url: '/cal/personal/f.ics', etag: '"f"', data: [
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:f', 'DTSTART:20270102T090000', 'DTEND:20270102T100000', rule, 'END:VEVENT', 'END:VCALENDAR'].join('\r\n') }]);
-    const { event } = await client.getCalendarEventById('f');
-    assert.equal(event.floating, true);
-    assert.deepEqual(event.recurrenceRule, { frequency: 'daily', until: '2027-02-07T23:59:59' });
-    assert.equal(recurrenceRuleLine(event.recurrenceRule!, at), rule);
+
+  it('ends on its own clock, and reads back as a rule that stores the same again', async () => {
+    for (const [until, stored, shown] of [
+      ['2027-02-07', '20270207T235959Z', '2027-02-07T23:59:59'],
+      ['2027-02-07T09:00:00', '20270207T090000Z', '2027-02-07T09:00:00'],
+    ]) {
+      const { event, client } = await created({ ...FLOATING, recurrenceRule: { frequency: 'daily', until } });
+      assert.equal(storedRule(event), `FREQ=DAILY;UNTIL=${stored}`);
+      const { event: read } = await client.getCalendarEventById(await onlyId(client));
+      assert.equal(read.floating, true);
+      assert.deepEqual(read.recurrenceRule, { frequency: 'daily', until: shown });
+      assert.equal(storedRule((await created({ ...FLOATING, recurrenceRule: read.recurrenceRule })).event), `FREQ=DAILY;UNTIL=${stored}`);
+      const planned = newSeriesRule({ ...TIMED, ...FLOATING, recurrenceRule: { frequency: 'daily', until } });
+      assert.equal(planned?.rule.until, until);
+      assert.equal(planned?.untilZone, undefined, 'the prompt names no zone');
+    }
+  });
+
+  it('counts its occurrences on its own clock', async () => {
+    await created({ ...FLOATING, recurrenceRule: { frequency: 'daily', until: '2027-01-02T09:00:00' } });
+    await assert.rejects(created({ ...FLOATING, recurrenceRule: { frequency: 'daily', until: '2027-01-02T08:59:59' } }), /recurrenceRule\.until is before the start/);
+  });
+
+  it('refuses a value that names a moment or a date, and an until that names a moment', async () => {
+    for (const recurrenceRule of [undefined, { frequency: 'weekly' }]) {
+      await assert.rejects(created({ ...FLOATING, start: '2027-01-02T09:00:00Z', recurrenceRule }), /timeZone cannot be combined with a start that already carries Z or a UTC offset/);
+      await assert.rejects(created({ ...FLOATING, end: '2027-01-02T10:00:00+11:00', recurrenceRule }), /timeZone cannot be combined with a end that already carries Z or a UTC offset/);
+      await assert.rejects(created({ ...FLOATING, recurrenceRule }, ALL_DAY), /timeZone cannot be combined with a date-only start/);
+    }
+    await assert.rejects(created({ ...FLOATING, recurrenceRule: { frequency: 'daily', until: '2027-02-07T09:00:00Z' } }),
+      /^InvalidInputError: recurrenceRule\.until must be a real date, or a date and time with no Z or offset, because the times of this event have no time zone/);
   });
 });
 

@@ -20,7 +20,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const MAX_RECURRENCE_STEPS = MAX_VTIMEZONE_SPAN_DAYS + 1;
 
 const WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
-const ORDINAL_WEEKDAY = new RegExp(`^(1st|2nd|3rd|4th|last) (${WEEKDAYS.join('|')})$`);
+const ORDINAL_WEEKDAY = new RegExp(`^(1st|2nd|3rd|4th|5th|last) (${WEEKDAYS.join('|')})$`);
 const FREQUENCIES = ['daily', 'weekly', 'monthly', 'yearly'];
 const MENU_PARTS = new Set(['frequency', 'interval', 'byDay', 'count', 'until']);
 
@@ -166,7 +166,7 @@ export function menuRuleProblem(rule: CalendarRecurrenceRule, at: SeriesStart): 
       if (!byDay.includes(WEEKDAYS[weekdayOf(Math.floor(first.wallMs / DAY_MS))])) return { part: 'byDay', problem: 'must include the weekday of the start' };
     } else if (frequency === 'monthly') {
       if (!Array.isArray(byDay) || byDay.length !== 1 || typeof byDay[0] !== 'string' || !ORDINAL_WEEKDAY.test(byDay[0])) {
-        return { part: 'byDay', problem: 'must be one weekday from "1st" to "4th" or "last", such as "2nd tuesday", on a monthly rule' };
+        return { part: 'byDay', problem: 'must be one weekday from "1st" to "5th" or "last", such as "2nd tuesday", on a monthly rule' };
       }
       if (ordinalDayOfMonth(byDay[0], date.getUTCFullYear(), date.getUTCMonth()) !== date.getUTCDate()) {
         return { part: 'byDay', problem: 'must be the weekday of the month the start falls on' };
@@ -180,10 +180,48 @@ export function menuRuleProblem(rule: CalendarRecurrenceRule, at: SeriesStart): 
   if (count !== undefined && !isPositiveInteger(count)) return { part: 'count', problem: 'must be a whole number of 1 or more' };
   if (until !== undefined) {
     const end = readUntil(until, first, at);
+    if (!first.allDay && at.zone === undefined && isInstantText(until)) {
+      return { part: 'until', problem: 'must be a real date, or a date and time with no Z or offset, because the times of this event have no time zone' };
+    }
     if (!end) return { part: 'until', problem: `must be a real date${first.allDay ? '' : ', or a date and time'}` };
     if (isPast(first.wallMs, end, at)) return { part: 'until', problem: 'is before the start' };
   }
   return undefined;
+}
+
+/** Whether the end of a rule is before its start, which the menu cannot make but a move of the start can. */
+export function endsBeforeStart(rule: CalendarRecurrenceRule, at: SeriesStart): boolean {
+  const first = readClock(at.start);
+  const until = first && rule.until !== undefined ? readUntil(rule.until, first, at) : undefined;
+  return until !== undefined && isPast(first!.wallMs, until, at);
+}
+
+/** The menu's second choice for a weekly rule that starts on `weekday`; its third is `WORKDAYS`, except at the weekend. */
+const secondWeeklyChoice = (weekday: number) => (weekday > 4 ? [5, 6] : weekday % 2 === 0 ? [0, 2, 4] : [1, 3]);
+const WORKDAYS = [0, 1, 2, 3, 4];
+
+/**
+ * The `byDay` a menu rule has once its series starts on the date of `to` instead of `from`, as the
+ * web app leaves it (measured): the rule keeps its place in the list of choices the menu offers for
+ * the start's date, and where the new date has none there it takes the first. A weekly set the menu
+ * does not offer by itself keeps its days and gains the new start's. Undefined for none.
+ */
+export function byDayAfterMove({ frequency, byDay }: CalendarRecurrenceRule, from: string, to: string): string[] | undefined {
+  const [was, is] = [from, to].map(start => Math.floor(readClock(start)!.wallMs / DAY_MS));
+  if (byDay === undefined || was === is) return byDay;
+  const weekday = weekdayOf(is);
+  if (frequency === 'weekly') {
+    const days = new Set(byDay.map(day => WEEKDAYS.indexOf(day)));
+    const isChoice = (choice: number[]) => days.size === choice.length && choice.every(day => days.has(day));
+    if (isChoice(WORKDAYS)) return weekday > 4 ? undefined : byDay;
+    const next = isChoice(secondWeeklyChoice(weekdayOf(was))) ? secondWeeklyChoice(weekday) : [...days.add(weekday)].sort((a, b) => a - b);
+    return next.map(day => WEEKDAYS[day]);
+  }
+  const date = new Date(is * DAY_MS);
+  const dayOfMonth = date.getUTCDate();
+  const isLast = dayOfMonth + 7 > daysInMonth(date.getUTCFullYear(), date.getUTCMonth());
+  if (byDay[0].startsWith('last ')) return isLast ? [`last ${WEEKDAYS[weekday]}`] : undefined;
+  return [`${['1st', '2nd', '3rd', '4th', '5th'][Math.ceil(dayOfMonth / 7) - 1]} ${WEEKDAYS[weekday]}`];
 }
 
 /**
@@ -287,4 +325,36 @@ export function occurrencePosition(rule: CalendarRecurrenceRule, at: SeriesStart
   });
   if (found !== undefined) return { kind: 'position', position: found };
   return { kind: outcome === 'limit' ? 'limit' : 'not-an-occurrence' };
+}
+
+/**
+ * Whether a menu rule gives an occurrence at each of `instants`, worked out in one pass over the
+ * rule and asked for one of them at a time. For a date or a clock with no zone the instant is that
+ * value as if it were UTC. `limit`: it lies too far on to tell. Throws on a rule `menuRuleProblem`
+ * reports.
+ */
+export function occurrencesAt(rule: CalendarRecurrenceRule, at: SeriesStart, instants: number[]): (instant: number) => 'occurrence' | 'none' | 'limit' {
+  const { zone } = at;
+  const wallOf = (instant: number) => (zone === undefined ? instant : instant + zoneOffsetMsAt(instant, zone));
+  // In a zone the match is by instant, and an occurrence at an hour the clocks skip falls later, on the next day at the most.
+  const near = zone === undefined ? [0] : [-1, 0, 1];
+  const days = new Set<number>();
+  let lastMs = -Infinity;
+  for (const instant of instants) {
+    const wallMs = wallOf(instant);
+    lastMs = Math.max(lastMs, wallMs);
+    for (const by of near) days.add(Math.floor(wallMs / DAY_MS) + by);
+  }
+  const given = new Set<number>();
+  let reachedMs = -Infinity;
+  const outcome = walk(rule, at, (wallMs) => {
+    reachedMs = wallMs;
+    if (wallMs > lastMs + DAY_MS) return true;
+    if (days.has(Math.floor(wallMs / DAY_MS))) given.add(zone === undefined ? wallMs : resolveCalendarInstantMs(showClock(wallMs, false), zone));
+    return false;
+  });
+  return (instant) => {
+    if (given.has(instant)) return 'occurrence';
+    return outcome === 'limit' && reachedMs <= wallOf(instant) + DAY_MS ? 'limit' : 'none';
+  };
 }
