@@ -42,6 +42,8 @@ export interface FakeRequest {
   uid?: string;
   /** Whether a query asked for calendar-data expanded over a time range. */
   expand: boolean;
+  /** The start and end that expansion covers, in milliseconds. */
+  range?: [number, number];
   /** The hrefs a multiget asked for, as sent. */
   hrefs: string[];
 }
@@ -139,7 +141,9 @@ export function makeFakeCalDAVServer(
       const match = /<c:text-match[^>]*>([\s\S]*?)<\/c:text-match>/.exec(body);
       const uid = match ? xmlUnescape(match[1]) : undefined;
       const expand = body.includes('expand');
-      request = { url, kind: 'query', uid, expand, hrefs: [] };
+      const bounds = /<c:expand start="(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z" end="(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z"/.exec(body)?.slice(1).map(Number);
+      const utc = ([y, mo, d, h, mi, sec]: number[]) => Date.UTC(y, mo - 1, d, h, mi, sec);
+      request = { url, kind: 'query', uid, expand, ...(bounds && { range: [utc(bounds.slice(0, 6)), utc(bounds.slice(6))] }), hrefs: [] };
       for (const o of objects) {
         if (uid !== undefined) {
           if (storedUid(o.data).toLowerCase() !== uid.toLowerCase()) continue;

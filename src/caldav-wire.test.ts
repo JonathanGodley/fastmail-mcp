@@ -166,43 +166,44 @@ describe('a success answer that is not a complete multistatus is an error (#239)
     assert.ok(server.requests.some(r => r.url === PERSONAL && r.kind === 'multiget'), 'the settle read was sent');
   });
 
-  // A daily series from 1 April; every expansion holds its first instance and the 3 April one.
+  // A daily series that lists 1 April and 3 April, the second until a write deletes it.
   const SERIES_URL = `${PERSONAL}series.ics`;
+  const [FIRST_AT, TARGET_AT] = [Date.UTC(2026, 3, 1, 10), Date.UTC(2026, 3, 3, 10)];
+  const HOUR = 3_600_000;
   const instance = (date: string, overridden: boolean) => ['BEGIN:VEVENT', 'UID:series@fm',
     ...(overridden ? [`RECURRENCE-ID:${date}T100000Z`] : []), `DTSTART:${date}T100000Z`, `DTEND:${date}T110000Z`,
     'SUMMARY:Series', 'END:VEVENT'];
-  const SERIES: FakeResource = {
-    href: SERIES_URL,
-    data: ical('series@fm', 'Series', ['RRULE:FREQ=DAILY;COUNT=10']),
-    expandedData: ['BEGIN:VCALENDAR', 'VERSION:2.0', ...instance('20260401', false), ...instance('20260403', true), 'END:VCALENDAR'].join('\r\n'),
-    etag: '"es"',
+  const SERIES: FakeResource = { href: SERIES_URL, data: ical('series@fm', 'Series', ['RRULE:FREQ=DAILY;COUNT=10']), etag: '"es"' };
+  interface Reading { written: boolean; holdsTarget: boolean; holdsFirst: boolean }
+
+  /** `answer` replaces the answer to an expansion; without one it holds what is listed in its range. */
+  const setupSeries = (answer: (reading: Reading) => FakeOverride | undefined = () => undefined) => {
+    const made: ReturnType<typeof setup> = setup({ [PERSONAL]: [SERIES] }, (request) => {
+      if (request.kind !== 'query' || !request.expand) return undefined;
+      const holds = (at: number) => at < request.range![1] && at + HOUR > request.range![0];
+      const written = made.dav.updateCalendarObject.mock.callCount() > 0;
+      const [holdsTarget, holdsFirst] = [holds(TARGET_AT), holds(FIRST_AT)];
+      return answer({ written, holdsTarget, holdsFirst }) ?? seriesAnswer(dataProp(['BEGIN:VCALENDAR', 'VERSION:2.0',
+        ...(holdsFirst ? instance('20260401', false) : []), ...(holdsTarget && !written ? instance('20260403', true) : []), 'END:VCALENDAR'].join('\r\n')));
+    });
+    return made;
   };
-  const breakExpansion = (which: number) => {
-    let expansions = 0;
-    return (request: FakeRequest) => (request.kind === 'query' && request.expand && ++expansions === which ? NOT_XML : undefined);
-  };
+  const seriesAnswer = (props: string, extraPropstat = '') =>
+    ({ body: multistatus(resp('/dav/calendars/user/probe/personal/series.ics', etagProp('"es"') + props, '200 OK', extraPropstat)) });
 
   it('occurrence delete refuses before writing on an unparseable expansion', async () => {
-    const { client, dav } = setup({ [PERSONAL]: [SERIES] }, breakExpansion(1));
+    const { client, dav } = setupSeries(() => NOT_XML);
     await assert.rejects(client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'), UNREADABLE_ANSWER);
     assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
   });
 
-  it('reports NOT CONFIRMED when the confirm read does not parse', async () => {
-    const { client, dav } = setup({ [PERSONAL]: [SERIES] }, breakExpansion(3));
+  it('reports Not confirmed when the read after the write does not parse', async () => {
+    const { client, dav } = setupSeries(({ written }) => (written ? NOT_XML : undefined));
     const result = await client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z');
     assert.equal(dav.updateCalendarObject.mock.callCount(), 1);
     assert.match(result.occurrence?.failure ?? '', /^Not confirmed: .* but the read that would confirm it failed, /);
   });
 
-  // Expansion n (1 the target before the write, 2 the first instance, 3 the target after it, 4
-  // the control read) answers the series with these props in place of its expanded events.
-  const seriesAnswer = (which: number, props: string, extraPropstat = '') => {
-    let expansions = 0;
-    return (request: FakeRequest) => (request.kind === 'query' && request.expand && ++expansions === which
-      ? { body: multistatus(resp('/dav/calendars/user/probe/personal/series.ics', etagProp('"es"') + props, '200 OK', extraPropstat)) }
-      : undefined);
-  };
   // Calendar data holding no event, as Fastmail answers a window the series has no instance in.
   const NO_EVENT: Array<[string, string]> = [
     ['as text', '<c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR</c:calendar-data>'],
@@ -220,41 +221,41 @@ describe('a success answer that is not a complete multistatus is an error (#239)
   ];
 
   for (const [label, props] of NO_EVENT) {
-    it(`confirms the delete when the read after the write answers calendar data holding no event ${label}`, async () => {
-      const { client, dav } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(3, props));
+    it(`confirms the delete when the range left empty answers calendar data holding no event ${label}`, async () => {
+      const { client, dav } = setupSeries(({ written, holdsFirst }) => (written && !holdsFirst ? seriesAnswer(props) : undefined));
       const result = await client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z');
       assert.equal(dav.updateCalendarObject.mock.callCount(), 1);
       assert.equal(result.occurrence?.failure, undefined);
     });
 
-    it(`refuses as a missing first occurrence when its read answers calendar data holding no event ${label}`, async () => {
-      const { client, dav } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(2, props));
-      await assert.rejects(
-        client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'),
-        { message: /cannot be deleted here: the calendar server does not list the first occurrence of "Series"/ },
-      );
-      assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+    it(`does not confirm the delete when every range answers calendar data holding no event ${label}`, async () => {
+      const { client } = setupSeries(({ written }) => (written ? seriesAnswer(props) : undefined));
+      await assert.rejects(client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'),
+        { message: /^Nothing was deleted: .* shows another occurrence of the series changed too\./ });
     });
 
     it(`refuses as no current occurrence when the target's read answers calendar data holding no event ${label}`, async () => {
-      const { client, dav } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(1, props));
+      const { client, dav } = setupSeries(() => seriesAnswer(props));
       await assert.rejects(client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'), { message: /is not a current occurrence of "Series"/ });
       assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
     });
   }
 
   for (const [label, props, extra] of NO_DATA) {
-    it(`refuses before the write when calendar data is ${label}`, async () => {
-      const { client, dav } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(2, props, extra));
-      await assert.rejects(
-        client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'),
-        { message: /cannot be used: the answer holds the series without any event data\. Nothing was deleted\./ },
-      );
-      assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
-    });
+    // The read of the occurrence itself, then the one that looks for another.
+    for (const [which, isWhich] of [['occurrence', () => true], ['other occurrence', ({ holdsFirst }: Reading) => holdsFirst]] as const) {
+      it(`refuses before the write when calendar data for the ${which} is ${label}`, async () => {
+        const { client, dav } = setupSeries(reading => (isWhich(reading) ? seriesAnswer(props, extra) : undefined));
+        await assert.rejects(
+          client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'),
+          { message: /cannot be used: the answer holds the series without any event data\. Nothing was deleted\./ },
+        );
+        assert.equal(dav.updateCalendarObject.mock.callCount(), 0);
+      });
+    }
 
-    it(`reports NOT CONFIRMED when calendar data after the write is ${label}`, async () => {
-      const { client } = setup({ [PERSONAL]: [SERIES] }, seriesAnswer(3, props, extra));
+    it(`reports Not confirmed when calendar data after the write is ${label}`, async () => {
+      const { client } = setupSeries(({ written }) => (written ? seriesAnswer(props, extra) : undefined));
       const result = await client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z');
       assert.match(result.occurrence?.failure ?? '', /^Not confirmed: .* but the answer holds the series without any event data, /);
     });

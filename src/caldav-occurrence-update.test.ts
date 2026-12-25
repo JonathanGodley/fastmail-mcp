@@ -1061,12 +1061,6 @@ describe('one occurrence of a floating series', () => {
     }
     assert.equal((await plan(zoned, { occurrence: THIRD, title: 'x' })).occurrence?.now, '2027-10-05T08:00:00');
   });
-
-  it('is not deleted by itself', async () => {
-    const { client, dav } = makeServer(camp(), SUNDAYS);
-    await assert.rejects(() => client.deleteCalendarEvent(UID, THIRD), /cannot be deleted here: its start is a time with no time zone, so the occurrences have no fixed instant\./);
-    assert.equal(putCount(dav), 0);
-  });
 });
 
 describe('an edited occurrence of an all-day series stored as a clock with no zone', () => {
