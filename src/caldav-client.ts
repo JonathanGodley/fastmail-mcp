@@ -1758,11 +1758,12 @@ const isAnotherZone = (start: DatePropertyFrame, zone: string) => {
 /**
  * Refuses a move of the series that was not asked for by name, or whose stored result is
  * unmeasured. A row of the list carries the series' id with its own date, so a caller that sent a
- * later row's date would otherwise shift the whole series by months.
+ * later row's date would otherwise shift the whole series by months. `isFromUtc` is for a series
+ * stored in UTC that becomes all-day, given in `was` on the configured clock.
  */
 function refuseSeriesMove(
   was: string, is: string, series: DatePropertyFrame, sides: { start: boolean; end: boolean },
-  rule: 'follows' | 'ended' | 'outside', moveSeriesTo: boolean, configuredZone: string, refuse: (reason: string) => InvalidInputError,
+  rule: 'follows' | 'ended' | 'outside', moveSeriesTo: boolean, isFromUtc: boolean, configuredZone: string, refuse: (reason: string) => InvalidInputError,
 ): boolean {
   const day = (block: string) => Math.floor(readStartClockMs(block, refuse) / DAY_MS);
   const first = `its first occurrence starts at ${shownStart(was, configuredZone)}`;
@@ -1774,6 +1775,11 @@ function refuseSeriesMove(
     : series.frame === 'floating' ? '' : ` on the clock of the series' zone, ${zoneOf(series)}`;
   const isMoved = sides.start && day(was) !== day(is);
   if (isMoved) {
+    if (!moveSeriesTo && isFromUtc) {
+      const listed = shownStart(was, configuredZone).slice(0, 10);
+      throw refuse(`its first occurrence is on ${listed}, as list_calendar_events shows it (get_calendar_event shows it in UTC), and the start passed is another date. `
+        + `To make the series all-day where it is, pass "${listed}" as start; to move every occurrence to another date too, pass moveSeriesTo: true as well`);
+    }
     if (!moveSeriesTo) {
       throw refuse(`${first}, and the start passed is on another date${clock}. start and end are the first occurrence's own times, not a later row's. `
         + 'To move every occurrence by those days, pass moveSeriesTo: true as well; to change one occurrence, pass occurrence instead of series');
@@ -2249,14 +2255,15 @@ function planWholeSeries(
     }
     const { steppable, isEnded } = seriesSteps([master], configuredZone);
     const follows = rule || steppable ? 'follows' : isEnded ? 'ended' : 'outside';
-    isMoved = refuseSeriesMove(dated, block, datedFrame, { start: !!startSide, end: !!endSide }, follows, request.moveSeriesTo, configuredZone, refuse);
+    isMoved = refuseSeriesMove(dated, block, datedFrame, { start: !!startSide, end: !!endSide }, follows, request.moveSeriesTo, dated !== master, configuredZone, refuse);
     if ((byMs !== 0 || rezones) && !rule && !keepsStartTime(storedRule)) {
       throw refuse('its repeat rule sets times of day of its own, or cannot be read, so moving its start would not move every occurrence');
     }
     if (dated !== master && !rule && storedRule) {
       datedRule = steppable || dateOf(dated) === dateOf(master) ? ruleOnShownDates(storedRule, dateOf(master), dateOf(dated)) : undefined;
       if (datedRule === undefined) {
-        throw refuse('its repeat rule names days in UTC, which are not the days a read shows it on, and this server cannot work out one that names those. Pass recurrenceRule too, with the whole rule the series is to have');
+        throw refuse(`its repeat rule goes by the dates in UTC, where the first occurrence is on ${dateOf(master)}, not ${dateOf(dated)} as list_calendar_events shows it, `
+          + 'and this server cannot work out one rule for the dates listed. Pass recurrenceRule too, with the whole rule the series is to have');
       }
       if (steppable) {
         const named = [...exclusionLines(master), ...overrides.filter(hasOwnStart).flatMap(edited => parseAllICalProperties(edited, 'RECURRENCE-ID'))];
@@ -7908,7 +7915,7 @@ function describeSeriesShift(shift: SeriesShift = {}, oneLeft: boolean): string 
       : `The series' length changed from ${length.before} to ${length.after}.`),
     length?.keepOwn && `${describeOwnLengths(length.keepOwn)}.`,
     switched?.midnight && `${counted(switched.midnight.length, 'edited occurrence')} now ${switched.midnight.length === 1 ? 'starts' : 'start'} at midnight${switched.zone ? ` in time zone ${quoted(switched.zone)}` : ''}: ${describeStarts(switched.midnight)}.`,
-    switched?.redated && `${counted(switched.redated.length, 'edited occurrence')} ${switched.redated.length === 1 ? 'is' : 'are'} now on another date than a read showed: ${describeStarts(switched.redated)}.`,
+    switched?.redated && `${counted(switched.redated.length, 'edited occurrence')} ${switched.redated.length === 1 ? 'is' : 'are'} now on another date than list_calendar_events showed: ${describeStarts(switched.redated)}.`,
     sharedStarts && `${describeSharedStarts(sharedStarts)}.`,
     ruleEnd && `The end of the repeat rule moved from ${ruleEnd.before} to ${ruleEnd.after}.`,
     ...Object.values(describeMoveEffects(shift)).map(effect => `${effect}.`),

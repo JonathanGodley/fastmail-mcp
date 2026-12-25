@@ -1059,7 +1059,7 @@ describe('update_calendar_event series: between all-day and timed', () => {
     }
   });
 
-  it('an occurrence in a third zone keeps the date and clock it has there, and one in UTC those a read shows', async () => {
+  it('an occurrence in a third zone keeps the date and clock it has there, and one in UTC those a listing shows', async () => {
     // Noon on the ninth in Sydney.
     const { blocks, result } = await changeAll(record([
       TIMED, timed('20270208', 'DTSTART;TZID=America/New_York:20270208T200000', 'DURATION:PT1H'), timed('20270215', 'DTSTART:20270215T230000Z', 'DURATION:PT1H'),
@@ -1067,20 +1067,20 @@ describe('update_calendar_event series: between all-day and timed', () => {
       timed('20270222', 'DTSTART:20270222T000000Z', 'DURATION:PT1H'),
     ]), toDays);
     assert.deepEqual(blocks.slice(1).map(b => b.find(l => l.startsWith('DTSTART'))), ['DTSTART:20270208T200000', 'DTSTART:20270216T100000', day('DTSTART', '20270222')]);
-    assert.match(updateCalendarEventContent(result, '')[0].text, / 1 edited occurrence is now on another date than a read showed: the one of 2027-02-08T11:00:00 at 2027-02-08\. /);
+    assert.match(updateCalendarEventContent(result, '')[0].text, / 1 edited occurrence is now on another date than list_calendar_events showed: the one of 2027-02-08T11:00:00 at 2027-02-08\. /);
     // One that stays on the date it was shown on is not told.
     const { result: same } = await changeAll(record([TIMED, timed('20270208', 'DTSTART;TZID=Asia/Tokyo:20270209T100000', 'DURATION:PT1H')]), toDays);
     assert.doesNotMatch(updateCalendarEventContent(same, '')[0].text, /another date/);
   });
 
-  describe('a series stored in UTC, whose dates are those a read shows', () => {
+  describe('a series stored in UTC, whose dates are those a listing shows', () => {
     // 09:00 in Sydney from Tuesday 5 January 2027, the day before in UTC.
     const utc = (rule: string, ...more: string[]) => vevent('DTSTART:20270104T220000Z', 'DURATION:PT1H', `RRULE:${rule}`, 'SEQUENCE:3', ...more);
     const lines = (blocks: string[][]) => blocks.map(b => b.filter(l => /^(DTSTART|EXDATE|RECURRENCE-ID|RRULE)/.test(l)));
 
     it('is moved to another date by another date than the one shown, and only then', async () => {
       const daily = record([utc('FREQ=DAILY;UNTIL=20270114T220000Z', 'EXDATE:20270106T220000Z'), vevent('RECURRENCE-ID:20270108T220000Z', 'DTSTART:20270109T230000Z', 'DURATION:PT1H', 'SEQUENCE:3')], []);
-      await refusesAll(daily, { start: '2027-01-04' }, /its first occurrence starts at 2027-01-05T09:00:00, and the start passed is on another date on the clock of "Australia\/Sydney"\. /);
+      await refusesAll(daily, { start: '2027-01-04' }, /its first occurrence is on 2027-01-05, as list_calendar_events shows it \(get_calendar_event shows it in UTC\), and the start passed is another date\. To make the series all-day where it is, pass "2027-01-05" as start; to move every occurrence to another date too, pass moveSeriesTo: true as well/);
       const { blocks, result } = await changeAll(daily, { start: '2027-01-05' });
       assert.deepEqual(lines(blocks), [
         [day('DTSTART', '20270105'), 'RRULE:FREQ=DAILY;UNTIL=20270115T000000Z', day('EXDATE', '20270107')], [day('RECURRENCE-ID', '20270109'), 'DTSTART:20270110T100000']]);
@@ -1168,16 +1168,24 @@ describe('update_calendar_event series: between all-day and timed', () => {
       }
     });
 
+    it('a deletion past the end after a move is told by the date a listing gave', async () => {
+      const weekly = inUtc('20270104T220000Z', 'FREQ=WEEKLY;UNTIL=20270125T220000Z', 'EXDATE:20270125T220000Z');
+      const { result } = await changeAll(weekly, { start: '2027-01-12', moveSeriesTo: true });
+      assert.deepEqual(result.series?.move?.undeleted, ['2027-01-26T09:00:00']);
+    });
+
     it('has the days of its rule go with it, and is refused where that cannot be done', async () => {
       const { blocks, result } = await changeAll(record([utc('FREQ=WEEKLY;BYDAY=MO,TH')], []), { start: '2027-01-05' });
       assert.deepEqual(lines(blocks), [[day('DTSTART', '20270105'), 'RRULE:FREQ=WEEKLY;BYDAY=TU,FR']]);
       assert.match(updateCalendarEventContent(result, '')[0].text, / The repeat rule changed from .*monday.* to .*tuesday.*\. /i);
       for (const rule of ['FREQ=MONTHLY;BYDAY=1MO', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,SU']) {
-        await refusesAll(record([utc(rule)], []), { start: '2027-01-05' }, /its repeat rule names days in UTC, which are not the days a read shows it on.*Pass recurrenceRule too/);
+        await refusesAll(record([utc(rule)], []), { start: '2027-01-05' }, /its repeat rule goes by the dates in UTC, where the first occurrence is on 2027-01-04, not 2027-01-05 as list_calendar_events shows it, and this server cannot work out one rule for the dates listed\. Pass recurrenceRule too/);
       }
       const monthly = (start: string) => record([swapped(utc('FREQ=MONTHLY'), { DTSTART: `DTSTART:${start}T220000Z` })], []);
       assert.deepEqual(lines((await changeAll(monthly('20270104'), { start: '2027-01-05' })).blocks), [[day('DTSTART', '20270105'), 'RRULE:FREQ=MONTHLY']]);
-      await refusesAll(monthly('20270128'), { start: '2027-01-29' }, /its repeat rule names days in UTC/);
+      await refusesAll(monthly('20270128'), { start: '2027-01-29' }, /its repeat rule goes by the dates in UTC/);
+      // The 28th is in every month and so is the 1st, but not of the same one.
+      await refusesAll(monthly('20270228'), { start: '2027-03-01' }, /its repeat rule goes by the dates in UTC/);
       await changeAll(monthly('20270128'), { start: '2027-01-29', recurrenceRule: { frequency: 'monthly' } });
       // On the same date in both, nothing of the rule changes.
       assert.deepEqual(lines((await changeAll(record([swapped(utc('FREQ=MONTHLY;BYDAY=1MO'), { DTSTART: 'DTSTART:20270104T020000Z' })], []), { start: '2027-01-04' })).blocks), [[day('DTSTART', '20270104'), 'RRULE:FREQ=MONTHLY;BYDAY=1MO']]);
