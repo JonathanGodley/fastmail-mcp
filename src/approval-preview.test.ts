@@ -616,10 +616,19 @@ describe('bulk and event details', () => {
     assert.equal(shown['2_email_2'], 'unknown sender: (no subject)');
   });
 
-  it('shows the occurrence, not the series start, when one occurrence is deleted', async () => {
-    const shown = (await preview('delete_calendar_event', { eventId: 'e1', occurrence: '2026-02-05T12:00' })).updatedInput;
-    assert.equal(shown['1_delete'], 'one occurrence of Lunch');
-    assert.equal(shown['2_when'], '2026-02-05T12:00');
+  it('shows the occurrence, not the series, when one occurrence is deleted: its own title, and where it is', async () => {
+    const input = { eventId: 'e1', occurrence: '2026-02-05T12:00' };
+    const show = async (plan: () => WritePlan) => (await preview('delete_calendar_event', input,
+      { ...sources(), calendar: () => ({ ...sources().calendar(), planCalendarDelete: async (...asked: unknown[]) => { assert.equal(asked[3], input.occurrence); return plan(); } }) })).updatedInput;
+    const on = '2026-02-05T12:00:00';
+    const moved = await show(() => ({ ...NOTHING_PLANNED, occurrence: { on, title: 'Lunch with Sam', now: '2026-02-06T13:00:00' } }));
+    assert.equal(moved['1_delete'], 'one occurrence of Lunch with Sam');
+    assert.equal(moved['2_when'], `2026-02-06T13:00:00, moved from ${on}`);
+    assert.equal((await show(() => ({ ...NOTHING_PLANNED, occurrence: { on, title: 'Lunch' } })))['2_when'], on);
+    const unplanned = await show(() => { throw new Error('offline'); });
+    assert.equal(unplanned['1_delete'], 'one occurrence of Lunch');
+    assert.equal(unplanned['2_when'], '2026-02-05T12:00');
+    assert.ok(!('3_email' in unplanned));
   });
 
   it('says when a new start daylight saving skips really falls, and what the other occurrences do', async () => {
@@ -971,7 +980,7 @@ describe('bulk and event details', () => {
     assert.match((await show('delete_calendar_event', {}, { endKnown: false }))['2_when'], /, end unreadable, so counted as not ended$/);
     // A plan the server refuses leaves the outcome unknown; one occurrence's delete never mails.
     assert.equal((await show('delete_calendar_event', {}, new Error('offline')))['3_email'], 'cannot tell: the server could not plan this write now');
-    assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }))));
+    assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }, new Error('offline')))));
     const received = await show('delete_calendar_event', {}, {
       notify: false, outcome: { notify: false, source: 'default', reason: 'organizer-silent', role: 'received' }, role: 'received', guests: [],
     }, { role: 'received', mailed: [], silent: [], ended: false, organizerSilent: true });

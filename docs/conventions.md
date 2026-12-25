@@ -497,7 +497,7 @@ input. `src/approval-preview.ts` puts them there
   shows `3_email` as no, by default, since that write always goes with scheduling off.
   An update of one occurrence of a series (#146) shows that occurrence's own title, and in `2_when`
   its date, or where it is now and where the series had it. It takes no series with guests, so it
-  mails no one and gets no `ask`.
+  mails no one and gets no `ask`. A delete of one shows the same two, and always asks.
   A write with `series: true` (#146) says "every occurrence" there, with the first one's start and
   where a move puts it, and always gets an `ask`, though it too mails no one: it reaches every
   occurrence, past ones included. One whose every value the series already has says so as
