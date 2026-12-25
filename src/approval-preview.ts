@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, newSeriesRule, newTimesRefused } from './caldav-client.js';
+import { AddressSetUnreadableError, SERIES_LEAVES_DEFAULTS, UpdateNotOrganisedError, newSeriesRule, newTimesRefused } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -199,6 +199,7 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
 const reminderFields = (plan: WritePlan): Record<string, string | undefined> => ({
   '5_reminders_added': plan.reminders && reminderList(plan.reminders.added),
   '5_reminders_removed': plan.reminders && reminderList(plan.reminders.removed),
+  '5_reminders_series': plan.reminders?.seriesLeavesDefaults && SERIES_LEAVES_DEFAULTS,
 });
 
 type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1];

@@ -910,6 +910,11 @@ describe('reminder details (#200)', () => {
       assert.deepEqual(reminderKeys(shown), ['5_reminders_removed']);
     });
 
+    it('says when a change to one occurrence takes the whole series off its defaults, in the result\'s words', async () => {
+      const shown = await show({ occurrence: '2027-01-10T09:00', reminders: [HOUR_BEFORE] }, withReminders({ added: [HOUR_BEFORE], removed: [], seriesLeavesDefaults: true }));
+      assert.equal(shown['5_reminders_series'], 'The whole repeating event, not only this occurrence, no longer follows its calendar\'s default reminders: every occurrence now has the reminders stored on it.');
+    });
+
     it('says a removal without replaceReminders would be refused, naming what would go', async () => {
       const shown = await show({ reminders: [] }, new ReminderRemovalError('This would remove 2 reminders', [HOUR_BEFORE, DAY_BEFORE_EMAIL]));
       assert.equal(shown['3_refused'], 'would remove pop-up 1 hour before; email 1 day before, and replaceReminders is not set');

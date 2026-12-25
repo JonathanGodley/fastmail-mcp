@@ -503,7 +503,8 @@ input. `src/approval-preview.ts` puts them there
   series too long or too far off for a time zone definition, show as `3_refused`.
   Reminders are said in words (#200): a create shows the ones it sets as `3_reminders`, and an
   update shows `5_reminders_added` and `5_reminders_removed`, taken from the same run of the
-  write. An update that would be refused for removing a reminder without `replaceReminders`
+  write, and `5_reminders_series` when a change to one occurrence takes the whole series off its
+  calendar's defaults. An update that would be refused for removing a reminder without `replaceReminders`
   shows what would go as `3_refused`.
   Since the inputs are fields, an event that ends between the prompt and the call no longer
   matches, and the call is refused.
@@ -986,7 +987,8 @@ read could not show gone is returned as a result that leads with `Not removed:` 
 copy of a write that happened. An update of one occurrence does the same, except that a series it
 undid is a plain `Error`: the record is as it was, so there is nothing to recover. Its PUT that
 gets a 5xx or no answer may have been stored, so the same read decides: a success where the
-occurrence reads as asked, the PUT's own error where the series reads as before, and otherwise
+occurrence reads as asked, the PUT's own error where the series reads as before (saying the write may still
+land, since a gateway can give up on one the server goes on to store), and otherwise
 `Not confirmed:`. Nothing is undone there, since what is stored may not be this call's write.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
@@ -2677,8 +2679,8 @@ write path.
 
 **A success answer that is not a complete multistatus is an error** (#239), on this follow-up
 read and on every other calendar-object read: the listing, the lookup's UID query and url fetch,
-the expansions the occurrence delete, update and read make, and the read of the stored record an
-occurrence update makes before undoing a write whose answer carried no etag. tsdav hands back one stand-in entry for a 2xx body it
+the expansions the occurrence delete, update and read make, and the reads of the stored record an
+occurrence update makes when undoing a write, after it and, where its answer had no etag, before. tsdav hands back one stand-in entry for a 2xx body it
 cannot parse, and the query leg filters that entry out, so the calendar reads as empty; xml-js
 also recovers a body cut after a complete `response` as if it were whole. RFC 4791 §7.8 and §7.9
 require a multistatus. So every such read passes `checkedReadFetch`, which throws
@@ -2687,7 +2689,7 @@ require a multistatus. So every such read passes `checkedReadFetch`, which throw
 (RFC 4918 §13). A non-2xx answer passes untouched, so tsdav's own throw and the url fetch's
 not-found classification see it as before. The check lives in the fetch, not in what tsdav
 returns, because the stand-in never reaches the caller of a query. Every read after a write (the
-confirmation of an occurrence delete or update, and that read before an undo) catches the throw and
+confirmation of an occurrence delete or update, and those reads around an undo) catches the throw and
 reports the write in its own words, so the error's "Nothing was changed" is never shown for one.
 
 One row that carries no recurrence claim in either direction is the placeholder a resource

@@ -1015,8 +1015,9 @@ function occurrencePeople(data: string): { reason: string } | { organizers: stri
     const name = propertyName(line);
     if (name === 'ORGANIZER') organizers.push(line);
     if (name === 'ATTENDEE') attendees.push(line);
-    // A line whose name cannot be read could be an ORGANIZER to the server (#278).
-    if (name === undefined && line.trim() !== '') unnamed = true;
+    // A line whose name cannot be read could be an ORGANIZER to the server (#278), where one can stand.
+    const holdsPeople = stack.length > 1 && stack[1] !== 'VTIMEZONE';
+    if (holdsPeople && name === undefined && line.trim() !== '') unnamed = true;
   });
   if (unnamed) return { reason: 'it is stored in a malformed form' };
   const blocks = extractVEventBlocks(data);
@@ -1694,6 +1695,8 @@ function storedReminders(text: string, login: string): { stored: StoredReminder[
 export interface ReminderChanges {
   added: CalendarReminder[];
   removed: CalendarReminder[];
+  /** A change to one occurrence takes the whole series off its calendar's defaults; see `SERIES_LEAVES_DEFAULTS`. */
+  seriesLeavesDefaults?: true;
 }
 
 /** What a `reminders` write did, for the response (#200). */
@@ -5942,13 +5945,15 @@ export function describeUpdateCalendarEventResult(result: UpdateCalendarEventRes
   return text === '' ? '' : `. ${text}`;
 }
 
+export const SERIES_LEAVES_DEFAULTS = 'The whole repeating event, not only this occurrence, no longer follows its calendar\'s default reminders: every occurrence now has the reminders stored on it.';
+
 // Only what the caller could not work out: that the calendar's defaults stopped applying, and
 // what a removal left behind.
 function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
   if (!outcome) return '';
   return [
     !outcome.leftDefaults ? ''
-      : outcome.ofOccurrence ? 'The whole repeating event, not only this occurrence, no longer follows its calendar\'s default reminders: every occurrence now has the reminders stored on it.'
+      : outcome.ofOccurrence ? SERIES_LEAVES_DEFAULTS
         : 'The event no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.',
     outcome.unsupportedKept > 0
       ? `${outcome.unsupportedKept === 1 ? 'One reminder' : `${outcome.unsupportedKept} reminders`} this server cannot write ${outcome.unsupportedKept === 1 ? 'was' : 'were'} kept; remove ${outcome.unsupportedKept === 1 ? 'it' : 'them'} in Fastmail.`
@@ -7347,7 +7352,9 @@ export class CalDAVCalendarClient {
         patchReminders(proven.block, block, reminders, parsed.replaceReminders ?? false, this.config.username, lineEnding));
       // The server drops the defaults from every block at once (derived from the Cyrus source).
       if (reminderOutcome) {
-        reminderOutcome = { ...reminderOutcome, ofOccurrence: true, leftDefaults: extractVEventBlocks(previousICalendar).some(followsDefaultReminders) };
+        const leftDefaults = extractVEventBlocks(previousICalendar).some(followsDefaultReminders);
+        reminderOutcome = { ...reminderOutcome, ofOccurrence: true, leftDefaults };
+        if (leftDefaults) reminderChanges = { ...reminderChanges!, seriesLeavesDefaults: true };
       }
     }
     const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
@@ -7436,7 +7443,10 @@ export class CalDAVCalendarClient {
 
     let failure: string | undefined;
     if (putError !== undefined) {
-      if ('isUnchanged' in seen && seen.isUnchanged) throw putError;
+      if ('isUnchanged' in seen && seen.isUnchanged) {
+        // A gateway can give up on a write the server goes on to store.
+        throw new Error(`${putError.message}. The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again.`);
+      }
       const why = 'unusable' in seen ? seen.unusable : seen.mismatch && `after it the calendar server ${seen.mismatch}`;
       if (why) {
         failure = `Not confirmed: the write that changes ${occurrenceText} gave an error (${putError.message}), and ${why}, `
@@ -7451,7 +7461,7 @@ export class CalDAVCalendarClient {
       return {
         eventId: eventUid,
         unconfirmed: {
-          failure: `Not as asked: ${occurrenceText} was written, but ${why}, and the series could not be put back; check it with list_calendar_events.`,
+          failure: `Not as asked: ${occurrenceText} was written, but ${why}, and the series was not shown to be put back as it was; check it with list_calendar_events.`,
           previousICalendar,
         },
         brokenCollections: asBrokenCollectionsField(brokenCollections),
@@ -7470,10 +7480,11 @@ export class CalDAVCalendarClient {
 
   /**
    * Put a record back as it was before this call's write, only while it is still what that write
-   * stored, and say how it stands then; undefined when it was not put back. The write's own etag
-   * proves that. The server leaves it out for some records (derived from the Cyrus source: one that
-   * follows the calendar's default reminders is one), and any etag read later could be another
-   * client's, so without it the record and its etag are read together and the text must be the one sent.
+   * stored, and say how it stands then; undefined unless a read then shows the earlier text. The
+   * write's own etag proves that it is still what was stored. The server leaves it out for some
+   * records (derived from the Cyrus source: one that follows the calendar's default reminders is
+   * one), and any etag read later could be another client's, so without it the record and its etag
+   * are read together and the text must be the one sent.
    */
   private async restoreRecord(
     client: DAVClient, match: CalendarObjectMatch, put: (obj: DAVCalendarObject) => Promise<unknown>,
@@ -7481,19 +7492,21 @@ export class CalDAVCalendarClient {
   ): Promise<string | undefined> {
     const { calendar, object } = match;
     const text = (data: unknown) => (typeof data === 'string' ? unfoldedICalLines(data).join('\n') : undefined);
+    const readRecord = async () => (await davCall(() => client.fetchCalendarObjects({
+      calendar, objectUrls: [object.url], urlFilter: calendarResourceUrlFilter(calendar.url), fetch: checkedReadFetch(client, calendar),
+    })))[0];
     try {
       let etag = (answer as { headers?: { get?: (name: string) => string | null } })?.headers?.get?.('etag');
       if (!etag) {
-        const [held] = await davCall(() => client.fetchCalendarObjects({
-          calendar, objectUrls: [object.url], urlFilter: calendarResourceUrlFilter(calendar.url), fetch: checkedReadFetch(client, calendar),
-        }));
+        const held = await readRecord();
         if (text(held?.data) === text(record.before)) return 'is stored as it was';
         if (text(held?.data) !== text(record.written)) return undefined;
         etag = held.etag;
       }
       if (!etag) return undefined;
-      assertDavOk(await put({ ...object, data: record.before, etag }), 'put the series back');
-      return 'was put back as it was';
+      // Neither its answer nor its failure says what is stored; the read does.
+      await put({ ...object, data: record.before, etag }).catch(() => undefined);
+      return text((await readRecord())?.data) === text(record.before) ? 'was put back as it was' : undefined;
     } catch {
       return undefined;
     }

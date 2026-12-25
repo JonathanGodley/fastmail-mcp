@@ -118,6 +118,8 @@ interface ServerOptions {
   storesFailed?: boolean;
   /** The first PUT's answer carries no etag, as Fastmail's sometimes does not. */
   noPutEtag?: boolean;
+  /** The status given to a second PUT that is not stored. */
+  dropsRestore?: number;
   /** After the first PUT a plain read of the record fails, or gives no etag. */
   reread?: 'fails' | 'no etag';
   addresses?: string[] | Error;
@@ -151,6 +153,7 @@ function makeServer(stored: string, starts: string[], options: ServerOptions = {
       const status = options.statuses?.[puts] ?? ([undefined, etag()].includes(p.calendarObject.etag) ? 204 : 412);
       const first = puts === 0;
       puts += 1;
+      if (!first && options.dropsRestore) return { status: options.dropsRestore, headers: new Headers() };
       const data = p.calendarObject.data as string;
       if (status === 204 || options.storesFailed) store(first && options.stores ? options.stores(data, current) : data);
       const headers = new Headers(status !== 204 || (first && options.noPutEtag) ? {} : { etag: etag() });
@@ -325,8 +328,11 @@ describe('update_calendar_event occurrence: what is stored', () => {
     const said = /The whole repeating event, not only this occurrence, no longer follows its calendar's default reminders: every occurrence now has the reminders stored on it\./;
     const reminders = [{ amount: 1, unit: 'hours' as const }];
     for (const blocks of [[following], [following, edited]]) {
-      const { result } = await change(record(blocks), THURSDAYS, { occurrence: FOURTH, reminders, replaceReminders: true });
+      const fields = { occurrence: FOURTH, reminders, replaceReminders: true };
+      const { result } = await change(record(blocks), THURSDAYS, fields);
       assert.match(updateCalendarEventContent(result, '')[0].text, said);
+      const plan = await makeServer(record(blocks), THURSDAYS).client.planCalendarUpdate(UID, fields);
+      assert.equal(plan.reminders?.seriesLeavesDefaults, true);
     }
     const { result } = await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, reminders, replaceReminders: true });
     assert.doesNotMatch(updateCalendarEventContent(result, '')[0].text, /default reminders/);
@@ -410,6 +416,13 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
   it('a bare call refuses the series even when this account\'s addresses cannot be read', async () => {
     const own = inserted(`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE:mailto:guest@example.com');
     await refuses(record([own]), THURSDAYS, { title }, /will not update it as a whole/, { addresses: new Error('offline') });
+  });
+
+  it('but not for a name that cannot be read outside every component with people', async () => {
+    const odd = record([SERIES]).replace('VERSION:2.0', 'X_ODD:1\r\nVERSION:2.0').replace('BEGIN:STANDARD', 'X_ODD:1\r\nBEGIN:STANDARD');
+    assert.equal((await change(odd, THURSDAYS, { occurrence: FOURTH, title })).result.unconfirmed, undefined);
+    const hidden = ['BEGIN:X-PART', 'X_ODD:mailto:boss@example.com', 'END:X-PART'];
+    await refuses(record([SERIES, hidden]), THURSDAYS, { occurrence: FOURTH, title }, /it is stored in a malformed form/);
   });
 
   it('a number that cannot be raised', async () => {
@@ -564,6 +577,10 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     await undone(fields, { noPutEtag: true, shows: blocks => blocks.map(b => b.map(wrongTitle)) }, /does not show the change on it/);
   });
 
+  it('counts the record as put back on what is then stored, not on the answer to that write', async () => {
+    await undone(fields, { shows: blocks => blocks.map(b => b.map(wrongTitle)), statuses: [204, 503], storesFailed: true }, /does not show the change on it/);
+  });
+
   it('puts nothing back where the server kept the record as it was', async () => {
     const { client, dav, stored } = makeServer(data, THURSDAYS, { stores: (_, previous) => previous, noPutEtag: true });
     await assert.rejects(() => client.updateCalendarEvent(UID, fields),
@@ -586,7 +603,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
         const label = `${what}, ${noPutEtag ? 'no etag' : 'etag'}`;
         const result = await client.updateCalendarEvent(UID, beside).catch((err: Error) => assert.fail(`${label}: ${err.message}`));
         assert.equal(stored(), other(putObject(dav).calendarObject.data as string), label);
-        assert.match(result.unconfirmed?.failure ?? '', /^Not as asked: .* was written, but .*could not be put back/, label);
+        assert.match(result.unconfirmed?.failure ?? '', /^Not as asked: .* was written, but .*was not shown to be put back/, label);
         assert.equal(result.unconfirmed?.previousICalendar, data);
         assert.equal(putCount(dav), noPutEtag ? 1 : 2, label);
       }
@@ -595,13 +612,13 @@ describe('update_calendar_event occurrence: the check after the write', () => {
 
   it('says the change is still stored when it cannot be undone', async () => {
     const shows = (blocks: string[][]) => blocks.map(b => b.map(wrongTitle));
-    const cases: ServerOptions[] = [{ statuses: [204, 503] }, { noPutEtag: true, reread: 'fails' }, { noPutEtag: true, reread: 'no etag' }];
+    const cases: ServerOptions[] = [{ statuses: [204, 503] }, { dropsRestore: 204 }, { dropsRestore: 202 }, { reread: 'fails' }, { noPutEtag: true, reread: 'fails' }, { noPutEtag: true, reread: 'no etag' }];
     for (const options of cases) {
       const { client, dav } = makeServer(data, THURSDAYS, { shows, ...options });
       const { unconfirmed } = await accepted(client.updateCalendarEvent(UID, fields));
-      assert.match(unconfirmed!.failure, /^Not as asked: occurrence "2027-01-28T09:00:00" of "Planning" was written, but after the write the calendar server does not show the change on it, and the series could not be put back/);
+      assert.match(unconfirmed!.failure, /^Not as asked: occurrence "2027-01-28T09:00:00" of "Planning" was written, but after the write the calendar server does not show the change on it, and the series was not shown to be put back as it was/);
       assert.equal(unconfirmed!.previousICalendar, data);
-      assert.equal(putCount(dav), options.statuses ? 2 : 1);
+      assert.equal(putCount(dav), options.noPutEtag ? 1 : 2);
     }
   });
 
@@ -637,7 +654,11 @@ describe('update_calendar_event occurrence: the check after the write', () => {
       it(`${status}: fails where the series then reads as it did`, async () => {
         for (const change of [fields, beside, { occurrence: FOURTH, reminders: [], replaceReminders: true }]) {
           const { client, dav, windows } = makeServer(data, THURSDAYS, { statuses: [status] });
-          await assert.rejects(() => client.updateCalendarEvent(UID, change), status === 'lost' ? /socket hang up/ : /Failed to change one occurrence: server returned 503/);
+          await assert.rejects(() => client.updateCalendarEvent(UID, change), (err: Error) => {
+            assert.match(err.message, status === 'lost' ? /socket hang up/ : /^Failed to change one occurrence: server returned 503/);
+            assert.match(err.message, /\. The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again\.$/);
+            return true;
+          });
           assert.equal(putCount(dav), 1);
           assert.equal(windows.length, change === beside ? 4 : 2, 'the series was read again');
         }
@@ -710,6 +731,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     assert.equal(plan.notify, false);
     assert.deepEqual(plan.guests, []);
     assert.equal(plan.reminders?.removed.length, 1);
+    assert.equal(plan.reminders?.seriesLeavesDefaults, undefined);
   });
 });
 
