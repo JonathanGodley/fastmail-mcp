@@ -755,6 +755,19 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     const failed = (storesFailed: boolean) => makeServer(data, THURSDAYS, { statuses: [503], storesFailed }).client.updateCalendarEvent(UID, zone);
     assert.equal((await accepted(failed(true))).unconfirmed, undefined);
     await assert.rejects(() => failed(false), /The series read as unchanged just afterwards/);
+    // Beside a part the expansion does show, too: a title, and a trailing space it is compared without.
+    const keepsZone = (written: string) => written.replace(/^(DTSTART);TZID=Asia\/Tokyo:20270128T07/m, `$1;TZID=${SYDNEY}:20270128T09`);
+    const spaced = record([[...SERIES.slice(0, -1), 'DESCRIPTION:Bring notes ', 'END:VEVENT']]);
+    const partly: Array<[string, UpdateEventFields, (written: string) => string]> = [
+      [data, { ...zone, title: 'New' }, keepsZone],
+      [spaced, { occurrence: FOURTH, title: 'New', description: 'Bring notes' }, written => written.replace(/^DESCRIPTION:Bring notes\r$/m, 'DESCRIPTION:Bring notes \r')],
+    ];
+    for (const [from, change, stores] of partly) {
+      assert.equal((await accepted(makeServer(from, THURSDAYS).client.updateCalendarEvent(UID, change))).unconfirmed, undefined);
+      const kept = makeServer(from, THURSDAYS, { stores });
+      const said = (await accepted(kept.client.updateCalendarEvent(UID, change))).unconfirmed?.failure ?? 'reported as done';
+      assert.match(said, /^Not confirmed: .* neither the series as it was nor what was asked for/);
+    }
     // Neither one nor the other is not taken for either.
     const other = makeServer(data, THURSDAYS, { stores: written => written.replace(/Asia\/Tokyo:20270128T07/, 'Asia/Seoul:20270128T07') });
     assert.match((await accepted(other.client.updateCalendarEvent(UID, zone))).unconfirmed?.failure ?? '', /^Not confirmed: .* neither the series as it was nor what was asked for/);
@@ -764,9 +777,12 @@ describe('update_calendar_event occurrence: the check after the write', () => {
   it('a series that follows the defaults is not undone where the expansion leaves out the line that says so', async () => {
     const follows = record([SERIES.flatMap(l => (l === 'BEGIN:VALARM' ? ['X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE', l] : l === 'END:VALARM' ? ['X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE', l] : [l]))]);
     const shows = (blocks: string[][]) => blocks.map(b => without(b, 'X-JMAP-USEDEFAULTALERTS'));
-    const { client, dav } = makeServer(follows, THURSDAYS, { shows });
-    assert.equal((await accepted(client.updateCalendarEvent(UID, fields))).unconfirmed, undefined);
-    assert.equal(putCount(dav), 1);
+    // Reminders passed as they are stored are no change of them.
+    for (const change of [fields, { ...fields, reminders: [{ amount: 15, unit: 'minutes' as const }] }]) {
+      const { client, dav } = makeServer(follows, THURSDAYS, { shows });
+      assert.equal((await accepted(client.updateCalendarEvent(UID, change))).unconfirmed, undefined);
+      assert.equal(putCount(dav), 1);
+    }
   });
 
   it('undoes a write after which the occurrence is gone', async () => {

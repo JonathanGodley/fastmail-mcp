@@ -1065,6 +1065,21 @@ function occurrenceContent(block: string, configuredZone: string, login: string)
 const sameContent = (a: OccurrenceContent, b: OccurrenceContent) =>
   (Object.keys({ ...a, ...b }) as Array<keyof OccurrenceContent>).every(key => a[key] === b[key]);
 
+/**
+ * Whether a change has a part `occurrenceContent` cannot tell in an expansion, which only the
+ * stored record shows: a zone, since an expansion gives every time in UTC, or space around a text.
+ */
+function changesUnseen(before: string, after: string): boolean {
+  const zones = (block: string) => {
+    const [start, end] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(block, name)[0]);
+    return [start, end ?? start].map(line => line && zoneState(line)).join('\n');
+  };
+  return zones(before) !== zones(after) || ['SUMMARY', 'DESCRIPTION', 'LOCATION'].some((name) => {
+    const [was, is] = [fieldValue(before, name), fieldValue(after, name)];
+    return was !== is && was.trim() === is.trim();
+  });
+}
+
 /** The largest value an iCalendar INTEGER holds. */
 const MAX_ICAL_INTEGER = 2_147_483_647;
 
@@ -8592,14 +8607,13 @@ export class CalDAVCalendarClient {
     const wanted = contentOf(block);
     if (!startSide && !endSide) Object.assign(wanted, { start: was.start, endMs: was.endMs });
     // So are reminders it did not change: an expansion need not say that a block follows the defaults.
-    if (!reminders && startsOnADate(block) === startsOnADate(proven.block)) wanted.reminders = was.reminders;
-    const isShown = !sameContent(was, wanted);
+    if (!reminderOutcome && startsOnADate(block) === startsOnADate(proven.block)) wanted.reminders = was.reminders;
+    const isShown = !sameContent(was, wanted) && !changesUnseen(proven.block, block);
     const check = async (): Promise<{ mismatch?: string; isUnchanged?: boolean } | { unusable: string }> => {
       const after = await this.expandAround(client, match, checked, proven.series.start);
       if ('unusable' in after) return after;
       const mismatch = occurrenceMismatch(before, after.shown, targetKey, occurrenceMapKey(currentStart), wanted, contentOf);
       if (!isShown && mismatch === undefined) {
-        // An expansion gives every time in UTC, so a change of zone alone shows only on the record.
         const held = (await this.readRecord(client, match)).held?.data;
         if (typeof held === 'string' && storesSeriesAs(held, data, username)) return { isUnchanged: false };
         if (textAsStored(held) === textAsStored(previousICalendar)) return { mismatch: 'does not show the change on it', isUnchanged: true };
