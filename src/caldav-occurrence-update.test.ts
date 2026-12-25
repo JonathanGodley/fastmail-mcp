@@ -1329,8 +1329,8 @@ describe('two occurrences at one start', () => {
   const OVER = at('20270204', '20270128T090000', 'SUMMARY:Moved');
   const FIFTH = '2027-02-04T09:00:00';
   /** Every row of a listing of January to March, as [the occurrence, its start, its end, its title]; the first occurrence has no recurrenceId. */
-  async function rows(data: string, starts: string[], options?: ServerOptions, days = ['2027-01-01', '2027-03-01']) {
-    const { client, dav } = makeServer(data, starts, options);
+  async function rows(data: string, starts: string[], options?: ServerOptions, days = ['2027-01-01', '2027-03-01'], expanded = data) {
+    const { client, dav } = makeServer(expanded, starts, options);
     (dav as any).calendarMultiGet = mock.fn(async ({ objectUrls }: { objectUrls: string[] }) => objectUrls.map(href => ({ href, props: { getetag: '"v0"', calendarData: data } })));
     const { events } = await accepted(client.getCalendarEvents(undefined, 50, days[0], days[1]));
     assert.ok(events.every(e => e.isRecurring));
@@ -1419,6 +1419,34 @@ describe('two occurrences at one start', () => {
     assert.ok(performance.now() - began < 15_000);
   });
 
+  it('a record this server cannot place every block of is still listed', async () => {
+    const day = 'VALUE=DATE:20270128';
+    const odd: Record<string, string[][]> = {
+      'no start': [OVER, vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270211T090000`, 'DURATION:PT1H')],
+      'a start in an unknown zone': [OVER, vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270211T090000`, 'DTSTART;TZID=Nowhere/Land:20270128T090000')],
+      'a name in an unknown zone': [OVER, vevent('RECURRENCE-ID;TZID=Nowhere/Land:20270211T090000', `DTSTART;TZID=${SYDNEY}:20270128T090000`)],
+      'a name that is a day': [OVER, vevent(`RECURRENCE-ID;${day}`, `DTSTART;${day}`)],
+      'a start that is no date': [OVER, vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270211T090000`, 'DTSTART:soon')],
+      'a name that is no date': [OVER, vevent('RECURRENCE-ID:soon', `DTSTART;TZID=${SYDNEY}:20270128T090000`)],
+      'an empty name': [OVER, vevent('RECURRENCE-ID:', `DTSTART;TZID=${SYDNEY}:20270128T090000`)],
+      'two copies': [OVER, OVER],
+      'an end that is no date': [OVER, vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270211T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DTEND:soon')],
+    };
+    // Expanded from the plain series, since what the server makes of such a block is not what is tested.
+    const from = record([SERIES, OVER]);
+    for (const [name, blocks] of Object.entries(odd)) {
+      const listed = await rows(record([SERIES, ...blocks]), THURSDAYS, undefined, undefined, from);
+      assert.ok(listed.some(([of, start]) => of === FIFTH && start === FOURTH), name);
+    }
+    const allDay = vevent('DTSTART;VALUE=DATE:20270104', 'RRULE:FREQ=WEEKLY;COUNT=3', 'SUMMARY:Stocktake');
+    const timedName = vevent('RECURRENCE-ID:20270111T000000Z', 'DTSTART;VALUE=DATE:20270118');
+    assert.equal((await rows(record([allDay, timedName], []), ['20270104', '20270111'], undefined, undefined, record([allDay], []))).length >= 2, true);
+    for (const rule of ['FREQ=NEVER', 'FREQ=SECONDLY', '', 'FREQ=DAILY;UNTIL=x', 'FREQ=DAILY;INTERVAL=0', 'FREQ=DAILY;COUNT=-1']) {
+      const strange = SERIES.map(l => (l.startsWith('RRULE') ? `RRULE:${rule}` : l));
+      assert.ok((await rows(record([strange, OVER]), THURSDAYS, undefined, undefined, from)).length > 0, rule);
+    }
+  });
+
   it('are both read by the starts the series gave them', async () => {
     const { client } = makeServer(record([SERIES, OVER]), THURSDAYS);
     for (const [occurrence, wanted] of [[FOURTH, 'Planning'], [FIFTH, 'Moved']]) {
@@ -1458,7 +1486,7 @@ describe('two occurrences at one start', () => {
     }
   });
 
-  it('a block that takes a start another left is stored after that other, and two that swap starts are still both read', async () => {
+  it('a block that takes a start another left is stored after that other', async () => {
     const [took, left] = [at('20270204', '20270202T150000', 'SUMMARY:Took'), at('20270128', '20270129T100000', 'SUMMARY:Left')];
     const { blocks, result } = await change(record([SERIES, took, left]), THURSDAYS, { occurrence: FIFTH, start: FOURTH });
     assert.deepEqual(blocks.slice(1).map(b => b.find(l => l.startsWith('SUMMARY'))), ['SUMMARY:Left', 'SUMMARY:Took']);
@@ -1466,10 +1494,20 @@ describe('two occurrences at one start', () => {
     // One far from the change that the new order brings into the server's listing is no other change.
     const far = await change(record([SERIES, at('20270225', '20270218T090000'), at('20270218', '20270219T150000')]), THURSDAYS, { occurrence: FOURTH, start: '2027-01-28T11:00:00' });
     assert.equal(far.result.unconfirmed, undefined);
-    const swap = await change(record([SERIES, at('20270128', '20270204T090000', 'SUMMARY:A')]), THURSDAYS, { occurrence: FIFTH, start: FOURTH });
-    assert.equal(swap.result.unconfirmed, undefined);
-    const listed = await rows(swap.stored(), THURSDAYS);
-    assert.deepEqual(listed.filter(([name]) => [FOURTH, FIFTH].includes(name!)).map(row => row.slice(0, 2)).sort(), [[FOURTH, FIFTH], [FIFTH, FOURTH]]);
+  });
+
+  it('may not be left with nothing listed at one of them, as where two took each other\'s starts', async () => {
+    const one = record([SERIES, at('20270128', '20270204T090000', 'SUMMARY:A')]);
+    await refuses(one, THURSDAYS, { occurrence: FIFTH, start: FOURTH },
+      /cannot be moved to start at "2027-01-28T09:00:00": it and another edited occurrence would then have taken each other's starts, and the calendar server would not list both\. Nothing was changed\. Move the other one to another start first\.$/);
+    // Stored so elsewhere, a change to another occurrence is still made, and each reads.
+    const swapped = record([SERIES, at('20270128', '20270204T090000', 'SUMMARY:A'), at('20270204', '20270128T090000', 'SUMMARY:B')]);
+    assert.equal((await change(swapped, THURSDAYS, { occurrence: '2027-02-11T09:00:00', start: '2027-02-12T09:00:00' })).result.unconfirmed, undefined);
+    for (const [occurrence, wanted] of [[FOURTH, 'A'], [FIFTH, 'B']]) {
+      assert.equal((await accepted(makeServer(swapped, THURSDAYS).client.getCalendarEventById(UID, occurrence))).event.title, wanted);
+    }
+    // And one of the two can be moved out of it.
+    assert.equal((await change(swapped, THURSDAYS, { occurrence: FIFTH, start: '2027-02-02T15:00:00' })).result.unconfirmed, undefined);
   });
 
   it('a write that stores the hidden one otherwise than asked is undone, and one that cannot be read again is not confirmed', async () => {

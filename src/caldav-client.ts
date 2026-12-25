@@ -1958,16 +1958,20 @@ function hiddenOccurrences(icalData: string, configuredZone: string): RecoveredO
 const isWithin = ({ startMs, endMs }: RecoveredOccurrence, window: { start: string; end: string }) =>
   startMs < Date.parse(window.end) && Math.max(endMs, startMs + 1) > Date.parse(window.start);
 
+/** The edited blocks whose start the server's expansion holds nothing at, because one stored later left it. */
+const atLeftStarts = (expansion: ReturnType<typeof expansionOf>) =>
+  expansion?.edited.filter(({ start }) => start !== undefined && expansion.held.get(start) === undefined).map(({ at }) => at) ?? [];
+
 /**
- * The record with its edited blocks in an order that has the server list one which starts where
- * another was moved from: that other first (see `expansionOf`). As it was where none needs it;
- * two that took each other's starts have no such order, and one of them stays hidden.
+ * The order of a series' blocks in which the server lists an edited one that starts where another
+ * was moved from: that other first (see `expansionOf`). Undefined where they have it already.
+ * `unlisted` are those no order helps: edited occurrences that took each other's starts. With
+ * nothing listed there, a window around it can get no answer for the series at all.
  */
-function inListedOrder(icalData: string, configuredZone: string): string {
-  const blocks = extractVEventBlocks(icalData);
-  if (!blocks.some(hasRecurrenceId) || 'reason' in wholeSeries(icalData)) return icalData;
+function listedOrder(blocks: string[], configuredZone: string): { order: number[]; unlisted: number[] } | undefined {
   const expansion = expansionOf(blocks, configuredZone);
-  if (!expansion || !hiddenStarts(blocks, configuredZone).some(({ why }) => why === 'cleared')) return icalData;
+  const asStored = atLeftStarts(expansion);
+  if (!expansion || asStored.length === 0) return undefined;
   const { edited } = expansion;
   const movedFrom = new Map(edited.filter(({ start, name }) => start !== name).map(entry => [entry.name, entry]));
   const ordered: number[] = [];
@@ -1981,8 +1985,19 @@ function inListedOrder(icalData: string, configuredZone: string): string {
     }
     ordered.push(...chain.reverse());
   }
-  const slots = new Map(edited.map(({ at }, i) => [at, blocks[ordered[i]]]));
-  return editVEvents(icalData, (block, at) => slots.get(at) ?? block);
+  const slots = new Map(edited.map(({ at }, i) => [at, ordered[i]]));
+  const order = blocks.map((_, at) => slots.get(at) ?? at);
+  const unlisted = atLeftStarts(expansionOf(order.map(at => blocks[at]), configuredZone)).map(at => order[at]);
+  // An order that lists no more would only change which of two is left out.
+  return unlisted.length < asStored.length ? { order, unlisted } : { order: blocks.map((_, at) => at), unlisted: asStored };
+}
+
+/** The record with its blocks in `listedOrder`. */
+function inListedOrder(icalData: string, configuredZone: string): string {
+  const blocks = extractVEventBlocks(icalData);
+  if (!blocks.some(hasRecurrenceId) || 'reason' in wholeSeries(icalData)) return icalData;
+  const listed = listedOrder(blocks, configuredZone);
+  return listed ? editVEvents(icalData, (_, at) => blocks[listed.order[at]]) : icalData;
 }
 
 /**
@@ -1998,6 +2013,13 @@ function countSharedStarts(before: string[], after: string[], by: 'move' | 'rule
   const isCopied = ({ at }: HiddenStart) => names.indexOf(names[at]) !== names.lastIndexOf(names[at]);
   const hidden = all.find(entry => entry.why === 'unchecked' || isCopied(entry));
   if (!hidden) {
+    const wasUnlisted = listedOrder(before, configuredZone)?.unlisted ?? [];
+    const unlisted = listedOrder(after, configuredZone)?.unlisted.find(at => !wasUnlisted.includes(at));
+    if (unlisted !== undefined) {
+      throw refuse(`the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(before[unlisted], 'RECURRENCE-ID')[0], configuredZone).time}, which would then start at `
+        + `${shownStart(withItsDates(after[unlisted]), configuredZone)}, and another would then have taken each other's starts, and the calendar server would not list both. `
+        + 'Give that occurrence another start first, with occurrence in place of series');
+    }
     const shared = new Set(all.filter(({ why }) => why === 'shared').map(({ at }) => expandedMs(expandedStart(after[at], true)!)));
     return shared.size || undefined;
   }
@@ -9437,16 +9459,31 @@ export class CalDAVCalendarClient {
     const now = raises ? icalNow() : undefined;
     const sequence = raisedSequence(stored)! - (raises ? 0 : 1);
     const numbered = (b: string) => numberedBlock(b, sequence, now, lineEnding);
+    const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
+    const sentenceText = () => `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)}`;
     let data = editVEvents(previousICalendar, (b, at) => {
       if (at === editedAt) return numbered(block);
       return editedAt === undefined && at === stored.length - 1 ? `${numbered(b)}${lineEnding}${numbered(block)}` : numbered(b);
     });
     if (startSide || endSide) data = inListedOrder(removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever')), configuredZone);
 
+    if (startSide) {
+      const unlisted = (record: string) => {
+        const all = extractVEventBlocks(record);
+        return (listedOrder(all, configuredZone)?.unlisted ?? []).map(at => parseAllICalProperties(all[at], 'RECURRENCE-ID')[0]);
+      };
+      const was = unlisted(previousICalendar);
+      if (unlisted(data).some(name => !was.includes(name))) {
+        throw new InvalidInputError(
+          `${sentenceText()} cannot be moved to start at "${displayStart(blockStart(block, isFloating)!, block)}": it and another edited occurrence would then have taken each other's starts, `
+          + 'and the calendar server would not list both. Nothing was changed. Move the other one to another start first.',
+        );
+      }
+    }
+
     const newStart = blockStart(block, isFloating)!;
     const checked = [resolved.target, currentStart, newStart];
     const targetKey = occurrenceMapKey(resolved.target);
-    const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
     const before = new Map(proven.shown);
     let sharesStart = false;
     if (startSide) {
@@ -9459,7 +9496,7 @@ export class CalDAVCalendarClient {
       sharesStart = sharing.length > 0;
       if ([...sharing, targetKey].filter(key => !recovered.has(key)).length > 1) {
         throw new InvalidInputError(
-          `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)} cannot be moved to start at "${displayStart(newStart, block)}": `
+          `${sentenceText()} cannot be moved to start at "${displayStart(newStart, block)}": `
           + 'another occurrence of the series starts then, the calendar server would show only one of them, and the repeat rule is not one this server can work the other out from. Nothing was changed.',
         );
       }

@@ -350,13 +350,13 @@ Every update of a stored repeating event sends the request header `X-Cyrus-rewri
 An occurrence can be moved to a start another occurrence has, as in the web app: `update_calendar_event` stores its new start and says that another occurrence starts then too. The calendar server's expansion lists only one occurrence at any instant ([measured](../fastmail-action-availability.md#two-occurrences-at-one-start)), so this server adds the other from the stored record ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)): from its own block where it was edited, otherwise from the repeat rule. `list_calendar_events` gives both rows, `get_calendar_event` reads either, and `update_calendar_event` changes either, each by its `recurrenceId`.
 
 - Starts are compared as the server compares them. A date counts as midnight UTC, so an all-day occurrence shares a start with one at 11:00 in Sydney in January, and a time with no zone counts as that time in UTC.
-- An edited occurrence moved to a start another one left is listed by the server only when it is stored after that other in the record, so an update that changes times stores them in that order. Where two swapped starts there is no such order, and one comes from the stored record.
+- An edited occurrence moved to a start another one left is listed by the server only when it is stored after that other in the record, so an update that changes times stores them in that order. Where two took each other's starts there is no such order: a change that would leave them so is refused, and for a series stored so elsewhere one comes from the stored record.
 
 What this does not reach:
 
 - An unedited occurrence hidden behind an edited one, where the repeat rule is one create could not make. It is missing from the listing, and reading or changing it is refused. A move that would hide one is refused.
 - Two edited copies of one occurrence.
-- A window in which the calendar server lists nothing of the series, though a hidden occurrence is on then: one longer than the occurrence that hides it, or one in a series changed elsewhere whose start another occurrence left.
+- A window in which the calendar server lists nothing of the series, though a hidden occurrence is on then: one that goes on for more than 14 hours after the occurrence that hides it has ended, or one in a series changed elsewhere so that two edited occurrences took each other's starts, or are stored in the order the server does not list.
 - `delete_calendar_event`, which refuses an occurrence the calendar server does not list. Move it to another start first.
 
 ### Deleting one occurrence
@@ -423,6 +423,7 @@ The change is refused where that cannot be worked out:
 - The rule is one create could not make and an edited occurrence has a start of its own, unless the call passes a `recurrenceRule` too.
 - That start is in a time zone this server cannot resolve, or is too far on for the rule to be stepped to it. The error says to give that occurrence another start in Fastmail first.
 - The record holds two edited copies of one occurrence and the calendar server would not show both.
+- Two edited occurrences would have taken each other's starts, so that the calendar server would not list both.
 
 #### Moving a series to another date
 

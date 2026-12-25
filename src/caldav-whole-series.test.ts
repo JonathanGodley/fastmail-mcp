@@ -1156,6 +1156,19 @@ describe('update_calendar_event series: between all-day and timed', () => {
     }
   });
 
+  it('is refused where an edited occurrence\'s own times cannot be read or put in the new form', async () => {
+    const start = at('DTSTART', '20270208T123000');
+    await refusesAll(record([TIMED, timed('20270208', start, day('DTEND', '20270209'))]), toDays, /An edited occurrence of this event .*Change that occurrence first, passing both start and end/);
+    await refusesAll(record([TIMED, timed('20270208', start, 'DTEND;TZID=Asia/Tokyo:20270208T140000')]), toDays, /An edited occurrence of this event .*zone/);
+    await refusesAll(record([TIMED, timed('20270208', start, 'DURATION:soon')]), toDays, /an edited occurrence of it has a start or an end that cannot be read/);
+  });
+
+  it('an edited occurrence with only a length of its own, stored at midnight with no zone, goes back to midnight in the zone', async () => {
+    const { blocks, result } = await changeAll(record([DAYS, dayOf('20270215', 'DTSTART:20270215T000000', 'DURATION:PT2H', MARK)], []), toNine);
+    assert.deepEqual(times(blocks[1]), [at('DTSTART', '20270215T000000'), 'DURATION:PT2H', at('RECURRENCE-ID', '20270215T090000'), 'TRANSP:OPAQUE']);
+    assert.deepEqual(result.series?.switched?.midnight, [{ of: '2027-02-15', start: '2027-02-15T00:00:00' }]);
+  });
+
   it('is refused by the end alone, and on a floating series', async () => {
     await refusesAll(record([TIMED]), { end: '2027-01-19' }, /it is timed and the end passed is a date alone\. To make every occurrence all-day, pass start as well\. Nothing/);
     await refusesAll(record([DAYS], []), { end: '2027-01-18T10:00:00' }, /it is all-day and the end passed is a time\. To make every occurrence timed, pass start as well\. Nothing/);
@@ -1322,6 +1335,16 @@ describe('update_calendar_event series: a move that is refused', () => {
       assert.deepEqual(names((await changeAll(record([SERIES, ownAt('20270129T090000'), vacates]), date)).blocks), ['20270129T090000', '20270212T090000']);
       // As they were where neither is there.
       assert.deepEqual(names((await changeAll(record([SERIES, ownAt('20270128T113000'), vacates]), { start })).blocks), ['20270211T110000', '20270128T110000']);
+    });
+
+    it('is refused where two edited ones would take each other\'s starts, one of which the server would not list', async () => {
+      const to = (named: string, clock: string) => vevent(at('RECURRENCE-ID', `${named}T090000`), at('DTSTART', clock), 'DURATION:PT1H', 'SEQUENCE:3');
+      const crossed = record([SERIES, to('20270128', '20270211T110000'), to('20270211', '20270128T110000')]);
+      await refusesAll(crossed, { start }, /the edited occurrence of 2027-(01-28|02-11)T09:00:00, which would then start at 2027-(02-11|01-28)T11:00:00, and another would then have taken each other's starts, and the calendar server would not list both\. Give that occurrence another start first, with occurrence in place of series\. Nothing was changed\.$/);
+      await changeAll(crossed, { start: '2027-01-07T12:00:00' });
+      // Crossed already, they part under a new time and stay as they are under a new title.
+      const now = record([SERIES, to('20270128', '20270211T090000'), to('20270211', '20270128T090000')]);
+      for (const fields of [{ title }, { start }]) await changeAll(now, fields);
     });
 
     it('under a new rule with the times as they were', async () => {
