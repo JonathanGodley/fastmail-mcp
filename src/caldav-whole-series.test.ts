@@ -1198,6 +1198,33 @@ describe('update_calendar_event series: the repeat rule', () => {
     assert.ok(longer.blocks[0].includes('RRULE:FREQ=WEEKLY;UNTIL=20270302T125959Z'));
   });
 
+  it('a stored end with no Z is on the series\' own clock when a passed one is compared with it', async () => {
+    const NEW_YORK = 'America/New_York';
+    for (const [configured, zone, otherZ, otherOffset, ownZ] of [
+      [SYDNEY, NEW_YORK, '2027-03-02T01:00:00Z', '2027-03-02T12:00:00+11:00', '2027-03-02T17:00:00Z'],
+      [NEW_YORK, SYDNEY, '2027-03-02T17:00:00Z', '2027-03-02T12:00:00-05:00', '2027-03-02T01:00:00Z'],
+    ]) {
+      setDefaultTimezone(configured);
+      try {
+        const stored = record([vevent(`DTSTART;TZID=${zone}:20270225T090000`, 'DURATION:PT1H', 'RRULE:FREQ=DAILY;UNTIL=20270302T120000', 'SUMMARY:Planning', 'SEQUENCE:3')], []);
+        for (const until of [otherZ, otherOffset]) {
+          const { blocks } = await changeAll(stored, { recurrenceRule: { frequency: 'daily', until } });
+          assert.ok(blocks[0].includes(`RRULE:FREQ=DAILY;UNTIL=${otherZ.replace(/[-:]/g, '')}`), `${zone} ${until}: ${blocks[0].join('\n')}`);
+        }
+        // The value a read shows, alone or beside a part spelled out, and the moment it is.
+        const { event } = await accepted(makeServer(stored).client.getCalendarEventById(UID));
+        assert.deepEqual(event.recurrenceRule, { frequency: 'daily', until: '2027-03-02T12:00:00' });
+        for (const rule of [event.recurrenceRule!, { ...event.recurrenceRule!, interval: 1 }, { frequency: 'daily', until: ownZ }]) {
+          const { client, puts } = makeServer(stored);
+          assert.deepEqual((await accepted(client.updateCalendarEvent(UID, { series: true, recurrenceRule: rule }))).unchanged, { of: 'series' }, `${zone} ${rule.until}`);
+          assert.equal(puts.length, 0);
+        }
+      } finally {
+        setDefaultTimezone(SYDNEY);
+      }
+    }
+  });
+
   it('is checked and written against the start this call leaves, whose own end-of-day form it takes', async () => {
     const { blocks } = await changeAll(record([SERIES]), { start: '2027-01-08T09:00:00', moveSeriesTo: true, recurrenceRule: '{"frequency":"weekly","count":5}' });
     assert.ok(blocks[0].includes('RRULE:FREQ=WEEKLY;COUNT=5'));

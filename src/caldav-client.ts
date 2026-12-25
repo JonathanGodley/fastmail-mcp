@@ -1943,11 +1943,15 @@ function planWholeSeries(
   const isStoredRule = (passed: CalendarRecurrenceRule) => {
     const shown = shownRule(master);
     if (!shown || sameRule(passed, shown)) return shown !== undefined;
-    const at = { ...seriesStart(frame), untilZone: configuredZone };
+    const at = seriesStart(frame);
+    if (at.zone !== undefined && !isUsableTimezone(at.zone)) return false;
+    // A stored end with no Z is on the series' own clock, though a read shows it bare and a passed one is on the configured clock.
+    const own = { rule: parseRecurrenceRule(parseICalValue(master, 'RRULE')!.trim(), at.zone ?? configuredZone, frame.frame)!, at: { ...at, untilZone: at.zone ?? configuredZone } };
+    const asked = passed.until === shown.until ? { rule: { ...passed, until: own.rule.until }, at: own.at } : { rule: passed, at: { ...at, untilZone: configuredZone } };
     // A stored rule this server would not write is only itself, and one passed that it would not is refused below.
-    if (menuRuleProblem(shown, at) || menuRuleProblem(passed, at)) return false;
+    if (menuRuleProblem(own.rule, own.at) || menuRuleProblem(asked.rule, asked.at)) return false;
     try {
-      return recurrenceRuleLine(passed, at) === recurrenceRuleLine(shown, at);
+      return recurrenceRuleLine(asked.rule, asked.at) === recurrenceRuleLine(own.rule, own.at);
     } catch (err) {
       if (err instanceof InvalidInputError) return false;
       throw err;
