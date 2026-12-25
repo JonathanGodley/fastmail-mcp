@@ -205,7 +205,8 @@ the client. Settling it needs a real call against their endpoint.
 
 This section measures what the client *writes*: its stored bytes are the reference for what this
 server's write path should author. Nothing here is inferred from what iCalendar permits; RFC 5545
-allows floating time, UTC and offsets, and the client uses none of them.
+allows floating time, UTC and offsets, and the events measured here are scheduled with none of them,
+apart from a series' `UNTIL` and one floating start on an edited occurrence.
 
 **Method, and the instrument.** Six reference events were authored in the Fastmail **mobile** app on
 22 August 2026, one per shape below, and the stored iCalendar was fetched back over CalDAV the same
@@ -251,56 +252,63 @@ transition (DST starts 02:00 on Sun 4 Oct 2026) and neither records it: the sing
 multi-day all-day event spanning a transition is a plain run of dates, which is what makes the
 date-only reading in the window filter safe across one.
 
-**The client never writes a floating or absolute time.** Every timed value in all six is an IANA
-zone *name* plus a local wall clock. Not one `Z` form, not one numeric offset, not one bare
-`DTSTART:20260822T090000`. The claim is about the values that *schedule* an event — `DTSTART`,
-`DTEND`, `RECURRENCE-ID`, `EXDATE`, and a recurrence rule's own bound — and it survives
-the second pass, where the only `Z` among them is the `UNTIL`. Read it as scoped to those values,
-not to the resource: the housekeeping timestamps (`CREATED`, `DTSTAMP`, `LAST-MODIFIED`, `TZUNTIL`)
-are UTC throughout. That is the measured ratification of the write model this server ships
-(#139, #157): a zone name plus wall clock in both directions, and an omitted zone writing the
-configured zone rather than leaving the value floating.
+**No event the client created here has a floating or absolute time.** Every timed value in all six is
+an IANA zone *name* plus a local wall clock. Not one `Z` form, not one numeric offset, not one bare
+`DTSTART:20260822T090000`. The one floating start measured came from a later change, on an edited
+occurrence of a timed series switched to all day (see ["Editing a whole
+series"](#editing-a-whole-series)). The claim is about the values that *schedule* an event —
+`DTSTART`, `DTEND`, `RECURRENCE-ID`, `EXDATE`, and a recurrence rule's own bound — and it survives
+the second pass, where the only `Z` among them is the `UNTIL`. Read it as scoped to those values, not
+to the resource: the housekeeping timestamps (`CREATED`, `DTSTAMP`, `LAST-MODIFIED`, `TZUNTIL`) are
+UTC throughout. That is the measured ratification of the write model this server ships (#139, #157):
+a zone name plus wall clock in both directions, and an omitted zone writing the configured zone
+rather than leaving the value floating.
 
-**All-day means `VALUE=DATE`, not a midnight-to-midnight timed span.** Both all-day shapes carry a
-date-only `DTSTART`, and the multi-day one ends with a date-only `DTEND` one day past the last day
-it covers. So an all-day event is a run of local days with no zone attached, and this is the
-measurement `list_calendar_events`' exact window filter rests on (#162): a date-only value is the
-configured zone's local day, a date-only `DTEND` is already exclusive so a `DTSTART..DTEND` span is
-read as the full multi-day local span with no day added, and an all-day value is never converted to
-an instant. This server's create path already serialises date-only input the same way.
+**All-day means `VALUE=DATE`, not a midnight-to-midnight timed span**, with that same edited
+occurrence as the one exception. Both all-day shapes carry a date-only `DTSTART`, and the multi-day
+one ends with a date-only `DTEND` one day past the last day it covers. So an all-day event is a run
+of local days with no zone attached, and this is the measurement `list_calendar_events`' exact window
+filter rests on (#162): a date-only value is the configured zone's local day, a date-only `DTEND` is
+already exclusive so a `DTSTART..DTEND` span is read as the full multi-day local span with no day
+added, and an all-day value is never converted to an instant. This server's create path already
+serialises date-only input the same way.
 
 **An all-day event is free by policy, and the editor is where that is measured.** Read off the
-Fastmail client's event editor on 10 September 2026 (its pixels, not its bytes): the editor offers
-a **busy/free control**, and its default follows the event's frame, **free** on an all-day event and
+Fastmail client's event editor on 10 September 2026 (its pixels, not its bytes): the editor offers a
+**busy/free control**, and its default follows the event's frame, **free** on an all-day event and
 **busy** on a timed one. All three all-day rows in the table above carry `TRANSP:TRANSPARENT` (a
 single day, a three-day span, a daily series), but three resources authored through one all-day UI
-are equally consistent with that UI merely happening to set the property; a control whose default
-is *keyed on the frame* makes it a deliberate policy. A new timed event has been seen stored as busy
-two ways: **no timed row in the table above carries `TRANSP` at all**, while every timed series of
-2026-12-25 whose full record was kept stores `TRANSP:OPAQUE` (see "Authoring the rest of the repeat
-menu" below). What made them differ was not isolated. Both mean busy, since RFC 5545 §3.8.2.7 reads
-an absent `TRANSP` as `OPAQUE`. This server's create path has the same defaults ([#195](https://github.com/JonathanGodley/fastmail-mcp/issues/195)):
-by **default** a date-only write emits `TRANSP:TRANSPARENT` and a timed write emits nothing.
+are equally consistent with that UI merely happening to set the property; a control whose default is
+*keyed on the frame* makes it a deliberate policy. A new timed event has been seen stored as busy two
+ways: **no timed row in the table above carries `TRANSP` at all**, while every timed series made on
+2026-12-25 with that control left alone, and whose full record was kept, stores `TRANSP:OPAQUE` (see
+"Authoring the rest of the repeat menu" below). What made them differ was not isolated. Both mean
+busy, since RFC 5545 §3.8.2.7 reads an absent `TRANSP` as `OPAQUE`. This server's create path has the
+same defaults ([#195](https://github.com/JonathanGodley/fastmail-mcp/issues/195)): by **default** a
+date-only write emits `TRANSP:TRANSPARENT` and a timed write emits nothing.
 
 Only `create_calendar_event`'s default rests on this measurement. `update_calendar_event` writes
 `TRANSP` only when the caller asks (see "Free/busy crosses four tools" in `docs/conventions.md`), so
 how the client spells busy, as `TRANSP:OPAQUE` or as no property at all, never has to be told apart
 on the update path.
 
-**Moving the busy/free control off its default** was measured on one kind of event, a timed
-invitation this account received: Free stored `TRANSP:TRANSPARENT`, and back to Busy stored
-`TRANSP:OPAQUE` (see "What each Edit setting writes" under
-["Availability: what the client offers on a received invitation"](#availability-what-the-client-offers-on-a-received-invitation)).
-Still unmeasured: an all-day event set to busy, and a timed event of the account's own set to free.
+**Moving the busy/free control off its default** was measured on two kinds of event. On a timed
+invitation this account received, Free stored `TRANSP:TRANSPARENT`, and back to Busy stored
+`TRANSP:OPAQUE` (see "What each Edit setting writes" under ["Availability: what the client offers on
+a received invitation"](#availability-what-the-client-offers-on-a-received-invitation)). On a timed
+series of the account's own, changed for all its occurrences, they stored the same (see ["Editing a
+whole series"](#editing-a-whole-series)). Still unmeasured: an all-day event set to busy, and a timed
+event of the account's own that does not repeat set to free.
 
 **Storage serialisation varies by path, within one account.** Among the six, some resources carry
 `PRODID:-//Fastmail/2020.5/EN` and others `PRODID:-//CyrusIMAP.org/Cyrus …//EN`, and the end of an
 event is spelled sometimes as `DURATION` and sometimes as `DTEND`. Both end-shapes are real on the
-wire from the same account and from the same client, so neither can be treated as the canonical
-one; a reader must handle both, and this server's parser does. The second pass sharpens it: the
-three-day all-day event authored on 23 August came back as `DURATION:P3D` where the identically
-shaped one from 22 August had a date-only `DTEND`, so the two spellings are not even split by event
-kind — the same kind of event, in one account, produced both.
+wire from the same account and from the same client, so neither can be treated as the canonical one;
+a reader must handle both, and this server's parser does. An event can also have neither (see
+["Lengths, and hours the clocks skip or repeat"](#lengths-and-hours-the-clocks-skip-or-repeat)). The
+second pass sharpens it: the three-day all-day event authored on 23 August came back as
+`DURATION:P3D` where the identically shaped one from 22 August had a date-only `DTEND`, so the two
+spellings are not even split by event kind — the same kind of event, in one account, produced both.
 
 ### Authoring the rest of the repeat menu
 
@@ -318,15 +326,15 @@ only the state after it was kept.
 | Daily, forever | `RRULE:FREQ=DAILY` † |
 | All-day, weekly, last occurring on 7 February 2027 † | `DTSTART;VALUE=DATE:20270117` + `RRULE:FREQ=WEEKLY;UNTIL=20270207T000000Z` |
 
-Every timed series was made with the form's "1 hour" length and stores `DURATION:PT1H`. Every one
-whose full record was kept stores `TRANSP:OPAQUE`, with the busy/free control at its default †. The
-all-day one stores `DURATION:P1D` and `TRANSP:TRANSPARENT`.
+Every timed series in the table was made with the form's "1 hour" length and stores `DURATION:PT1H`.
+Every one whose full record was kept stores `TRANSP:OPAQUE`, with the busy/free control at its
+default †. The all-day one stores `DURATION:P1D` and `TRANSP:TRANSPARENT`.
 
 **An all-day series' `UNTIL` is the chosen date at `T000000Z`.**
 
-**The `VTIMEZONE` is bounded only when the event ends.** Every timed record carries one definition;
-in every one whose full record was kept, its `STANDARD` and `DAYLIGHT` parts each have a yearly
-`RRULE`. A forever series' definition has no `TZUNTIL`. Otherwise `TZUNTIL` is the end of the last
+**The `VTIMEZONE` is bounded only when the event ends.** Every timed record carries one definition,
+shown zone by zone under ["The stored time zone definition"](#the-stored-time-zone-definition). A
+forever series' definition has no `TZUNTIL`. Otherwise `TZUNTIL` is the end of the last
 occurrence for a `COUNT` rule, `UNTIL` plus the event's length for an `UNTIL` rule, and the event's
 own end once repeating is turned off. The all-day series carries no `VTIMEZONE`.
 
@@ -334,6 +342,233 @@ own end once repeating is turned off. The all-day series carries no `VTIMEZONE`.
 28 March 2027 still showed at 9:00 in the app after Sydney's change on 4 April. Its stored keys after
 the change agree: `EXDATE;TZID=Australia/Sydney:20270411T090000` and
 `RECURRENCE-ID;TZID=Australia/Sydney:20270418T090000`.
+
+### Lengths, and hours the clocks skip or repeat
+
+Measured on 2026-12-25, on weekly series with no end. In 2027 Sydney's clocks go back on 4 April, and
+New York's go forward on 14 March.
+
+| Entered | Stored | Shown in the app † |
+| --- | --- | --- |
+| Tuesday 30 March 6:00 AM, with the end given as 8:30 AM † | `DURATION:PT2H30M` | |
+| Saturday 3 April 11:00 PM for 5 hours, across Sydney's change | `DTSTART;TZID=Australia/Sydney:20270403T230000` + `DURATION:PT5H` | The first occurrence ends at 3:00 AM, the second at 4:00 AM |
+| Sunday 14 March 2:30 AM in New York, a time skipped that day, for 1 hour | `DTSTART;TZID=America/New_York:20270314T023000` + `DURATION:PT1H` | "2:30 AM – 4:30 AM EDT", placed at 6:30 to 7:30 PM in Sydney, which is 3:30 to 4:30 AM in New York |
+| Sunday 4 April 2:30 AM in Sydney, a time that comes twice that day, with the length left alone | `DTSTART;TZID=Australia/Sydney:20270404T023000`, with no `DURATION` and no `DTEND` | "2:30 AM AEDT", with no end |
+| That last series, changed as a whole to end at 3:30 AM | `DURATION:PT2H` | 4 April "2:30 AM – 3:30 AM AEST (2 hours)", 11 April "2:30 AM – 4:30 AM AEST (2 hours)" |
+
+- **A length is elapsed time**, stored as `DURATION` even when an end was entered. None of these
+  records has a `DTEND`.
+- **A skipped start is stored as entered**, not moved to a time that exists. A start at 2:30 AM on
+  Sunday 3 October 2027, skipped in Sydney, was accepted too and shown as "2:30 AM – 4:30 AM AEDT
+  (1 hour)" †; its stored form was not read.
+- **A repeated start is the first of the two passes**: 2:30 to 3:30 AM that day is stored as two hours.
+- **The app can make an event with no length.** On the repeated hour the form changed its own "1 hour"
+  to "0 seconds (ends at 2:30 AM)" once the time was entered †, and saved that.
+
+### The stored time zone definition
+
+Measured on 2026-12-25: a weekly event with no end, starting at 9:00 on 11 January 2027, was made in
+each zone below, except that Sydney's block is from one of five occurrences. The blocks are as stored.
+Every other record read with these had the same definition for its zone but for `TZUNTIL` and, for Hong
+Kong, the `DTSTART` of its one part.
+
+`America/New_York`:
+
+```
+BEGIN:VTIMEZONE
+TZID:America/New_York
+LAST-MODIFIED:20261217T181449Z
+X-LIC-LOCATION:America/New_York
+BEGIN:DAYLIGHT
+TZNAME:EDT
+TZOFFSETFROM:-0500
+TZOFFSETTO:-0400
+DTSTART:20070311T020000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU
+END:DAYLIGHT
+BEGIN:STANDARD
+TZNAME:EST
+TZOFFSETFROM:-0400
+TZOFFSETTO:-0500
+DTSTART:20071104T020000
+RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU
+END:STANDARD
+END:VTIMEZONE
+```
+
+`Europe/London`:
+
+```
+BEGIN:VTIMEZONE
+TZID:Europe/London
+LAST-MODIFIED:20261217T181449Z
+X-LIC-LOCATION:Europe/London
+BEGIN:DAYLIGHT
+TZNAME:BST
+TZOFFSETFROM:+0000
+TZOFFSETTO:+0100
+DTSTART:19810329T010000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU
+END:DAYLIGHT
+BEGIN:STANDARD
+TZNAME:GMT
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0000
+DTSTART:19961027T020000
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU
+END:STANDARD
+END:VTIMEZONE
+```
+
+`Asia/Hong_Kong`:
+
+```
+BEGIN:VTIMEZONE
+TZID:Asia/Hong_Kong
+LAST-MODIFIED:20261217T181449Z
+X-LIC-LOCATION:Asia/Hong_Kong
+BEGIN:STANDARD
+TZNAME:HKT
+TZOFFSETFROM:+0800
+TZOFFSETTO:+0800
+DTSTART:20270111T090000
+END:STANDARD
+END:VTIMEZONE
+```
+
+`America/Santiago`:
+
+```
+BEGIN:VTIMEZONE
+TZID:America/Santiago
+LAST-MODIFIED:20261217T181449Z
+X-LIC-LOCATION:America/Santiago
+BEGIN:STANDARD
+TZNAME:%z
+TZOFFSETFROM:-0300
+TZOFFSETTO:-0400
+DTSTART:20190407T000000
+RRULE:FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=2,3,4,5,6,7,8;BYDAY=SU
+END:STANDARD
+BEGIN:DAYLIGHT
+TZNAME:%z
+TZOFFSETFROM:-0400
+TZOFFSETTO:-0300
+DTSTART:20230903T000000
+RRULE:FREQ=YEARLY;BYMONTH=9;BYMONTHDAY=2,3,4,5,6,7,8;BYDAY=SU
+END:DAYLIGHT
+END:VTIMEZONE
+```
+
+`Asia/Jerusalem`:
+
+```
+BEGIN:VTIMEZONE
+TZID:Asia/Jerusalem
+LAST-MODIFIED:20261217T181449Z
+X-LIC-LOCATION:Asia/Jerusalem
+BEGIN:DAYLIGHT
+TZNAME:IDT
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0300
+DTSTART:20130329T020000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=23,24,25,26,27,28,29;BYDAY=FR
+END:DAYLIGHT
+BEGIN:STANDARD
+TZNAME:IST
+TZOFFSETFROM:+0300
+TZOFFSETTO:+0200
+DTSTART:20131027T020000
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU
+END:STANDARD
+END:VTIMEZONE
+```
+
+`Africa/Cairo`:
+
+```
+BEGIN:VTIMEZONE
+TZID:Africa/Cairo
+LAST-MODIFIED:20261217T181449Z
+X-LIC-LOCATION:Africa/Cairo
+BEGIN:DAYLIGHT
+TZNAME:EEST
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0300
+DTSTART:20230428T000000
+RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=-1FR
+END:DAYLIGHT
+BEGIN:STANDARD
+TZNAME:EET
+TZOFFSETFROM:+0300
+TZOFFSETTO:+0200
+DTSTART:20231027T000000
+RRULE:FREQ=YEARLY;BYYEARDAY=-61,-62,-63,-64,-65,-66,-67;BYDAY=FR
+END:STANDARD
+END:VTIMEZONE
+```
+
+`America/Nuuk`:
+
+```
+BEGIN:VTIMEZONE
+TZID:America/Nuuk
+LAST-MODIFIED:20261217T181449Z
+X-LIC-LOCATION:America/Nuuk
+BEGIN:DAYLIGHT
+TZNAME:%z
+TZOFFSETFROM:-0200
+TZOFFSETTO:-0100
+DTSTART:20240330T230000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=24,25,26,27,28,29,30;BYDAY=SA
+END:DAYLIGHT
+BEGIN:STANDARD
+TZNAME:%z
+TZOFFSETFROM:-0100
+TZOFFSETTO:-0200
+DTSTART:20241027T000000
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU
+END:STANDARD
+END:VTIMEZONE
+```
+
+`Australia/Sydney`, five times:
+
+```
+BEGIN:VTIMEZONE
+TZID:Australia/Sydney
+LAST-MODIFIED:20261217T181449Z
+X-LIC-LOCATION:Australia/Sydney
+TZUNTIL:20270207T230000Z
+BEGIN:STANDARD
+TZNAME:AEST
+TZOFFSETFROM:+1100
+TZOFFSETTO:+1000
+DTSTART:20080406T030000
+RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU
+END:STANDARD
+BEGIN:DAYLIGHT
+TZNAME:AEDT
+TZOFFSETFROM:+1000
+TZOFFSETTO:+1100
+DTSTART:20081005T020000
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=1SU
+END:DAYLIGHT
+END:VTIMEZONE
+```
+
+- **Seven of the eight have a `STANDARD` and a `DAYLIGHT` part, each with a yearly `RRULE` that has no
+  end**, the part with the earlier `DTSTART` first.
+- **Hong Kong's has one `STANDARD` part and no `RRULE`**, and that part's `DTSTART` is the series' own
+  start. It was so on both Hong Kong series read, with different starts.
+- **`TZNAME` is the literal text `%z`** for Santiago and Nuuk.
+- **`TZUNTIL` follows `X-LIC-LOCATION`** when the event ends:
+
+  | Event | `TZUNTIL` | Which is |
+  | --- | --- | --- |
+  | Sydney, `RRULE:FREQ=WEEKLY;COUNT=5` | `20270207T230000Z` | the end of the fifth occurrence |
+  | Sydney, not repeating | `20270110T230000Z` | the event's end |
+  | New York, `RRULE:FREQ=WEEKLY;UNTIL=20270302T045959Z` | `20270302T055959Z` | `UNTIL` plus the hour the event lasts |
 
 ### Editing one occurrence of a series
 
@@ -363,6 +598,18 @@ Measured on 2026-12-25, with "This event only":
   (the probe's `app` phase, below): `RRULE:FREQ=DAILY;COUNT=5` still, with one `TZID` exclusion at
   the start, and the server listed days 1 to 4 counted from it. **The app's popup says otherwise**:
   it describes that series as starting on the second day, with four occurrences. †
+- **An occurrence can be moved onto another's start**, and the app gives no warning †. On a daily
+  series at 14:00, the second occurrence moved a day later became `RECURRENCE-ID` `20270309T140000`
+  with `DTSTART` `20270310T140000`; on another, the third moved a day earlier became `RECURRENCE-ID`
+  `20270317T140000` with `DTSTART` `20270316T140000`. Neither gained an `EXDATE`. Both times the app
+  shows two events side by side on the shared day and none on the day left †.
+- **One occurrence's own reminder takes that occurrence alone off the default reminders.** On two series
+  that followed the calendar's defaults, one occurrence was set to 2 hours before. Its block then had
+  no `X-JMAP-USEDEFAULTALERTS` line and one alarm, `TRIGGER;RELATED=START:-PT2H` with
+  `DESCRIPTION:Reminder`. The series block, and on one of the two another edited occurrence, kept the
+  flag `TRUE` and the default alarm. A CalDAV write of the same change does more: see
+  ["One occurrence's reminder and the default reminders"](#one-occurrences-reminder-and-the-default-reminders).
+- The form for one occurrence shows All day and Calendar greyed out, and has no repeat section. †
 
 ### Editing a whole series
 
@@ -394,28 +641,97 @@ rest on. Read an unmarked one as measured.
   VEVENT. It also carries **no `DESCRIPTION`** at all; the three un-edited siblings each carry an
   empty `DESCRIPTION:`, so the rewrite most likely dropped one — *inferred* from the siblings, not
   from a pre-edit fetch. Noise either way, but it suggests the block is rewritten rather than
-  patched. After the whole-series edits of 2026-12-25, every series whose full record was kept still
-  had its empty `DESCRIPTION:`.
+  patched. After the whole-series edits of 2026-12-25, every series made with no description, and
+  whose full record was kept, still had its empty `DESCRIPTION:`.
 
 On this series, which had no edited or deleted occurrence, nothing structural distinguishes the
 whole-series edit from an event that was never edited: only `SEQUENCE` and the timestamps record that
 anything happened.
 
 **On a series with edited or deleted occurrences**, "All occurrences" was measured on 2026-12-25. The
-form shows the series' first start, whichever occurrence it was opened from.
+form shows the series' first start, whichever occurrence it was opened from, and lists the deleted
+occurrences under "The event does not occur on:", each with an x †.
 
 | Whole-series change | What was stored |
 | --- | --- |
-| Title | The new title on the series block, and on an edited occurrence whose title had equalled the series' old one. An edited occurrence with its own title † kept it |
-| Location | `LOCATION` added to the series block and to an edited occurrence that had none †, though that occurrence had its own title †. No kept read covers an edited occurrence with its own location |
+| Title | The new title on the series block, and on an edited occurrence whose title had equalled the series' old one. An edited occurrence with its own title kept it |
+| Location | The new `LOCATION` on the series block, and on an edited occurrence that had none † or had the series' old one, though it had its own title. An edited occurrence with its own location kept it |
+| Description | The new `DESCRIPTION` on the series block, and on an edited occurrence that had the series' old one. An edited occurrence with its own kept it |
+| Length, 1 hour to 2 | `DURATION:PT2H` on the series block and on both edited occurrences, whose length had equalled the series' |
+| Busy to free | `TRANSP:TRANSPARENT` on the series block and on edited occurrences that were busy |
+| Free to busy | `TRANSP:OPAQUE` on the series block and on both edited occurrences, one of which had been set free by itself before the series was |
+| Reminder, the defaults to 1 day before | One alarm, `TRIGGER;RELATED=START:-P1D`, and no `X-JMAP-USEDEFAULTALERTS` line, on the series block and on an edited occurrence that followed the defaults. An edited occurrence with its own reminder kept it |
 | Time, 9:00 to 11:00 | `DTSTART`, each `EXDATE` and each `RECURRENCE-ID` moved to `T110000`. An edited occurrence still at the series' time moved to 11:00 with it †; one with its own 9:30 start kept it |
 | First date, a Thursday to the next day † | `DTSTART`, each `EXDATE` and each `RECURRENCE-ID` moved one day later. `RRULE:FREQ=WEEKLY` was unchanged, so the series now falls on Fridays. The edited occurrence kept its own `DTSTART`, `20270121T093000`, under `RECURRENCE-ID;TZID=Australia/Sydney:20270122T090000` |
 | Rule, every week to every other week | `RRULE:FREQ=WEEKLY;INTERVAL=2`. `EXDATE`s and edited occurrences stayed as stored, including those on dates the new rule drops; the app still showed such an edited occurrence |
 | Repeat turned off | One event at the series' first start, with no `RRULE`, no `EXDATE` and no edited occurrence |
 
-**Turning repeat off brings back a deleted first occurrence.** A series starting on 16 January 2027
-whose first occurrence had been deleted † became a single event at
-`DTSTART;TZID=Australia/Sydney:20270116T090000`, the deleted occurrence.
+**An edited occurrence's own value lasts only while it differs from the series'.** The occurrence set
+free by itself, above, stayed free while the series was made free, and then became busy with it. The
+rows above fit one reading: an edited occurrence takes a change to a field when its value equals the
+series' at that moment.
+
+**Turning repeat off left the series' own first occurrence in every case tried.** Three weekly series
+from 11 January 2027 were each changed this way, with no warning †:
+
+| Before | After |
+| --- | --- |
+| First occurrence deleted: `EXDATE` equal to `DTSTART` | The single event is that deleted occurrence, back again |
+| First occurrence edited: its own title, and 12:30 where the series had 12:00 | The single event has the series' title and 12:00; the edit is gone |
+| Second occurrence retitled, third deleted | The single event has the series' title and start |
+
+**A whole-series change of date moves the exclusions and the `RECURRENCE-ID`s by as many days as the
+start**, and leaves an edited occurrence that has its own start where it was. Each series below had one
+occurrence deleted and one retitled and moved half an hour later; the start was moved two days later.
+
+| Series | `RRULE` before | `RRULE` after | `EXDATE` | `RECURRENCE-ID` |
+| --- | --- | --- | --- | --- |
+| "on Saturday & Sunday", from Saturday 23 January 2027 | `FREQ=WEEKLY;BYDAY=SA,SU` | `FREQ=WEEKLY;BYDAY=MO,WE,FR` | 30 January to 1 February | 7 to 9 February |
+| Daily, ten times | `FREQ=DAILY;COUNT=10` | the same | 23 to 25 February | 1 to 3 March |
+| Weekly, from Monday 1 March to 29 March | `FREQ=WEEKLY;UNTIL=20270329T125959Z` | the same | 15 to 17 March | 22 to 24 March |
+| Weekly, six times | `FREQ=WEEKLY;COUNT=6` | the same | 15 to 17 March | 22 to 24 March |
+| Monthly on the 1st | `FREQ=MONTHLY` | the same | 1 to 3 March | 1 to 3 April |
+| Monthly on the 2nd Tuesday | `FREQ=MONTHLY;BYDAY=2TU` | `FREQ=MONTHLY;BYDAY=2TH` | 9 to 11 February | 9 to 11 March |
+| Yearly | `FREQ=YEARLY` | the same | 22 to 24 February 2028 | 22 to 24 February 2029 |
+
+- **The new `RECURRENCE-ID` need not be a date the rule gives.** In the first row it is Tuesday
+  9 February, under a rule of Mondays, Wednesdays and Fridays.
+- **A kept `UNTIL` can lose an occurrence.** Moved to Wednesdays, the third series' rule gives four
+  dates by 29 March where it had given five.
+
+**A move can change which weekdays a weekly series repeats on.**
+
+- **A preset is swapped for another.** Moving "on Saturday & Sunday" to a Monday gave "on Monday,
+  Wednesday & Friday", as the first row stores. The form made the change itself, when the date was
+  changed †. For a Saturday it offers "on Saturday", "on Saturday & Sunday" and "on (select days)"; for
+  a Monday, "on Monday", "on Monday, Wednesday & Friday", "on weekdays" and "on (select days)". †
+- **A hand-picked set gains the new day and keeps the old.** With days picked under "on (select days)",
+  a series from Wednesday 24 March 2027 with `BYDAY=MO,WE,TH` was moved to Friday 26 March and stored
+  `BYDAY=MO,WE,TH,FR`.
+- **The start's own weekday cannot be left out.** In that form it is ticked and disabled. †
+
+**The time zone, and all day on or off.** Three weekly series on Mondays from 18 January 2027, last
+occurring on 1 March, had 1 February deleted and 8 February edited, and each was changed once as a
+whole. The two that were timed started in `Australia/Sydney`, at 11:00 and at 12:00.
+
+| Stored after | Zone changed to Hong Kong | Timed to all day | All day to timed |
+| --- | --- | --- | --- |
+| Series start | `TZID=Asia/Hong_Kong:20270118T110000`: the same clock time in the new zone | `VALUE=DATE:20270118` | `TZID=Australia/Sydney:20270118T090000`, the 9:00 the form offers † |
+| Length, free/busy, default alarm | unchanged | `P1D`, `TRANSPARENT`, `-PT15H` | `PT1H`, `OPAQUE`, `-PT1H` |
+| `UNTIL`, before and after | `20270301T125959Z`, `20270301T155959Z`: the end of 1 March in each zone | `20270301T125959Z`, `20270301T000000Z` | `20270301T000000Z`, `20270301T125959Z` |
+| `EXDATE` | `TZID=Asia/Hong_Kong:20270201T110000` | `VALUE=DATE:20270201` | `TZID=Australia/Sydney:20270201T090000` |
+| `RECURRENCE-ID` | `TZID=Asia/Hong_Kong:20270208T110000` | `VALUE=DATE:20270208` | `TZID=Australia/Sydney:20270208T090000` |
+| The edited occurrence's own start | 11:30 on 8 February in Sydney became 11:30 in Hong Kong | 12:30 on 8 February became floating (below) | 9 February, all day, became midnight: `TZID=Australia/Sydney:20270209T000000` |
+| `VTIMEZONE` | Hong Kong's only | none | Sydney's |
+
+**An edited occurrence with its own time stays timed in a series made all-day, and becomes
+floating.** Its block then had `DTSTART:20270208T123000`, with no zone and no `Z`, beside
+`RECURRENCE-ID;VALUE=DATE:20270208`, `DURATION:P1D` and `SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE`. It
+took the series' `TRANSP:TRANSPARENT` but kept the timed default alarm, `-PT1H`. The app shows it
+across both 8 and 9 February. †
+
+In the other direction the edited occurrence took everything but the 9:00 start: `DURATION:PT1H`,
+`TRANSP:OPAQUE` and `-PT1H`.
 
 **A time move keeps an end-of-day `UNTIL` and rewrites one left by a split.** A series ending on
 5 February 2027 kept † `UNTIL=20270205T125959Z`, 23:59:59 that day in Sydney. A series whose `UNTIL`
@@ -455,7 +771,8 @@ fact about those four, not a rule about the client, since the first pass's six a
 ### "This and all future occurrences"
 
 Measured on 2026-12-25. Edit and delete both end the original series before the chosen occurrence;
-edit also creates a new series, under its own UID, starting at that occurrence.
+edit also creates a new series, under its own UID, starting at that occurrence or where the edit
+moved it.
 
 | Series and action | The original's rule afterwards | The new series |
 | --- | --- | --- |
@@ -463,14 +780,28 @@ edit also creates a new series, under its own UID, starting at that occurrence.
 | Forever on Saturday and Sunday at 9:00, delete from 20 February 2027 † | `RRULE:FREQ=WEEKLY;BYDAY=SA,SU;UNTIL=20270218T220000Z` | none |
 | Weekly, ten times †, edit from the fourth occurrence | `RRULE:FREQ=WEEKLY;COUNT=3` | `RRULE:FREQ=WEEKLY;COUNT=7` |
 | Weekly, counted, delete from the fourth occurrence † | `RRULE:FREQ=WEEKLY;COUNT=3` | none |
+| Forever weekly at 15:00, edit from Monday 1 March 2027, moved to Wednesday 3 March | `RRULE:FREQ=WEEKLY;UNTIL=20270228T040000Z` | `DTSTART;TZID=Australia/Sydney:20270303T150000` + `RRULE:FREQ=WEEKLY` |
+| Forever weekly at 16:00, delete from Sunday 4 April 2027, the day Sydney's clocks go back | `RRULE:FREQ=WEEKLY;UNTIL=20270403T050000Z` | none |
+| Forever all-day weekly, delete from 8 March 2027 | `RRULE:FREQ=WEEKLY;UNTIL=20270307T000000Z` | none |
+| Weekly at 17:00 to 12 April 2027, edit from 8 March, moved to 17:30 | `RRULE:FREQ=WEEKLY;UNTIL=20270301T060000Z` | `DTSTART;TZID=Australia/Sydney:20270308T173000` + `RRULE:FREQ=WEEKLY;UNTIL=20270412T135959Z`, the end the original had |
+| That new series, delete from 29 March | `RRULE:FREQ=WEEKLY;UNTIL=20270322T063000Z` | none |
 
 **On a forever series the end is the chosen occurrence's clock time one day earlier**, in UTC: 9:00 on
-18 February in Sydney is `20270217T220000Z`. A counted series gets no `UNTIL`.
+18 February in Sydney is `20270217T220000Z`. It is the clock time that is kept: 16:00 on 3 April is 25
+hours before 16:00 on 4 April. On an all-day series it is the day before, at `T000000Z`.
+
+**On a series that already ends on a date it is the start of the occurrence before the chosen one**:
+17:00 on 1 March, and 17:30 on 22 March, in the last two rows. Both series were
+weekly with no occurrence deleted, so one week earlier would have been the same time.
+
+A counted series gets no `UNTIL`.
 
 **Later exclusions and edited occurrences follow the split.** On edit, those dated from the chosen
-occurrence onward are in the new series † and earlier ones stay in the original. The change also
-reaches an edited occurrence carried into the new series: a new location appeared on one that had
-its own title †. On delete, an edited occurrence dated after the chosen one is removed. †
+occurrence onward are in the new series and earlier ones stay in the original. Where the edit also
+moved the date by two days, the `EXDATE` and `RECURRENCE-ID` carried over moved two days too, and the
+edited occurrence's own start did not. The change also reaches an edited occurrence carried into the
+new series: a new location appeared on one that had its own title †. On delete, an edited occurrence
+dated after the chosen one is removed. †
 
 **The records are linked by `RELATED-TO`**, on every block of each record:
 
@@ -484,26 +815,41 @@ The new record's `CREATED` is the original's.
 
 ### Sequence numbers on a series
 
-Measured on 2026-12-25. Every block of a record carried the same `SEQUENCE` in every read. The last
-two rows, and a whole-series change of location or date, come from counting several writes between
-two reads; the rest were each seen with one write between two reads.
+Measured on 2026-12-25. Every block of a record carried the same `SEQUENCE` in every read, and every
+row was seen with one write between two reads.
 
 | Change | `SEQUENCE` |
 | --- | --- |
-| Any whole-series change in the table under "Editing a whole series" | raised by one |
+| Whole series: title, description, location, length, time, date, time zone, all day on or off, rule, or repeat turned off | raised by one |
+| Whole series: free/busy, or reminder | not raised |
+| The first one-occurrence change after creation: a title, a move, a reminder, or a delete | 0 to 1 |
+| After that, the title of an occurrence not edited before | not raised |
+| The title of an occurrence already edited | raised by one |
+| The reminder of an occurrence already edited | not raised |
+| Deleting an occurrence that had not been edited | not raised |
 | Deleting an occurrence that had been edited | raised by one |
 | Ending a series by "This and all future occurrences", edit or delete | raised by one on the original |
 | The new series that edit creates | starts at the number the original had before |
-| The first one-occurrence change after creation, an edit | 0 to 1 |
-| The first one-occurrence change after creation, a delete | 0 to 1 |
-| Later one-occurrence edits, and deletes of unedited occurrences | not raised |
+
+**The rule behind the first change is not determined.** It raised 0 to 1 even when it was only a
+reminder, and a reminder on an occurrence already edited raised nothing.
 
 ### Unmeasured for repeating events
 
 - Any of these edits on a series with guests, and what is mailed.
-- The end written by "This and all future occurrences" on an all-day series, and on a timed one when
-  the day before the chosen occurrence is on the other side of a daylight-saving change.
-- A whole-series date move on anything but a forever weekly rule with no `BYDAY`.
+- The end written by "This and all future occurrences" on a series that already ends on a date, for any
+  such series but a timed weekly one, or where a daylight-saving change falls between the chosen
+  occurrence and the one before it.
+- A whole-series date move to an earlier date, or of an all-day series.
+- Whether an edited occurrence is still shown once a date move has put its `RECURRENCE-ID` on a date
+  the rule does not give.
+- A whole-series length change where an edited occurrence has a length of its own.
+- A whole-series zone change other than from Sydney to Hong Kong.
+- A whole-series zone change, or turning all day on or off, where an edited occurrence has only its own
+  title.
+- What is stored for a start in the hour Sydney skips; only New York's was read.
+- `SEQUENCE` after a one-occurrence edit other than the title and reminder changes above, once the
+  first has been made, and after a first one-occurrence change to a series already above 0.
 - Which side produces these stored states, the web client or the server. The client speaks JMAP, so
   a CalDAV write has to be taken to need to write them itself. What the server was seen to do on its
   own to a CalDAV write of a series is under
@@ -756,7 +1102,8 @@ raw CalDAV `GET` and `PUT` in collections the probe made and deleted.
   gave two alarms and the flag `FALSE`; as read without the default alarm gave none; alarms stripped
   with a plain `TRUE` flag gave none. On an event with an explicit alarm and no flag, stripping the
   alarm and adding a `TRUE` flag also gave none. So a `PUT` cannot put an existing event back on its
-  calendar's defaults. On a series, one occurrence's own reminder does this to the whole record: see
+  calendar's defaults. On a series, a `PUT` that gives one occurrence its own reminder does this to
+  the whole record, though the web app's own change does not: see
   [below](#one-occurrences-reminder-and-the-default-reminders).
 - **Explicit alarms are stored as sent**: a `DISPLAY` alarm, an `EMAIL` alarm with an `ATTENDEE` equal
   to the CalDAV login, and an `EMAIL` alarm with no `ATTENDEE`.
@@ -854,8 +1201,9 @@ requests, on invented series of four occurrences. "Lists" means the server's own
   change made. No other stored block and no other listed occurrence differed in anything but
   `SEQUENCE`, except where a reminders change ended the default reminders (below).
 - **The expansion carries the block's `SEQUENCE` and `DTSTAMP`**: the changed occurrence was listed
-  with the raised number and the write's own stamp in all nine changes. This server raises the
-  number on every block at every change, where the web client leaves it on later one-occurrence edits.
+  with the raised number and the write's own stamp in all nine changes. This server raises the number
+  on every block at every change, where the web client leaves it as it was at some of them (see
+  ["Sequence numbers on a series"](#sequence-numbers-on-a-series)).
 - **`get_calendar_event` with `occurrence`** gave the right title, times and location for an
   unedited, an edited and a moved occurrence (`tool`).
 
@@ -864,7 +1212,9 @@ requests, on invented series of four occurrences. "Lists" means the server's own
 Both of the web client's series followed the calendar's default reminders: the flag was `TRUE`, with
 one alarm marked as the default. A title change on one occurrence left the flag `TRUE` on both blocks,
 each with its default alarm. Giving another occurrence one reminder of its own then turned the flag
-to `FALSE` on **every** block: the series, the occurrence edited before, and the new one (`app`).
+to `FALSE` on **every** block: the series, the occurrence edited before, and the new one (`app`). The
+web app making the same change takes the flag off the changed occurrence's block alone (see
+["Editing one occurrence of a series"](#editing-one-occurrence-of-a-series)).
 
 **The other occurrences kept their reminders.** Their blocks still held the alarm marked as the
 default, and the flag and `SEQUENCE` were all that differed on them. Of the 28 other occurrences
@@ -912,7 +1262,8 @@ One new record without the default-reminders flag and one with it, each then cha
   series moved onto the start of occurrence 3, which was unedited, the server listed one block there,
   the moved occurrence 2, and occurrences 1, 2 and 4 in all. That only one occurrence is listed at any
   instant, whichever way they came to share it, is derived from the Cyrus source: an occurrence moved
-  back onto an earlier one, and two edited occurrences at one start, were not measured.
+  back onto an earlier one, and two edited occurrences at one start, were not measured. The web app
+  shows both events, whether the one was moved forward or back †.
 - **One record can be expanded alone**, by a `calendar-multiget` carrying `expand`, or by a
   `calendar-query` filtered to its `UID`, with or without a time range beside the filter. Each answered
   that record only, with the same occurrences as a query over the whole calendar.
