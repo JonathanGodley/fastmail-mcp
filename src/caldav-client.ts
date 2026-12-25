@@ -2111,12 +2111,21 @@ function isRemakeable(master: string, configuredZone: string): boolean {
   }
 }
 
-/** A repeat rule in a form two spellings of it share: the server writes its parts in an order of its own and leaves defaults out. */
-const ruleState = (line: string) => line.slice(findValueBoundary(line) + 1).trim().toUpperCase().split(';')
+/** The end of a repeat rule on a series that starts at `start`, as the moment it is. */
+function untilState(until: string, start: DatePropertyFrame): string {
+  // On a floating series, or an all-day one, a Z says nothing: either is stored with it or without.
+  if (start.frame === 'floating' || start.frame === 'date') return until.replace(/Z$/, '');
+  const zone = start.frame === 'utc' ? 'UTC' : normalizeZoneForComparison(start.tzid!);
+  const clock = /^\d{8}T\d{6}$/.test(until) ? formatICalDate(until) : undefined;
+  const ms = clock !== undefined && isUsableTimezone(zone) ? resolveCalendarInstantMs(clock, zone) : NaN;
+  return Number.isNaN(ms) ? until : icalUtc(ms);
+}
+
+/** The repeat rules of `block` in a form two spellings of one share: the server writes its parts in an order of its own and leaves defaults out. */
+const ruleState = (block: string) => (line: string) => line.slice(findValueBoundary(line) + 1).trim().toUpperCase().split(';')
   .filter(part => part !== 'INTERVAL=1' && part !== 'WKST=MO').map((part) => {
     const [name, values = ''] = part.split('=');
-    // The end of a floating series is stored with a Z or without.
-    if (name === 'UNTIL') return `UNTIL=${values.replace(/Z$/, '')}`;
+    if (name === 'UNTIL') return `UNTIL=${untilState(values, describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:'))}`;
     return `${name}=${values.split(',').map(value => value.replace(/^\+/, '')).sort().join()}`;
   }).sort().join(';');
 
@@ -2142,7 +2151,7 @@ const linesState = (block: string, name: string, stateOf: (line: string) => stri
 const mainState = (block: string) => [
   timesState(block),
   ...['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(block, name)),
-  ...linesState(block, 'RRULE', ruleState),
+  ...linesState(block, 'RRULE', ruleState(block)),
   ...[...new Set(exclusionLines(block).map(occurrenceNameKey))].sort(),
 ].join('\n');
 
@@ -2171,7 +2180,7 @@ function storesSeriesAs(held: string, written: string, login: string): boolean {
     appliesToRange(block),
     mainState(block),
     quietState(block, login),
-    ...linesState(block, 'EXRULE', ruleState),
+    ...linesState(block, 'EXRULE', ruleState(block)),
     // A series that has one is refused, so any here is the server's.
     ...linesState(block, 'RDATE', line => line),
     ...['ORGANIZER', 'ATTENDEE'].flatMap(name => linesState(block, name, personState)),
@@ -8897,7 +8906,7 @@ export class CalDAVCalendarClient {
           ...(change.unchanged ? { unchanged: { of: 'series' as const } } : {}),
           ...(endsRepeat ? {} : toldSkippedStart(startLine, configuredZone)),
           series: { firstStart, ...(endsRepeat ? { stopsRepeating: true as const } : {}), ...(dropped ? { dropped } : {}), ...shift },
-          ...(newRule ? { repeats: ruleOnClockOf(newRule, start && seriesStart(describeDateProperty(start)).zone, configuredZone) } : {}),
+          ...(newRule && !change.unchanged ? { repeats: ruleOnClockOf(newRule, start && seriesStart(describeDateProperty(start)).zone, configuredZone) } : {}),
           ...(reminderChanges ? { reminders: reminderChanges } : {}),
         },
       };

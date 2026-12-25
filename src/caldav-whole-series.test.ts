@@ -1269,6 +1269,57 @@ describe('update_calendar_event series: the repeat rule', () => {
     }
   });
 
+  it('a passed end with the digits of a stored one is a new end where it is another moment', async () => {
+    const NEW_YORK = 'America/New_York';
+    const weekly = (start: string, end: string) => record([vevent(start, 'DURATION:PT1H', `RRULE:FREQ=WEEKLY;UNTIL=${end}`, 'SUMMARY:Planning', 'SEQUENCE:3')], []);
+    const newYork = `DTSTART;TZID=${NEW_YORK}:20270121T090000`;
+    const asked = (until: string) => ({ recurrenceRule: { frequency: 'weekly', until } });
+    for (const configured of [SYDNEY, NEW_YORK]) {
+      setDefaultTimezone(configured);
+      try {
+        const stored = weekly(newYork, '20270318T093000');
+        const { blocks } = await changeAll(stored, asked('2027-03-18T09:30:00Z'));
+        assert.ok(blocks[0].includes('RRULE:FREQ=WEEKLY;UNTIL=20270318T093000Z'), blocks[0].join('\n'));
+        const plan = await accepted(makeServer(stored).client.planCalendarUpdate(UID, { series: true, ...asked('2027-03-18T09:30:00Z') }));
+        assert.equal(plan.unchanged, undefined);
+        assert.deepEqual([plan.repeats?.rule.until, plan.repeats?.untilZone], ['2027-03-18T05:30:00', NEW_YORK]);
+      } finally {
+        setDefaultTimezone(SYDNEY);
+      }
+    }
+    // The same moment, and either form of a floating series' end, is the end it has.
+    for (const [stored, until] of [
+      [weekly(newYork, '20270318T093000'), '2027-03-18T13:30:00Z'],
+      [weekly(newYork, '20270318T133000Z'), '2027-03-18T13:30:00Z'],
+
+      [weekly('DTSTART:20270121T090000', '20270318T093000Z'), '2027-03-18T09:30:00'],
+    ]) {
+      const plan = await accepted(makeServer(stored).client.planCalendarUpdate(UID, { series: true, ...asked(until) }));
+      assert.deepEqual([plan.unchanged, plan.repeats], [{ of: 'series' }, undefined], `${until} ${stored}`);
+    }
+  });
+
+  it('a write is confirmed where the server stores the new end in another form of the same moment', async () => {
+    const newYork = ['DTSTART;TZID=America/New_York:20270121T090000', '2027-03-18T13:30:00Z'];
+    const floating = ['DTSTART:20270121T090000', '2027-03-18T13:30:00'];
+    for (const [[start, until], to, confirmed] of [
+      [newYork, 'UNTIL=20270318T093000', true],
+      [newYork, 'UNTIL=20270318T133000', false],
+      [floating, 'UNTIL=20270318T133000', true],
+      [floating, 'UNTIL=20270318T133000Z', true],
+      [floating, 'UNTIL=20270318T093000', false],
+    ] as const) {
+      const stored = record([vevent(start, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3')], []);
+      const { client } = makeServer(stored, undefined, (land, sent) => {
+        assert.match(sent!, /UNTIL=20270318T133000Z?\r/);
+        land(sent!.replace(/UNTIL=20270318T133000Z?/, to));
+        return { status: 204 };
+      });
+      const result = await accepted(client.updateCalendarEvent(UID, { series: true, recurrenceRule: { frequency: 'weekly', until } }));
+      assert.equal(result.unconfirmed === undefined, confirmed, `${start} ${to}`);
+    }
+  });
+
   it('is checked and written against the start this call leaves, whose own end-of-day form it takes', async () => {
     const { blocks } = await changeAll(record([SERIES]), { start: '2027-01-08T09:00:00', moveSeriesTo: true, recurrenceRule: '{"frequency":"weekly","count":5}' });
     assert.ok(blocks[0].includes('RRULE:FREQ=WEEKLY;COUNT=5'));
