@@ -297,7 +297,7 @@ it('recurrenceRuleLine names a start it cannot read', () => {
 describe('a repeating event the write refuses is refused by newSeriesRule in the same words', () => {
   const SECOND_PASS = (side: string) => new RegExp(`^A repeating event cannot start or end in the hour that repeats when daylight saving ends, and ${side} ".*" falls in its second pass in time zone "Australia/Sydney"\\. Pick another time\\.$`);
   const SKIPPED = /^A repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips that time that day in time zone "Australia\/Sydney"\. Pick another time\.$/;
-  const ACROSS = /^A repeating event's first occurrence cannot run across a daylight-saving change, as ".*" to ".*" does in time zone "Australia\/Sydney": every later one would be a different length on the clock\. Start the series on another day\.$/;
+  const ACROSS = /^A repeating event's first occurrence cannot run across a daylight-saving change, as ".*" to ".*" does in time zone "Australia\/Sydney": later ones could end at another clock time\. Pick times whose first occurrence does not cross the change\.$/;
   const late = { start: '2027-04-04T02:30:00+10:00', end: '2027-04-04T03:30:00+10:00' };
   const skipped = { start: '2027-10-03T02:30:00', end: '2027-10-03T04:00:00' };
   const cases: Array<[string, Partial<CreateFields>, unknown, RegExp]> = [
@@ -314,6 +314,7 @@ describe('a repeating event the write refuses is refused by newSeriesRule in the
     ['a first night an hour long', { start: '2027-04-03T22:00:00', end: '2027-04-04T06:00:00' }, { frequency: 'weekly', count: 10 }, ACROSS],
     ['an end in the skipped hour', { start: '2027-10-03T01:30:00', end: '2027-10-03T02:30:00' }, { frequency: 'weekly', count: 10 }, ACROSS],
     ['an end after the skipped hour', { start: '2027-10-03T01:30:00', end: '2027-10-03T03:30:00' }, { frequency: 'daily', count: 3 }, ACROSS],
+    ['a first occurrence months long', { start: '2027-03-01T09:00:00', end: '2027-06-01T17:00:00' }, { frequency: 'yearly', count: 3 }, ACROSS],
     ['a last end out of reach', {}, { frequency: 'daily', count: 36_601 }, /runs for more than 36600 days/],
     ['a start too early for a time zone definition', { start: '0001-01-06T09:00:00', end: '0001-01-06T10:00:00' }, { frequency: 'weekly' }, /must start on or after 3 January of year 2/],
     ['an end past the year 9999 in UTC', { timeZone: 'America/New_York', start: '9999-12-31T21:00:00', end: '9999-12-31T22:00:00' }, { frequency: 'weekly' }, /must end before year 10000/],

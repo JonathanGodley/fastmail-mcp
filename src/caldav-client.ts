@@ -5188,7 +5188,7 @@ function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, con
       .map(ms => zoneOffsetMsAt(ms, zone));
     if (startOffset !== endOffset) {
       throw new SeriesTimesError(`A repeating event's first occurrence cannot run across a daylight-saving change, as "${echoCallerText(event.start)}" `
-        + `to "${echoCallerText(event.end)}" does in time zone "${zone}": every later one would be a different length on the clock. Start the series on another day.`);
+        + `to "${echoCallerText(event.end)}" does in time zone "${zone}": later ones could end at another clock time. Pick times whose first occurrence does not cross the change.`);
     }
   }
   return { startLine: startFormatted.line, endLine: endFormatted.line, startFrame, endFrame };
