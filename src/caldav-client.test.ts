@@ -9700,16 +9700,13 @@ describe('VTIMEZONE embedding (#166)', () => {
     });
 
     it('computes the span from BOTH DTSTART and DTEND, not just one, when they straddle a DST transition', () => {
-      // Sydney's own 2026 October transition (STANDARD +1000 -> DAYLIGHT +1100 at
-      // 2026-10-04T02:00 local, per src/vtimezone.test.ts). DTSTART sits before it, DTEND
-      // after: using only one end's instant would yield the wrong TZUNTIL. BEGIN:VEVENT is deliberately the
-      // second line, so the "no VEVENT found" fallback position (append at the very end) is
-      // distinguishable from the real one even when the real index is small.
-      const dtstart = 'DTSTART;TZID=Australia/Sydney:20261003T010000';
-      // 04:00, not 03:00: the transition's own UTC instant coincides exactly with 03:00 local
-      // (clocks jump 02:00 -> 03:00, both readings of the same instant), so 03:00 would sit on
-      // findTransitions' own exclusive boundary rather than safely past it.
-      const dtend = 'DTEND;TZID=Australia/Sydney:20261004T040000';
+      // New York's March 2007 transition, the first under its new dates: a span from before it has
+      // its changes listed, so the start shows as the October 2006 change in force there and the
+      // end as the TZUNTIL. BEGIN:VEVENT is deliberately the second line, so the "no VEVENT found"
+      // fallback position (append at the very end) is distinguishable from the real one even when
+      // the real index is small.
+      const dtstart = 'DTSTART;TZID=America/New_York:20070310T010000';
+      const dtend = 'DTEND;TZID=America/New_York:20070311T040000';
       const data = [
         'BEGIN:VCALENDAR', 'BEGIN:VEVENT',
         'UID:straddle@fm', 'DTSTAMP:20260301T000000Z',
@@ -9718,12 +9715,8 @@ describe('VTIMEZONE embedding (#166)', () => {
       ].join('\r\n');
       const result = regenerateVTimezones(data, '\r\n');
       const block = (result.match(/BEGIN:VTIMEZONE[\s\S]*?END:VTIMEZONE/) ?? [''])[0];
-      assert.equal((block.match(/BEGIN:(?:STANDARD|DAYLIGHT)/g) || []).length, 2, block);
-      assert.ok(block.includes('TZOFFSETTO:+1000'), block);
-      assert.ok(block.includes('TZOFFSETTO:+1100'), block);
-      const endMs = resolveCalendarInstantMs('2026-10-04T04:00:00', 'Australia/Sydney');
-      const expectedTzuntil = new Date(endMs).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-      assert.ok(block.includes(`TZUNTIL:${expectedTzuntil}`), `${block}\nexpected ${expectedTzuntil}`);
+      assert.deepEqual([...block.matchAll(/DTSTART:(.*)/g)].map(m => m[1]), ['20061029T020000', '20070311T020000'], block);
+      assert.ok(block.includes('TZUNTIL:20070311T080000Z'), block);
       const lines = result.split('\r\n');
       assert.equal(lines[0], 'BEGIN:VCALENDAR');
       assert.equal(lines[1], 'BEGIN:VTIMEZONE');

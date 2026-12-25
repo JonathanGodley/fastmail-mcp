@@ -4,6 +4,7 @@ import {
   MAX_VTIMEZONE_SPAN_DAYS, abbreviationFormatterCacheSize, bisectTransition, findTransitions, generateVTimezone, yearlyZoneRule,
   type YearlyChange, type ZoneRule,
 } from './vtimezone.js';
+import { changesWritten, clockMs, firstWrong, unfold } from './testing/vtimezone-text.js';
 import { InvalidInputError, resolveCalendarInstantMs, utcMsFromComponents, zoneOffsetMsAt } from './coerce.js';
 
 function utc(iso: string): number {
@@ -15,15 +16,6 @@ function expectedUtcStamp(ms: number): string {
   const pad = (n: number, w = 2) => String(n).padStart(w, '0');
   return `${pad(d.getUTCFullYear(), 4)}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
     `T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
-}
-
-/** Unfold RFC 5545 continuation lines back into one logical line each. */
-function unfold(block: string): string[] {
-  return block.split('\r\n').reduce<string[]>((lines, raw) => {
-    if (raw.startsWith(' ') && lines.length > 0) lines[lines.length - 1] += raw.slice(1);
-    else lines.push(raw);
-    return lines;
-  }, []);
 }
 
 interface ParsedObservance {
@@ -124,13 +116,13 @@ describe('generateVTimezone', () => {
     assert.equal(observances(block).length, 1, block);
   });
 
-  it('finds no transitions and emits no bogus observance for a span entirely after Sydney\'s October change (#166)', () => {
-    // Both ends of this span are already past the spring-forward: findTransitions itself must
-    // report none, not just generateVTimezone folding a spurious one away downstream.
-    const from = utc('2026-10-03T17:00:00Z');
-    const to = utc('2026-10-05T17:00:00Z');
-    assert.equal(findTransitions('Australia/Sydney', from, to).length, 0);
-    const block = generateVTimezone('America/New_York', utc('2007-02-01T17:00:00Z'), utc('2007-02-03T17:00:00Z'));
+  it('finds no transitions and emits no bogus observance for a span entirely after New York\'s October 2006 change (#166)', () => {
+    // Both ends of this span are already past the fall-back, an hour after it: findTransitions itself
+    // must report none, not just generateVTimezone folding a spurious one away downstream.
+    const from = utc('2006-10-29T07:00:00Z');
+    const to = utc('2006-10-31T07:00:00Z');
+    assert.equal(findTransitions('America/New_York', from, to).length, 0);
+    const block = generateVTimezone('America/New_York', from, to);
     assert.equal(observances(block).length, 1, block);
   });
 
@@ -142,8 +134,8 @@ describe('generateVTimezone', () => {
     assert.equal(obs[0].to, '+0530');
   });
 
-  it('emits the STANDARD onset for Europe/London crossing the October clock change, offset +0000/+0100', () => {
-    const block = generateVTimezone('Europe/London', utc('2026-10-01T00:00:00+01:00'), utc('2026-11-01T00:00:00+00:00'));
+  it('starts Europe/London\'s STANDARD part in 1996, from +0100 to +0000', () => {
+    const block = generateVTimezone('Europe/London', utc('2026-06-01T00:00:00Z'), utc('2026-06-01T01:00:00Z'));
     const standard = observances(block).find(o => o.kind === 'STANDARD' && o.dtstart === '19961027T020000');
     assert.ok(standard, block);
     assert.equal(standard!.from, '+0100');
@@ -365,6 +357,18 @@ describe('generateVTimezone', () => {
 });
 
 describe('findTransitions', () => {
+  it('leaves out a change at the start of the range, keeps one at its end, and reads across years', () => {
+    // Sydney's changes of October 2026 and April and October 2027.
+    const [october, april, next] = [utc('2026-10-03T16:00:00Z'), utc('2027-04-03T16:00:00Z'), utc('2027-10-02T16:00:00Z')];
+    const between = (from: number, to: number) => findTransitions('Australia/Sydney', from, to).map(t => t.utcMs);
+    for (let pass = 1; pass <= 2; pass++) {
+      assert.deepEqual(between(october, next), [april, next], `pass ${pass}`);
+      assert.deepEqual(between(october - 1000, next - 1000), [october, april], `pass ${pass}`);
+      assert.deepEqual(between(october, april - 1000), [], `pass ${pass}`);
+    }
+    assert.deepEqual(findTransitions('Asia/Tokyo', october - 1000, next), []);
+  });
+
   it('returns the right transition for a fractional toMs, because findTransitions floors it before bisectTransition\'s precondition check (#166)', () => {
     // Sydney's 2026 spring-forward instant is 2026-10-03T16:00:00Z (+10:00 -> +11:00); toMs here
     // is half a second past it. This pins that findTransitions' whole-second floor on toMs keeps
@@ -521,85 +525,10 @@ describe('yearlyZoneRule', () => {
 
 describe('the definition written for a zone with a rule', () => {
   const DAY_MS = 24 * 60 * 60 * 1000;
-  const WEEKDAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
   // A weekly hour from 9:00 on Monday 11 January 2027 in the zone, as the web app's were made.
   const nine = (zone: string) => resolveCalendarInstantMs('2027-01-11T09:00:00', zone);
   const century = (start: number) => start + MAX_VTIMEZONE_SPAN_DAYS * DAY_MS;
   const forever = (zone: string, start = nine(zone)) => generateVTimezone(zone, start, century(start), '\r\n', true);
-
-  const offsetMs = (text: string) => {
-    const [, sign, h, m, s] = /^([+-])(\d\d)(\d\d)(\d\d)?$/.exec(text)!;
-    return (sign === '-' ? -1 : 1) * (Number(h) * 3600 + Number(m) * 60 + Number(s ?? 0)) * 1000;
-  };
-  const clockMs = (text: string) => utc(text.replace(/^(....)(..)(..T..)(..)(..)$/, '$1-$2-$3:$4:$5Z'));
-
-  /**
-   * What a definition says, read from its text alone: every change up to `toMs`, each date its
-   * rule allows found by trying every day of the month.
-   */
-  function changesWritten(definition: string, toMs: number): Array<{ ms: number; from: number; to: number }> {
-    const changes: Array<{ ms: number; from: number; to: number }> = [];
-    for (const [, body] of unfold(definition).join('\n').matchAll(/BEGIN:(?:STANDARD|DAYLIGHT)\n([^]*?)\nEND:/g)) {
-      const of = (name: string) => new RegExp(`^${name}:(.*)$`, 'm').exec(body)?.[1];
-      const [start, from, to] = [clockMs(of('DTSTART')!), offsetMs(of('TZOFFSETFROM')!), offsetMs(of('TZOFFSETTO')!)];
-      changes.push({ ms: start - from, from, to });
-      const rule = of('RRULE');
-      if (!rule) continue;
-      const parts = Object.fromEntries(rule.split(';').map(part => part.split('=')));
-      const { FREQ, BYMONTH, BYDAY, BYMONTHDAY, ...other } = parts;
-      assert.deepEqual([FREQ, other], ['YEARLY', {}]);
-      const [, nth, weekday] = /^(-?\d)?(..)$/.exec(BYDAY)!;
-      assert.notEqual(nth === undefined, BYMONTHDAY === undefined, rule);
-      for (let year = new Date(start).getUTCFullYear(); year <= new Date(toMs).getUTCFullYear() + 1; year++) {
-        const length = new Date(Date.UTC(year, Number(BYMONTH), 0)).getUTCDate();
-        const days = Array.from({ length }, (_, i) => i + 1)
-          .filter(d => WEEKDAYS[new Date(Date.UTC(year, Number(BYMONTH) - 1, d)).getUTCDay()] === weekday);
-        const day = nth ? days.at(Number(nth) < 0 ? Number(nth) : Number(nth) - 1)! : days.find(d => BYMONTHDAY.split(',').includes(String(d)))!;
-        const ms = Date.UTC(year, Number(BYMONTH) - 1, day) + start % DAY_MS;
-        // RFC 5545 counts DTSTART as the first; a rule that misses it would add a change.
-        if (year === new Date(start).getUTCFullYear()) assert.equal(ms, start, rule);
-        else changes.push({ ms: ms - from, from, to });
-      }
-    }
-    return changes.sort((a, b) => a.ms - b.ms);
-  }
-
-  /** The first instant, from the definition's first change to `toMs`, where it and the runtime disagree. */
-  function firstWrong(zone: string, definition: string, toMs: number): string | undefined {
-    const changes = changesWritten(definition, toMs);
-    const samples: number[] = [];
-    for (let ms = changes[0].ms; ms < toMs; ms += 7 * DAY_MS) samples.push(ms);
-    for (const { ms } of changes) samples.push(ms - 1000, ms);
-    let next = 0;
-    const wrong = samples.filter(ms => ms >= changes[0].ms && ms <= toMs).sort((a, b) => a - b).find(ms => {
-      while (next < changes.length && changes[next].ms <= ms) next++;
-      return changes[next - 1].to !== zoneOffsetMsAt(ms, zone);
-    });
-    return wrong === undefined ? undefined : new Date(wrong).toISOString();
-  }
-
-  // Each definition is written for one year and then held against the runtime for a century, as a
-  // century's scan takes a quarter of a second a zone. Where it does not last, the one written for
-  // the century must.
-  it('gives the runtime\'s own offsets from its first date to the end of a century, in every zone', t => {
-    const counts = { fixed: 0, yearly: 0 };
-    const lists: string[] = [];
-    for (const zone of Intl.supportedValuesOf('timeZone')) {
-      const start = nine(zone);
-      const end = century(start);
-      let definition = generateVTimezone(zone, start, start + 366 * DAY_MS);
-      assert.ok(changesWritten(definition, start)[0].ms <= start, `${zone} starts too late`);
-      assert.equal(firstWrong(zone, definition, start + 366 * DAY_MS), undefined, `${zone}, one year`);
-      if (!definition.includes('X-LIC-LOCATION:') || firstWrong(zone, definition, end) !== undefined) {
-        definition = forever(zone);
-        assert.equal(firstWrong(zone, definition, end), undefined, `${zone}, a century`);
-      }
-      if (!definition.includes('X-LIC-LOCATION:')) lists.push(zone);
-      else counts[definition.includes('RRULE') ? 'yearly' : 'fixed']++;
-    }
-    t.diagnostic(`fixed ${counts.fixed}, yearly ${counts.yearly}, listed ${lists.length}: ${lists.join(', ')}`);
-    assert.ok(counts.fixed > 200 && counts.yearly > 80, JSON.stringify(counts));
-  });
 
   const part = (kind: string, from: string, to: string, start: string, rule?: string) =>
     [`BEGIN:${kind}`, 'TZNAME:n', `TZOFFSETFROM:${from}`, `TZOFFSETTO:${to}`, `DTSTART:${start}`, ...(rule ? [`RRULE:FREQ=YEARLY;${rule}`] : []), `END:${kind}`];
