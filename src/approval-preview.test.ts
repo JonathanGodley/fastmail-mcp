@@ -741,7 +741,8 @@ describe('bulk and event details', () => {
     });
 
     it('states first that every occurrence becomes all-day or timed, then what that changes', async () => {
-      const switched = { to: 'all-day' as const, from: '2026-01-15T12:00:00', transparency: 'free', edited: [{ of: '2026-02-05T12:00:00', start: '2026-02-06' }] };
+      const switched = { to: 'all-day' as const, from: '2026-01-15T12:00:00', transparency: 'free', edited: [{ of: '2026-02-05T12:00:00', start: '2026-02-06' }],
+        otherDates: { count: 21, atLeast: true as const, first: [{ of: '2026-04-05', start: '2026-04-06' }] } };
       const reminders = { added: [], removed: [{ amount: 40, unit: 'minutes', when: 'before', action: 'display' }], defaultsFor: 'all-day' } as WritePlan['reminders'];
       const changed = await show('update', { series: true, start: '2026-01-15' }, { series: { firstStart, switched, length: { before: '1 hour', after: '1 day', keepOwn: 1 } }, reminders });
       assert.deepEqual(Object.entries(changed).filter(([key]) => /^[345]_/.test(key)), [
@@ -749,6 +750,7 @@ describe('bulk and event details', () => {
         ['3_length', '1 hour, which becomes 1 day; 1 edited occurrence keeps its own length'],
         ['3_free_busy', 'free, for every occurrence'],
         ['4_edited_times', 'edited occurrences then start: the one of 2026-02-05T12:00:00 at 2026-02-06'],
+        ['4_other_dates', 'At least 21 occurrences are now on another date than list_calendar_events showed: the one of 2026-04-05 at 2026-04-06, …and 20 more, …and later ones'],
         ['5_reminders_added', 'the calendar\'s default reminders for all-day events'],
         ['5_reminders_removed', 'pop-up 40 minutes before'],
       ]);

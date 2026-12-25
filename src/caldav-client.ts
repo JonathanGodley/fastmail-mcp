@@ -11,7 +11,7 @@ import { foldICalLine } from './ical-fold.js';
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
 import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './vtimezone.js';
-import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt } from './recurrence-step.js';
+import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt, walk } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
 import { assertReminderForms, classifyAlarm, coerceReminders, describeReminder, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
@@ -1613,10 +1613,21 @@ interface KindSwitch {
   midnight?: Array<{ of: string; start: string }>;
   /** The series' new zone, where it is not the configured one. */
   zone?: string;
-  /** Those of them that now have another date than a read showed, having had a start of their own. */
+  /** Those of them that now have another date than a listing showed, having had a start of their own. */
   redated?: Array<{ of: string; start: string }>;
-  /** The rule in words, where a series stored in UTC had it name other days than the ones a read showed. */
+  /** The rule's own that are on another date than a listing showed, or were moved by other days than the first; see `datesOffListing`. */
+  otherDates?: OtherDates;
+  /** The rule in words, where a series stored in UTC had it name other days than the ones a listing showed. */
   rule?: { before: string; after: string };
+}
+
+interface OtherDates {
+  count: number;
+  /** Set where there can be more than were counted. */
+  atLeast?: true;
+  /** The first of them: the date a listing showed, and the one it is on now. */
+  first: Array<{ of: string; start: string }>;
+  isMoved?: true;
 }
 
 /** What moving a series to another date does that its caller may not expect (#146). */
@@ -1799,8 +1810,34 @@ function readStartClockMs(block: string, refuse: (reason: string) => InvalidInpu
   return ms;
 }
 
+const utcDateOf = (ms: number) => formatWallClockIso(ms).slice(0, 10);
+
 /**
- * The rule of a series stored in UTC once it repeats on the dates a read shows instead: `shown`
+ * The occurrences of a series stored in UTC that a listing shows on another date than the one
+ * they have once it is all-day: it takes the first one's date from the configured zone and keeps
+ * its rule, and on the other side of a daylight saving change that zone can put the same UTC time
+ * on the day beside it. `byMs` takes a UTC start to its new date. Those in `skip` are left out of
+ * `off`, but count for `isAnyOff`. `last` is the new date of the rule's last occurrence.
+ */
+function datesOffListing({ rule, at }: SteppableSeries, byMs: number, skip: Set<number>, configuredZone: string) {
+  const isEndless = rule.count === undefined && rule.until === undefined;
+  const off: Array<{ ms: number; listed: string }> = [];
+  let isAnyOff = false;
+  let last: string | undefined;
+  const outcome = walk(rule, at, (ms) => {
+    last = utcDateOf(ms + byMs);
+    const listed = utcDateOf(ms + zoneOffsetMsAt(ms, configuredZone));
+    if (listed !== last) {
+      isAnyOff = true;
+      if (!skip.has(ms)) off.push({ ms, listed });
+    }
+    return isEndless && off.length === LISTED_OCCURRENCES;
+  });
+  return { off, isAnyOff, isWhole: outcome === 'ended', last: outcome === 'ended' ? last : undefined };
+}
+
+/**
+ * The rule of a series stored in UTC once it repeats on the dates a listing shows instead: `shown`
  * for its first start, which UTC has on `stored`. Undefined where no one rule gives them all.
  */
 function ruleOnShownDates(rule: CalendarRecurrenceRule, stored: string, shown: string): CalendarRecurrenceRule | undefined {
@@ -1825,7 +1862,7 @@ function describeDateMove(before: string[], after: string[], keepsRule: boolean,
   const last = lastOccurrence(now.rule, now.at);
   const dayOf = (key: OccurrenceKey, zone: string | undefined) => (key.kind === 'date' ? formatICalDate(key.date)!
     : formatWallClockIso(key.ms + (zone === undefined ? 0 : zoneOffsetMsAt(key.ms, zone))).slice(0, 10));
-  // One stored in UTC that is now all-day had the dates a read showed.
+  // One stored in UTC that is now all-day had the dates a listing showed.
   const oldZone = old?.at.zone === 'UTC' && now.at.zone === undefined ? configuredZone : (old ?? now).at.zone;
   const excluded = (blocks: string[]) => exclusionLines(master(blocks)).map(line => ({ line, key: placedKey(line)! }));
   const editedNames = (blocks: string[]) => blocks.filter(hasRecurrenceId).map(block => expandedMs(placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0])!));
@@ -2183,17 +2220,18 @@ function planWholeSeries(
     const line = parseAllICalProperties(b, prop)[0];
     return line === undefined ? undefined : seriesWallMs(line, frame);
   };
+  const hasOwnStart = (edited: string) => wallOf(edited, 'DTSTART') !== wallOf(edited, 'RECURRENCE-ID');
   const newStart = parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:';
   const newFrame = describeDateProperty(newStart);
   const switches = !endsRepeat && switchesKind(master, fields.start);
   const rezones = givesTimes && !endsRepeat && !onOneClock(frame, newFrame);
-  /** The clock a read shows a time stored in UTC at. */
+  /** The clock a listing shows a time stored in UTC at. */
   const shownClock = (ms: number) => formatWallClockIso(ms + zoneOffsetMsAt(ms, configuredZone)).replace(/[-:]/g, '');
   const clockMs = (b: string) => readStartClockMs(b, refuse);
-  // A series stored in UTC becomes all-day on the dates a read shows it on, not on UTC's.
+  // A series stored in UTC becomes all-day by the date a listing shows its first occurrence on, not by UTC's.
   const dated = switches && frame.frame === 'utc' ? replaceICalProperty(master, 'DTSTART', fold(`DTSTART;TZID=${configuredZone}:${shownClock(clockMs(master))}`)) : master;
   const datedFrame = describeDateProperty(parseAllICalProperties(dated, 'DTSTART')[0] ?? 'DTSTART:');
-  const dateOf = (b: string) => formatWallClockIso(clockMs(b)).slice(0, 10);
+  const dateOf = (b: string) => utcDateOf(clockMs(b));
   // A zone that cannot be resolved refuses any move, which is all the end in this is read for.
   const ruleZone = frame.tzid !== undefined && isUsableTimezone(frame.tzid) ? frame.tzid : configuredZone;
   const storedRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', ruleZone, frame.frame);
@@ -2201,6 +2239,7 @@ function planWholeSeries(
   let byMs = 0;
   let isMoved = false;
   let datedRule = storedRule;
+  let offListing: ReturnType<typeof datesOffListing> | undefined;
   if (givesTimes && !endsRepeat) {
     byMs = clockMs(block) - clockMs(master);
     const ofOtherKind = rezones ? overrides.find(edited => startsOnADate(edited) !== startsOnADate(master)) : undefined;
@@ -2218,6 +2257,11 @@ function planWholeSeries(
       datedRule = steppable || dateOf(dated) === dateOf(master) ? ruleOnShownDates(storedRule, dateOf(master), dateOf(dated)) : undefined;
       if (datedRule === undefined) {
         throw refuse('its repeat rule names days in UTC, which are not the days a read shows it on, and this server cannot work out one that names those. Pass recurrenceRule too, with the whole rule the series is to have');
+      }
+      if (steppable) {
+        const named = [...exclusionLines(master), ...overrides.filter(hasOwnStart).flatMap(edited => parseAllICalProperties(edited, 'RECURRENCE-ID'))];
+        const skip = new Set(named.flatMap((line) => { const key = placedKey(line); return key ? [expandedMs(key)] : []; }));
+        offListing = datesOffListing(steppable, Date.parse(dateOf(dated)) - clockMs(master), skip, configuredZone);
       }
     }
   }
@@ -2249,6 +2293,8 @@ function planWholeSeries(
 
   let dropped: DroppedParts | undefined;
   let ruleEnd: SeriesShift['ruleEnd'];
+  // By the date a listing gave the end, the last occurrence could go or another come in.
+  const lastDate = offListing?.isAnyOff && storedRule?.until !== undefined ? offListing.last : undefined;
   let movedRule: DateMove['rule'];
   if (endsRepeat) {
     const firstWas = firstOccurrenceWas(series, frame);
@@ -2260,7 +2306,8 @@ function planWholeSeries(
       block = replaceICalProperty(block, 'RRULE', fold(recurrenceRuleLine(rule, at)));
     } else if (moves) {
       block = mapICalProperties(block, 'RRULE', (line) => {
-        const ending = ruleEndingWithItsDay(line, datedFrame, newFrame);
+        const ending = lastDate === undefined ? ruleEndingWithItsDay(line, datedFrame, newFrame)
+          : line.replace(/([;:]UNTIL=)[^;]*/i, (_, name: string) => `${name}${ruleUntilValue(lastDate, seriesStart(newFrame))}`);
         if (ending === undefined) throw refuse('the end of its repeat rule is stored in a form that cannot be moved with the series');
         if (!storedRule || !datedRule || (!isMoved && datedRule === storedRule)) return ending;
         const byDay = isMoved ? byDayAfterMove(datedRule, dateOf(dated), dateOf(block)) : datedRule.byDay;
@@ -2275,7 +2322,7 @@ function planWholeSeries(
       const [before, after] = [shownRule(master)?.until, shownRule(block)?.until];
       const [storedLine] = parseAllICalProperties(master, 'RRULE');
       // A switch between all-day and timed writes the end of the same date in the other form, which moves an end only where it was partway through its day.
-      const keepsDay = switches && (frame.frame === 'date' || ruleEndingWithItsDay(storedLine, datedFrame, datedFrame) === storedLine);
+      const keepsDay = switches && lastDate === undefined && (frame.frame === 'date' || ruleEndingWithItsDay(storedLine, datedFrame, datedFrame) === storedLine);
       if (before !== undefined && after !== undefined && before !== after && !keepsDay) ruleEnd = { before, after };
     }
   }
@@ -2368,7 +2415,7 @@ function planWholeSeries(
       if (!hasRecurrenceId(b)) return [];
       const { value } = describeDateProperty(parseAllICalProperties(next[i], 'DTSTART')[0]);
       const start = shownStart(withItsDates(next[i]), configuredZone);
-      const hasOwn = wallOf(b, 'DTSTART') !== wallOf(b, 'RECURRENCE-ID');
+      const hasOwn = hasOwnStart(b);
       return [{
         of: shownName(b, configuredZone), start, clock: formatICalDate(value) ?? start,
         isMidnight: to === 'timed' && hasOwn && value.endsWith('T000000'), isRedated: to === 'all-day' && hasOwn && shownStart(b, configuredZone).slice(0, 10) !== start,
@@ -2377,12 +2424,21 @@ function planWholeSeries(
     const midnight = edited.filter(e => e.isMidnight);
     const redated = edited.filter(e => e.isRedated);
     const shownAs = (list: typeof edited) => list.map(({ of, start }) => ({ of, start }));
+    // A move can leave a rule that does not give one of them.
+    const steps = offListing?.off.length ? steppableSeries([block], configuredZone) : undefined;
+    const gives = steps && occurrencesAt(steps.rule, steps.at, (offListing?.off ?? []).map(({ ms }) => ms + byMs));
+    const off = (offListing?.off ?? []).filter(({ ms }) => gives?.(ms + byMs) !== 'none');
     switched = {
       to, from: shownStart(master, configuredZone), transparency,
       ...(!isGiven && blocks.some(b => readTransparency(b) !== transparency) ? { byDefault: true } : {}),
       ...(edited.length ? { edited: shownAs(edited) } : {}), ...(midnight.length ? { midnight: midnight.map(({ of, clock }) => ({ of, start: clock })) } : {}),
       ...(newFrame.tzid !== undefined && !zoneNamesEqual(newFrame.tzid, configuredZone) ? { zone: newFrame.tzid } : {}),
-      ...(redated.length ? { redated: shownAs(redated) } : {}), ...(movedRule && !isMoved ? { rule: movedRule } : {}),
+      ...(redated.length ? { redated: shownAs(redated) } : {}),
+      ...(off.length ? { otherDates: {
+        count: off.length, ...(offListing?.isWhole ? {} : { atLeast: true as const }), ...(isMoved ? { isMoved: true as const } : {}),
+        first: off.slice(0, LISTED_OCCURRENCES).map(({ ms, listed }) => ({ of: listed, start: utcDateOf(ms + byMs) })),
+      } } : {}),
+      ...(movedRule && !isMoved ? { rule: movedRule } : {}),
     };
   }
   const sharedStarts = !(moves || rule) ? undefined : countSharedStarts(blocks, next, moves ? 'move' : 'rule', configuredZone, refuse);
@@ -7803,13 +7859,17 @@ export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrenc
  * What a move of a series did that its caller may not expect, by the names the approval prompt
  * gives them.
  */
-export function describeMoveEffects({ move, recount, ruleEnd, zone, pastEnd }: SeriesShift): { retimed?: string; keepStart?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
+export function describeMoveEffects({ move, recount, ruleEnd, zone, switched, pastEnd }: SeriesShift): { otherDates?: string; retimed?: string; keepStart?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
   const { undeleted, extra, fewer, more }: Partial<DateMove> = move ?? recount ?? {};
   // An end that went to the end of its own day is still on that date.
   const recounted = ({ until, before, after }: Recount) => `The rule still ends on ${ruleEnd?.before.slice(0, 10) === until.slice(0, 10) ? until.slice(0, 10) : until}, up to which it now gives ${counted(after, 'occurrence')}, not ${before}`;
   const { retimed, keepStart } = zone ?? {};
   const [one, edited] = [undeleted?.length === 1, pastEnd?.edited];
+  const otherDates = ({ count, atLeast, first, isMoved }: OtherDates) => `${atLeast ? 'At least ' : ''}${counted(count, 'occurrence')} `
+    + `${isMoved ? 'moved by another number of days than the first' : `${count === 1 ? 'is' : 'are'} now on another date than list_calendar_events showed`}: `
+    + `${describeStarts(first)}${count > first.length ? `, …and ${count - first.length} more` : ''}${atLeast ? ', …and later ones' : ''}`;
   return {
+    ...(switched?.otherDates && { otherDates: otherDates(switched.otherDates) }),
     ...(retimed && { retimed: `${counted(retimed.length, 'edited occurrence')} now ${retimed.length === 1 ? 'starts' : 'start'} at another time: `
       + describeStarts(retimed) }),
     ...(keepStart && { keepStart: `${counted(keepStart, 'edited occurrence')} ${keepStart === 1 ? 'keeps its own start, which is' : 'keep their own starts, which are'} not in the series' old time zone` }),

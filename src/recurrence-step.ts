@@ -262,7 +262,7 @@ function* candidateDays(rule: CalendarRecurrenceRule, startWallMs: number): Gene
  * Pass each occurrence to `visit` until it returns true or the rule ends. `ended`: the rule's own
  * end was reached; `years`: its next occurrence would be past the year 9999.
  */
-function walk(
+export function walk(
   rule: CalendarRecurrenceRule, at: SeriesStart, visit: (wallMs: number, position: number) => boolean,
 ): 'stopped' | 'ended' | 'years' | 'limit' {
   const problem = menuRuleProblem(rule, at);
