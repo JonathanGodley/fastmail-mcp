@@ -402,7 +402,13 @@ A write that raises the number stamps every block with its own time (`DTSTAMP` a
 - A start in an hour the clocks skip is [stored as given](#making-a-repeating-event), so moving a series from 03:30 to 02:30 on such a morning changes every later occurrence and not the first. Where the stored start is a skipped one, the later time a read shows for it counts as unchanged; to make the series start at that later time, move it to another time first.
 - Another date than the first occurrence's, on the clock of the series' own zone (UTC for a series stored in it), is refused unless `moveSeriesTo: true` says it is meant. Then every occurrence moves by that many days, and [the rule follows](#moving-a-series-to-another-date). Without `series` and `start` it is refused.
 
-**A move may not leave two occurrences on one start** ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). The calendar server lists only one of them, so a move of the time or the date that would put an edited occurrence on the same start as another one, edited or not, is refused, and the error names the edited occurrence. A deleted occurrence does not count, nor one edited to another start. Where the rule is one create could not make, the check cannot be done, so a move of such a series is refused if it has an edited occurrence with a start of its own. So is one where that start is in a time zone this server cannot resolve.
+**A move may not leave two occurrences on one start** ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). The calendar server lists only one of them ([measured](../fastmail-action-availability.md#what-a-window-lists) for an occurrence moved forward onto an unedited one), so a move of the time or the date that would put an edited occurrence on the same start as another one, edited or not, is refused, and the error names the edited occurrence. The rest of how the server compares starts is derived from the Cyrus source, not measured:
+
+- A date counts as midnight UTC and a time with no zone as that time in UTC, so an all-day occurrence can share a start with a timed one.
+- A deleted occurrence does not count.
+- The start an edited occurrence was moved away from is free only to one stored after it in the record. One stored before it is not listed there, and the move is refused.
+
+Where the rule is one create could not make, the check cannot be done, so a move of such a series is refused if it has an edited occurrence with a start of its own. So is one where that start is in a time zone this server cannot resolve.
 
 #### Moving a series to another date
 

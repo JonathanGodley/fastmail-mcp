@@ -631,6 +631,17 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: FOURTH, end: '2027-01-28T12:00:00' });
   });
 
+  it('a day and a time at midnight UTC, of which the calendar server would show one', async () => {
+    const elevens = THURSDAYS.map(day => day.replace('T090000', 'T110000'));
+    const series = SERIES.map(line => line.replace('T090000', 'T110000'));
+    const named = `RECURRENCE-ID;TZID=${SYDNEY}:20270204T110000`;
+    const moved = { occurrence: '2027-02-04T11:00:00', start: '2027-01-28', end: '2027-01-29' };
+    await refuses(record([series]), elevens, moved, /cannot be moved to start at "2027-01-28": another occurrence of the series starts then/);
+    await change(record([series]), elevens, { ...moved, start: '2027-01-29', end: '2027-01-30' });
+    const over = record([series, vevent(named, 'DTSTART;VALUE=DATE:20270128', 'DURATION:P1D')]);
+    await refuses(over, elevens, { occurrence: '2027-01-28T11:00:00', title }, /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/);
+  });
+
   it('an occurrence hidden behind another at its start', async () => {
     const hides = /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/;
     const at = (rid: string, start: string) => vevent(`RECURRENCE-ID;TZID=${SYDNEY}:${rid}`, `DTSTART;TZID=${SYDNEY}:${start}`, 'DURATION:PT1H', 'SUMMARY:Moved');

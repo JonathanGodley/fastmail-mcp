@@ -326,3 +326,35 @@ export function occurrencePosition(rule: CalendarRecurrenceRule, at: SeriesStart
   if (found !== undefined) return { kind: 'position', position: found };
   return { kind: outcome === 'limit' ? 'limit' : 'not-an-occurrence' };
 }
+
+/**
+ * Whether a menu rule gives an occurrence at each of `instants`, worked out in one pass over the
+ * rule and asked for one of them at a time. For a date or a clock with no zone the instant is that
+ * value as if it were UTC. `limit`: it lies too far on to tell. Throws on a rule `menuRuleProblem`
+ * reports.
+ */
+export function occurrencesAt(rule: CalendarRecurrenceRule, at: SeriesStart, instants: number[]): (instant: number) => 'occurrence' | 'none' | 'limit' {
+  const { zone } = at;
+  const wallOf = (instant: number) => (zone === undefined ? instant : instant + zoneOffsetMsAt(instant, zone));
+  // In a zone the match is by instant, and an occurrence at an hour the clocks skip falls later, on the next day at the most.
+  const near = zone === undefined ? [0] : [-1, 0, 1];
+  const days = new Set<number>();
+  let lastMs = -Infinity;
+  for (const instant of instants) {
+    const wallMs = wallOf(instant);
+    lastMs = Math.max(lastMs, wallMs);
+    for (const by of near) days.add(Math.floor(wallMs / DAY_MS) + by);
+  }
+  const given = new Set<number>();
+  let reachedMs = -Infinity;
+  const outcome = walk(rule, at, (wallMs) => {
+    reachedMs = wallMs;
+    if (wallMs > lastMs + DAY_MS) return true;
+    if (days.has(Math.floor(wallMs / DAY_MS))) given.add(zone === undefined ? wallMs : resolveCalendarInstantMs(showClock(wallMs, false), zone));
+    return false;
+  });
+  return (instant) => {
+    if (given.has(instant)) return 'occurrence';
+    return outcome === 'limit' && reachedMs <= wallOf(instant) + DAY_MS ? 'limit' : 'none';
+  };
+}

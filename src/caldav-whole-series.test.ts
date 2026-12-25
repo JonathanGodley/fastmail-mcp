@@ -1001,10 +1001,40 @@ describe('update_calendar_event series: a move that is refused', () => {
     it('unless the other one is deleted, edited to another start or past the end of the rule', async () => {
       const own = ownAt('20270121T110000');
       await changeAll(record([SERIES, own]), { start });
-      await changeAll(record([SERIES, ownAt('20270128T110000'), swapped(FOLLOWER, { DTSTART: at('DTSTART', '20270129T080000') })]), { start });
+      const vacates = swapped(FOLLOWER, { DTSTART: at('DTSTART', '20270129T080000') });
+      await changeAll(record([SERIES, vacates, ownAt('20270128T110000')]), { start });
       const ended = swapped(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;UNTIL=20270212T125959Z' });
       await changeAll(record([ended, ownAt('20270218T110000')]), { start });
       await refusesAll(record([ended, ownAt('20270204T110000')]), { start }, shares('2027-02-11T09:00:00', '2027-02-04T11:00:00'));
+    });
+
+    it('an edited one where another, stored after it, was moved from', async () => {
+      const cleared = (starts: string) => new RegExp(`the edited occurrence of 2027-02-11T09:00:00, which would then start at ${starts}, would be where another edited occurrence, stored after it, was moved from, and the calendar server would not show it\\. `
+        + 'Give that occurrence another start first, with occurrence in place of series, or move the series to another time\\. Nothing was changed\\.$');
+      const vacates = swapped(FOLLOWER, { DTSTART: at('DTSTART', '20270130T080000') });
+      await refusesAll(record([SERIES, ownAt('20270128T110000'), vacates]), { start }, cleared('2027-01-28T11:00:00'));
+      const date = { start: '2027-01-08T09:00:00', moveSeriesTo: true };
+      await refusesAll(record([SERIES, ownAt('20270129T090000'), vacates]), date, cleared('2027-01-29T09:00:00'));
+      await changeAll(record([SERIES, vacates, ownAt('20270129T090000')]), date);
+    });
+
+    it('a day and a time, the day being at midnight UTC', async () => {
+      const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
+      const allDay = vevent(day('DTSTART', '20270105'), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=5', 'SEQUENCE:3');
+      const timed = (clock: string) => vevent(day('RECURRENCE-ID', '20270112'), at('DTSTART', clock), 'DURATION:PT1H', 'SEQUENCE:3');
+      const next = { start: '2027-01-06', end: '2027-01-07', moveSeriesTo: true };
+      await refusesAll(record([allDay, timed('20270120T110000')]), next, shares('2027-01-12', '2027-01-20T11:00:00'));
+      await changeAll(record([allDay, timed('20270120T100000')]), next);
+
+      const daily = vevent(at('DTSTART', '20270105T090000'), 'DURATION:PT30M', 'RRULE:FREQ=DAILY;COUNT=8', 'SEQUENCE:3');
+      const onDay = vevent(at('RECURRENCE-ID', '20270107T090000'), day('DTSTART', '20270109'), 'DURATION:P1D', 'SEQUENCE:3');
+      await refusesAll(record([daily, onDay]), { start: '2027-01-05T11:00:00', end: '2027-01-05T11:30:00' }, shares('2027-01-07T09:00:00', '2027-01-09'));
+      await changeAll(record([daily, onDay]), { start: '2027-01-05T12:00:00', end: '2027-01-05T12:30:00' });
+
+      const floating = vevent('DTSTART:20270105T090000', 'DURATION:PT1H', 'RRULE:FREQ=DAILY', 'SEQUENCE:3');
+      const floatDay = vevent('RECURRENCE-ID:20270107T090000', day('DTSTART', '20270109'), 'DURATION:P1D', 'SEQUENCE:3');
+      await refusesAll(record([floating, floatDay], []), { start: '2027-01-05T00:00:00' }, shares('2027-01-07T09:00:00', '2027-01-09'));
+      await changeAll(record([floating, floatDay], []), { start: '2027-01-05T11:00:00' });
     });
 
     it('two edited ones, the one that moves with the series included', async () => {
@@ -1722,6 +1752,27 @@ describe('what a whole-series write says and refuses', () => {
     const { blocks } = await change(utc, { recurrenceRule, start: '2027-01-07T09:30:00' });
     assert.ok(blocks[0].includes(at('DTSTART', '20270107T093000')) && blocks[0].includes('DURATION:PT1H'), blocks[0].join('\n'));
     assert.ok((await change(utc, { recurrenceRule, end: '2027-01-07T10:30:00' })).blocks[0].includes(at('DTSTART', '20270107T090000')));
+  });
+
+  it('steps the rule as often for many edited and deleted occurrences as for few', async () => {
+    // Counted back from month 400, so the last one is as far along the rule however many there are.
+    const day = (n: number) => new Date(Date.UTC(2027, 400 - n, 7)).toISOString().slice(0, 10).replace(/-/g, '');
+    const calls = async (each: number) => {
+      const edited = Array.from({ length: each }, (_, i) => vevent(at('RECURRENCE-ID', `${day(2 * i)}T090000`), at('DTSTART', `${day(2 * i)}T100000`), 'DURATION:PT1H', 'SEQUENCE:3'));
+      const deleted = Array.from({ length: each }, (_, i) => at('EXDATE', `${day(2 * i + 1)}T090000`));
+      // One step of a monthly rule asks the length of one month, which nothing done for an occurrence does.
+      const months = mock.method(Date, 'UTC');
+      try {
+        await planOf(record([vevent(at('DTSTART', '20270107T090000'), 'DURATION:PT1H', 'RRULE:FREQ=MONTHLY;COUNT=600', ...deleted, 'SEQUENCE:3'), ...edited]),
+          { start: '2027-01-08T09:00:00', moveSeriesTo: true });
+        return months.mock.calls.filter(({ arguments: args }) => args[2] === 0).length;
+      } finally {
+        months.mock.restore();
+      }
+    };
+    const few = await calls(1);
+    assert.ok(few >= 600, `the count sees the steps: ${few}`);
+    assert.equal(await calls(200), few);
   });
 
   it('works out a zone once, however many occurrences were edited', async () => {

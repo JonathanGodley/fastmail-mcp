@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_RECURRENCE_STEPS, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition } from './recurrence-step.js';
+import { MAX_RECURRENCE_STEPS, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt } from './recurrence-step.js';
 import type { SeriesStart } from './recurrence-step.js';
 import type { CalendarRecurrenceRule } from './caldav-client.js';
 
@@ -395,5 +395,35 @@ describe('the menu-rule stepper', () => {
         assert.throws(() => occurrencePosition(rule, at, at.start), /was not checked before it was stepped/);
       }
     });
+  });
+});
+
+describe('the occurrences a rule gives at a set of instants', () => {
+  const utc = (text: string) => Date.parse(`${text}Z`);
+
+  it('are the ones it gives one at a time, in a zone, with none, and for dates', () => {
+    const sydney = { start: '2027-10-01T02:30:00', zone: SYDNEY };
+    const rule = { frequency: 'daily', count: 5 };
+    // 3 October 2027 skips 2:00 to 3:00, so that day's is at 3:30.
+    const asked: Array<[string, 'occurrence' | 'none']> = [
+      ['2027-09-30T16:30:00', 'occurrence'], ['2027-10-02T16:30:00', 'occurrence'], ['2027-10-03T15:30:00', 'occurrence'], ['2027-10-02T15:30:00', 'none'],
+      ['2027-10-05T15:30:00', 'none'], ['2027-09-29T16:30:00', 'none'],
+    ];
+    const given = occurrencesAt(rule, sydney, asked.map(([at]) => utc(at)));
+    for (const [at, is] of asked) {
+      assert.equal(given(utc(at)), is, at);
+      assert.equal(occurrencePosition(rule, sydney, `${at}Z`).kind, is === 'occurrence' ? 'position' : 'not-an-occurrence', at);
+    }
+    const floating = occurrencesAt(rule, { start: '2027-10-01T02:30:00' }, [utc('2027-10-03T02:30:00'), utc('2027-10-03T03:30:00')]);
+    assert.deepEqual([floating(utc('2027-10-03T02:30:00')), floating(utc('2027-10-03T03:30:00'))], ['occurrence', 'none']);
+    const days = occurrencesAt({ frequency: 'weekly' }, { start: '2027-10-01' }, [utc('2027-10-08T00:00:00'), utc('2027-10-08T01:00:00')]);
+    assert.deepEqual([days(utc('2027-10-08T00:00:00')), days(utc('2027-10-08T01:00:00'))], ['occurrence', 'none']);
+  });
+
+  it('are not known past the most steps taken', () => {
+    const near = Date.parse('2027-01-01') + 86_400_000 * (MAX_RECURRENCE_STEPS - 5);
+    const [off, far] = [near + 3_600_000, near + 86_400_000 * 10];
+    const given = occurrencesAt({ frequency: 'daily' }, { start: '2027-01-01' }, [off, near, far]);
+    assert.deepEqual([given(near), given(off), given(far)], ['occurrence', 'none', 'limit']);
   });
 });

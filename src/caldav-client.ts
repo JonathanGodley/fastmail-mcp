@@ -11,7 +11,7 @@ import { foldICalLine } from './ical-fold.js';
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
 import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './vtimezone.js';
-import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition } from './recurrence-step.js';
+import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
 import { assertReminderForms, classifyAlarm, coerceReminders, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
@@ -997,6 +997,16 @@ function expandedStart(block: string, isFloating: boolean): OccurrenceKey | unde
   return { kind: 'instant', ms: msFromICalDateTime(parseICalValue(block, 'DTSTART')!.trim()) };
 }
 
+/**
+ * The instant the server's expansion keeps a start at, a date being midnight UTC (derived from the
+ * Cyrus source, not measured). It holds one occurrence at any instant, so two starts that share
+ * one hide one of the two, a date and a time included.
+ */
+const expandedMs = (key: OccurrenceKey) => (key.kind === 'date' ? msFromICalDateTime(`${key.date}T000000`) : key.ms);
+
+/** Whether the server's expansion would list only one of two occurrences with these starts. */
+const startsTogether = (a: OccurrenceKey | undefined, b: OccurrenceKey) => a !== undefined && expandedMs(a) === expandedMs(b);
+
 /** `readOccurrenceKey`, with a clock that has no zone read as the server's expansion gives it: as that clock in UTC. */
 function placedKey(line: string): OccurrenceKey | undefined {
   const { frame, value } = describeDateProperty(line);
@@ -1718,12 +1728,6 @@ function startClockMs(block: string): number | undefined {
   return line === undefined ? undefined : seriesWallMs(line, describeDateProperty(line));
 }
 
-/** Whether the rule of a steppable series gives an occurrence at `key`; `limit` where that is too far on to tell. */
-function onRule({ rule, at }: SteppableSeries, key: OccurrenceKey): 'position' | 'not-an-occurrence' | 'limit' {
-  const start = key.kind === 'date' ? formatICalDate(key.date)! : `${formatWallClockIso(key.ms)}${at.zone === undefined ? '' : 'Z'}`;
-  return occurrencePosition(rule, at, start).kind;
-}
-
 /** What a move to another date did to the occurrences beside moving them; both lists hold the record's blocks, in its order. */
 function describeDateMove(before: string[], after: string[], keepsRule: boolean, configuredZone: string): Omit<DateMove, 'from' | 'rule'> {
   const [old, now] = [before, after].map(blocks => steppableSeries(blocks, configuredZone));
@@ -1732,24 +1736,29 @@ function describeDateMove(before: string[], after: string[], keepsRule: boolean,
   const last = lastOccurrence(now.rule, now.at);
   const dayOf = (key: OccurrenceKey, { at }: SteppableSeries) => (key.kind === 'date' ? formatICalDate(key.date)!
     : formatWallClockIso(key.ms + (at.zone === undefined ? 0 : zoneOffsetMsAt(key.ms, at.zone))).slice(0, 10));
-  // An occurrence the old rule cannot be asked about is taken for one it gave.
-  const isLeft = (was: OccurrenceKey, is: OccurrenceKey) => (!old || onRule(old, was) !== 'not-an-occurrence') && onRule(now, is) === 'not-an-occurrence';
-
-  const names = (blocks: string[]) => exclusionLines(master(blocks)).map(line => ({ line, key: placedKey(line)! }));
-  const moved = names(after);
-  const undeleted = new Map<string, string>();
-  names(before).forEach(({ line, key }, i) => {
-    if (!isLeft(key, moved[i].key)) return;
-    // Past the rule's end there is nothing to leave out, unless the rule still gives the date it was deleted from.
-    const again = `${dayOf(key, old ?? now)}${now.at.start.slice(10)}`;
-    const isPastEnd = last.kind === 'last' && dayOf(moved[i].key, now) > last.start.slice(0, 10);
-    if (isPastEnd && occurrencePosition(now.rule, now.at, again).kind !== 'position') return;
-    undeleted.set(occurrenceMapKey(key), classifyWrittenLine(line, configuredZone).time!);
+  const excluded = (blocks: string[]) => exclusionLines(master(blocks)).map(line => ({ line, key: placedKey(line)! }));
+  const editedNames = (blocks: string[]) => blocks.filter(hasRecurrenceId).map(block => expandedMs(placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0])!));
+  const [deletions, nowDeleted, names, nowNamed] = [excluded(before), excluded(after), editedNames(before), editedNames(after)];
+  // Each deletion's own date, at the time of day the series now has.
+  const again = deletions.map(({ key }) => {
+    const clock = `${dayOf(key, old ?? now)}${now.at.start.slice(10)}`;
+    return now.at.zone === undefined ? Date.parse(clock.length === 10 ? clock : `${clock}Z`) : resolveCalendarInstantMs(clock, now.at.zone);
   });
+  const gave = old && occurrencesAt(old.rule, old.at, [...deletions.map(({ key }) => expandedMs(key)), ...names]);
+  const gives = occurrencesAt(now.rule, now.at, [...nowDeleted.map(({ key }) => expandedMs(key)), ...nowNamed, ...again]);
+  // An occurrence the old rule cannot be asked about is taken for one it gave.
+  const isLeft = (was: number, is: number) => gave?.(was) !== 'none' && gives(is) === 'none';
 
-  const editedNames = (blocks: string[]) => blocks.filter(hasRecurrenceId).map(block => placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0])!);
-  const nowNamed = editedNames(after);
-  const extra = editedNames(before).filter((key, i) => isLeft(key, nowNamed[i])).length;
+  const undeleted = new Map<number, string>();
+  deletions.forEach(({ line, key }, i) => {
+    const movedTo = nowDeleted[i].key;
+    if (!isLeft(expandedMs(key), expandedMs(movedTo))) return;
+    // Past the rule's end there is nothing to leave out, unless the rule still gives the date it was deleted from.
+    const isPastEnd = last.kind === 'last' && dayOf(movedTo, now) > last.start.slice(0, 10);
+    if (isPastEnd && gives(again[i]) !== 'occurrence') return;
+    undeleted.set(expandedMs(key), classifyWrittenLine(line, configuredZone).time!);
+  });
+  const extra = names.filter((name, i) => isLeft(name, nowNamed[i])).length;
 
   const was = old && lastOccurrence(old.rule, old.at);
   const until = parseRecurrenceRule(parseICalValue(master(after), 'RRULE')?.trim() ?? '', configuredZone, describeDateProperty(parseAllICalProperties(master(after), 'DTSTART')[0]).frame)?.until;
@@ -1761,39 +1770,72 @@ function describeDateMove(before: string[], after: string[], keepsRule: boolean,
   };
 }
 
+/** An edited occurrence that is, or hides, one the server does not list, by its block's place in the record; see `hiddenStarts`. */
+interface HiddenStart {
+  at: number;
+  /** `shared`: another occurrence has its start. `cleared`: a block stored later was edited away from there. `unchecked`: neither can be told. */
+  why: 'shared' | 'cleared' | 'unchecked';
+}
+
 /**
- * Refuses a move of the series after which an edited occurrence and another one would start
- * together, since the server's expansion, and so every read here, gives only one of them. Both
- * lists hold the record's blocks in its own order, before the move and after it.
+ * Each edited occurrence with a start of its own that the server's expansion would not list beside
+ * all the others. The expansion holds one thing at any instant and is filled in this order, a later
+ * entry replacing an earlier one (derived from the Cyrus source): each exclusion, as nothing; then
+ * each edited block in the record's order, which clears the start it was made from and takes its
+ * own. The rule's own occurrences go where nothing is held.
+ */
+function hiddenStarts(blocks: string[], series: SteppableSeries | undefined, configuredZone: string): HiddenStart[] {
+  const placed = (key: OccurrenceKey | undefined) => key && expandedMs(key);
+  const edited = blocks.flatMap((block, at) => (!hasRecurrenceId(block) ? []
+    : [{ at, start: placed(expandedStart(block, true)), name: placed(placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0])) }]));
+  // One where the series puts it stands in for the rule's own occurrence there.
+  const moved = edited.filter(({ start, name }) => start === undefined || start !== name);
+  if (moved.length === 0) return [];
+  const master = blocks.find(block => !hasRecurrenceId(block))!;
+  // Past the rule's end the first start is the one occurrence there is, which Fastmail shows and the server does not.
+  const onlyStart = !series && ruleEnded(blocks, configuredZone) ? placed(placedKey(parseAllICalProperties(master, 'DTSTART')[0])) : undefined;
+  const given = series ? occurrencesAt(series.rule, series.at, moved.flatMap(({ start }) => start ?? []))
+    : (start: number) => (onlyStart === undefined ? 'limit' : start === onlyStart ? 'occurrence' : 'none');
+
+  const replaced = new Set([...edited.map(({ name }) => name), ...exclusionLines(master).map(line => placed(placedKey(line)))]);
+  const held = new Map<number, number | undefined>();
+  const taken = new Map<number, number>();
+  for (const { at, start, name } of edited) {
+    if (name !== undefined && name !== start) held.set(name, undefined);
+    if (start === undefined) continue;
+    held.set(start, at);
+    taken.set(start, (taken.get(start) ?? 0) + 1);
+  }
+  return moved.flatMap(({ at, start }): HiddenStart[] => {
+    if (start === undefined) return [{ at, why: 'unchecked' }];
+    if (taken.get(start)! > 1) return [{ at, why: 'shared' }];
+    if (held.get(start) !== at) return [{ at, why: 'cleared' }];
+    if (replaced.has(start)) return [];
+    const rule = given(start);
+    return rule === 'none' ? [] : [{ at, why: rule === 'limit' ? 'unchecked' : 'shared' }];
+  });
+}
+
+/**
+ * Refuses a change of the series' times after which the server would not list an edited
+ * occurrence, or one of the rule's behind it; every read here goes by what it lists. Both lists
+ * hold the record's blocks in its own order, before the change and after it.
  */
 function refuseSharedStarts(before: string[], after: string[], configuredZone: string, refuse: (reason: string) => InvalidInputError): void {
-  const named = (block: string) => parseAllICalProperties(block, 'RECURRENCE-ID')[0];
-  const edited = after.flatMap((block, i) => {
-    if (!hasRecurrenceId(block)) return [];
-    const start = expandedStart(block, true);
-    return [{ block, start, name: placedKey(named(block)), of: `the edited occurrence of ${classifyWrittenLine(named(before[i]), configuredZone).time}` }];
-  });
-  // One where the series puts it stands in for the rule's own occurrence there.
-  const moved = edited.filter(({ start, name }) => !start || !name || !sameOccurrence(start, name));
-  if (moved.length === 0) return;
-  const unchecked = 'so whether the move would leave it and another occurrence on one start cannot be checked';
   const series = steppableSeries(after, configuredZone);
-  const master = after.find(block => !hasRecurrenceId(block))!;
-  // Past the rule's end the first start is the one occurrence there is, which Fastmail shows and the server does not.
-  const onlyStart = !series && ruleEnded(after, configuredZone) ? placedKey(parseAllICalProperties(master, 'DTSTART')[0]) : undefined;
-  if (!series && !onlyStart) throw refuse(`its repeat rule is not one this server can step through, and ${moved[0].of} has a start of its own, ${unchecked}`);
-
-  const starts = edited.map(({ start }) => start && occurrenceMapKey(start));
-  const replaced = new Set([...edited.map(({ name }) => name), ...exclusionLines(master).map(placedKey)].map(key => key && occurrenceMapKey(key)));
-  for (const { block, start, of } of moved) {
-    const given = !start ? 'limit' : series ? onRule(series, start) : sameOccurrence(start, onlyStart!) ? 'position' : 'not-an-occurrence';
-    if (!start || given === 'limit') throw refuse(`the start of ${of} cannot be placed among the series' occurrences, ${unchecked}`);
-    const key = occurrenceMapKey(start);
-    if (starts.filter(other => other === key).length > 1 || (given === 'position' && !replaced.has(key))) {
-      throw refuse(`${of}, which would then start at ${shownStart(block, configuredZone)}, would have the same start as another occurrence, and the calendar server shows only one of the two. `
-        + 'Give that occurrence another start first, with occurrence in place of series, or move the series to another time');
-    }
+  const [hidden] = hiddenStarts(after, series, configuredZone);
+  if (!hidden) return;
+  const { at, why } = hidden;
+  const of = `the edited occurrence of ${classifyWrittenLine(parseAllICalProperties(before[at], 'RECURRENCE-ID')[0], configuredZone).time}`;
+  if (why === 'unchecked') {
+    const unchecked = 'so whether the move would leave it and another occurrence on one start cannot be checked';
+    throw refuse(series || ruleEnded(after, configuredZone) ? `the start of ${of} cannot be placed among the series' occurrences, ${unchecked}`
+      : `its repeat rule is not one this server can step through, and ${of} has a start of its own, ${unchecked}`);
   }
+  throw refuse(`${of}, which would then start at ${shownStart(after[at], configuredZone)}, ${why === 'shared'
+    ? 'would have the same start as another occurrence, and the calendar server shows only one of the two'
+    : 'would be where another edited occurrence, stored after it, was moved from, and the calendar server would not show it'}. `
+    + 'Give that occurrence another start first, with occurrence in place of series, or move the series to another time');
 }
 
 /**
@@ -8856,7 +8898,7 @@ export class CalDAVCalendarClient {
     const expandedBlock = around.shown.get(occurrenceMapKey(target));
     if (expandedBlock === undefined) {
       const standsAt = editedAt === undefined ? target : expandedStart(blocks[editedAt], isFloating)!;
-      const isHidden = blocks.some((block, at) => at !== editedAt && hasRecurrenceId(block) && sameOccurrence(expandedStart(block, isFloating), standsAt));
+      const isHidden = blocks.some((block, at) => at !== editedAt && hasRecurrenceId(block) && startsTogether(expandedStart(block, isFloating), standsAt));
       if (isHidden) {
         throw occurrenceSeriesRefusal(action, title, 'another occurrence of the series is stored at the same start, and the calendar server shows only one of them');
       }
@@ -9018,7 +9060,7 @@ export class CalDAVCalendarClient {
       const there = await this.expandAround(client, match, [newStart], proven.series.start);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
       // The server's expansion holds one occurrence at any instant, so one of the two would vanish.
-      if ([...there.shown].some(([key, shown]) => key !== targetKey && sameOccurrence(expandedStart(shown, isFloating), newStart))) {
+      if ([...there.shown].some(([key, shown]) => key !== targetKey && startsTogether(expandedStart(shown, isFloating), newStart))) {
         throw new InvalidInputError(
           `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)} cannot be moved to start at "${displayStart(newStart, block)}": `
           + 'another occurrence of the series starts then, and the calendar server would show only one of them. Nothing was changed.',
