@@ -284,6 +284,8 @@ describe('seriesEndMs', () => {
     assert.equal(end(vevent(start, 'RRULE:FREQ=WEEKLY;UNTIL=20270407T000000Z')), at('2027-04-08'));
     // Midnight UTC on 7 April is still the 6th in New York.
     assert.equal(seriesEndMs(record(vevent(start, 'RRULE:FREQ=WEEKLY;UNTIL=20270407T000000Z')), 'America/New_York'), at('2027-04-08', 'America/New_York'));
+    // One that ends before its start is over with that start.
+    assert.equal(seriesEndMs(record(vevent(start, 'RRULE:FREQ=WEEKLY;UNTIL=20270301T000000Z')), 'America/New_York'), at('2027-03-11', 'America/New_York'));
     assert.equal(end(vevent(start, 'DTEND;VALUE=DATE:20270312', 'RRULE:FREQ=WEEKLY;COUNT=5')), at('2027-04-09'));
     assert.equal(end(vevent(start, 'DURATION:P2D', 'RRULE:FREQ=WEEKLY;COUNT=5')), at('2027-04-09'));
     assert.equal(end(vevent(start, start.replace('DTSTART', 'DTEND'), 'RRULE:FREQ=WEEKLY;COUNT=5')), at('2027-04-08'));

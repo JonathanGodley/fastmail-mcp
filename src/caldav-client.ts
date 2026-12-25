@@ -3,7 +3,7 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 // Caller-fixable input must throw coerce.ts's tagged InvalidInputError, which the CallTool
 // boundary maps to InvalidParams; a plain Error surfaces as InternalError. See
 // docs/conventions.md.
-import { InvalidInputError, PathAccessError, coerceBool, coerceStringArrayStrict, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone as testTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson, relativeDateResolutions } from './coerce.js';
+import { InvalidInputError, PathAccessError, coerceBool, coerceStringArrayStrict, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, etcGmtUtcOffset, joinCapped, requireNonEmpty, validateClearFields, coerceCalendarWindowStart, coerceCalendarWindowEnd, startOfLocalDayUtcIso, describeTimezone, resolveCalendarInstantMs, echoCallerText, ZONE_ECHO_LIMIT, resolveUsableTimezone, isUsableTimezone as testTimezone, validateCallerTimezone, canonicalZoneName, GREGORIAN_CYCLE_YEARS, zoneOffsetMsAt, utcMsFromComponents, toolJson, relativeDateResolutions } from './coerce.js';
 import type { RelativeDateResolution } from './coerce.js';
 import { trimEnd } from './trim-end.js';
 import { foldICalLine } from './ical-fold.js';
@@ -11,7 +11,7 @@ import { foldICalLine } from './ical-fold.js';
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
 import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './vtimezone.js';
-import { SeriesTooLongError, lastOccurrence, menuRuleProblem, occurrencePosition } from './recurrence-step.js';
+import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
 import { assertReminderForms, classifyAlarm, coerceReminders, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
@@ -1498,9 +1498,11 @@ const reminderState = (block: string, login: string, ownOnly = false) => {
 const keepsStartTime = (rule: CalendarRecurrenceRule | undefined) => rule !== undefined
   && ['daily', 'weekly', 'monthly', 'yearly'].includes(rule.frequency) && !rule.byHour && !rule.byMinute && !rule.bySecond;
 
-/** A rule every occurrence of which moves by the days its first start does, as was measured (D6 on #146). */
-const movesByDays = (rule: CalendarRecurrenceRule | undefined) => rule !== undefined && ['daily', 'weekly'].includes(rule.frequency)
-  && Object.keys(rule).every(part => ['frequency', 'interval', 'count'].includes(part) || rule[part as keyof CalendarRecurrenceRule] === undefined);
+/** Two rules of the same parts, in whatever order and with a part left out as good as undefined. */
+function sameRule(a: CalendarRecurrenceRule, b: CalendarRecurrenceRule): boolean {
+  const parts = (rule: CalendarRecurrenceRule) => Object.entries(rule).filter(([, value]) => value !== undefined).map(part => part.join('=')).sort().join(';');
+  return parts(a) === parts(b);
+}
 
 /** What a call asks of a whole series beside the fields a single event takes. */
 interface WholeSeriesRequest {
@@ -1519,11 +1521,30 @@ interface SeriesShift {
   length?: { before: string; after: string; keepOwn?: number };
   /** The `until` a move rewrote, as a read shows it. */
   ruleEnd?: { before: string; after: string };
+  /** Set where the series goes to another date. */
+  move?: DateMove;
+  /** A move left the first start after the rule's end: that end as a read shows it, and how many edited occurrences there are. */
+  pastEnd?: { until: string; edited: number };
+}
+
+/** What moving a series to another date does that its caller may not expect (#146). */
+interface DateMove {
+  /** The first start before, as a read shows it. */
+  from: string;
+  /** The rule in words, where the move changed the days it names. */
+  rule?: { before: string; after: string };
+  /** The dates or times of the deleted occurrences whose exclusions no longer match one the rule gives. */
+  undeleted?: string[];
+  /** How many edited occurrences no longer replace one the rule gives. */
+  extra?: number;
+  /** How many occurrences the rule gives, where its unmoved end, as a read shows it, leaves it fewer. */
+  fewer?: { before: number; after: number; until: string };
 }
 
 /** A whole-series change worked out in full, with nothing written. */
-interface WholeSeriesChange extends SeriesShift {
+interface WholeSeriesChange {
   data: string;
+  shift: SeriesShift;
   startSide?: WrittenSides[number];
   endSide?: WrittenSides[number];
   /** The series' first start before and after the change, as a read shows it. */
@@ -1616,20 +1637,22 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
  */
 function refuseSeriesMove(
   was: string, is: string, series: DatePropertyFrame, sides: { start: boolean; end: boolean },
-  rules: Array<CalendarRecurrenceRule | undefined>, moveSeriesTo: boolean, configuredZone: string, refuse: (reason: string) => InvalidInputError,
-): void {
+  rule: 'follows' | 'ended' | 'outside', moveSeriesTo: boolean, configuredZone: string, refuse: (reason: string) => InvalidInputError,
+): boolean {
   const day = (block: string) => Math.floor(seriesWallMs(parseAllICalProperties(block, 'DTSTART')[0], series)! / DAY_MS);
   const first = `its first occurrence starts at ${shownStart(was, configuredZone)}`;
   // The first start is shown on the configured clock, where the two dates can be one.
   const clock = series.frame === 'floating' || series.frame === 'date' ? ''
     : ` on the clock of the series' zone, ${series.frame === 'utc' ? 'UTC' : `"${describeUntrustedAt(series.tzid, ZONE_ECHO_LIMIT)}"`}`;
-  if (sides.start && day(was) !== day(is)) {
+  const isMoved = sides.start && day(was) !== day(is);
+  if (isMoved) {
     if (!moveSeriesTo) {
       throw refuse(`${first}, and the start passed is on another date${clock}. start and end are the first occurrence's own times, not a later row's. `
         + 'To move every occurrence by those days, pass moveSeriesTo: true as well; to change one occurrence, pass occurrence instead of series');
     }
-    if (!rules.every(movesByDays)) {
-      throw refuse(`${first}, and this server moves a series to another date only when it repeats daily or weekly, with no weekday named and no end date`);
+    if (rule !== 'follows') {
+      throw refuse(`${first}, and its repeat rule ${rule === 'ended' ? 'ends before that' : 'is not one this server can step through'}, so its days cannot be moved with the start. `
+        + 'Pass recurrenceRule too, with the whole rule the series is to have from the new start');
     }
   }
   if (sides.end && !sides.start) {
@@ -1644,6 +1667,50 @@ function refuseSeriesMove(
         + 'not a later row\'s. If that end is meant, pass start with it');
     }
   }
+  return isMoved;
+}
+
+/** Whether the rule of a steppable series gives an occurrence at `key`; `limit` where that is too far on to tell. */
+function onRule({ rule, at }: SteppableSeries, key: OccurrenceKey): 'position' | 'not-an-occurrence' | 'limit' {
+  const start = key.kind === 'date' ? formatICalDate(key.date)! : `${formatWallClockIso(key.ms)}${at.zone === undefined ? '' : 'Z'}`;
+  return occurrencePosition(rule, at, start).kind;
+}
+
+/** What a move to another date did to the occurrences beside moving them; both lists hold the record's blocks, in its order. */
+function describeDateMove(before: string[], after: string[], keepsRule: boolean, configuredZone: string): Omit<DateMove, 'from' | 'rule'> {
+  const [old, now] = [before, after].map(blocks => steppableSeries(blocks, configuredZone));
+  const master = (blocks: string[]) => blocks.find(block => !hasRecurrenceId(block))!;
+  if (!now) return {};
+  const last = lastOccurrence(now.rule, now.at);
+  const day = (key: OccurrenceKey, at: SeriesStart) => (key.kind === 'date' ? formatICalDate(key.date)!
+    : formatWallClockIso(key.ms + (at.zone === undefined ? 0 : zoneOffsetMsAt(key.ms, at.zone))).slice(0, 10));
+  // An occurrence the old rule cannot be asked about is taken for one it gave.
+  const isLeft = (was: OccurrenceKey, is: OccurrenceKey) => (!old || onRule(old, was) !== 'not-an-occurrence') && onRule(now, is) === 'not-an-occurrence';
+
+  const names = (blocks: string[]) => exclusionLines(master(blocks)).map(line => ({ line, key: placedKey(line)! }));
+  const moved = names(after);
+  const undeleted = new Map<string, string>();
+  names(before).forEach(({ line, key }, i) => {
+    if (!isLeft(key, moved[i].key)) return;
+    // Past the rule's end there is nothing to leave out, unless the rule still gives the date it was deleted from.
+    const again = `${day(key, now.at)}${now.at.start.slice(10)}`;
+    const isPastEnd = last.kind === 'last' && day(moved[i].key, now.at) > last.start.slice(0, 10);
+    if (isPastEnd && occurrencePosition(now.rule, now.at, again).kind !== 'position') return;
+    undeleted.set(occurrenceMapKey(key), classifyWrittenLine(line, configuredZone).time!);
+  });
+
+  const editedNames = (blocks: string[]) => blocks.filter(hasRecurrenceId).map(block => placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0])!);
+  const nowNamed = editedNames(after);
+  const extra = editedNames(before).filter((key, i) => isLeft(key, nowNamed[i])).length;
+
+  const was = old && lastOccurrence(old.rule, old.at);
+  const until = parseRecurrenceRule(parseICalValue(master(after), 'RRULE')?.trim() ?? '', configuredZone, now.at.start.length === 10)?.until;
+  const isFewer = keepsRule && until !== undefined && was?.kind === 'last' && last.kind === 'last' && last.position < was.position;
+  return {
+    ...(undeleted.size ? { undeleted: [...undeleted.values()] } : {}),
+    ...(extra ? { extra } : {}),
+    ...(isFewer ? { fewer: { before: was.position, after: last.position, until } } : {}),
+  };
 }
 
 /**
@@ -1663,17 +1730,18 @@ function refuseSharedStarts(before: string[], after: string[], configuredZone: s
   if (moved.length === 0) return;
   const unchecked = 'so whether the move would leave it and another occurrence on one start cannot be checked';
   const series = steppableSeries(after, configuredZone);
-  if (!series) throw refuse(`its repeat rule is not one this server can step through, and ${moved[0].of} has a start of its own, ${unchecked}`);
+  const master = after.find(block => !hasRecurrenceId(block))!;
+  // Past the rule's end the first start is the one occurrence there is, which Fastmail shows and the server does not.
+  const onlyStart = !series && ruleEnded(after, configuredZone) ? placedKey(parseAllICalProperties(master, 'DTSTART')[0]) : undefined;
+  if (!series && !onlyStart) throw refuse(`its repeat rule is not one this server can step through, and ${moved[0].of} has a start of its own, ${unchecked}`);
 
-  const { master, rule, at } = series;
   const starts = edited.map(({ start }) => start && occurrenceMapKey(start));
   const replaced = new Set([...edited.map(({ name }) => name), ...exclusionLines(master).map(placedKey)].map(key => key && occurrenceMapKey(key)));
   for (const { block, start, of } of moved) {
-    const asWritten = start && (start.kind === 'date' ? formatICalDate(start.date)! : `${formatWallClockIso(start.ms)}${at.zone === undefined ? '' : 'Z'}`);
-    const onRule = asWritten === undefined ? 'limit' : occurrencePosition(rule, at, asWritten).kind;
-    if (!start || onRule === 'limit') throw refuse(`the start of ${of} cannot be placed among the series' occurrences, ${unchecked}`);
+    const given = !start ? 'limit' : series ? onRule(series, start) : sameOccurrence(start, onlyStart!) ? 'position' : 'not-an-occurrence';
+    if (!start || given === 'limit') throw refuse(`the start of ${of} cannot be placed among the series' occurrences, ${unchecked}`);
     const key = occurrenceMapKey(start);
-    if (starts.filter(other => other === key).length > 1 || (onRule === 'position' && !replaced.has(key))) {
+    if (starts.filter(other => other === key).length > 1 || (given === 'position' && !replaced.has(key))) {
       throw refuse(`${of}, which would then start at ${shownStart(block, configuredZone)}, would have the same start as another occurrence, and the calendar server shows only one of the two. `
         + 'Give that occurrence another start first, with occurrence in place of series, or move the series to another time');
     }
@@ -1692,7 +1760,8 @@ function planWholeSeries(
   refuse: (reason: string) => InvalidInputError,
 ): WholeSeriesChange {
   const { master, overrides } = series;
-  const { rule, endsRepeat, reminders, login } = request;
+  const { endsRepeat, reminders, login } = request;
+  let { rule } = request;
   const lineEnding = detectLineEnding(stored);
   const fold = (line: string) => foldICalLine(line, lineEnding);
   const givesTimes = fields.start !== undefined || fields.end !== undefined;
@@ -1708,17 +1777,25 @@ function planWholeSeries(
     return line === undefined ? undefined : seriesWallMs(line, frame);
   };
   const storedRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', frame.tzid ?? configuredZone, frame.frame === 'date');
+  const blocks = extractVEventBlocks(stored);
   let byMs = 0;
+  let isMoved = false;
   if (givesTimes && !endsRepeat) {
     byMs = wallOf(block, 'DTSTART')! - wallOf(master, 'DTSTART')!;
-    refuseSeriesMove(master, block, frame, { start: !!startSide, end: !!endSide }, [storedRule, ...(rule ? [rule] : [])], request.moveSeriesTo, configuredZone, refuse);
+    const follows = rule || steppableSeries(blocks, configuredZone) ? 'follows' : ruleEnded(blocks, configuredZone) ? 'ended' : 'outside';
+    isMoved = refuseSeriesMove(master, block, frame, { start: !!startSide, end: !!endSide }, follows, request.moveSeriesTo, configuredZone, refuse);
     if (byMs !== 0 && !rule && !keepsStartTime(storedRule)) {
       throw refuse('its repeat rule sets times of day of its own, or cannot be read, so moving its start would not move every occurrence');
     }
   }
 
+  const shownRule = (b: string) => parseRecurrenceRule(parseICalValue(b, 'RRULE')?.trim() ?? '', configuredZone, frame.frame === 'date');
+  // A rule left ending before its start, which no new one may, is still no change when passed back.
+  if (rule && byMs === 0 && ruleEnded(blocks, configuredZone) && sameRule(rule, shownRule(master) ?? { frequency: '' })) rule = undefined;
+
   let dropped: DroppedParts | undefined;
   let ruleEnd: SeriesShift['ruleEnd'];
+  let movedRule: DateMove['rule'];
   if (endsRepeat) {
     const firstWas = firstOccurrenceWas(series, frame);
     dropped = { ...droppedParts(series), ...(firstWas ? { firstWas } : {}) };
@@ -1731,10 +1808,17 @@ function planWholeSeries(
       block = mapICalProperties(block, 'RRULE', (line) => {
         const ending = ruleEndingWithItsDay(line, frame);
         if (ending === undefined) throw refuse('the end of its repeat rule is stored in a form that cannot be moved with the series');
-        return ending;
+        if (!isMoved) return ending;
+        const [from, to] = [master, block].map(b => formatWallClockIso(wallOf(b, 'DTSTART')!).slice(0, 10));
+        const byDay = byDayAfterMove(storedRule!, from, to);
+        if (byDay === undefined ? storedRule!.byDay === undefined : byDay.every(day => storedRule!.byDay!.includes(day)) && storedRule!.byDay!.every(day => byDay.includes(day))) return ending;
+        movedRule = { before: ruleInWords(storedRule!), after: ruleInWords({ ...storedRule!, byDay }) };
+        const boundary = findValueBoundary(ending) + 1;
+        const parts = ending.slice(boundary).split(';')
+          .flatMap(part => (!/^BYDAY=/i.test(part.trim()) ? [part] : byDay === undefined ? [] : [`BYDAY=${byDayValue(byDay)}`]));
+        return `${ending.slice(0, boundary)}${parts.join(';')}`;
       });
-      const endOf = (b: string) => parseRecurrenceRule(parseICalValue(b, 'RRULE')?.trim() ?? '', configuredZone, frame.frame === 'date')?.until;
-      const [before, after] = [endOf(master), endOf(block)];
+      const [before, after] = [shownRule(master)?.until, shownRule(block)?.until];
       if (before !== undefined && after !== undefined && before !== after) ruleEnd = { before, after };
     }
   }
@@ -1790,7 +1874,6 @@ function planWholeSeries(
     return out;
   };
 
-  const blocks = extractVEventBlocks(stored);
   const next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(b)));
   if (byMs !== 0) refuseSharedStarts(blocks, next, configuredZone, refuse);
   const raises = endsRepeat || next.some((b, i) => raisesNumber(blocks[i], b));
@@ -1800,11 +1883,18 @@ function planWholeSeries(
   let data = editVEvents(stored, (_, i) => numberedBlock(next[i], sequence, now, lineEnding));
   if (endsRepeat) data = withoutVEvents(data, hasRecurrenceId);
   if (givesTimes || rule || endsRepeat) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, rule ? 'refuse' : 'as-forever'));
+  const firstStart = { before: shownStart(master, configuredZone), after: shownStart(block, configuredZone) };
+  const isPastEnd = byMs !== 0 && ruleEnded(next, configuredZone);
   return {
-    data, startSide, endSide, lengthNote: endsRepeat || !(startSide || endSide || rule) ? undefined : describeFixedLength(block), reminderOutcome, reminderChanges, dropped, ruleEnd, ...(unchanged ? { unchanged } : {}),
-    ...(lengthMs === undefined ? {}
-      : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
-    firstStart: { before: shownStart(master, configuredZone), after: shownStart(block, configuredZone) },
+    data, startSide, endSide, lengthNote: endsRepeat || !(startSide || endSide || rule) ? undefined : describeFixedLength(block), reminderOutcome, reminderChanges, dropped, ...(unchanged ? { unchanged } : {}),
+    firstStart,
+    shift: {
+      ...(lengthMs === undefined ? {}
+        : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
+      ...(ruleEnd ? { ruleEnd } : {}),
+      ...(isMoved ? { move: { from: firstStart.before, ...(movedRule ? { rule: movedRule } : {}), ...describeDateMove(blocks, next, !rule, configuredZone) } } : {}),
+      ...(isPastEnd ? { pastEnd: { until: shownRule(block)!.until!, edited: overrides.length } } : {}),
+    },
   };
 }
 
@@ -3570,18 +3660,29 @@ export function recurrenceRuleLine(rule: CalendarRecurrenceRule, at: SeriesStart
 
   const parts = [`FREQ=${frequency.toUpperCase()}`];
   if (interval > 1) parts.push(`INTERVAL=${interval}`);
-  const codeOf = (day: string) => Object.keys(RULE_WEEKDAYS).find(code => RULE_WEEKDAYS[code] === day)!;
-  if (byDay && frequency === 'monthly') {
-    const [ordinal, day] = byDay[0].split(' ');
-    parts.push(`BYDAY=${ordinal === 'last' ? -1 : ordinal[0]}${codeOf(day)}`);
-  } else if (byDay) {
-    const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].filter(day => byDay.includes(day));
-    // The one day a rule always holds is the start's own, which the app leaves to the start.
-    if (days.length > 1) parts.push(`BYDAY=${days.map(codeOf).join(',')}`);
-  }
+  // The one day a weekly rule always holds is the start's own, which the app leaves to the start.
+  if (byDay && (frequency === 'monthly' || new Set(byDay).size > 1)) parts.push(`BYDAY=${byDayValue(byDay)}`);
   if (count !== undefined) parts.push(`COUNT=${count}`);
   if (until !== undefined) parts.push(`UNTIL=${ruleUntilValue(until, at)}`);
   return `RRULE:${parts.join(';')}`;
+}
+
+/** BYDAY's value for a menu rule's `byDay`: weekdays in the order of the week, or the one ordinal weekday of a monthly rule. */
+function byDayValue(byDay: string[]): string {
+  const codeOf = (day: string) => Object.keys(RULE_WEEKDAYS).find(code => RULE_WEEKDAYS[code] === day)!;
+  const [ordinal, day] = byDay[0].split(' ');
+  if (day !== undefined) return `${ordinal === 'last' ? -1 : ordinal[0]}${codeOf(day)}`;
+  return ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].filter(name => byDay.includes(name)).map(codeOf).join(',');
+}
+
+const REPEAT_UNIT: Record<string, string> = { daily: 'days', weekly: 'weeks', monthly: 'months', yearly: 'years' };
+
+/** How often a menu rule repeats and on which days, in words that follow "repeats"; its end is not part of it. */
+export function ruleInWords({ frequency, interval = 1, byDay }: CalendarRecurrenceRule): string {
+  const every = interval === 1 ? frequency : `every ${interval} ${REPEAT_UNIT[frequency]}`;
+  const days = [...new Set(byDay)].map(day => day.replace(/[a-z]+$/, name => name[0].toUpperCase() + name.slice(1)));
+  const listed = days.length > 1 ? `${days.slice(0, -1).join(', ')} and ${days.at(-1)}` : days[0];
+  return `${every}${listed === undefined ? '' : ` on ${frequency === 'monthly' ? 'the ' : ''}${listed}`}`;
 }
 
 /** UNTIL's value for an `until` that `menuRuleProblem` has accepted for this start. */
@@ -4585,7 +4686,8 @@ export function regenerateVTimezones(icalData: string, lineEnding: string, overl
   let capped = hasRule && overlongRule === 'as-forever';
   let endless = false;
   // Occurrences of an all-day, floating or UTC series need no definition; its edited ones may.
-  if (hasRule && masterFrame && referencedZoneTzids([masterFrame]).size > 0) {
+  // A rule that ends before its start leaves only that start, which `instants` holds.
+  if (hasRule && masterFrame && referencedZoneTzids([masterFrame]).size > 0 && !ruleEnded(vevents, masterFrame.tzid!)) {
     const zone = masterFrame.tzid!;
     const series = steppableSeries(vevents, zone);
     const last = series && lastOccurrence(series.rule, series.at);
@@ -6362,6 +6464,18 @@ interface SteppableSeries {
  * cannot be read. `floatingZone` is the zone a floating or all-day series is read in.
  */
 function steppableSeries(vevents: string[], floatingZone: string): SteppableSeries | undefined {
+  const series = seriesOfOneRule(vevents, floatingZone);
+  return series && !menuRuleProblem(series.rule, series.at) ? series : undefined;
+}
+
+/** Whether a record is a series whose rule ends before its start, as a move of the start past that end leaves one. */
+function ruleEnded(vevents: string[], floatingZone: string): boolean {
+  const series = seriesOfOneRule(vevents, floatingZone);
+  return series !== undefined && endsBeforeStart(series.rule, series.at);
+}
+
+/** `steppableSeries` for any rule that can be read, one outside the menu included. */
+function seriesOfOneRule(vevents: string[], floatingZone: string): SteppableSeries | undefined {
   const masters = vevents.filter(vevent => !hasRecurrenceId(vevent));
   const master = masters[0];
   if (masters.length !== 1 || vevents.some(vevent => hasICalProperty(vevent, 'RDATE') || hasICalProperty(vevent, 'EXRULE'))) return undefined;
@@ -6376,8 +6490,7 @@ function steppableSeries(vevents: string[], floatingZone: string): SteppableSeri
   if (zone !== undefined && !isUsableTimezone(zone)) return undefined;
   const untilZone = zone ?? floatingZone;
   const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', untilZone, d.frame === 'date');
-  const at = { start, zone, untilZone };
-  return rule && !menuRuleProblem(rule, at) ? { master, rule, at } : undefined;
+  return rule && { master, rule, at: { start, zone, untilZone } };
 }
 
 /**
@@ -6404,13 +6517,13 @@ function occurrenceEndMs(master: string, start: string, configuredZone: string):
 /**
  * The instant after which a stored record, repeating or not, counts as ended (#146): the latest
  * of its rule's last occurrence and every edited occurrence, each judged as `veventEnd` judges
- * one event. Undefined when it never does: a rule with no end or that the stepper cannot take, or
- * an end that cannot be placed.
+ * one event. A rule that ends before its start leaves only that start. Undefined when it never
+ * does: a rule with no end or that the stepper cannot take, or an end that cannot be placed.
  */
 export function seriesEndMs(icalData: string, configuredZone: string): number | undefined {
   const vevents = extractVEventBlocks(icalData);
   const ends = vevents.map(vevent => veventEnd(withItsDates(vevent), configuredZone, 0).endMs);
-  if (vevents.some(vevent => ['RRULE', 'RDATE'].some(name => hasICalProperty(vevent, name)))) {
+  if (vevents.some(vevent => ['RRULE', 'RDATE'].some(name => hasICalProperty(vevent, name))) && !ruleEnded(vevents, configuredZone)) {
     const series = steppableSeries(vevents, configuredZone);
     const last = series && lastOccurrence(series.rule, series.at);
     if (last?.kind !== 'last') return undefined;
@@ -7104,13 +7217,37 @@ export const describeNoChange = ({ of, keptZone }: NoChange) => `${of === 'serie
 /** How many edited occurrences a new series length does not reach. */
 export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrence')} ${n === 1 ? 'keeps its' : 'keep their'} own length`;
 
-/** A length, which a mistaken `end` can make days long, and a rule end the call did not name, each before and after. */
-function describeSeriesShift({ length, ruleEnd }: SeriesShift = {}, oneLeft: boolean): string {
+/**
+ * What a move of a series did that its caller may not expect, by the names the approval prompt
+ * gives them.
+ */
+export function describeMoveEffects({ move, pastEnd }: SeriesShift): { undeleted?: string; extra?: string; fewer?: string; pastEnd?: string } {
+  const { undeleted, extra, fewer } = move ?? {};
+  const [one, edited] = [undeleted?.length === 1, pastEnd?.edited];
+  return {
+    ...(undeleted && { undeleted: `${counted(undeleted.length, 'deleted occurrence')} ${one ? 'is' : 'are'} no longer left out, because ${one ? 'its exclusion does' : 'their exclusions do'} not fall on a date the rule now gives: `
+      + `${one ? 'it was' : 'they were'} deleted from ${joinCapped(undeleted, ', ', LISTED_OCCURRENCES)}` }),
+    ...(extra && { extra: `${counted(extra, 'edited occurrence')} no longer ${extra === 1 ? 'stands in for one the rule gives, so it is an extra one' : 'stand in for ones the rule gives, so they are extra ones'}` }),
+    ...(fewer && { fewer: `The rule still ends on ${fewer.until}, up to which it now gives ${counted(fewer.after, 'occurrence')}, not ${fewer.before}` }),
+    ...(pastEnd && { pastEnd: `The end of the repeat rule, ${pastEnd.until}, is now before the first start. The calendar server lists no occurrence of the series`
+      + `${edited ? ` except its ${counted(edited, 'edited one')}` : ''}. The series can still be read by its id, and Fastmail shows it once, on the new date` }),
+  };
+}
+
+/** The most occurrences one sentence names. */
+const LISTED_OCCURRENCES = 20;
+
+/** A length, which a mistaken `end` can make days long, and a rule end the call did not name, each before and after; and what a move did beside. */
+function describeSeriesShift(shift: SeriesShift = {}, oneLeft: boolean): string {
+  const { length, ruleEnd, move } = shift;
   return [
+    move && `The first start was ${move.from}.`,
+    move?.rule && `The repeat rule changed from ${move.rule.before} to ${move.rule.after}.`,
     length && (oneLeft ? `The event left runs for ${length.after}; the series' occurrences ran for ${length.before}.`
       : `The series' length changed from ${length.before} to ${length.after}.`),
     length?.keepOwn && `${describeOwnLengths(length.keepOwn)}.`,
     ruleEnd && `The end of the repeat rule moved from ${ruleEnd.before} to ${ruleEnd.after}.`,
+    ...Object.values(describeMoveEffects(shift)).map(effect => `${effect}.`),
   ].filter(Boolean).join(' ');
 }
 
@@ -8506,8 +8643,7 @@ export class CalDAVCalendarClient {
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const series = wholeSeries(previousICalendar) as RuledSeries;
     const change = planWholeSeries(previousICalendar, series, fields, request, configuredZone, refuse);
-    const { data, startSide, endSide, firstStart, dropped, reminderOutcome, reminderChanges, length, ruleEnd, lengthNote } = change;
-    const shift: SeriesShift = { ...(length ? { length } : {}), ...(ruleEnd ? { ruleEnd } : {}) };
+    const { data, startSide, endSide, firstStart, dropped, reminderOutcome, reminderChanges, shift, lengthNote } = change;
     const eventUid = ownUid(obj) || eventId;
     // A new rule repeats the stored start, at another time than a read shows where that is skipped.
     const startLine = startSide?.formatted.line ?? (rule && !change.unchanged ? parseAllICalProperties(series.master, 'DTSTART')[0] : undefined);
@@ -8538,7 +8674,7 @@ export class CalDAVCalendarClient {
       start: startLine !== undefined && (startSide || skippedClock(startLine)) ? classifyWrittenLine(startLine, configuredZone) : undefined,
       end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
-      ...(length || ruleEnd ? { series: shift } : {}),
+      ...(Object.keys(shift).length ? { series: shift } : {}),
       ...(lengthNote ? { lengthNote } : {}),
       ...(dropped ? { stoppedRepeating: { start: firstStart.after, dropped, previousICalendar: wholeRecord(previousICalendar) } } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),

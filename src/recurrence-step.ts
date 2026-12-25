@@ -186,6 +186,41 @@ export function menuRuleProblem(rule: CalendarRecurrenceRule, at: SeriesStart): 
   return undefined;
 }
 
+/** Whether the end of a rule is before its start, which the menu cannot make but a move of the start can. */
+export function endsBeforeStart(rule: CalendarRecurrenceRule, at: SeriesStart): boolean {
+  const first = readClock(at.start);
+  const until = first && rule.until !== undefined ? readUntil(rule.until, first, at) : undefined;
+  return until !== undefined && isPast(first!.wallMs, until, at);
+}
+
+/** The menu's second choice for a weekly rule that starts on `weekday`; its third is `WORKDAYS`, except at the weekend. */
+const secondWeeklyChoice = (weekday: number) => (weekday > 4 ? [5, 6] : weekday % 2 === 0 ? [0, 2, 4] : [1, 3]);
+const WORKDAYS = [0, 1, 2, 3, 4];
+
+/**
+ * The `byDay` a menu rule has once its series starts on the date of `to` instead of `from`, as the
+ * web app leaves it (measured): the rule keeps its place in the list of choices the menu offers for
+ * the start's date, and where the new date has none there it takes the first. A weekly set the menu
+ * does not offer by itself keeps its days and gains the new start's. Undefined for none.
+ */
+export function byDayAfterMove({ frequency, byDay }: CalendarRecurrenceRule, from: string, to: string): string[] | undefined {
+  const [was, is] = [from, to].map(start => Math.floor(readClock(start)!.wallMs / DAY_MS));
+  if (byDay === undefined || was === is) return byDay;
+  const weekday = weekdayOf(is);
+  if (frequency === 'weekly') {
+    const days = new Set(byDay.map(day => WEEKDAYS.indexOf(day)));
+    const isChoice = (choice: number[]) => days.size === choice.length && choice.every(day => days.has(day));
+    if (isChoice(WORKDAYS)) return weekday > 4 ? undefined : byDay;
+    const next = isChoice(secondWeeklyChoice(weekdayOf(was))) ? secondWeeklyChoice(weekday) : [...days.add(weekday)].sort((a, b) => a - b);
+    return next.map(day => WEEKDAYS[day]);
+  }
+  const date = new Date(is * DAY_MS);
+  const dayOfMonth = date.getUTCDate();
+  const isLast = dayOfMonth + 7 > daysInMonth(date.getUTCFullYear(), date.getUTCMonth());
+  if (byDay[0].startsWith('last ')) return isLast ? [`last ${WEEKDAYS[weekday]}`] : undefined;
+  return [`${['1st', '2nd', '3rd', '4th', '5th'][Math.ceil(dayOfMonth / 7) - 1]} ${WEEKDAYS[weekday]}`];
+}
+
 /**
  * The candidate days of a menu rule from its start, as days since 1970, in order; undefined for a
  * month or year that lacks the start's date. Ends where the four-digit years do.

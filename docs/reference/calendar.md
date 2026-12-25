@@ -394,9 +394,31 @@ A write that raises the number stamps every block with its own time (`DTSTAMP` a
 - Every exclusion, and the original start each edited occurrence is known by, moves by the same amount on the series' own clock, so a deleted occurrence stays deleted and an edited one stays attached. An edited occurrence still at the series' time moves with it; one with a time of its own stays there, as does an all-day one stored as [a time with no zone](#calendar-times-shown-on-your-clock).
 - An end date in the rule that is not already the last second of its day becomes that. Where a series had ended partway through a day (as one split in the web app does), that can let in one more occurrence on that day. The response gives the end before and after. Where the end is stored in a form that cannot be placed on the series' clock (a time with no zone on a series that has one), the move is refused.
 - A start in an hour the clocks skip is [stored as given](#making-a-repeating-event), so moving a series from 03:30 to 02:30 on such a morning changes every later occurrence and not the first. Where the stored start is a skipped one, the later time a read shows for it counts as unchanged; to make the series start at that later time, move it to another time first.
-- Another date than the first occurrence's, on the clock of the series' own zone (UTC for a series stored in it), is refused unless `moveSeriesTo: true` says it is meant. Then every occurrence moves by that many days. It is taken only for a series that repeats daily or weekly, with no weekday named in its rule and no end date, because for the others the rule, not the start, decides the dates. Without `series` and `start` it is refused.
+- Another date than the first occurrence's, on the clock of the series' own zone (UTC for a series stored in it), is refused unless `moveSeriesTo: true` says it is meant. Then every occurrence moves by that many days, and [the rule follows](#moving-a-series-to-another-date). Without `series` and `start` it is refused.
 
 **A move may not leave two occurrences on one start** ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). The calendar server lists only one of them, so a move of the time or the date that would put an edited occurrence on the same start as another one, edited or not, is refused, and the error names the edited occurrence. A deleted occurrence does not count, nor one edited to another start. Where the rule is one create could not make, the check cannot be done, so a move of such a series is refused if it has an edited occurrence with a start of its own. So is one where that start is in a time zone this server cannot resolve.
+
+#### Moving a series to another date
+
+With `moveSeriesTo: true` the rule changes as in the Fastmail web app ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). The app offers a list of repeat options for the start's date, and a rule that is one of them keeps its place in the list for the new date:
+
+| Rule before | Rule after |
+|---|---|
+| Daily, yearly, weekly with no weekday named, monthly on the day of the month | the same; it follows the start |
+| Weekly on the app's second choice for the start: Monday, Wednesday and Friday for any of those three; Tuesday and Thursday; or Saturday and Sunday | the second choice for the new weekday |
+| Weekly on Monday to Friday | the same, or plain weekly where the new start is a Saturday or Sunday |
+| Weekly on any other set, one named weekday included | its days, and the new start's |
+| Monthly on the 1st to 5th of a weekday | the new date's own, so a `2nd tuesday` moved to a fifth Friday is `5th friday` |
+| Monthly on the last of a weekday | the last of the new weekday if the new date is its month's last, otherwise the day of the month |
+
+A `recurrenceRule` in the same call is used as passed, and must include the new start. A rule create could not make (a week starting on another day than Monday, "the last weekday of the month") needs one, because its days cannot be moved with the start. `count` stays, and so does the day `until` is on.
+
+The response and the approval prompt give the first start and the rule before and after, and say where the move does more than move the series:
+
+- A deleted occurrence comes back where its exclusion, moved like everything else, no longer falls on a date the rule gives. The dates are the ones it was deleted from.
+- An edited occurrence whose original start no longer falls on such a date is an extra one beside the rule's.
+- The rule may give fewer occurrences up to an `until` that did not move.
+- A start after `until` is taken. The calendar server then lists no occurrence of the series but edited ones, while the bare id still reads it and Fastmail shows it once, on the new date. Moving it to another date again needs a `recurrenceRule`, and for `notify` it has ended when its first occurrence has.
 
 **`recurrenceRule`** replaces the whole repeat rule, and takes what [create takes](#making-a-repeating-event), checked against the start the series is left with. Deleted and edited occurrences stay as stored, so an edited one on a date the new rule leaves out still shows. A series whose stored rule create could not make can still be changed in every field except its times where the rule sets times of day of its own.
 
