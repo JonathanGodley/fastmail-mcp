@@ -899,6 +899,25 @@ edited occurrence's own start did not. The change also reaches an edited occurre
 new series: a new location appeared on one that had its own title †. On delete, an edited occurrence
 dated after the chosen one is removed. †
 
+**When the chosen occurrence was itself edited, the change is not made to it.** Measured on 2026-12-26 on
+weekly Thursday series, 09:00 "x" with no end, whose fourth occurrence, 28 January 2027, had been
+changed alone to 14:00-15:00 "own". Each was split at that fourth occurrence. The form opened
+with the series' values, "x" and 09:00, not the occurrence's.
+
+| Edit | The chosen occurrence | The later ones | The new record |
+| --- | --- | --- | --- |
+| Title to "NEW" | "own", 14:00 | "NEW", 09:00 | the series from 28 January 09:00, and an edited block with `RECURRENCE-ID` 28 January 09:00 |
+| Time to 11:00-12:00 | "own", 14:00-15:00 | "x", 11:00 | the series from 28 January 11:00, and the edited block, its `RECURRENCE-ID` now 28 January 11:00, still starting at 14:00 |
+| Title typed again as shown, nothing else | | they do not take the chosen one's values | written all the same |
+
+After the title edit the original ended the day before and held no edited block. The numbers, stamps and
+links were those of any other split.
+
+**An edit can move the new series onto dates the original still has.** Measured on 2026-12-26 on two
+fresh daily series of eight, each split at the fourth occurrence, with the date moved back to the third
+occurrence's and to the second's. Both were allowed with no warning. The original became `COUNT=3` both times,
+and the new record `COUNT=5` from the new date, so the dates both cover show two events.
+
 **The records are linked by `RELATED-TO`**, on every block of each record:
 
 - The original gains `RELATED-TO;RELTYPE=NEXT:<uid of the new record>`.
