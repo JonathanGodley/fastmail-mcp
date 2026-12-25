@@ -1825,7 +1825,8 @@ const textAsStored = (data: unknown) => (typeof data !== 'string' ? undefined : 
   const lines = block.split(/\r?\n/);
   const { stored } = storedReminders(block, '');
   scanAlarmBlocks(lines).blocks.map((alarm, i) => ({ ...alarm, isDefault: stored[i].reminder.default })).reverse()
-    .forEach(({ start, end, isDefault }) => { if (isDefault) lines.splice(start, end - start + 1); });
+    // Someone's dismissal of one is kept: the server carries it over and adds none to these.
+    .forEach(({ start, end, isDefault }) => { if (isDefault) lines.splice(start, end - start + 1, ...lines.slice(start, end + 1).filter(line => /^ACKNOWLEDGED[;:]/i.test(line))); });
   return mapICalProperties(lines.join(detectLineEnding(block)), 'X-JMAP-USEDEFAULTALERTS', (line) => {
     const split = splitPropertyLine(line);
     return split ? `${split.head.filter((p, i) => i === 0 || paramName(p) !== 'X-JMAP-ATAG').join(';')}:${split.value}` : line;
@@ -8574,11 +8575,22 @@ export class CalDAVCalendarClient {
     const was = contentOf(before.get(targetKey)!);
     const wanted = contentOf(block);
     if (!startSide && !endSide) Object.assign(wanted, { start: was.start, endMs: was.endMs });
+    // So are reminders it did not change: an expansion need not say that a block follows the defaults.
+    if (!reminders && startsOnADate(block) === startsOnADate(proven.block)) wanted.reminders = was.reminders;
+    const isShown = !sameContent(was, wanted);
     const check = async (): Promise<{ mismatch?: string; isUnchanged?: boolean } | { unusable: string }> => {
       const after = await this.expandAround(client, match, checked, proven.series.start);
       if ('unusable' in after) return after;
+      const mismatch = occurrenceMismatch(before, after.shown, targetKey, occurrenceMapKey(currentStart), wanted, contentOf);
+      if (!isShown && mismatch === undefined) {
+        // An expansion gives every time in UTC, so a change of zone alone shows only on the record.
+        const held = (await this.readRecord(client, match)).held?.data;
+        if (typeof held === 'string' && storesSeriesAs(held, data, username)) return { isUnchanged: false };
+        if (textAsStored(held) === textAsStored(previousICalendar)) return { mismatch: 'does not show the change on it', isUnchanged: true };
+        return { unusable: 'what the calendar server now holds is neither the series as it was nor what was asked for' };
+      }
       return {
-        mismatch: occurrenceMismatch(before, after.shown, targetKey, occurrenceMapKey(currentStart), wanted, contentOf),
+        mismatch,
         isUnchanged: before.size === after.shown.size && [...before].every(([key, shown]) => after.shown.get(key) === shown),
       };
     };

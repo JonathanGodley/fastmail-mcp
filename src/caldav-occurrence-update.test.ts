@@ -733,6 +733,31 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     await undone(fields, { stores: written => written.replace(`DTSTART;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T093000`) }, why);
   });
 
+  it('a change of the zone alone, which the expansion cannot show, is judged on the stored record', async () => {
+    const zone = { occurrence: FOURTH, start: '2027-01-28T07:00:00', end: '2027-01-28T08:00:00', timeZone: 'Asia/Tokyo' };
+    const previous = { stores: (_: string, before: string) => before };
+    await undone(zone, previous, /the calendar server does not show the change on it/);
+    const { client, stored } = makeServer(data, THURSDAYS);
+    assert.equal((await accepted(client.updateCalendarEvent(UID, zone))).unconfirmed, undefined);
+    assert.match(stored(), /^DTSTART;TZID=Asia\/Tokyo:20270128T070000\r$/m);
+    // Behind an error, the record says which of the two it was.
+    const failed = (storesFailed: boolean) => makeServer(data, THURSDAYS, { statuses: [503], storesFailed }).client.updateCalendarEvent(UID, zone);
+    assert.equal((await accepted(failed(true))).unconfirmed, undefined);
+    await assert.rejects(() => failed(false), /The series read as unchanged just afterwards/);
+    // Neither one nor the other is not taken for either.
+    const other = makeServer(data, THURSDAYS, { stores: written => written.replace(/Asia\/Tokyo:20270128T07/, 'Asia/Seoul:20270128T07') });
+    assert.match((await accepted(other.client.updateCalendarEvent(UID, zone))).unconfirmed?.failure ?? '', /^Not confirmed: .* neither the series as it was nor what was asked for/);
+    assert.equal(putCount(other.dav), 1);
+  });
+
+  it('a series that follows the defaults is not undone where the expansion leaves out the line that says so', async () => {
+    const follows = record([SERIES.flatMap(l => (l === 'BEGIN:VALARM' ? ['X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE', l] : l === 'END:VALARM' ? ['X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE', l] : [l]))]);
+    const shows = (blocks: string[][]) => blocks.map(b => without(b, 'X-JMAP-USEDEFAULTALERTS'));
+    const { client, dav } = makeServer(follows, THURSDAYS, { shows });
+    assert.equal((await accepted(client.updateCalendarEvent(UID, fields))).unconfirmed, undefined);
+    assert.equal(putCount(dav), 1);
+  });
+
   it('undoes a write after which the occurrence is gone', async () => {
     const why = /the calendar server no longer lists that occurrence/;
     await undone(fields, { stores: (_, previous) => previous.replace(`EXDATE;TZID=${SYDNEY}:20270121T090000`, `EXDATE;TZID=${SYDNEY}:20270128T090000`) }, why);
@@ -766,7 +791,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     // Any other difference may be someone else's: an alarm with no mark, another block's flag, another parameter.
     const others: Array<(written: string) => string> = [
       w => rewrites(w).replace(`${mark}\r\n`, ''), w => rewrites(w).replace('VALUE=BOOLEAN;X-JMAP-ATAG=two:TRUE', 'VALUE=BOOLEAN;X-JMAP-ATAG=two:FALSE'),
-      w => rewrites(w).replace('X-JMAP-ATAG=two', 'X-OTHER=1'), w => rewrites(w).replace('SEQUENCE:', 'X-THEIRS:1\r\nSEQUENCE:'),
+      w => rewrites(w).replace(`${mark}\r\n`, `${mark}\r\nACKNOWLEDGED:20270107T000000Z\r\n`), w => rewrites(w).replace('X-JMAP-ATAG=two', 'X-OTHER=1'), w => rewrites(w).replace('SEQUENCE:', 'X-THEIRS:1\r\nSEQUENCE:'),
     ];
     for (const stores of others) {
       const left = makeServer(following, THURSDAYS, { stores, noPutEtag: true, shows });
