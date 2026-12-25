@@ -11,7 +11,7 @@
 // end: one on the calendar's default reminders, for one occurrence's own reminder, and five for
 // changes to a whole series. It checks each write's SEQUENCE and stamps against the table under
 // "The number and the stamps" in docs/reference/calendar.md, so it needs a build whose
-// update_calendar_event takes `series`, and stops before any write without one. Four more need
+// update_calendar_event takes `series`, and stops before any write without one. Five more need
 // only the calendar `create` minted:
 //
 //   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
@@ -31,6 +31,13 @@
 //           starts gives in the server's expansion and in this server's own reads (needs the built
 //           server), which settles what a start moved past the rule's end leaves. Each has a
 //           control; removes all it makes.
+//   raw5    Which occurrences the server's expansion lists. A: when an all-day occurrence and one
+//           at midnight UTC fall on the same date. B: when an edited occurrence takes the start
+//           another edited one left, with the two stored in either order. Both settle whether the
+//           refusal of a whole-series move that puts two occurrences on one start compares starts as
+//           the server does. C: when the rule ends before the series starts and an edited occurrence
+//           was moved to before that start, which settles which edited occurrences survive a start
+//           moved past the rule's end. Each has a control; removes all it makes.
 //   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
 //           to look at in the web app and for later phases. Refuses to add a second of either.
 //
@@ -56,6 +63,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw2    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw3    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw4    [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw5    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
@@ -108,7 +116,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'invite', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'invite', 'cleanup', 'mail'];
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
@@ -600,7 +608,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw to raw4, invite: what a write to a stored series does --------------------
+// --- tool, app, raw to raw5, invite: what a write to a stored series does --------------------
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -1884,7 +1892,7 @@ async function measureNewWithOwnReminder(raw, withHeader) {
 // The series starts on 2027-03-10. A rule that ended with the series' fourth occurrence before a
 // move from 2027-01-27 ends on 2027-02-17.
 const LATE_START = `DTSTART;TZID=${RAW_ZONE}:20270310T090000`;
-const onDay = (name, date) => `${name};TZID=${RAW_ZONE}:${date.replaceAll('-', '')}T090000`;
+const onDay = (name, date, clock = '09:00') => `${name};TZID=${RAW_ZONE}:${date.replaceAll('-', '')}T${clock.replace(':', '')}00`;
 const untilDay = date => `RRULE:FREQ=WEEKLY;UNTIL=${keyOf(onDay('DTSTART', date))}`;
 const [LATE_FROM, LATE_TO] = ['2027-01-20', '2027-04-10'];
 
@@ -1961,7 +1969,107 @@ async function runRaw4(client, calendarUrl) {
   });
 }
 
-/** `tool`, `app`, `raw2`, `raw3` and `raw4` need the built server; `raw` and `invite` do not. */
+// --- raw5: which occurrences the expansion lists where two share a start, or one falls before its series
+
+const wholeDay = (name, date) => `${name};VALUE=DATE:${date.replaceAll('-', '')}`;
+/** What an expansion can give for a start, and the words for it: how the server returns an all-day
+ *  edited occurrence of a timed series is not recorded, so a date is looked for as a date-time too. */
+function startForms(start) {
+  const key = keyOf(start);
+  if (key.length > 8) return new Map([[key, 'a date-time']]);
+  return new Map([[key, 'a date'], [`${key}T000000Z`, 'a date-time, midnight UTC'], [`${key}T000000`, 'a date-time with no zone, midnight'],
+    [keyOf(`DTSTART;TZID=${RAW_ZONE}:${key}T000000`), 'a date-time, midnight in Sydney']]);
+}
+
+/**
+ * Store one series with its edited occurrences, in the order given, and print what a GET holds and
+ * what the expansion lists. `edits` holds each edited occurrence's word for its title and its lines;
+ * `asks`, what to look for in the expansion: a label, that word (none for the series' own) and the start.
+ */
+async function measureListing(raw, name, { series, edits, window, asks }) {
+  const title = `MCP-146 raw5 ${name}`;
+  const titled = word => `SUMMARY:${title}${word ? ` ${word}` : ''}`;
+  const record = await raw.store(name, RAW_ZONE_DEFINITION, [[...series, titled()], ...edits.map(([word, ...lines]) => [...lines, titled(word)])]);
+  if (!record) return;
+  try {
+    measured('the PUT', accepted(record.put));
+    const { text: got } = await raw.read(record);
+    const stored = recordBlocks(got);
+    measured(`a GET holds, of ${edits.length + 1} event blocks sent`, `${stored.length}: ${compareText(record.text, got)}`);
+    for (const block of stored) console.log(`  ${timesOf(block)}  ${shownLine(prop(block, 'SUMMARY') ?? 'SUMMARY:(none)')}`);
+
+    const { answer, blocks } = await raw.expand(record, daysFrom(...window));
+    measured(`the server's expansion, ${window.join(' to ')}`, answer);
+    for (const block of inOrder(blocks)) console.log(`  ${timesOf(block)}  ${shownLine(prop(block, 'SUMMARY') ?? 'SUMMARY:(none)')}`);
+    // Only an answer that holds this record's data can say an occurrence is not in it.
+    const isRead = /^a response with \d+ event/.test(answer);
+    for (const [label, word, start] of asks) {
+      const forms = startForms(start);
+      const form = blocks.filter(block => prop(block, 'SUMMARY') === titled(word)).map(block => forms.get(keyOf(prop(block, 'DTSTART')))).find(Boolean);
+      measured(`listed: ${label}`, isRead ? yesNo(form) : `not measured, ${answer}`);
+      if (isRead && forms.size > 1) measured(`its start came back as`, form ?? 'none of the forms looked for');
+    }
+  } finally {
+    // What this leaves, the end of the phase removes and reports.
+    await writeRaw('DELETE', record.url).catch(() => undefined);
+  }
+}
+
+async function runRaw5(calendarUrl) {
+  await withRawRecords(calendarUrl, async (raw) => {
+    // Sydney is eleven hours ahead of UTC on every date used here.
+    for (const [what, name, clock] of [
+      ['at 11:00 in Sydney, midnight UTC', 'allday-midnight', '11:00'], ['at 12:00 in Sydney (the control)','allday-later', '12:00'],
+    ]) {
+      const to = onDay('DTSTART', '2027-02-17', clock);
+      await section(`A. An all-day weekly series, the occurrence of 2027-02-10 moved to 2027-02-17, ${what}`, () => measureListing(raw, name, {
+        series: [wholeDay('DTSTART', '2027-02-03'), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=4'],
+        edits: [['edited', to, 'DURATION:PT1H', wholeDay('RECURRENCE-ID', '2027-02-10')]],
+        window: ['2027-01-31', '2027-03-03'],
+        asks: [['the edited occurrence at its own start', 'edited', to], ['the series\' own all-day occurrence of 2027-02-17', undefined, wholeDay('DTSTART', '2027-02-17')]],
+      }));
+    }
+    for (const [what, name, clock] of [
+      ['at 11:00 in Sydney, midnight UTC', 'timed-midnight', '11:00'], ['at 09:00 in Sydney (the control)','timed-earlier', '09:00'],
+    ]) {
+      const to = wholeDay('DTSTART', '2027-02-12');
+      await section(`A. A daily series ${what}, the occurrence of 2027-02-10 made all-day on 2027-02-12`, () => measureListing(raw, name, {
+        series: [onDay('DTSTART', '2027-02-08', clock), 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=7'],
+        edits: [['edited', to, 'DURATION:P1D', onDay('RECURRENCE-ID', '2027-02-10', clock)]],
+        window: ['2027-02-05', '2027-02-18'],
+        asks: [['the edited occurrence at its own start', 'edited', to], [`the series' own occurrence of 2027-02-12 at ${clock}`, undefined, onDay('DTSTART', '2027-02-12', clock)]],
+      }));
+    }
+
+    for (const [what, name, clock] of [['at 10:00, the start Y left', 'vacated', '10:00'], ['at 12:00 (the control)', 'elsewhere', '12:00']]) {
+      const [toX, toY] = [clock, '14:00'].map(time => onDay('DTSTART', '2027-02-12', time));
+      const x = ['X', toX, 'DURATION:PT1H', onDay('RECURRENCE-ID', '2027-02-10', '10:00')];
+      const y = ['Y', toY, 'DURATION:PT1H', onDay('RECURRENCE-ID', '2027-02-12', '10:00')];
+      for (const [order, edits] of [['x-first', [x, y]], ['y-first', [y, x]]]) {
+        await section(`B. A daily series at 10:00, the occurrence of 2027-02-12 moved to 14:00 (Y) and that of 2027-02-10 to 2027-02-12 (X) ${what}; ${order[0].toUpperCase()} stored first`,
+          () => measureListing(raw, `${name}-${order}`, {
+            series: [onDay('DTSTART', '2027-02-08', '10:00'), 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=7'],
+            edits, window: ['2027-02-05', '2027-02-18'],
+            asks: [[`X, on 2027-02-12 at ${clock}`, 'X', toX], ['Y, on 2027-02-12 at 14:00', 'Y', toY]],
+          }));
+      }
+    }
+
+    for (const [what, name, to] of [
+      ['moved to 2027-02-12 at 15:30, before the start', 'start-before', onDay('DTSTART', '2027-02-12', '15:30')],
+      ['left at its own time, after the start (the control)','start-after', onDay('DTSTART', '2027-03-17')],
+    ]) {
+      await section(`C. A weekly series from 2027-03-10 whose rule ends on 2027-02-17, the edited occurrence of 2027-03-17 ${what}`, () => measureListing(raw, name, {
+        series: [LATE_START, 'DURATION:PT1H', untilDay('2027-02-17')],
+        edits: [['edited', to, 'DURATION:PT1H', onDay('RECURRENCE-ID', '2027-03-17')]],
+        window: [LATE_FROM, LATE_TO],
+        asks: [['the edited occurrence at its own start', 'edited', to], ['the series\' first occurrence, on 2027-03-10', undefined, LATE_START]],
+      }));
+    }
+  });
+}
+
+/** `tool`, `app`, `raw2`, `raw3` and `raw4` need the built server; `raw`, `raw5` and `invite` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -1969,6 +2077,7 @@ async function runWrites() {
     return;
   }
   if (MODE === 'raw') return runRaw(calendarUrl);
+  if (MODE === 'raw5') return runRaw5(calendarUrl);
   if (MODE === 'invite') return runInvite(calendarUrl);
   const client = createClient({ env: process.env });
   try {
