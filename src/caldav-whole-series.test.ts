@@ -1206,6 +1206,29 @@ describe('update_calendar_event series: the repeat rule', () => {
     assert.ok(longer.blocks[0].includes('RRULE:FREQ=WEEKLY;UNTIL=20270302T125959Z'));
   });
 
+  it('in a zone this server cannot resolve is kept or taken off, whatever form its end has, and a move names the zone', async () => {
+    for (const zone of ['AUS Eastern Standard Time', 'Made/Up']) {
+      for (const ending of ['COUNT=9', 'UNTIL=20270302T120000Z', 'UNTIL=20270302T120000', 'UNTIL=20270302']) {
+        const rule = `RRULE:FREQ=DAILY;${ending}`;
+        const stored = record([vevent(`DTSTART;TZID=${zone}:20270222T010000`, 'DURATION:PT1H', rule, 'SUMMARY:Planning', 'SEQUENCE:3', ...ALARM)], []);
+        const shown = (await accepted(makeServer(stored).client.getCalendarEventById(UID))).event.recurrenceRule!;
+        for (const fields of [{ title }, { reminders: [], replaceReminders: true }, { title, recurrenceRule: shown }]) {
+          const { blocks } = await changeAll(stored, fields);
+          assert.ok(blocks[0].includes(rule), `${zone} ${ending}`);
+          await accepted(makeServer(stored).client.planCalendarUpdate(UID, { series: true, ...fields }));
+        }
+        const { client, puts } = makeServer(stored);
+        assert.deepEqual((await accepted(client.updateCalendarEvent(UID, { series: true, recurrenceRule: shown }))).unchanged, { of: 'series' });
+        assert.equal(puts.length, 0);
+        const { blocks } = await changeAll(stored, { clearFields: ['recurrenceRule'] });
+        assert.ok(!blocks[0].some(line => line.startsWith('RRULE')));
+        const cannot = new RegExp(`its times are in time zone "${zone}", which this server cannot resolve\\. Nothing was changed\\.$`);
+        const both = { start: '2027-02-22T05:00:00', end: '2027-02-22T06:00:00' };
+        for (const fields of [{ start: both.start }, { start: '2027-02-24T01:00:00', moveSeriesTo: true }, { ...both, timeZone: 'Asia/Tokyo' }]) await refusesAll(stored, fields, cannot);
+      }
+    }
+  });
+
   it('is in the plan only where it is a new one, so that the prompt describes no rule the call leaves alone', async () => {
     const planned = async (rule: string, recurrenceRule: CalendarRecurrenceRule) => {
       const stored = record([vevent(at('DTSTART', '20270121T090000'), 'DURATION:PT1H', `RRULE:${rule}`, 'SUMMARY:Planning', 'SEQUENCE:3')]);

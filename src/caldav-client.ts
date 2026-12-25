@@ -1919,7 +1919,9 @@ function planWholeSeries(
   const newStart = parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:';
   const newFrame = describeDateProperty(newStart);
   const rezones = givesTimes && !endsRepeat && !onOneClock(frame, newFrame);
-  const storedRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', frame.tzid ?? configuredZone, frame.frame);
+  // A zone that cannot be resolved refuses any move, which is all the end in this is read for.
+  const ruleZone = frame.tzid !== undefined && isUsableTimezone(frame.tzid) ? frame.tzid : configuredZone;
+  const storedRule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', ruleZone, frame.frame);
   const blocks = extractVEventBlocks(stored);
   let byMs = 0;
   let isMoved = false;
