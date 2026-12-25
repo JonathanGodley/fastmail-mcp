@@ -11,7 +11,7 @@
 // end: one on the calendar's default reminders, for one occurrence's own reminder, and five for
 // changes to a whole series. It checks each write's SEQUENCE and stamps against the table under
 // "The number and the stamps" in docs/reference/calendar.md, so it needs a build whose
-// update_calendar_event takes `series`, and stops before any write without one. Five more need
+// update_calendar_event takes `series`, and stops before any write without one. Six more need
 // only the calendar `create` minted:
 //
 //   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
@@ -38,6 +38,11 @@
 //           the server does. C: when the rule ends before the series starts and an edited occurrence
 //           was moved to before that start, which settles which edited occurrences survive a start
 //           moved past the rule's end. Each has a control; removes all it makes.
+//   split   Whether Fastmail stores as sent the two records this server writes to change or delete one
+//           occurrence and every later one (`fromOccurrence`). A property the server rewrote, among
+//           those the tool compares, would make the tool undo every such change. Prints the class of
+//           the tool's answer, then what is stored of both records and listed across them. Needs a
+//           build whose two tools take `fromOccurrence`; calls no tool without one. Removes all it makes.
 //   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
 //           to look at in the web app and for later phases. Refuses to add a second of either.
 //
@@ -64,6 +69,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw3    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw4    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw5    [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs split   [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
@@ -116,7 +122,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'invite', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'split', 'invite', 'cleanup', 'mail'];
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
@@ -608,7 +614,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw to raw5, invite: what a write to a stored series does --------------------
+// --- tool, app, raw to raw5, split, invite: what a write to a stored series does -------------
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -734,27 +740,34 @@ const seriesTitled = async (calendarUrl, title) =>
 
 // --- calling the tool
 
-/** The tool's own words in a rejection: the harness gives a JSON-RPC error as its JSON, which
- *  escapes the quotes `publishable` pairs up. */
-function rejectionText(err) {
+/** The tool's own words in a rejection, and the error's code: the harness gives a JSON-RPC error as
+ *  its JSON, which escapes the quotes `publishable` pairs up. Any other rejection is the harness's
+ *  own, the server having gone without answering. */
+function rejectionOf(err) {
   const message = err?.message ?? String(err);
+  const [prefix] = /^JSON-RPC error: /.exec(message) ?? [];
+  if (prefix === undefined) return { message, noAnswer: true };
   try {
-    return JSON.parse(message.replace(/^JSON-RPC error: /, '')).message ?? message;
+    const { message: said = message, code } = JSON.parse(message.slice(prefix.length));
+    return { message: said, code };
   } catch {
-    return message;
+    return { message };
   }
 }
 
 async function callTool(client, name, args) {
   try {
     const res = await client.call(name, args);
-    return { failed: Boolean(res.isError), message: text(res) };
+    return { failed: Boolean(res.isError), message: text(res), data: res.content?.[1]?.text };
   } catch (err) {
-    return { failed: true, message: rejectionText(err) };
+    const rejection = rejectionOf(err);
+    if (rejection.noAnswer) check(`${name} answered`, false, publishable(rejection.message));
+    return { failed: true, ...rejection };
   }
 }
 
-function verdictOf({ failed, message }) {
+function verdictOf({ failed, message, noAnswer }) {
+  if (noAnswer) return 'no answer';
   if (!failed) {
     return /^(Not confirmed|Not as asked)/.exec(message)?.[0] ?? (message.startsWith('Calendar event updated.') ? 'updated'
       : message.startsWith('Nothing was written:') ? 'nothing written' : 'unrecognised');
@@ -1345,12 +1358,11 @@ async function withRawRecords(calendarUrl, run) {
   }
 }
 
-/** The records this run made to remove: by UID, or by title when this server made them. */
-const rawRecordsLeft = async calendarUrl => (await fetchResources(calendarUrl)).filter(({ data }) => {
-  const series = seriesBlock(recordBlocks(data));
-  const [uid, title] = ['UID', 'SUMMARY'].map(name => prop(series, name) ?? '');
-  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (/^SUMMARY:MCP-146 (raw2|tool) /.test(title) && title.endsWith(RUN));
-}).map(({ href }) => abs(href));
+/** The records this run made to remove: by UID, or by the title of any block when this server made them. */
+const rawRecordsLeft = async calendarUrl => (await fetchResources(calendarUrl)).filter(({ data }) => recordBlocks(data).some((block) => {
+  const [uid, title] = ['UID', 'SUMMARY'].map(name => prop(block, name) ?? '');
+  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (/^SUMMARY:MCP-146 (raw2|tool|split) /.test(title) && title.endsWith(RUN));
+})).map(({ href }) => abs(href));
 
 /** Two texts of a record compared: byte for byte, else the property names that differ. */
 function compareText(sent, got) {
@@ -2069,7 +2081,175 @@ async function runRaw5(calendarUrl) {
   });
 }
 
-/** `tool`, `app`, `raw2`, `raw3` and `raw4` need the built server; `raw`, `raw5` and `invite` do not. */
+// --- split: one occurrence and every later one, changed or deleted through this server's tools
+
+/** The class of the tool's answer, by its leading words after what a thrown error is wrapped in. A
+ *  refused argument only ends with "Nothing was changed." */
+function splitOutcome({ failed, message, noAnswer }) {
+  if (noAnswer) return 'no answer';
+  const said = message.replace(/^(MCP error -?\d+: )?(Tool execution failed: )?/, '');
+  return /^(Not confirmed|Not as asked|Nothing was changed|Nothing was written)/.exec(said)?.[0] ?? (failed ? 'refused'
+    : /^(Calendar event updated\.|Deleted the occurrence of)/.test(said) ? 'done' : 'unrecognised');
+}
+
+/** One block's reminders: those the probe invented by action, trigger and whether the id line is the
+ *  one it sent (`idLine`), any other only counted. */
+function splitReminders(block, idLine) {
+  const flag = flagOf(block);
+  if (flag === 'TRUE') return `on the calendar's defaults, ${block.alarms.length} alarm(s)`;
+  const invented = block.alarms.filter(alarm => valueOf(linesNamed(alarm, 'TRIGGER')[0]) === '-PT37M');
+  const said = invented.map((alarm) => {
+    const id = linesNamed(alarm, 'UID')[0];
+    return `${linesNamed(alarm, 'ACTION')[0] ?? 'no ACTION'} TRIGGER -PT37M, ${id === undefined ? 'no id line' : id === idLine ? 'the id line sent' : 'an id line that was not sent'}`;
+  });
+  const others = block.alarms.length - invented.length;
+  return `flag ${flag}; ${[...said, ...(others ? [`${others} alarm(s) the probe did not send`] : [])].join('; ') || 'no alarm'}`;
+}
+
+const linkKinds = block => linesNamed(block.lines, 'RELATED-TO')
+  .map(line => /;RELTYPE="?(FIRST|NEXT|PARENT|CHILD|SIBLING)"?[;:]/i.exec(line)?.[1] ?? 'of another kind or none').join('+') || 'none';
+
+/** What a GET holds of each record, and what the expansion lists across them. `records` maps a name to one. */
+async function printSplit(raw, records, { window, idLine }) {
+  const listed = [];
+  for (const [name, record] of Object.entries(records)) {
+    const blocks = recordBlocks((await raw.read(record)).text);
+    const perBlock = (label, say) => measured(`${name}, ${label} per block`, blocks.map(say).join(' | '));
+    measured(`${name}: event blocks`, blocks.length);
+    for (const block of blocks) {
+      console.log(`  ${timesOf(block)}  ${['RRULE', 'EXDATE', 'SUMMARY'].flatMap(line => linesNamed(block.lines, line)).map(line => shownLine(line)).join('  ')}`);
+    }
+    measured(`${name}: rule`, linesNamed(seriesBlock(blocks)?.lines ?? [], 'RRULE').map(line => shownLine(line)).join(' and ') || 'none');
+    perBlock('related-to link', linkKinds);
+    perBlock('SEQUENCE', numberIn);
+    perBlock('reminders', block => splitReminders(block, idLine));
+    const { answer, blocks: shown } = await raw.expand(record, daysFrom(...window));
+    if (!shown.length) measured(`${name}: listed by the server's expansion`, `nothing, ${answer}`);
+    listed.push(...shown.map(block => ({ name, block })));
+  }
+  const starts = listed.map(({ block }) => keyOf(prop(block, 'DTSTART')) ?? '');
+  measured(`occurrences listed across the records, ${window.join(' to ')}`, `${listed.length}, at ${new Set(starts).size} different starts`);
+  listed.map(({ name, block }, i) => ({ start: starts[i], line: `  ${name}: ${timesOf(block)}  ${shownLine(prop(block, 'SUMMARY') ?? 'SUMMARY:(none)')}` }))
+    .sort((a, b) => a.start.localeCompare(b.start)).forEach(({ line }) => console.log(line));
+}
+
+/** Call one of the two tools with `fromOccurrence` and print the class of its answer. */
+async function callFrom(client, tool, record, from, args = {}) {
+  if (!isMinted(new URL('.', record.url).href)) throw new Error('refusing a write outside a collection this probe minted');
+  const answer = await callTool(client, tool, { eventId: record.url, fromOccurrence: isoOf(keyOf(from)), ...args });
+  const outcome = splitOutcome(answer);
+  measured('the tool\'s answer', outcome);
+  if (outcome === 'no answer') return { ...answer, outcome };
+  measured('it arrived as an internal error (code -32603)', yesNo(answer.code === -32603 || /^MCP error -32603: /.test(answer.message)));
+  if (outcome !== 'done') measured('it says a record is stored as something else than was sent', yesNo(answer.message.includes('what the calendar server now holds is')));
+  return { ...answer, outcome };
+}
+
+/** The new series an update made: by the id in its answer, else as a record of this run's that is
+ *  none of `known`. */
+async function newSeriesOf({ calendarUrl }, answer, known) {
+  const isKnown = url => known.some(record => pathOf(record.url) === pathOf(url) || record.uid === url);
+  const id = [...answer.message.matchAll(/event id:? "([^"]+)"/gi)].map(([, found]) => found).find(found => !isKnown(found));
+  if (id !== undefined) {
+    const url = new URL(`${encodeURIComponent(id)}.ics`, calendarUrl).href;
+    if (isMinted(new URL('.', url).href) && succeeded(await dav('GET', url))) {
+      measured('the new series is found by', 'the id in the answer');
+      return { url, uid: id };
+    }
+  }
+  const url = (await rawRecordsLeft(calendarUrl)).find(found => !isKnown(found));
+  measured('the new series is found by', `${url ? 'listing the calendar' : 'nothing: no new record is in the calendar'}, the answer giving ${id === undefined ? 'no id' : 'an id with no record'}`);
+  return url && { url };
+}
+
+const SPLIT_ID_LINE = `UID:mcp-146-split-alarm-${RUN}`;
+const splitAlarm = (...idLine) => ['BEGIN:VALARM', ...idLine, 'TRIGGER;RELATED=START:-PT37M', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+const splitTitle = (name, word) => `MCP-146 split ${name}${word ? ` ${word}` : ''} ${RUN}`;
+const SPLIT_WINDOW = ['2027-01-31', '2027-03-28'];
+
+async function runSplit(client, calendarUrl) {
+  const context = { client, calendarUrl };
+  const there = new Set((await fetchResources(calendarUrl)).map(({ href }) => pathOf(href)));
+  const weekly = (date, ...rule) => [onDay('DTSTART', date), 'DURATION:PT1H', ['RRULE:FREQ=WEEKLY', ...rule].join(';')];
+  const editedOn = (name, date, ...more) => [onDay('DTSTART', date), 'DURATION:PT1H', onDay('RECURRENCE-ID', date), `SUMMARY:${splitTitle(name, 'edited')}`, ...more];
+
+  await withRawRecords(calendarUrl, async (raw) => {
+    /** One case: a record made for it, and everything this run left in the calendar removed after it. */
+    const splitCase = (what, name, blocks, run, headers) => section(what, async () => {
+      try {
+        const record = await raw.store(`split-${name}`, RAW_ZONE_DEFINITION, blocks, headers);
+        if (record) await run(record);
+      } finally {
+        // The end of the phase tries again, and reports what is still there.
+        for (const url of await rawRecordsLeft(calendarUrl).catch(() => [])) await writeRaw('DELETE', url).catch(() => undefined);
+      }
+    });
+    /** An update from `from`, and what it leaves; `known` holds the records there before it. */
+    const updateFrom = async (record, from, args, known = [record], options = {}) => {
+      const answer = await callFrom(client, 'update_calendar_event', record, from, args);
+      if (options.says && !answer.noAnswer) measured(`it says "${options.says}"`, yesNo(answer.message.includes(options.says)));
+      const made = await newSeriesOf(context, answer, known);
+      if (made) raw.adopt(made.url);
+      await printSplit(raw, { original: record, ...(made ? { 'new series': made } : {}) }, { window: SPLIT_WINDOW, ...options });
+      return made;
+    };
+
+    const s1 = [[...weekly('2027-02-03'), `SUMMARY:${splitTitle('S1')}`]];
+    await splitCase('S1. A weekly series with no end, a title change from the 3rd occurrence', 's1', s1, async (record) => {
+      const made = await updateFrom(record, onDay('DTSTART', '2027-02-17'), { title: splitTitle('S1', 'later') });
+      console.log('\nS7. The same call again, from the original\'s 2nd occurrence, now its last');
+      await updateFrom(record, onDay('DTSTART', '2027-02-10'), { title: splitTitle('S1', 'later') }, [record, ...(made ? [made] : [])],
+        { says: 'that is its last occurrence' });
+    });
+    await splitCase('S7. A series already split from its 5th occurrence, split again from its 2nd', 's7', [[...weekly('2027-02-03'), `SUMMARY:${splitTitle('S7')}`]], async (record) => {
+      const made = await updateFrom(record, onDay('DTSTART', '2027-03-03'), { title: splitTitle('S7', 'later') });
+      console.log('\nThe second split');
+      await updateFrom(record, onDay('DTSTART', '2027-02-10'), { title: splitTitle('S7', 'between') }, [record, ...(made ? [made] : [])]);
+    });
+
+    await splitCase('S2. A daily series of 8 with an exclusion and an edited occurrence each side, a time change from the 4th', 's2', [
+      [onDay('DTSTART', '2027-02-08'), 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=8', onDay('EXDATE', '2027-02-09'), onDay('EXDATE', '2027-02-13'), `SUMMARY:${splitTitle('S2')}`],
+      editedOn('S2', '2027-02-10'), editedOn('S2', '2027-02-14'),
+    ], record => updateFrom(record, onDay('DTSTART', '2027-02-11'),
+      Object.fromEntries([['start', '13:00'], ['end', '14:00']].map(([side, clock]) => [side, isoOf(keyOf(onDay('DTSTART', '2027-02-11', clock)))]))));
+
+    await splitCase('S3. A series on the calendar\'s defaults, an edited occurrence after the cut with its own reminder, a title change from the 2nd', 's3', [
+      [...weekly('2027-02-03', 'COUNT=6'), `SUMMARY:${splitTitle('S3')}`, DEFAULTS_FLAG], editedOn('S3', '2027-02-17', FLAG_OFF, ...splitAlarm()),
+    ], async (record) => {
+      measured('before the call, reminders per block', recordBlocks((await raw.read(record)).text).map(block => splitReminders(block)).join(' | '));
+      await updateFrom(record, onDay('DTSTART', '2027-02-10'), { title: splitTitle('S3', 'later') });
+    }, KEEP_FLAG);
+
+    await splitCase('S4. An edited occurrence after the cut whose reminder has an id line, a title change from the 2nd', 's4', [
+      [...weekly('2027-02-03', 'COUNT=6'), `SUMMARY:${splitTitle('S4')}`], editedOn('S4', '2027-02-17', ...splitAlarm(SPLIT_ID_LINE)),
+    ], async (record) => {
+      const options = { idLine: SPLIT_ID_LINE };
+      measured('before the call, reminders per block', recordBlocks((await raw.read(record)).text).map(block => splitReminders(block, options.idLine)).join(' | '));
+      await updateFrom(record, onDay('DTSTART', '2027-02-10'), { title: splitTitle('S4', 'later') }, [record], options);
+    });
+
+    await splitCase('S5. An all-day series ending on a date, made timed from the 3rd', 's5', [
+      [wholeDay('DTSTART', '2027-02-03'), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;UNTIL=20270303', `SUMMARY:${splitTitle('S5')}`],
+    ], record => updateFrom(record, wholeDay('DTSTART', '2027-02-17'), { start: '2027-02-17T09:00:00', end: '2027-02-17T10:00:00', timeZone: RAW_ZONE }));
+
+    await splitCase('S6. delete_calendar_event from the 3rd of a series with an edited occurrence after the cut', 's6', [
+      [...weekly('2027-02-03', 'COUNT=6'), `SUMMARY:${splitTitle('S6')}`], editedOn('S6', '2027-02-24'),
+    ], async (record) => {
+      const { data, noAnswer } = await callFrom(client, 'delete_calendar_event', record, onDay('DTSTART', '2027-02-17'));
+      let previous;
+      try {
+        previous = JSON.parse(data ?? '{}').previousICalendar;
+      } catch { /* Said below as a field that is not there. */ }
+      if (!noAnswer) measured('the answer has a previousICalendar', typeof previous === 'string' ? `yes, with ${recordBlocks(previous).length} event block(s)` : 'no');
+      await printSplit(raw, { original: record }, { window: SPLIT_WINDOW });
+    });
+  });
+
+  const added = (await fetchResources(calendarUrl)).filter(({ href }) => !there.has(pathOf(href))).length;
+  check('the calendar holds no record that was not there before this phase', added === 0, `${added} found${added ? ', left for `cleanup`' : ''}`);
+}
+
+/** `tool`, `app`, `raw2` to `raw4` and `split` need the built server; `raw`, `raw5` and `invite` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -2082,7 +2262,13 @@ async function runWrites() {
   const client = createClient({ env: process.env });
   try {
     await client.init();
-    const update = (await client.list()).tools.find(t => t.name === 'update_calendar_event');
+    const { tools } = await client.list();
+    const update = tools.find(t => t.name === 'update_calendar_event');
+    const remove = tools.find(t => t.name === 'delete_calendar_event');
+    if (MODE === 'split' && ![update, remove].every(tool => 'fromOccurrence' in (tool?.inputSchema?.properties ?? {}))) {
+      check('the built server\'s update_calendar_event and delete_calendar_event take fromOccurrence', false, 'no call was made: build a version that has it first');
+      return;
+    }
     // A build without `occurrence` would drop it and act on the whole series, and one without
     // `series` numbers and stamps a record by other rules than those `tool` checks.
     const needed = ['occurrence', ...(MODE === 'tool' ? ['series'] : [])];
@@ -2094,7 +2280,7 @@ async function runWrites() {
       console.error('\nStopping: nothing was written.');
       return;
     }
-    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3, raw4: runRaw4 }[MODE](client, calendarUrl, zone);
+    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3, raw4: runRaw4, split: runSplit }[MODE](client, calendarUrl, zone);
   } finally {
     client.close();
   }
