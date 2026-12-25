@@ -234,16 +234,16 @@ rows.
 | All-day **daily series** across the same DST change | `DTSTART;VALUE=DATE:20261003` + `DURATION:P1D` + `RRULE:FREQ=DAILY;COUNT=3` + `TRANSP:TRANSPARENT` |
 
 **On a timed series `UNTIL` is UTC, and it is the last second of the chosen local day.** The picker
-was given a date, "Last occurs on Wed, 23 Sep 2026", and the client wrote `UNTIL=20260923T135959Z`, 23:59:59 on the
-23rd in `Australia/Sydney`, converted to UTC. So among the values that *schedule* the series,
-`UNTIL` is the one the client writes as a `Z` (the housekeeping timestamps are UTC too; see "The
-client never writes a floating or absolute time" below), and the bound it means is a whole local
-day rather than the series' own clock time. Note also what is **absent**: the weekly rule carries no
-`BYDAY`, so the weekday is taken from `DTSTART` and a reader must not expect the rule to restate it.
-The monthly "3rd Tuesday" rule does carry `BYDAY=3TU`, because there the weekday is not derivable
-from `DTSTART` alone. Reading the series back, the client's own popup rendered the `UNTIL` as a
-count plus a last date ("It occurs 5 times, starting on Wed, Aug 26, 2026 and last occurring on
-Wed, Sep 23, 2026"), so a count in the UI is not evidence of a `COUNT` on the wire.
+was given a date, "Last occurs on Wed, 23 Sep 2026", and the client wrote `UNTIL=20260923T135959Z`,
+23:59:59 on the 23rd in `Australia/Sydney`, converted to UTC. So among the values that *schedule* the
+series, `UNTIL` is the one the client writes as a `Z` (the housekeeping timestamps are UTC too; see
+"No event the client created here has a floating or absolute time" below), and the bound it means is
+a whole local day rather than the series' own clock time. Note also what is **absent**: the weekly
+rule carries no `BYDAY`, so the weekday is taken from `DTSTART` and a reader must not expect the rule
+to restate it. The monthly "3rd Tuesday" rule does carry `BYDAY=3TU`, because there the weekday is
+not derivable from `DTSTART` alone. Reading the series back, the client's own popup rendered the
+`UNTIL` as a count plus a last date ("It occurs 5 times, starting on Wed, Aug 26, 2026 and last
+occurring on Wed, Sep 23, 2026"), so a count in the UI is not evidence of a `COUNT` on the wire.
 
 **A DST boundary leaves no trace in an all-day value.** Both October fixtures run across the Sydney
 transition (DST starts 02:00 on Sun 4 Oct 2026) and neither records it: the single event is
@@ -255,8 +255,9 @@ date-only reading in the window filter safe across one.
 **No event the client created here has a floating or absolute time.** Every timed value in all six is
 an IANA zone *name* plus a local wall clock. Not one `Z` form, not one numeric offset, not one bare
 `DTSTART:20260822T090000`. The one floating start measured came from a later change, on an edited
-occurrence of a timed series switched to all day (see ["Editing a whole
-series"](#editing-a-whole-series)). The claim is about the values that *schedule* an event —
+occurrence of a timed series switched to all day (see
+["Editing a whole series"](#editing-a-whole-series)). The zone picker does offer "Floating time" †; it was not chosen,
+so what that stores is unmeasured. The claim is about the values that *schedule* an event —
 `DTSTART`, `DTEND`, `RECURRENCE-ID`, `EXDATE`, and a recurrence rule's own bound — and it survives
 the second pass, where the only `Z` among them is the `UNTIL`. Read it as scoped to those values, not
 to the resource: the housekeeping timestamps (`CREATED`, `DTSTAMP`, `LAST-MODIFIED`, `TZUNTIL`) are
@@ -603,12 +604,13 @@ Measured on 2026-12-25, with "This event only":
   with `DTSTART` `20270310T140000`; on another, the third moved a day earlier became `RECURRENCE-ID`
   `20270317T140000` with `DTSTART` `20270316T140000`. Neither gained an `EXDATE`. Both times the app
   shows two events side by side on the shared day and none on the day left †.
-- **One occurrence's own reminder takes that occurrence alone off the default reminders.** On two series
-  that followed the calendar's defaults, one occurrence was set to 2 hours before. Its block then had
-  no `X-JMAP-USEDEFAULTALERTS` line and one alarm, `TRIGGER;RELATED=START:-PT2H` with
+- **One occurrence's own reminder takes that occurrence alone off the default reminders.** On two
+  series that followed the calendar's defaults, one occurrence was set to 2 hours before. Its block
+  then had no `X-JMAP-USEDEFAULTALERTS` line and one alarm, `TRIGGER;RELATED=START:-PT2H` with
   `DESCRIPTION:Reminder`. The series block, and on one of the two another edited occurrence, kept the
-  flag `TRUE` and the default alarm. A CalDAV write of the same change does more: see
-  ["One occurrence's reminder and the default reminders"](#one-occurrences-reminder-and-the-default-reminders).
+  flag `TRUE` and the default alarm. A CalDAV write of the same change does more, unless a request
+  header stops it: see ["One occurrence's reminder and the default
+  reminders"](#one-occurrences-reminder-and-the-default-reminders).
 - The form for one occurrence shows All day and Calendar greyed out, and has no repeat section. †
 
 ### Editing a whole series
@@ -666,10 +668,12 @@ occurrences under "The event does not occur on:", each with an x †.
 | Rule, every week to every other week | `RRULE:FREQ=WEEKLY;INTERVAL=2`. `EXDATE`s and edited occurrences stayed as stored, including those on dates the new rule drops; the app still showed such an edited occurrence |
 | Repeat turned off | One event at the series' first start, with no `RRULE`, no `EXDATE` and no edited occurrence |
 
-**An edited occurrence's own value lasts only while it differs from the series'.** The occurrence set
+**An edited occurrence's own free/busy lasted only until the series matched it.** The occurrence set
 free by itself, above, stayed free while the series was made free, and then became busy with it. The
 rows above fit one reading: an edited occurrence takes a change to a field when its value equals the
-series' at that moment.
+series' at that moment. That a value once its own is lost this way was seen for free/busy only, and the
+default alarm on a switch to all day does not fit the reading: an edited occurrence kept the one it had
+shared with the series (see the floating occurrence, below).
 
 **Turning repeat off left the series' own first occurrence in every case tried.** Three weekly series
 from 11 January 2027 were each changed this way, with no warning †:
@@ -727,8 +731,8 @@ whole. The two that were timed started in `Australia/Sydney`, at 11:00 and at 12
 **An edited occurrence with its own time stays timed in a series made all-day, and becomes
 floating.** Its block then had `DTSTART:20270208T123000`, with no zone and no `Z`, beside
 `RECURRENCE-ID;VALUE=DATE:20270208`, `DURATION:P1D` and `SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE`. It
-took the series' `TRANSP:TRANSPARENT` but kept the timed default alarm, `-PT1H`. The app shows it
-across both 8 and 9 February. †
+took the series' `TRANSP:TRANSPARENT` but kept the timed default alarm, `-PT1H`, which had been the
+series' too until the switch made that `-PT15H`. The app shows it across both 8 and 9 February. †
 
 In the other direction the edited occurrence took everything but the 9:00 start: `DURATION:PT1H`,
 `TRANSP:OPAQUE` and `-PT1H`.
@@ -815,8 +819,9 @@ The new record's `CREATED` is the original's.
 
 ### Sequence numbers on a series
 
-Measured on 2026-12-25. Every block of a record carried the same `SEQUENCE` in every read, and every
-row was seen with one write between two reads.
+Measured on 2026-12-25. Every block of a record carried the same `SEQUENCE` in every read. Every
+row was seen with one write between two reads, except a delete as the first one-occurrence change: there
+the series was made and the occurrence deleted before the first read.
 
 | Change | `SEQUENCE` |
 | --- | --- |
@@ -847,6 +852,7 @@ reminder, and a reminder on an occurrence already edited raised nothing.
 - A whole-series zone change other than from Sydney to Hong Kong.
 - A whole-series zone change, or turning all day on or off, where an edited occurrence has only its own
   title.
+- What is stored when "Floating time" is chosen in the zone picker.
 - What is stored for a start in the hour Sydney skips; only New York's was read.
 - `SEQUENCE` after a one-occurrence edit other than the title and reminder changes above, once the
   first has been made, and after a first one-occurrence change to a series already above 0.
@@ -1103,7 +1109,7 @@ raw CalDAV `GET` and `PUT` in collections the probe made and deleted.
   with a plain `TRUE` flag gave none. On an event with an explicit alarm and no flag, stripping the
   alarm and adding a `TRUE` flag also gave none. So a `PUT` cannot put an existing event back on its
   calendar's defaults. On a series, a `PUT` that gives one occurrence its own reminder does this to
-  the whole record, though the web app's own change does not: see
+  the whole record, unless a request header stops it, and the web app's own change does not: see
   [below](#one-occurrences-reminder-and-the-default-reminders).
 - **Explicit alarms are stored as sent**: a `DISPLAY` alarm, an `EMAIL` alarm with an `ATTENDEE` equal
   to the CalDAV login, and an `EMAIL` alarm with no `ATTENDEE`.
@@ -1182,10 +1188,11 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 ## The platform: writing and expanding a repeating event
 
 **Measured on 2026-12-25** by `scripts/probes/server-authored-series.probe.mjs`
-([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account, no series with
-guests. Its phases are named below: `create` and `tool` wrote through this server's own tools, `app`
-through them on two series made by hand in the web client, and `raw` by the probe's own CalDAV
-requests, on invented series of four occurrences. "Lists" means the server's own expansion.
+([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Only `invite` wrote
+events with guests. Its phases are named below: `create` and `tool` wrote through this server's own
+tools, `app` through them on two series made by hand in the web client, `raw` by the probe's own
+CalDAV requests, on invented series of four occurrences, and `raw2` and `invite` by its own requests
+on the events described where they are named. "Lists" means the server's own expansion.
 
 ### Through this server's tools
 
@@ -1216,7 +1223,13 @@ to `FALSE` on **every** block: the series, the occurrence edited before, and the
 web app making the same change takes the flag off the changed occurrence's block alone (see
 ["Editing one occurrence of a series"](#editing-one-occurrence-of-a-series)).
 
-**The other occurrences kept their reminders.** Their blocks still held the alarm marked as the
+**The request header `X-Cyrus-rewrite-usedefaultalerts: F` stops this** (`raw2`). Two weekly series
+following the defaults were each sent a `PUT` adding one edited occurrence with its own reminder, the
+series block's flag `TRUE` and the edited block's `FALSE`. Without the header the series block came back
+`FALSE`, as above; with it, the series block came back `TRUE`. Both kept every alarm as sent, and
+neither answer carried an `ETag`. One series was tried each way.
+
+**The other occurrences kept their reminders** (`app`). Their blocks still held the alarm marked as the
 default, and the flag and `SEQUENCE` were all that differed on them. Of the 28 other occurrences
 listed of the weekly series, and the 3 of the daily one, every one still had its reminder, at the same
 time; each did differ in some other property besides `SEQUENCE`, which the run did not name. What a later change to the calendar's defaults does to them was not tried.
@@ -1267,6 +1280,27 @@ One new record without the default-reminders flag and one with it, each then cha
 - **One record can be expanded alone**, by a `calendar-multiget` carrying `expand`, or by a
   `calendar-query` filtered to its `UID`, with or without a time range beside the filter. Each answered
   that record only, with the same occurrences as a query over the whole calendar.
+
+### A write with no time zone definition
+
+**The server adds none** (`raw2`). A timed event whose start and end name a zone, sent with no
+`VTIMEZONE`, was accepted, the answer carrying an `ETag`, and read back with none. That held for five new
+events: in `Australia/Sydney`, weekly with no end, weekly four times and not repeating; and weekly with
+no end in `America/New_York` and in `Asia/Hong_Kong`. So the definitions on
+[the web app's own events](#the-stored-time-zone-definition) are not something the server adds to a
+CalDAV write.
+
+**A definition this server generates is kept as it is.** The one `create_calendar_event` wrote for a
+weekly Sydney series with no end, 1,210 lines, was stored as generated, and came back as sent when the
+probe `PUT` a new event carrying it.
+
+### A repeating invitation written by hand
+
+Two weekly invitations with no end, from an organiser at `.invalid` with this account among the guests,
+one of them with an edited occurrence and an `EXDATE`, were each sent as a new record with
+`Scheduling-Enabled: F` and `Schedule-Reply: F` (`invite`). Both were stored (`201`), with no `ETag` in
+the answer, and read back as sent, the time zone definition included, but for a comma in one title that
+came back escaped. Whether either write caused any mail was not checked.
 
 ### A time zone definition that contradicts its name
 
