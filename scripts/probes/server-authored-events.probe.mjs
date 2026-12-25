@@ -43,7 +43,7 @@
 // The writes go through the BUILT server over the MCP harness; the collection plumbing and the
 // read-back are raw CalDAV, so none of our parsing sits between the store and the dump.
 
-import { makeChecker, text, jsonOf } from './probelib.mjs';
+import { makeChecker, mintedPath, text, jsonOf } from './probelib.mjs';
 import { createClient } from '../mcp-harness.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
@@ -198,11 +198,7 @@ function calendarIsListed(body, url) {
 
 // PROVENANCE: only a collection on a minted path is eligible to be written into or deleted.
 const MINTED_PREFIX = 'mcp-164-';
-const mintedSegment = () => `${MINTED_PREFIX}${Date.now()}`;
-const isMinted = url => {
-  const segments = new URL(url).pathname.split('/').filter(Boolean);
-  return (segments.at(-1) ?? '').startsWith(MINTED_PREFIX);
-};
+const { mintedSegment, isMinted } = mintedPath(MINTED_PREFIX);
 
 // The four reference shapes, dated from TODAY: anchored on the next Wednesday at least two
 // days out, clear of today's real entries and all in one week view.

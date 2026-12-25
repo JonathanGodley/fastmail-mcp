@@ -15,6 +15,18 @@ export function makeChecker() {
   return { check, failures: () => fails };
 }
 
+// PROVENANCE for a probe that deletes a whole calendar collection: only a collection whose last
+// path segment starts with the probe's own prefix is eligible to be written into or deleted.
+export function mintedPath(prefix) {
+  return {
+    mintedSegment: () => `${prefix}${Date.now()}`,
+    isMinted: url => {
+      const segments = new URL(url).pathname.split('/').filter(Boolean);
+      return (segments.at(-1) ?? '').startsWith(prefix);
+    },
+  };
+}
+
 // First content item's text from an MCP tool result.
 export const text = r => r?.content?.[0]?.text ?? '';
 
