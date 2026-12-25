@@ -225,6 +225,24 @@ describe('update_calendar_event series: a field change', () => {
     assert.deepEqual(flags((await changeAll(record([series]), { clearFields, ...fields })).blocks), ['FALSE']);
   });
 
+  it('what an edited occurrence takes is judged by its value now, a field at a time', async () => {
+    const free = (block: string[]) => (block.some(l => l.startsWith('TRANSP')) ? swapped(block, { TRANSP: 'TRANSP:TRANSPARENT' }) : inserted(block, 'TRANSP:TRANSPARENT'));
+    const busyOf = (blocks: string[][]) => blocks.map(b => b.includes('TRANSP:TRANSPARENT') ? 'free' : 'busy');
+    // Set free by itself: it stays free while the series is busy, and goes back to busy with a series that has been free since.
+    assert.deepEqual(busyOf((await changeAll(record([SERIES, free(FOLLOWER)]), { title })).blocks), ['busy', 'free']);
+    assert.deepEqual(busyOf((await changeAll(record([free(SERIES), free(FOLLOWER), OWN]), { transparency: 'busy' })).blocks), ['busy', 'busy', 'busy']);
+    assert.deepEqual(busyOf((await changeAll(record([SERIES, free(FOLLOWER), OWN]), { transparency: 'free' })).blocks), ['free', 'free', 'free']);
+    // The same reminders are not the same where only one of the two follows the calendar's defaults.
+    const follows = (block: string[]) => inserted(block, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE');
+    const triggers = (block: string[]) => block.filter(l => l.startsWith('TRIGGER'));
+    const { blocks } = await changeAll(record([follows(SERIES), FOLLOWER, follows(swapped(FOLLOWER, { RECURRENCE: at('RECURRENCE-ID', '20270204T090000'), DTSTART: at('DTSTART', '20270204T090000') }))]),
+      { reminders: [], replaceReminders: true });
+    assert.deepEqual(blocks.map(triggers), [[], ['TRIGGER;RELATED=START:-PT15M'], []]);
+    // One field of its own does not keep it from the others.
+    const mixed = (await changeAll(EDITED, { title, location: 'Room 9', start: '2027-01-07T11:00:00' })).blocks[1];
+    for (const line of ['SUMMARY:New', 'LOCATION:Room 2', at('DTSTART', '20270128T110000')]) assert.ok(mixed.includes(line), line);
+  });
+
   it('leaving the calendar\'s default reminders is not said where no block that changed followed them', async () => {
     const following = inserted(OWN, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE');
     const { result } = await changeAll(record([SERIES, following]), { reminders: [{ amount: 15, unit: 'minutes' }, { amount: 1, unit: 'hours' }] });
@@ -474,6 +492,18 @@ describe('update_calendar_event series: a move', () => {
     assert.equal(await ruleAfter(until('20270130'), { start }), 'RRULE:FREQ=WEEKLY;UNTIL=20270130T125959Z');
     const newYork = until('99991231T100000Z').map(l => l.replace(SYDNEY, 'America/New_York'));
     assert.equal(await ruleAfter(newYork, { start: '2027-01-08T01:30:00+00:00', moveSeriesTo: undefined }), 'RRULE:FREQ=WEEKLY;UNTIL=99991231T100000Z');
+  });
+
+  it('a rule that counts its occurrences, or ends on a date, keeps its end on a move, and a date move keeps an end it may have', async () => {
+    const ruleOf = (blocks: string[][]) => blocks[0].find(l => l.startsWith('RRULE'));
+    const counted = 'RRULE:FREQ=WEEKLY;COUNT=9';
+    for (const fields of [{ start: '2027-01-07T11:00:00' }, { start: '2027-01-09T11:00:00', moveSeriesTo: true }]) {
+      assert.equal(ruleOf((await changeAll(record([swapped(SERIES, { RRULE: counted })]), fields)).blocks), counted);
+    }
+    // The end is judged on the series' clock: 12:59:59 UTC is the last second of a day in Sydney, and 23:59:59 UTC is not.
+    const ends = async (until: string) => ruleOf((await changeAll(record([swapped(SERIES, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${until}` })]), { start: '2027-01-07T08:00:00' })).blocks);
+    assert.equal(await ends('20270228T125959Z'), 'RRULE:FREQ=WEEKLY;UNTIL=20270228T125959Z');
+    assert.equal(await ends('20270228T235959Z'), 'RRULE:FREQ=WEEKLY;UNTIL=20270301T125959Z');
   });
 
   it('a definition that runs out is made again to reach every block, and one nothing uses goes', async () => {
@@ -1007,6 +1037,12 @@ describe('a whole-series write judged by what the server then stores', () => {
     const monthly = record([swapped(SERIES, { RRULE: 'RRULE:FREQ=MONTHLY;BYDAY=+1TH', EXDATE: undefined })]);
     assert.equal(await readsAs(monthly, { title }, sent => sent.replace('+1TH', '1TH')), undefined);
     assert.match(await readsAs(monthly, { title }, sent => sent.replace('+1TH', '-1TH')) ?? 'reported as done', /^Not confirmed/);
+  });
+
+  it('a series in a time zone this server cannot resolve is judged as any other', async () => {
+    const nowhere = record([SERIES.map(l => l.replace(SYDNEY, 'AUS Eastern Standard Time'))], []);
+    assert.equal(await readsAs(nowhere, { title }, sent => sent), undefined);
+    assert.match(await readsAs(nowhere, { title }, sent => sent.replace('Standard Time:20270107T09', 'Standard Time:20270107T10')) ?? 'reported as done', /^Not confirmed/);
   });
 
   it('a change of reminders is judged on the reminders, and nothing on the number', async () => {
