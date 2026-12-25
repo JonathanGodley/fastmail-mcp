@@ -1194,7 +1194,7 @@ function findStringifyAliases(source: string): number[] {
 // for a payload serialisation leaves the count at 1 and passes. Everything else has to go
 // through toolJson / redactedJson (see the header for what that does and does not buy).
 const NON_PAYLOAD_STRINGIFY: Record<string, { count: number; why: string }> = {
-  'caldav-client.ts': { count: 1, why: 'the last-resort sort key for calendar rows, never emitted' },
+  'caldav-client.ts': { count: 2, why: 'the last-resort sort key for calendar rows, and the form two reminder lists are compared in; neither is emitted' },
   'coerce.ts': { count: 2, why: 'the seams themselves - toolJson and redactedJson' },
   'contact-card.ts': { count: 1, why: 'echoEntry, which quotes a dropped/added entry into a prose sentence' },
   'jmap-client.ts': { count: 1, why: 'the HTTP request body POSTed to the JMAP endpoint' },

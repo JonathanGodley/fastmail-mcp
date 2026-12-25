@@ -1,0 +1,599 @@
+// Changing and deleting a whole repeating event, removing its repeat rule, and giving a rule to
+// an event that has none (#146).
+
+import { after, before, describe, it, mock } from 'node:test';
+import assert from 'node:assert/strict';
+import type { DAVClient } from 'tsdav';
+import { CalDAVCalendarClient, deleteCalendarEventContent, updateCalendarEventContent } from './caldav-client.js';
+import type { UpdateEventFields } from './caldav-client.js';
+import { InvalidInputError } from './coerce.js';
+import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
+import { makeMockDAVClient, scheduleAddressStubs } from './testing/caldav-mock.js';
+
+type PutParams = Parameters<DAVClient['updateCalendarObject']>[0];
+type DeleteParams = Parameters<DAVClient['deleteCalendarObject']>[0];
+
+const LOGIN = 'owner@example.com';
+const UID = 'series-146@example.com';
+const CAL_URL = 'https://caldav.example.invalid/dav/calendars/user/probe/personal/';
+const EVENT_URL = `${CAL_URL}series.ics`;
+const SYDNEY = 'Australia/Sydney';
+
+let zoneBefore: string | undefined;
+before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
+after(() => setDefaultTimezone(zoneBefore));
+
+const vevent = (...lines: string[]) => ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:20261225T000000Z', ...lines, 'END:VEVENT'];
+const DEFINITION = [
+  'BEGIN:VTIMEZONE', `TZID:${SYDNEY}`,
+  'BEGIN:STANDARD', 'DTSTART:19700405T030000', 'RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU', 'TZOFFSETFROM:+1100', 'TZOFFSETTO:+1000', 'END:STANDARD',
+  'BEGIN:DAYLIGHT', 'DTSTART:19701004T020000', 'RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=1SU', 'TZOFFSETFROM:+1000', 'TZOFFSETTO:+1100', 'END:DAYLIGHT',
+  'END:VTIMEZONE',
+];
+const BOUNDED = [...DEFINITION.slice(0, 2), 'TZUNTIL:20270218T000000Z', ...DEFINITION.slice(2)];
+const record = (blocks: string[][], definition: string[] = DEFINITION) =>
+  ['BEGIN:VCALENDAR', 'VERSION:2.0', ...definition, ...blocks.flat(), 'END:VCALENDAR'].join('\r\n');
+
+const at = (name: string, clock: string) => `${name};TZID=${SYDNEY}:${clock}`;
+const ALARM = ['BEGIN:VALARM', 'UID:alarm-1', 'TRIGGER;RELATED=START:-PT15M', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+// Weekly on Thursdays from 7 January 2027, as the web app stores one; the third is deleted.
+const SERIES = vevent(at('DTSTART', '20270107T090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', at('EXDATE', '20270121T090000'),
+  'SUMMARY:Planning', 'TRANSP:OPAQUE', 'SEQUENCE:3', ...ALARM);
+/** Edited in its location alone, so it still has the series' title and time. */
+const FOLLOWER = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T090000'), 'DURATION:PT1H', 'SUMMARY:Planning', 'LOCATION:Room 2', 'SEQUENCE:3', ...ALARM);
+/** Edited in its title, its time and its length. */
+const OWN = vevent(at('RECURRENCE-ID', '20270211T090000'), at('DTSTART', '20270211T093000'), 'DURATION:PT2H', 'SUMMARY:Planning offsite', 'SEQUENCE:3');
+const EDITED = record([SERIES, FOLLOWER, OWN]);
+const GUEST = 'ATTENDEE:mailto:guest@example.com';
+const OURS = `ORGANIZER:mailto:${LOGIN}`;
+const inserted = (block: string[], ...lines: string[]) => [...block.slice(0, -1), ...lines, 'END:VEVENT'];
+/** `block` with each line starting as a key does replaced by that key's value; undefined takes it out. */
+const swapped = (block: string[], changes: Record<string, string | undefined>) => block.flatMap((line) => {
+  const key = Object.keys(changes).find(k => line.startsWith(k));
+  return key === undefined ? [line] : changes[key] === undefined ? [] : [changes[key]!];
+});
+
+/** The record's event blocks, unfolded, with the write's own timestamps and generated ids replaced. */
+function eventBlocks(data: string): string[][] {
+  const lines = data.replace(/\r\n[ \t]/g, '')
+    .replace(/^(DTSTAMP|LAST-MODIFIED):(?!20261225T000000Z)\d{8}T\d{6}Z/gm, '$1:now').replace(/^UID:[0-9a-f-]{36}/gm, 'UID:new').split('\r\n');
+  return lines.flatMap((line, i) => (line === 'BEGIN:VEVENT' ? [lines.slice(i, lines.indexOf('END:VEVENT', i) + 1)] : []));
+}
+/** A block's lines in one order, since where a new line lands says nothing about the event. */
+const sorted = (blocks: string[][]) => blocks.map(b => [...b].sort());
+/** `block` as a write that changed it leaves it: its number raised and stamped. */
+const changed = (block: string[], changes: Record<string, string | undefined> = {}, ...lines: string[]) =>
+  inserted(swapped(block, { DTSTAMP: 'DTSTAMP:now', 'SEQUENCE:': 'SEQUENCE:4', ...changes }), 'LAST-MODIFIED:now', ...lines);
+/** `block` as a write that did not change it leaves it. */
+const renumbered = (block: string[]) => swapped(block, { 'SEQUENCE:': 'SEQUENCE:4' });
+const definitionOf = (data: string) => data.split('BEGIN:VEVENT')[0];
+
+function makeServer(stored: string, addresses: string[] | Error = [`mailto:${LOGIN}`]) {
+  const puts: PutParams[] = [];
+  const deletes: DeleteParams[] = [];
+  const client = new CalDAVCalendarClient({ username: LOGIN, password: 'x' });
+  (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: CAL_URL }], {
+    ...scheduleAddressStubs(addresses instanceof Error ? [] : addresses),
+    ...(addresses instanceof Error ? { propfind: mock.fn(async () => { throw addresses; }) } : {}),
+    fetchCalendarObjects: mock.fn(async () => [{ data: stored, url: EVENT_URL, etag: '"v0"' }]),
+    updateCalendarObject: mock.fn(async (p: PutParams) => { puts.push(p); return { status: 204 }; }),
+    deleteCalendarObject: mock.fn(async (p: DeleteParams) => { deletes.push(p); return { status: 204 }; }),
+  });
+  return { client, puts, deletes };
+}
+
+/** The result of a call that must be accepted; a refusal fails here, with its own words. */
+const accepted = <T>(call: Promise<T>): Promise<T> => call.catch((err: Error) => assert.fail(`refused: ${err.message}`));
+
+/** Make the change and give what was sent. Every write here is conditional on the record read, and mails nobody. */
+async function change(stored: string, fields: UpdateEventFields) {
+  const { client, puts } = makeServer(stored);
+  const result = await accepted(client.updateCalendarEvent(UID, fields));
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].calendarObject.etag, '"v0"');
+  assert.equal(puts[0].headers?.['Scheduling-Enabled'], 'F');
+  const data = puts[0].calendarObject.data as string;
+  return { result, data, blocks: eventBlocks(data) };
+}
+const changeAll = (stored: string, fields: UpdateEventFields) => change(stored, { series: true, ...fields });
+
+const isRefusal = (pattern: RegExp) => (err: unknown) => {
+  assert.ok(err instanceof InvalidInputError, `expected InvalidInputError, got ${err}`);
+  assert.match(err.message, pattern);
+  return true;
+};
+async function refuses(stored: string, fields: UpdateEventFields, pattern: RegExp) {
+  const { client, puts } = makeServer(stored);
+  await assert.rejects(() => client.updateCalendarEvent(UID, fields), isRefusal(pattern));
+  assert.equal(puts.length, 0);
+}
+const refusesAll = (stored: string, fields: UpdateEventFields, pattern: RegExp) => refuses(stored, { series: true, ...fields }, pattern);
+async function refusesDelete(stored: string, scope: { occurrence?: unknown; series?: unknown }, pattern: RegExp) {
+  const { client, puts, deletes } = makeServer(stored);
+  await assert.rejects(() => client.deleteCalendarEvent(UID, scope.occurrence, undefined, { series: scope.series }), isRefusal(pattern));
+  assert.equal(puts.length + deletes.length, 0);
+}
+
+const SINGLE = vevent(at('DTSTART', '20270107T090000'), at('DTEND', '20270107T100000'), 'SUMMARY:Once', 'SEQUENCE:3');
+const title = 'New';
+
+describe('the scope of a write to a repeating event', () => {
+  it('is refused when it is not stated, naming both choices', async () => {
+    await refuses(record([SERIES]), { title }, /^"Planning" is a repeating event, so the call must say which part of it is changed\. Pass series: true for every occurrence; or occurrence for one: the recurrenceId of that occurrence's list_calendar_events row, or its start for the first occurrence, whose row has no recurrenceId\. Nothing was changed\. /);
+    await refuses(record([SERIES]), { title, series: 'false', occurrence: null }, /so the call must say which part/);
+    await refusesDelete(record([SERIES]), {}, /^"Planning" is a repeating event, so the call must say which part of it is deleted\. Pass series: true for every occurrence; or occurrence for one other than the first: the recurrenceId of that occurrence's list_calendar_events row\. Nothing was deleted\. /);
+  });
+
+  it('is refused when both are passed, on any event', async () => {
+    const occurrence = '2027-01-28T09:00:00';
+    for (const stored of [record([SERIES]), record([SINGLE])]) {
+      await refuses(stored, { title, occurrence, series: true }, /^series and occurrence were both passed, and a call changes one part of a repeating event\. Pass only one: series: true for every occurrence; or occurrence for one: /);
+      await refusesDelete(stored, { occurrence, series: 'true' }, /^series and occurrence were both passed, and a call deletes one part [\s\S]*Nothing was deleted\.$/);
+    }
+  });
+
+  it('series is refused on an event that does not repeat', async () => {
+    await refuses(record([SINGLE]), { title, series: true }, /^series was passed, but "Once" is not a repeating event\. Nothing was changed\. To change this event, call again without series; to make it repeat, pass recurrenceRule without series\.$/);
+    await refusesDelete(record([SINGLE]), { series: true }, /^series was passed, but "Once" is not a repeating event\. Nothing was deleted\. To delete this event, call again without series\.$/);
+  });
+
+  it('a series neither choice would work on gets the reasons, and is offered neither', async () => {
+    const guests = record([inserted(SERIES, OURS, GUEST)]);
+    await refuses(guests, { title }, /cannot be changed here, whole or in part, and no other parameter allows it\. series would be refused: it has guests, and a repeating event with guests cannot yet be changed as a whole here\. occurrence would be refused: it has guests, /);
+    await refusesDelete(guests, {}, /series would be refused: it has guests, and a repeating event with guests cannot yet be deleted as a whole here\. occurrence would be refused: it has attendees or an organizer/);
+    await refusesDelete(record([inserted(SERIES, OURS)]), {}, /Pass series: true for every occurrence\. occurrence would be refused: /);
+  });
+});
+
+describe('update_calendar_event series: a field change', () => {
+  it('a new title reaches the edited occurrence that had the series\' old one, and not one with its own', async () => {
+    const { blocks, data, result } = await changeAll(EDITED, { title: 'Planning, long' });
+    assert.deepEqual(sorted(blocks), sorted([
+      changed(SERIES, { SUMMARY: 'SUMMARY:Planning\\, long' }), changed(FOLLOWER, { SUMMARY: 'SUMMARY:Planning\\, long' }), renumbered(OWN),
+    ]));
+    assert.equal(definitionOf(data), definitionOf(EDITED), 'a definition with no end is the web app\'s own form, and stays');
+    assert.deepEqual(result, { eventId: UID, start: undefined, end: undefined, brokenCollections: undefined });
+  });
+
+  it('a field the series lacked reaches each edited occurrence that lacked it, an empty one included', async () => {
+    const blank = inserted(OWN, 'LOCATION:');
+    const { blocks } = await changeAll(record([SERIES, FOLLOWER, blank]), { location: 'Room 9', description: 'Agenda', transparency: 'free' });
+    assert.deepEqual(sorted(blocks), sorted([
+      changed(SERIES, { TRANSP: 'TRANSP:TRANSPARENT' }, 'LOCATION:Room 9', 'DESCRIPTION:Agenda'),
+      // An absent free/busy statement means busy, the series' old value.
+      changed(FOLLOWER, {}, 'TRANSP:TRANSPARENT', 'DESCRIPTION:Agenda'),
+      changed(OWN, {}, 'LOCATION:Room 9', 'TRANSP:TRANSPARENT', 'DESCRIPTION:Agenda'),
+    ].map(b => b.filter(l => l !== 'LOCATION:'))));
+  });
+
+  it('clearing a field clears it where it equalled the series\' own', async () => {
+    const series = inserted(SERIES, 'LOCATION:Room 2');
+    const other = inserted(OWN, 'LOCATION:Room 7');
+    const { blocks } = await changeAll(record([series, FOLLOWER, other]), { clearFields: ['location', 'transparency'] });
+    assert.deepEqual(sorted(blocks), sorted([changed(SERIES, { TRANSP: undefined }), changed(FOLLOWER, { LOCATION: undefined }), renumbered(other)]));
+  });
+
+  it('new reminders reach the edited occurrence that had the series\' own', async () => {
+    const { blocks, result } = await changeAll(EDITED, { reminders: [{ amount: 1, unit: 'hours' }], replaceReminders: true });
+    const triggers = blocks.map(b => b.filter(l => l.startsWith('TRIGGER')));
+    assert.deepEqual(triggers, [['TRIGGER;RELATED=START:-PT1H'], ['TRIGGER;RELATED=START:-PT1H'], []]);
+    assert.deepEqual(blocks.map(b => b.includes('DTSTAMP:now')), [true, true, false]);
+    assert.equal(result.reminders?.removed.length, 1, 'the two were the same');
+    await refusesAll(EDITED, { reminders: [] }, /replaceReminders/);
+  });
+
+  it('leaving the calendar\'s default reminders is said, whichever block followed them', async () => {
+    const following = inserted(OWN, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE');
+    const { result } = await changeAll(record([SERIES, following]), { reminders: [{ amount: 15, unit: 'minutes' }, { amount: 1, unit: 'hours' }] });
+    assert.equal(result.reminders?.leftDefaults, true);
+  });
+
+  it('the number goes one above the highest on any block, and the blocks keep their order', async () => {
+    const { blocks } = await changeAll(record([swapped(OWN, { SEQUENCE: 'SEQUENCE:9' }), SERIES]), { title });
+    assert.deepEqual(blocks.map(b => b.find(l => l.startsWith('SEQUENCE'))), ['SEQUENCE:10', 'SEQUENCE:10']);
+    assert.ok(blocks[0].includes('SUMMARY:Planning offsite') && blocks[1].includes('SUMMARY:New'));
+  });
+
+  it('a series whose rule is outside the create menu, or with a floating start, takes one too', async () => {
+    const odd = swapped(SERIES, { RRULE: 'RRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=1' });
+    assert.deepEqual(sorted((await changeAll(record([odd]), { title })).blocks), sorted([changed(odd, { SUMMARY: 'SUMMARY:New' })]));
+    const floating = swapped(SERIES, { DTSTART: 'DTSTART:20270107T090000', EXDATE: 'EXDATE:20270121T090000' });
+    assert.deepEqual(sorted((await changeAll(record([floating], []), { title })).blocks), sorted([changed(floating, { SUMMARY: 'SUMMARY:New' })]));
+  });
+});
+
+describe('update_calendar_event series: a move', () => {
+  it('a time move shifts every exclusion and every edited occurrence\'s name, and the start of one still at the series\' time', async () => {
+    const list = swapped(SERIES, { EXDATE: at('EXDATE', '20270121T090000,20270304T090000') });
+    const { blocks, data, result } = await changeAll(record([list, FOLLOWER, OWN]), { start: '2027-01-07T11:00:00' });
+    assert.deepEqual(sorted(blocks), sorted([
+      changed(list, { DTSTART: at('DTSTART', '20270107T110000'), EXDATE: at('EXDATE', '20270121T110000,20270304T110000') }),
+      changed(FOLLOWER, { DTSTART: at('DTSTART', '20270128T110000'), RECURRENCE: at('RECURRENCE-ID', '20270128T110000') }),
+      changed(OWN, { RECURRENCE: at('RECURRENCE-ID', '20270211T110000') }),
+    ]));
+    assert.equal(definitionOf(data), definitionOf(EDITED));
+    assert.equal(result.start?.time, '2027-01-07T11:00:00');
+  });
+
+  it('every occurrence moves on the clock, across a daylight-saving change, whatever form its exclusion is in', async () => {
+    // Sydney is UTC+11 in January and UTC+10 in July.
+    const list = swapped(SERIES, { EXDATE: 'EXDATE:20270120T220000Z,20270630T230000Z' });
+    const tokyo = swapped(FOLLOWER, { RECURRENCE: 'RECURRENCE-ID;TZID=Asia/Tokyo:20270708T080000', DTSTART: at('DTSTART', '20270708T090000') });
+    const { blocks } = await changeAll(record([list, tokyo]), { start: '2027-01-07T11:00:00' });
+    assert.ok(blocks[0].includes('EXDATE:20270121T000000Z,20270701T010000Z'), blocks[0].join('\n'));
+    assert.ok(blocks[1].includes('RECURRENCE-ID;TZID=Asia/Tokyo:20270708T100000') && blocks[1].includes(at('DTSTART', '20270708T110000')), blocks[1].join('\n'));
+  });
+
+  it('an end stored as an end moves with its start, and a new length reaches the occurrences that had the old one', async () => {
+    const series = swapped(SERIES, { DURATION: at('DTEND', '20270107T100000') });
+    const follower = swapped(FOLLOWER, { DURATION: at('DTEND', '20270128T100000') });
+    const ownStart = swapped(OWN, { DURATION: 'DURATION:PT1H' });
+    const ownLength = swapped(FOLLOWER, { DURATION: at('DTEND', '20270218T093000'), RECURRENCE: at('RECURRENCE-ID', '20270218T090000'), DTSTART: at('DTSTART', '20270218T090000') });
+    const { blocks, result } = await changeAll(record([series, follower, ownStart, ownLength]), { start: '2027-01-07T11:00:00', end: '2027-01-07T12:30:00' });
+    const times = blocks.map(b => b.filter(l => /^(DTSTART|DTEND|DURATION)/.test(l)));
+    assert.deepEqual(times, [
+      [at('DTSTART', '20270107T110000'), at('DTEND', '20270107T123000')],
+      [at('DTSTART', '20270128T110000'), at('DTEND', '20270128T123000')],
+      [at('DTSTART', '20270211T093000'), 'DURATION:PT5400S'],
+      [at('DTSTART', '20270218T110000'), at('DTEND', '20270218T113000')],
+    ]);
+    assert.equal(result.end?.time, '2027-01-07T12:30:00');
+  });
+
+  it('a new end alone changes the length and moves nothing', async () => {
+    const { blocks } = await changeAll(EDITED, { end: '2027-01-07T10:30:00' });
+    assert.deepEqual(sorted(blocks), sorted([
+      changed(SERIES, { DURATION: at('DTEND', '20270107T103000') }), changed(FOLLOWER, { DURATION: 'DURATION:PT5400S' }), renumbered(OWN),
+    ]));
+  });
+
+  it('a date move takes moveSeriesTo, and shifts exclusions and names by the days', async () => {
+    const follower = swapped(OWN, { SUMMARY: 'SUMMARY:Planning' });
+    const { blocks } = await changeAll(record([SERIES, follower]), { start: '2027-01-08T09:00:00', moveSeriesTo: 'true' });
+    assert.deepEqual(sorted(blocks), sorted([
+      changed(SERIES, { DTSTART: at('DTSTART', '20270108T090000'), EXDATE: at('EXDATE', '20270122T090000') }),
+      // It keeps its own date and time.
+      changed(follower, { RECURRENCE: at('RECURRENCE-ID', '20270212T090000') }),
+    ]));
+  });
+
+  it('an all-day series moves by date, with its exclusions, edited occurrences and ends', async () => {
+    const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
+    const series = vevent(day('DTSTART', '20270117'), day('DTEND', '20270118'), 'RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=9', day('EXDATE', '20270131'), 'SUMMARY:Camp', 'SEQUENCE:3');
+    const edited = vevent(day('RECURRENCE-ID', '20270214'), day('DTSTART', '20270214'), day('DTEND', '20270215'), 'SUMMARY:Big camp', 'SEQUENCE:3');
+    const { blocks } = await changeAll(record([series, edited], []), { start: '2027-01-18', end: '2027-01-20', moveSeriesTo: true });
+    assert.deepEqual(sorted(blocks), sorted([
+      changed(series, { DTSTART: day('DTSTART', '20270118'), DTEND: day('DTEND', '20270120'), EXDATE: day('EXDATE', '20270201') }),
+      changed(edited, { RECURRENCE: day('RECURRENCE-ID', '20270215'), DTSTART: day('DTSTART', '20270215'), DTEND: day('DTEND', '20270217') }),
+    ]));
+  });
+
+  it('a UTC series stays in UTC, and a floating one floating', async () => {
+    const utc = vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'RRULE:FREQ=WEEKLY', 'EXDATE:20270113T220000Z', 'SEQUENCE:3');
+    const moved = await changeAll(record([utc], []), { start: '2027-01-07T10:00:00', end: '2027-01-07T10:30:00' });
+    assert.deepEqual(sorted(moved.blocks), sorted([changed(utc, { DTSTART: 'DTSTART:20270106T230000Z', DTEND: 'DTEND:20270106T233000Z', EXDATE: 'EXDATE:20270113T230000Z' })]));
+    const floating = vevent('DTSTART:20270107T090000', 'DTEND:20270107T100000', 'RRULE:FREQ=WEEKLY;UNTIL=20270204T090000', 'EXDATE:20270121T090000', 'SEQUENCE:3');
+    const edited = vevent('RECURRENCE-ID:20270128T090000', 'DTSTART:20270128T090000', 'DTEND:20270128T100000', 'SEQUENCE:3');
+    const float = await changeAll(record([floating, edited], []), { start: '2027-01-07T11:00:00', end: '2027-01-07T13:00:00' });
+    assert.deepEqual(sorted(float.blocks), sorted([
+      changed(floating, { DTSTART: 'DTSTART:20270107T110000', DTEND: 'DTEND:20270107T130000', EXDATE: 'EXDATE:20270121T110000', RRULE: 'RRULE:FREQ=WEEKLY;UNTIL=20270204T235959' }),
+      changed(edited, { RECURRENCE: 'RECURRENCE-ID:20270128T110000', DTSTART: 'DTSTART:20270128T110000', DTEND: 'DTEND:20270128T130000' }),
+    ]));
+  });
+
+  it('timeZone naming the series\' own zone only says how to read the times, and the stored spelling stays', async () => {
+    const auckland = (block: string[]) => block.map(l => l.replace(SYDNEY, 'NZ'));
+    const { blocks } = await changeAll(record([auckland(SERIES)], []), { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00', timeZone: 'Pacific/Auckland' });
+    assert.ok(blocks[0].includes('DTSTART;TZID=NZ:20270107T100000') && blocks[0].includes('EXDATE;TZID=NZ:20270121T100000'), blocks[0].join('\n'));
+  });
+
+  const until = (value: string) => swapped(SERIES, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${value}` });
+  const ruleAfter = async (series: string[], fields: UpdateEventFields) =>
+    (await changeAll(record([series]), fields)).blocks[0].find(l => l.startsWith('RRULE'));
+  it('a time move keeps a rule end that is the end of its day, and makes any other one that', async () => {
+    const start = '2027-01-07T11:00:00';
+    assert.equal(await ruleAfter(until('20270205T125959Z'), { start }), 'RRULE:FREQ=WEEKLY;UNTIL=20270205T125959Z');
+    // Left by a split at 9:00 on 31 January, in Sydney.
+    assert.equal(await ruleAfter(until('20270130T220000Z'), { start }), 'RRULE:FREQ=WEEKLY;UNTIL=20270131T125959Z');
+    assert.equal(await ruleAfter(until('99991231T235959Z'), { start }), 'RRULE:FREQ=WEEKLY;UNTIL=99991231T235959Z', 'no later second can be written');
+    assert.equal(await ruleAfter(until('20270130T220000Z'), { title }), 'RRULE:FREQ=WEEKLY;UNTIL=20270130T220000Z');
+    assert.equal(await ruleAfter(until('20270130T220000Z'), { end: '2027-01-07T11:00:00' }), 'RRULE:FREQ=WEEKLY;UNTIL=20270130T220000Z');
+    const odd = swapped(SERIES, { RRULE: 'RRULE:UNTIL=20270130T220000Z;FREQ=WEEKLY;WKST=SU' });
+    assert.equal(await ruleAfter(odd, { start }), 'RRULE:UNTIL=20270131T125959Z;FREQ=WEEKLY;WKST=SU');
+  });
+
+  it('a definition that runs out is made again to reach every block, and one nothing uses goes', async () => {
+    const counted = swapped(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;COUNT=4' });
+    const unused = DEFINITION.map(l => l.replace(SYDNEY, 'Asia/Tokyo'));
+    const { data } = await changeAll(record([counted, OWN], [...unused, ...BOUNDED]), { start: '2027-01-07T11:00:00' });
+    assert.deepEqual(definitionOf(data).match(/^TZ(ID|UNTIL):.*$/gm), [`TZID:${SYDNEY}`, 'TZUNTIL:20270211T003000Z'].map(l => l));
+    assert.equal(definitionOf((await changeAll(record([counted], BOUNDED), { title })).data), definitionOf(record([counted], BOUNDED)));
+  });
+});
+
+describe('update_calendar_event series: a move that is refused', () => {
+  const start = '2027-01-07T11:00:00';
+
+  it('another date without moveSeriesTo, naming the first start', async () => {
+    await refusesAll(EDITED, { start: '2027-02-04T11:00:00' }, /its first occurrence starts at 2027-01-07T09:00:00, and the start passed is on another date on the clock of the series' zone, "Australia\/Sydney"\. [\s\S]*pass moveSeriesTo: true as well[\s\S]*Nothing was changed\.$/);
+    await refusesAll(EDITED, { start: '2027-02-04T11:00:00', moveSeriesTo: 'false' }, /pass moveSeriesTo: true/);
+    await refusesAll(EDITED, { end: '2027-02-04T11:00:00' }, /the end passed is on another date than that occurrence's own end\. [\s\S]*pass start with it/);
+  });
+
+  it('the date is the one in the series\' own zone', async () => {
+    // 23:30 on 6 January in New York is 15:30 on 7 January in Sydney.
+    const newYork = vevent('DTSTART;TZID=America/New_York:20270106T233000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
+    await refusesAll(record([newYork]), { start: '2027-01-07T16:30:00' }, /starts at 2027-01-07T15:30:00, and the start passed is on another date on the clock of the series' zone, "America\/New_York"/);
+    assert.equal((await changeAll(record([newYork]), { start: '2027-01-07T16:30:00', moveSeriesTo: true })).blocks[0][3], 'DTSTART;TZID=America/New_York:20270107T003000');
+  });
+
+  it('a date move on any rule but a plain daily or weekly one with no end date, old or new', async () => {
+    const move = { start: '2027-01-08T09:00:00', moveSeriesTo: true };
+    const only = /only when it repeats daily or weekly, with no weekday named and no end date\. Nothing was changed\.$/;
+    for (const rule of ['FREQ=WEEKLY;BYDAY=TH', 'FREQ=WEEKLY;UNTIL=20270205T125959Z', 'FREQ=MONTHLY', 'FREQ=YEARLY', 'FREQ=WEEKLY;WKST=SU', 'FREQ=HOURLY', 'FREQ=NEVER']) {
+      await refusesAll(record([swapped(SERIES, { RRULE: `RRULE:${rule}` })]), move, only);
+    }
+    await refusesAll(record([SERIES]), { ...move, recurrenceRule: { frequency: 'monthly' } }, only);
+    for (const rule of ['FREQ=DAILY', 'FREQ=WEEKLY;INTERVAL=2', 'FREQ=DAILY;COUNT=40']) {
+      await changeAll(record([swapped(SERIES, { RRULE: `RRULE:${rule}` })]), move);
+    }
+  });
+
+  it('moveSeriesTo without series and a start', async () => {
+    const alone = /^moveSeriesTo changes nothing by itself/;
+    await refusesAll(EDITED, { title, moveSeriesTo: true }, alone);
+    await refuses(EDITED, { start, moveSeriesTo: true }, alone);
+    await refuses(EDITED, { start, moveSeriesTo: true, occurrence: '2027-01-28T09:00:00' }, alone);
+  });
+
+  it('another zone, or a switch between all-day and timed', async () => {
+    const end = '2027-01-07T12:00:00';
+    await refusesAll(EDITED, { start, end, timeZone: 'Asia/Tokyo' }, /would change the time zone the series is stored in \("Australia\/Sydney"\)/);
+    const flight = swapped(SERIES, { DURATION: 'DTEND;TZID=Asia/Tokyo:20270107T170000' });
+    await refusesAll(record([flight]), { start, end: '2027-01-07T19:00:00', timeZone: SYDNEY }, /is stored in \("Asia\/Tokyo"\)/);
+    const floating = record([swapped(SERIES, { DTSTART: 'DTSTART:20270107T090000', EXDATE: undefined })], []);
+    await refusesAll(floating, { start: '2027-01-07T11:00:00Z' }, /none: its times are floating/);
+    await refusesAll(floating, { start, end, timeZone: SYDNEY }, /none: its times are floating/);
+    await refusesAll(EDITED, { start: '2027-01-07', end: '2027-01-08' }, /it is timed and the start passed is a date alone, and this server does not switch/);
+    const allDay = record([vevent('DTSTART;VALUE=DATE:20270117', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3')], []);
+    await refusesAll(allDay, { start: '2027-01-17T09:00:00' }, /it is all-day and the start passed is a time, /);
+    const unknown = record([SERIES.map(l => l.replace(SYDNEY, 'Nowhere/Land'))], []);
+    await refusesAll(unknown, { start }, /time zone "Nowhere\/Land", which this server cannot resolve/);
+    assert.ok((await changeAll(unknown, { title })).blocks[0].includes('SUMMARY:New'), 'a title needs no zone');
+  });
+
+  it('an exclusion or a name that cannot be moved with it, rather than leaving a deleted occurrence to come back', async () => {
+    const cannot = /a deleted or edited occurrence of it is stored in a form that cannot be moved with the series\. Nothing was changed\.$/;
+    for (const line of ['EXDATE;VALUE=DATE:20270121', 'EXDATE:20270121T090000', 'EXDATE;TZID=Nowhere/Land:20270121T090000', at('EXDATE', '20270121T090000,soon')]) {
+      await refusesAll(record([swapped(SERIES, { EXDATE: line })]), { start }, cannot);
+      await changeAll(record([swapped(SERIES, { EXDATE: line })]), { title });
+    }
+    await refusesAll(record([SERIES, swapped(OWN, { RECURRENCE: 'RECURRENCE-ID;VALUE=DATE:20270211' })]), { start }, cannot);
+  });
+
+  it('a rule that sets its own times of day', async () => {
+    const own = /its repeat rule sets times of day of its own, or cannot be read/;
+    for (const rule of ['FREQ=DAILY;BYHOUR=9,15', 'FREQ=DAILY;BYMINUTE=0,30', 'FREQ=DAILY;BYSECOND=0', 'FREQ=HOURLY;INTERVAL=5', 'FREQ=DAILY;X-ODD=1']) {
+      const series = record([swapped(SERIES, { RRULE: `RRULE:${rule}` })]);
+      await refusesAll(series, { start }, own);
+      await changeAll(series, { end: '2027-01-07T10:30:00' });
+    }
+  });
+
+  it('times create refuses for a series', async () => {
+    // 3 October 2027: Sydney skips 02:00 to 03:00. 4 April 2027: it has them twice.
+    const spring = record([swapped(SERIES, { DTSTART: at('DTSTART', '20271003T090000'), EXDATE: undefined })]);
+    await refusesAll(spring, { start: '2027-10-03T02:30:00' }, /^A repeating event cannot start at "2027-10-03T02:30:00": daylight saving skips/);
+    await refusesAll(spring, { start: '2027-10-03T01:00:00', end: '2027-10-03T04:00:00' }, /^A repeating event's first occurrence cannot run across a daylight-saving change, as "2027-10-03T01:00:00" to "2027-10-03T04:00:00"/);
+    const autumn = record([swapped(SERIES, { DTSTART: at('DTSTART', '20270404T090000'), EXDATE: undefined })]);
+    await refusesAll(autumn, { start: '2027-04-04T02:30:00+10:00' }, /^A repeating event cannot start or end in the hour that repeats/);
+  });
+});
+
+describe('update_calendar_event series: the repeat rule', () => {
+  it('a new rule keeps the exclusions and edited occurrences as stored', async () => {
+    const { blocks, data } = await changeAll(EDITED, { recurrenceRule: { frequency: 'weekly', interval: 2 } });
+    assert.deepEqual(sorted(blocks), sorted([changed(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;INTERVAL=2' }), renumbered(FOLLOWER), renumbered(OWN)]));
+    assert.equal(definitionOf(data), definitionOf(EDITED));
+  });
+
+  it('is checked and written against the start this call leaves, whose own end-of-day form it takes', async () => {
+    const { blocks } = await changeAll(record([SERIES]), { start: '2027-01-08T09:00:00', moveSeriesTo: true, recurrenceRule: '{"frequency":"weekly","count":5}' });
+    assert.ok(blocks[0].includes('RRULE:FREQ=WEEKLY;COUNT=5'));
+    const ended = await changeAll(record([SERIES]), { recurrenceRule: { frequency: 'weekly', until: '2027-02-28' }, start: '2027-01-07T11:00:00' });
+    assert.ok(ended.blocks[0].includes('RRULE:FREQ=WEEKLY;UNTIL=20270228T125959Z'));
+    await refusesAll(EDITED, { recurrenceRule: { frequency: 'weekly', byDay: ['friday'] } }, /recurrenceRule\.byDay must include the weekday of the start/);
+    await refusesAll(EDITED, { recurrenceRule: { frequency: 'yearly', count: 200 } }, /runs for more than 36600 days/);
+  });
+
+  it('a bounded definition is made again to reach the new rule\'s last occurrence', async () => {
+    const { data } = await changeAll(record([swapped(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;COUNT=4' })], BOUNDED), { recurrenceRule: { frequency: 'weekly', count: 10 } });
+    assert.match(definitionOf(data), /^TZUNTIL:20270310T230000Z\r$/m);
+  });
+
+  it('taken off, leaves one event at the first start and returns the record', async () => {
+    const { blocks, data, result } = await changeAll(EDITED, { clearFields: ['recurrenceRule'] });
+    assert.deepEqual(sorted(blocks), sorted([changed(SERIES, { RRULE: undefined, EXDATE: undefined })]));
+    assert.match(definitionOf(data), /^TZUNTIL:20270106T230000Z\r$/m);
+    assert.deepEqual(result.stoppedRepeating, { start: '2027-01-07T09:00:00', dropped: { exclusions: 1, edited: 2 }, previousICalendar: EDITED });
+    const content = updateCalendarEventContent(result, ' NOTE');
+    assert.equal(content[0].text, `Calendar event updated. Event ID: "${UID}". One event is left, starting 2027-01-07T09:00:00. Dropped with the repeat rule: 2 edited occurrences and 1 exclusion for deleted occurrences. NOTE`);
+    assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: EDITED });
+    const bare = await changeAll(record([swapped(SERIES, { EXDATE: undefined })]), { clearFields: ['recurrenceRule'], title });
+    assert.ok(bare.blocks[0].includes('SUMMARY:New'));
+    assert.match(updateCalendarEventContent(bare.result, '')[0].text, /Dropped with the repeat rule: no edited or deleted occurrences\.$/);
+  });
+
+  it('is not taken off while the first occurrence is deleted or edited, or while that cannot be told', async () => {
+    const clearFields = ['recurrenceRule'];
+    const first = /its first occurrence has been deleted or edited on its own/;
+    await refusesAll(record([swapped(SERIES, { EXDATE: 'EXDATE:20270121T220000Z,20270106T220000Z' })]), { clearFields }, first);
+    await refusesAll(record([SERIES, swapped(OWN, { RECURRENCE: at('RECURRENCE-ID', '20270107T090000') })]), { clearFields }, first);
+    await refusesAll(record([swapped(SERIES, { EXDATE: 'EXDATE;TZID=Nowhere/Land:20270121T090000' })]), { clearFields }, /which of its occurrences have been deleted or edited cannot be read/);
+  });
+
+  it('is refused both set and cleared, cleared on an event that has none, or passed for one occurrence', async () => {
+    const recurrenceRule = { frequency: 'daily' };
+    const clearFields = ['recurrenceRule'];
+    await refusesAll(EDITED, { recurrenceRule, clearFields }, /cannot both set and clear recurrenceRule/);
+    await refuses(record([SINGLE]), { clearFields }, /^"Once" is not a repeating event, so it has no recurrenceRule to clear\./);
+    const occurrence = '2027-01-28T09:00:00';
+    for (const fields of [{ recurrenceRule }, { clearFields }]) await refuses(EDITED, { occurrence, ...fields }, /^recurrenceRule cannot be passed with occurrence/);
+    await refuses(EDITED, { recurrenceRule }, /so the call must say which part of it is changed/);
+  });
+});
+
+describe('update_calendar_event: making an event repeat', () => {
+  const recurrenceRule = { frequency: 'weekly', count: 5 };
+
+  it('adds the rule, raises the number and covers the last occurrence, with no scope', async () => {
+    const { blocks, data, result } = await change(record([SINGLE], BOUNDED), { recurrenceRule });
+    assert.deepEqual(sorted(blocks), sorted([changed(SINGLE, {}, 'RRULE:FREQ=WEEKLY;COUNT=5')]));
+    assert.match(definitionOf(data), /^TZUNTIL:20270203T230000Z\r$/m);
+    assert.equal(result.scheduling, undefined);
+  });
+
+  it('mails nobody on an event of ours, whatever notify says', async () => {
+    const own = await change(record([inserted(SINGLE, OURS, `ATTENDEE:mailto:${LOGIN}`)]), { recurrenceRule, notify: true });
+    assert.equal(own.result.scheduling?.notify, false);
+  });
+
+  it('drops an exclusion left over from before', async () => {
+    const { blocks } = await change(record([inserted(SINGLE, at('EXDATE', '20270114T090000'))]), { recurrenceRule });
+    assert.deepEqual(sorted(blocks), sorted([changed(SINGLE, {}, 'RRULE:FREQ=WEEKLY;COUNT=5')]));
+  });
+
+  it('an all-day event, and one whose times change in the same call', async () => {
+    const day = vevent('DTSTART;VALUE=DATE:20270117', 'DTEND;VALUE=DATE:20270118', 'SEQUENCE:3');
+    assert.ok((await change(record([day], []), { recurrenceRule: { frequency: 'monthly', until: '2027-06-30' } })).blocks[0].includes('RRULE:FREQ=MONTHLY;UNTIL=20270630T000000Z'));
+    const moved = await change(record([SINGLE]), { recurrenceRule: { frequency: 'weekly', byDay: ['friday'] }, start: '2027-01-08T09:00:00', end: '2027-01-08T10:00:00' });
+    assert.ok(moved.blocks[0].includes('RRULE:FREQ=WEEKLY') && moved.blocks[0].includes(at('DTSTART', '20270108T090000')));
+  });
+
+  it('is refused for times create refuses, stored or passed', async () => {
+    const utc = record([vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'SEQUENCE:3')], []);
+    await refuses(utc, { recurrenceRule }, /^This event's times are stored in UTC[\s\S]*Pass start and end too/);
+    const passed = await change(utc, { recurrenceRule, start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' });
+    assert.ok(passed.blocks[0].includes(at('DTSTART', '20270107T090000')));
+    const stored = (from: string, to: string) => record([vevent(at('DTSTART', from), at('DTEND', to), 'SEQUENCE:3')]);
+    await refuses(stored('20271003T023000', '20271003T050000'), { recurrenceRule }, /^A repeating event cannot start at "2027-10-03T02:30:00", as this one is stored: daylight saving skips/);
+    await refuses(stored('20271003T010000', '20271003T040000'), { recurrenceRule }, /cannot run across a daylight-saving change/);
+    await refuses(record([SINGLE]), { recurrenceRule, start: '2027-10-03T02:30:00', end: '2027-10-03T05:00:00' }, /^A repeating event cannot start at "2027-10-03T02:30:00": /);
+    await refuses(record([SINGLE]), { recurrenceRule: { frequency: 'hourly' } }, /recurrenceRule\.frequency must be/);
+    await refuses(record([SINGLE]), { recurrenceRule: { frequency: 'yearly', count: 200 } }, /runs for more than 36600 days/);
+  });
+
+  it('is refused for an event with guests, one this call gives guests, or an invitation', async () => {
+    await refuses(record([inserted(SINGLE, OURS, GUEST)]), { recurrenceRule }, /^"Once" cannot be made to repeat here: it has guests, and an event with guests cannot yet be made to repeat here\. Nothing was changed\.$/);
+    await refuses(record([SINGLE]), { recurrenceRule, participants: [{ email: 'guest@example.com' }] }, /cannot be made to repeat here: this server does not yet give an event guests and a repeat rule in one call/);
+    await refuses(record([inserted(SINGLE, 'ORGANIZER:mailto:boss@example.com', `ATTENDEE:mailto:${LOGIN}`)]), { recurrenceRule }, /is organised by someone else/);
+  });
+});
+
+describe('a whole series this server will not change or delete', () => {
+  it('one with guests anywhere, or that someone else organises, each write with its own words', async () => {
+    const guests = record([inserted(SERIES, OURS), inserted(OWN, OURS, GUEST)]);
+    const received = record([inserted(SERIES, 'ORGANIZER:mailto:boss@example.com', `ATTENDEE:mailto:${LOGIN}`)]);
+    const clearFields = ['recurrenceRule'];
+    await refusesAll(guests, { title }, /^"Planning" is a repeating event, but all of it cannot be changed here in one call: it has guests, and a repeating event with guests cannot yet be changed as a whole here\. Nothing was changed\.$/);
+    await refusesAll(received, { title }, /: someone else organises it, and this server does not change a repeating invitation\. /);
+    await refusesAll(guests, { clearFields }, /: it has guests, and a repeating event with guests cannot yet be made to stop repeating here\. /);
+    await refusesAll(received, { clearFields }, /: someone else organises it, and this server does not stop an invitation repeating\. /);
+    await refusesDelete(guests, { series: true }, /^"Planning" is a repeating event, but all of it cannot be deleted here in one call: it has guests, and a repeating event with guests cannot yet be deleted as a whole here\. Nothing was deleted\.$/);
+    await refusesDelete(received, { series: true }, /: someone else organises it, and this server does not yet delete a repeating invitation\. /);
+    await refusesAll(record([SERIES]), { title, participants: [] }, /participants cannot be passed with series/);
+    await refusesAll(record([inserted(SERIES, GUEST)]), { title }, /it lists attendees but no organizer/);
+  });
+
+  it('one that is more, or less, than a series with one repeat rule', async () => {
+    const cases: Array<[string[][], RegExp]> = [
+      [[inserted(SERIES, at('RDATE', '20270301T090000'))], /it lists extra occurrence dates, which this server cannot make\./],
+      [[inserted(SERIES, 'EXRULE:FREQ=MONTHLY')], /it excludes occurrences by a rule, which this server cannot make\./],
+      [[inserted(swapped(SERIES, { RRULE: undefined }), at('RDATE', '20270301T090000'))], /it is not one series with a single repeat rule on one main event\./],
+      [[OWN], /it is not one series with a single repeat rule on one main event\./],
+      [[inserted(SERIES, 'RRULE:FREQ=DAILY')], /it is not one series with a single repeat rule/],
+      [[SERIES, inserted(OWN, 'RRULE:FREQ=DAILY')], /it is not one series with a single repeat rule/],
+    ];
+    for (const [blocks, pattern] of cases) {
+      await refusesAll(record(blocks), { title }, pattern);
+      await refusesDelete(record(blocks), { series: true }, pattern);
+    }
+  });
+
+  it('an update with nothing in it, or a number that cannot be raised, which a delete does not need', async () => {
+    await refusesAll(EDITED, { notify: true, recurrenceRule: ' ' }, /^Nothing to change on that series: /);
+    const stuck = record([swapped(SERIES, { SEQUENCE: 'SEQUENCE:2147483647' })]);
+    await refusesAll(stuck, { title }, /the revision number stored on it is not one this server can raise/);
+    const { client, deletes } = makeServer(stuck);
+    await accepted(client.deleteCalendarEvent(UID, undefined, undefined, { series: true }));
+    assert.equal(deletes.length, 1);
+  });
+
+  it('a write the server refuses is an error', async () => {
+    const { client } = makeServer(EDITED);
+    for (const name of ['updateCalendarObject', 'deleteCalendarObject']) (client as any).client[name] = async () => ({ status: 412 });
+    await assert.rejects(() => client.updateCalendarEvent(UID, { series: true, title }), /server returned 412/);
+    await assert.rejects(() => client.deleteCalendarEvent(UID, undefined, undefined, { series: true }), /server returned 412/);
+  });
+});
+
+describe('delete_calendar_event series', () => {
+  const remove = async (stored: string) => {
+    const { client, puts, deletes } = makeServer(stored);
+    const result = await accepted(client.deleteCalendarEvent(UID, null, true, { series: 'true' }));
+    assert.equal(puts.length, 0);
+    assert.equal(deletes.length, 1);
+    return { result, sent: deletes[0] };
+  };
+
+  it('deletes the record with scheduling off, and returns it', async () => {
+    const own = record([inserted(SERIES, OURS, `ATTENDEE:mailto:${LOGIN}`), OWN]);
+    const { result, sent } = await remove(own);
+    assert.equal(sent.calendarObject.url, EVENT_URL);
+    assert.equal(sent.calendarObject.etag, '"v0"');
+    assert.deepEqual(sent.headers, { 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' });
+    assert.deepEqual(result, { eventId: UID, url: EVENT_URL, series: { previousICalendar: own, remakeable: true }, brokenCollections: undefined });
+    const content = deleteCalendarEventContent(result, ' NOTE');
+    assert.equal(content[0].text, `Repeating event deleted, every occurrence of it. Event ID: "${UID}", resource url: "${EVENT_URL}". NOTE`);
+    assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: own });
+  });
+
+  it('says when create could not make the series again', async () => {
+    for (const rule of ['FREQ=WEEKLY;WKST=SU', 'FREQ=WEEKLY;BYDAY=FR', 'FREQ=MONTHLY;BYMONTHDAY=7', 'FREQ=NEVER']) {
+      const { result } = await remove(record([swapped(SERIES, { RRULE: `RRULE:${rule}` })]));
+      assert.equal(result.series?.remakeable, false, rule);
+      assert.match(deleteCalendarEventContent(result, '')[0].text, /create_calendar_event cannot make a series with this one's start and repeat rule, so it cannot be made again in full from previousICalendar\.$/);
+    }
+  });
+});
+
+describe('the plan of a whole-series write, for the approval prompt', () => {
+  const nobody = { notify: false, role: 'none', ended: false, endKnown: true, guests: [], unreadableGuests: 0 };
+  const same = { before: '2027-01-07T09:00:00', after: '2027-01-07T09:00:00' };
+  const planned = async (stored: string, fields: UpdateEventFields) => {
+    const { client, puts } = makeServer(stored);
+    const plan = await accepted(client.planCalendarUpdate(UID, fields));
+    assert.equal(puts.length, 0);
+    return plan;
+  };
+
+  it('states the first start, a move of it, the rule and what is dropped, and writes nothing', async () => {
+    assert.deepEqual(await planned(EDITED, { series: true, title }), { ...nobody, series: { firstStart: same } });
+    assert.deepEqual(await planned(EDITED, { series: true, start: '2027-01-07T11:00:00' }), { ...nobody, series: { firstStart: { ...same, after: '2027-01-07T11:00:00' } } });
+    assert.deepEqual(await planned(EDITED, { series: true, clearFields: ['recurrenceRule'] }),
+      { ...nobody, series: { firstStart: same, stopsRepeating: true, dropped: { exclusions: 1, edited: 2 } } });
+    const rule = { frequency: 'weekly', byDay: undefined, until: '2027-02-28T09:00:00' };
+    assert.deepEqual(await planned(EDITED, { series: true, recurrenceRule: rule }), { ...nobody, series: { firstStart: same }, repeats: { rule, untilZone: SYDNEY } });
+    const single = await planned(record([SINGLE]), { recurrenceRule: rule });
+    assert.deepEqual(single.repeats, { rule, untilZone: SYDNEY });
+    assert.equal(single.series, undefined);
+    const { client, deletes } = makeServer(EDITED);
+    assert.deepEqual(await accepted(client.planCalendarDelete(UID, undefined, true)), { ...nobody, series: { firstStart: same, dropped: { exclusions: 1, edited: 2 } } });
+    assert.equal(deletes.length, 0);
+  });
+
+  it('is refused as the write is', async () => {
+    await assert.rejects(() => makeServer(EDITED).client.planCalendarUpdate(UID, { series: true, start: '2027-03-04T09:00:00' }), /pass moveSeriesTo: true/);
+    await assert.rejects(() => makeServer(EDITED).client.planCalendarDelete(UID, undefined), /so the call must say which part/);
+  });
+});

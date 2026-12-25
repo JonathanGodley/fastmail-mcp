@@ -371,11 +371,11 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
   });
 
   it('a call with no occurrence, naming it as the way to change one', async () => {
-    await refuses(record([SERIES]), THURSDAYS, { title }, /will not update it as a whole[\s\S]*To change one occurrence, pass occurrence: the recurrenceId/);
-    await refuses(record([SERIES]), THURSDAYS, { occurrence: null, title }, /To change one occurrence, pass occurrence/);
+    await refuses(record([SERIES]), THURSDAYS, { title }, /so the call must say which part of it is changed\.[\s\S]*occurrence for one: the recurrenceId/);
+    await refuses(record([SERIES]), THURSDAYS, { occurrence: null, title }, /or occurrence for one: /);
     const guests = inserted(`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE:mailto:guest@example.com');
-    await refuses(record([guests]), THURSDAYS, { title }, /One occurrence of it cannot be changed here either: it has guests/);
-    await refuses(record([inserted(`RDATE;TZID=${SYDNEY}:20270301T090000`)]), THURSDAYS, { title }, /cannot be changed here either: it lists extra occurrence dates/);
+    await refuses(record([guests]), THURSDAYS, { title }, /occurrence would be refused: it has guests/);
+    await refuses(record([inserted(`RDATE;TZID=${SYDNEY}:20270301T090000`)]), THURSDAYS, { title }, /occurrence would be refused: it lists extra occurrence dates/);
   });
 
   it('a series with a guest in any block, or one someone else organises', async () => {
@@ -415,7 +415,7 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
 
   it('a bare call refuses the series even when this account\'s addresses cannot be read', async () => {
     const own = inserted(`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE:mailto:guest@example.com');
-    await refuses(record([own]), THURSDAYS, { title }, /will not update it as a whole/, { addresses: new Error('offline') });
+    await refuses(record([own]), THURSDAYS, { title }, /so the call must say which part of it is changed\. Pass series: true[\s\S]*occurrence for one: /, { addresses: new Error('offline') });
   });
 
   it('but not for a name that cannot be read outside every component with people', async () => {
@@ -433,7 +433,7 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
       await refuses(record([series]), THURSDAYS, { occurrence: FOURTH, title }, why);
       await refuses(record([SERIES, edited]), THURSDAYS, { occurrence: FOURTH, title }, why);
     }
-    await refuses(record([SERIES.map(l => l.replace('SEQUENCE:3', 'SEQUENCE:x'))]), THURSDAYS, { title }, /cannot be changed here either: the revision number/);
+    await refuses(record([SERIES.map(l => l.replace('SEQUENCE:3', 'SEQUENCE:x'))]), THURSDAYS, { title }, /occurrence would be refused: the revision number/);
   });
 
   it('a new start another occurrence already has', async () => {
