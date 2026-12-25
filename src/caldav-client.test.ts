@@ -6162,7 +6162,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
       await assert.rejects(() => client.deleteCalendarEvent(UID), (err: Error) => {
         assert.ok(isInvalidInput(err));
-        assert.match(err.message, /occurrence for one other than the first: the recurrenceId of that occurrence's list_calendar_events row\. Nothing was deleted\./);
+        assert.match(err.message, /occurrence for one other than the first: the recurrenceId of that occurrence's list_calendar_events row; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing was deleted\./);
         return true;
       });
       assertNothingWritten(mockDAVClient);
@@ -6172,7 +6172,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       const meeting = GOLDEN.replace('SUMMARY:Planning sync\r\nSEQUENCE:1\r\nBEGIN:VALARM', 'SUMMARY:Planning sync\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1\r\nBEGIN:VALARM');
       const { client, mockDAVClient } = makeClient(meeting, GOLDEN_INSTANCES);
       await assert.rejects(() => client.deleteCalendarEvent(UID), (err: Error) => {
-        assert.match(err.message, /occurrence would be refused: it has attendees or an organizer, and this server writes no repeating event that could mail them\. Nothing was deleted\. get_calendar_event still works/);
+        assert.match(err.message, /occurrence would be refused: it has attendees or an organizer, and this server writes no repeating event that could mail them\. fromOccurrence would be refused: it lists attendees but no organizer, so whether anyone would be mailed is unknown\. Nothing was deleted\. get_calendar_event still works/);
         assert.doesNotMatch(err.message, /pass (occurrence|series)/i);
         assert.doesNotMatch(err.message, /web interface|Fastmail client/i);
         return true;

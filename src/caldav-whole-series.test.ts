@@ -134,10 +134,10 @@ const SINGLE = vevent(at('DTSTART', '20270107T090000'), at('DTEND', '20270107T10
 const title = 'New';
 
 describe('the scope of a write to a repeating event', () => {
-  it('is refused when it is not stated, naming both choices', async () => {
-    await refuses(record([SERIES]), { title }, /^"Planning" is a repeating event, so the call must say which part of it is changed\. Pass series: true for every occurrence; or occurrence for one: the recurrenceId of that occurrence's list_calendar_events row, or its start for the first occurrence, whose row has no recurrenceId\. Nothing was changed\. /);
+  it('is refused when it is not stated, naming the choices', async () => {
+    await refuses(record([SERIES]), { title }, /^"Planning" is a repeating event, so the call must say which part of it is changed\. Pass series: true for every occurrence; or occurrence for one: the recurrenceId of that occurrence's list_calendar_events row, or its start for the first occurrence, whose row has no recurrenceId; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing was changed\. /);
     await refuses(record([SERIES]), { title, series: 'false', occurrence: null }, /so the call must say which part/);
-    await refusesDelete(record([SERIES]), {}, /^"Planning" is a repeating event, so the call must say which part of it is deleted\. Pass series: true for every occurrence; or occurrence for one other than the first: the recurrenceId of that occurrence's list_calendar_events row\. Nothing was deleted\. /);
+    await refusesDelete(record([SERIES]), {}, /^"Planning" is a repeating event, so the call must say which part of it is deleted\. Pass series: true for every occurrence; or occurrence for one other than the first: the recurrenceId of that occurrence's list_calendar_events row; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing was deleted\. /);
   });
 
   it('is refused when both are passed, on any event', async () => {
@@ -153,11 +153,11 @@ describe('the scope of a write to a repeating event', () => {
     await refusesDelete(record([SINGLE]), { series: true }, /^series was passed, but "Once" is not a repeating event\. Nothing was deleted\. To delete this event, call again without series\.$/);
   });
 
-  it('a series neither choice would work on gets the reasons, and is offered neither', async () => {
+  it('a series no choice would work on gets the reasons, and is offered neither', async () => {
     const guests = record([inserted(SERIES, OURS, GUEST)]);
-    await refuses(guests, { title }, /cannot be changed here, whole or in part, and no other parameter allows it\. series would be refused: it has guests, and a repeating event with guests cannot yet be changed as a whole here\. occurrence would be refused: it has guests, /);
+    await refuses(guests, { title }, /cannot be changed here, whole or in part, and no other parameter allows it\. series would be refused: it has guests, and a repeating event with guests cannot yet be changed as a whole here\. occurrence would be refused: it has guests, [\s\S]*fromOccurrence would be refused: it has guests, and part of a repeating event with guests cannot yet be changed here\. Nothing/);
     await refusesDelete(guests, {}, /series would be refused: it has guests, and a repeating event with guests cannot yet be deleted as a whole here\. occurrence would be refused: it has attendees or an organizer/);
-    await refusesDelete(record([inserted(SERIES, OURS)]), {}, /Pass series: true for every occurrence\. occurrence would be refused: /);
+    await refusesDelete(record([inserted(SERIES, OURS)]), {}, /Pass series: true for every occurrence; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. occurrence would be refused: /);
   });
 });
 
@@ -2542,10 +2542,9 @@ describe('what a whole-series write says and refuses', () => {
     await refusesDelete(onwards, { series: true }, /applies to every later one too, which this server cannot make\. Nothing was deleted\.$/);
   });
 
-  it('a rule change with no scope is offered series alone', async () => {
-    for (const fields of [{ clearFields: ['recurrenceRule'] }, { recurrenceRule: { frequency: 'daily' } }]) {
-      await refuses(EDITED, fields, /Pass series: true for every occurrence\. occurrence would be refused: a repeat rule is the whole series', not one occurrence's\. Nothing was changed\./);
-    }
+  it('a rule change with no scope is offered series, and a new rule fromOccurrence too', async () => {
+    await refuses(EDITED, { recurrenceRule: { frequency: 'daily' } } as UpdateEventFields, /every later one\. occurrence would be refused: a repeat rule is the whole series', not one occurrence's\. Nothing was changed\./);
+    await refuses(EDITED, { clearFields: ['recurrenceRule'] }, /Pass series: true for every occurrence\. occurrence would be refused: a repeat rule is the whole series', not one occurrence's\. fromOccurrence would be refused: it does not take the repeat rule off\. Nothing was changed\./);
   });
 
   it('an event stored in UTC is made to repeat with a new start, or a new end, alone', async () => {

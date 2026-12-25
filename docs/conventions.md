@@ -988,8 +988,8 @@ One nearby throw is a plain `Error`. The ORGANIZER address check validates the o
 configured CalDAV username through the participant validator — a configuration fault no
 argument can fix, so it is re-thrown in the plain class with its own wording.
 
-**The repeating-event refusal is `InvalidInputError`.** On update and delete `occurrence` or
-`series` fixes it, for a series that qualifies (#146).
+**The repeating-event refusal is `InvalidInputError`.** On update and delete `occurrence`,
+`fromOccurrence` or `series` fixes it, for a series that qualifies (#146).
 `InvalidParams` means "re-form the call", not "add a parameter": the caller resolves this by
 pointing a different id at it, passing one of those, or doing the edit in the web client, all
 caller-side changes. `InternalError` would say a bare retry might work, and it never will: the
@@ -1009,6 +1009,13 @@ A write to a whole series is always read back, a success answer included, and is
 way. Its error is a `SeriesWriteError`, returned as an `isError` result rather than thrown, so that
 `previousICalendar` goes with it as a second content item: the write was sent, and a gateway can
 give up on one the server goes on to store, so the caller may yet need the record.
+
+A change from one occurrence on (`fromOccurrence`) is two writes, and nothing makes them one. The new
+series goes first, and the original is ended only once a read shows the new one stored: a failure
+between them leaves occurrences listed twice, which can be seen and put right, where the other order
+would leave them nowhere. The new series is taken back only where the server refused to end the
+original. After a 5xx or a lost answer that write may still land, and with the new series gone the
+later occurrences would be too, so both are left and the result names both.
 
 `assertICalTextLimits` (`src/ical-limits.ts`) follows the same rule from the other end of
 the call chain: it runs in the `create_calendar_event` / `update_calendar_event` handlers,
@@ -2343,7 +2350,7 @@ end of the year 9999 if that comes first; after that another client reads the ev
 occurrence dated later, an hour out for part of the year. A stored definition with no `TZUNTIL`,
 the form the web app and this server both write for such a series, is left alone and assumed not
 to run out, whoever wrote it, unless a time in the record now comes before the definition's first
-date; then it is replaced. Whether its own yearly rules end, or it has none, is not looked at. A
+date, or the write gives a series an end it did not have (`fromOccurrence`); then it is replaced. Whether its own yearly rules end, or it has none, is not looked at. A
 menu rule whose end lies past either limit is refused with `SeriesTooLongError`, or treated as
 having no end where the caller says it was already stored. A record carrying `RDATE` is refused outright.
 
