@@ -1474,10 +1474,13 @@ probe `PUT` a new event carrying it.
 
 Two weekly invitations with no end, from an organiser at `.invalid` with this account among the
 guests, one of them with an edited occurrence and an `EXDATE`, were each sent as a new record with
-`Scheduling-Enabled: F` and `Schedule-Reply: F` (`invite`). Both were stored (`201`), with no `ETag`
-in the answer, and read back as sent, the time zone definition included, but for a comma in one
-title that came back escaped. No message about either write was seen in the 12 minutes before the
-first was answered in the web app (the `mail` phase), so that they mailed nobody is *inferred*.
+`Scheduling-Enabled: F` and `Schedule-Reply: F` (`invite`). The phase ran twice that day and wrote a
+fresh pair each time. All four were stored (`201`), with no `ETag` in the answer, and read back as
+sent, the time zone definition included, but for a comma in one title that came back escaped.
+
+That the writes mailed nobody is *inferred* from no message having come (the `mail` phase). For the
+first pair none was seen in the 12 minutes before it was first answered in the web app. For the second,
+none was seen in the 3 hours after it was written but the replies to later answers and deletes.
 
 ### A time zone definition that contradicts its name
 
@@ -1535,35 +1538,37 @@ panel, and may start out following its calendar's default reminders, which the h
 
 ### A repeating invitation
 
-Measured on 2026-12-25 in the web client, on the two weekly invitations
-[written by hand](#a-repeating-invitation-written-by-hand), one with an occurrence the organiser had
-edited. The stored records were read after each save, and the mail by the `mail` phase of the same
+Measured on 2026-12-25 in the web client, on four weekly invitations
+[written by hand](#a-repeating-invitation-written-by-hand) in two pairs, the second after the first had
+been used. Each pair is a plain series and an "edited" one, which has an occurrence the organiser had
+edited and an excluded date. The stored records were read after each save, and the mail by the `mail` phase of the same
 probe.
 
 **The app offers two scopes, one occurrence or all of them** †, for an answer, an edit and a delete.
 There is no "This and all future occurrences". Edit offers the four settings above.
 
-| Change | What was stored | Mailed to the organiser |
-| --- | --- | --- |
-| Maybe, on one occurrence | a block for it, with this account's line `PARTSTAT=TENTATIVE`; the series' own line stays `NEEDS-ACTION` | `REPLY`, that occurrence `TENTATIVE` |
-| Going, on all, after that | `ACCEPTED` on the series; the occurrence answered before keeps `TENTATIVE` | `REPLY`, the series `ACCEPTED` and that block |
-| Going, on all, with an occurrence the organiser had edited | `ACCEPTED` on the series and on that block | `REPLY`, `ACCEPTED` |
-| Delete one occurrence | a block for it with this account `DECLINED`, and no `EXDATE` | `REPLY`, that occurrence `DECLINED`; the second time tried, no message seen (below) |
-| Delete the occurrence the organiser had edited | its block becomes `DECLINED`; the series' line stays `NEEDS-ACTION` | `REPLY`, that occurrence `DECLINED` |
-| Delete all, on an accepted series | the record is gone, with no question asked † | two `REPLY`s, each the series and its edited block, `DECLINED` |
-| Delete all, on a series not answered | the record is gone | no message seen in 14 minutes |
-| Reminder, on one occurrence | a block for it with the alarm | no message seen |
-| Reminder, on all | the alarm on the series and on an edited block that had none; a block with its own keeps it | no message seen |
-| Show as free, on one occurrence | a block for it, `TRANSP:TRANSPARENT` | no message seen |
-| Show as free, on all | `TRANSP:TRANSPARENT` on the series | no message seen |
+| Change | Invitation | What was stored | Mailed to the organiser |
+| --- | --- | --- | --- |
+| Maybe, on one occurrence | first pair, plain | a block for it, with this account's line `PARTSTAT=TENTATIVE`; the series' own line stays `NEEDS-ACTION` | `REPLY`, that occurrence `TENTATIVE` |
+| Going, on all, after that | first pair, plain | `ACCEPTED` on the series; the occurrence answered before keeps `TENTATIVE` | `REPLY`, the series `ACCEPTED` and that block |
+| Going, on all, with an occurrence the organiser had edited | second pair, edited | `ACCEPTED` on the series and on that block | `REPLY`, `ACCEPTED` |
+| Delete one occurrence | first pair, plain, answered Going; second pair, plain, not answered | a block for it with this account `DECLINED`, and no `EXDATE` | first pair: `REPLY`, that occurrence `DECLINED`; second pair: no message seen (below) |
+| Delete the occurrence the organiser had edited | first pair, edited, not answered | its block becomes `DECLINED`; the series' line stays `NEEDS-ACTION` | `REPLY`, that occurrence `DECLINED` |
+| Delete all, on an accepted series | second pair, edited, answered Going | the record is gone, with no question asked † | two `REPLY`s, each the series and its edited block, `DECLINED` |
+| Delete all, on a series not answered | first pair, edited, not answered | the record is gone | no message seen in 14 minutes |
+| Reminder, on one occurrence | first pair, plain | a block for it with the alarm | no message seen |
+| Reminder, on all | first pair, plain | the alarm on the series and on an edited block that had none; a block with its own keeps it | no message seen |
+| Show as free, on one occurrence | second pair, plain | a block for it, `TRANSP:TRANSPARENT` | no message seen |
+| Show as free, on all | second pair, plain | `TRANSP:TRANSPARENT` on the series | no message seen |
 
 - **Each reply came within about two seconds.** Where none was seen, that nothing was mailed is
-  *inferred* from no message having come. The unanswered series that was deleted had had one occurrence
-  declined before.
-- **Deleting one occurrence mailed a reply once and not a second time.** The first series had been
-  answered Going for all; the second had not been answered, and had just been set free. After the second
-  no message came in the 16 minutes read. Which difference decides it was not isolated: deleting the
-  occurrence the organiser had edited did mail a reply, on a series not answered either.
+  *inferred* from no message having come. The unanswered series that was deleted had had one occurrence,
+  the organiser's edited one, declined before.
+- **Deleting one unedited occurrence mailed a reply on the first pair's plain series and not on the
+  second's.** The first had been answered Going for all; the second had not been answered, and had just
+  been set free. No message came in the 2 hours 40 minutes after the second delete. Which difference
+  decides it was not isolated: deleting the occurrence the organiser had edited did mail a reply, on a
+  series not answered either.
 - **A new block copies the series**, with the occurrence's own start and its `RECURRENCE-ID`. The block
   of a deleted occurrence had no alarm, though its series had one.
 - **An answer adds `RSVP=FALSE` and `X-DTSTAMP`** to this account's line, and in some reads
@@ -1572,9 +1577,9 @@ There is no "This and all future occurrences". Edit offers the four settings abo
   showing all as free, and deleting one unedited occurrence kept them. Deleting the edited
   occurrence, and showing one as free, set new ones; each was the first save the app made to that
   hand-written record, which may be why.
-- **An edited block was dropped once it equalled the series**, in the one case seen. One occurrence was set free, then all were, and
-  then another occurrence was deleted. After the delete the first one's block was gone, and the series
-  carried an `RDATE` at that occurrence's start.
+- **An edited block was dropped once it equalled the series**, in the one case seen. On the second
+  pair's plain series one occurrence was set free, then all were, and then another occurrence was
+  deleted. After the delete the first one's block was gone, and the series carried an `RDATE` at that occurrence's start.
 - **A declined occurrence is hidden** in day view and in the agenda, and "Show declined events" shows it
   greyed. †
 
