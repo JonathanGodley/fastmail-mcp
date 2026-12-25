@@ -1671,7 +1671,7 @@ const TOOLS = [
               // 'null' is admitted because it reads as omitted; a validating client would refuse it first.
               type: ['string', 'null'],
               description: 'Change one occurrence of the repeating event eventId names and leave the others as they are: ' + CALENDAR_OCCURRENCE_DESC +
-                ' Not with participants; every other field applies to that occurrence alone, `start` and `end` being its own new times, except that `reminders` can stop the whole series following its calendar\'s defaults (see it). A new start daylight saving skips or another occurrence already has, or a start or end in the second pass of an hour daylight saving repeats, is refused, never moved. ' +
+                ' Not with participants; every other field applies to that occurrence alone, `start` and `end` being its own new times. A new start daylight saving skips or another occurrence already has, or a start or end in the second pass of an hour daylight saving repeats, is refused, never moved. ' +
                 'Refused on an event with guests or one someone else organises, among others; the error says why. It mails no one, whatever `notify` says. ' +
                 'The calendar server is asked before the write whether the occurrence exists, and after it whether that occurrence, and no other within 14 hours of where it was or went, reads as changed (which reminders it has is not compared). If not, the write is undone and the call fails. A result that starts "Not confirmed" (that check could not be made, or the write gave an error and may not be stored) or "Not as asked" (the write was stored wrongly and was not shown to be undone) carries the record from before the call, raw, as `previousICalendar`.',
             },
@@ -1732,7 +1732,7 @@ const TOOLS = [
               'The whole list: a stored reminder left out is removed, which is refused unless replaceReminders is true, the refusal listing what would go. ' +
               'Pass get_calendar_event\'s `reminders` back with your change (`default` is ignored; an entry shown `unsupported` goes back exactly as shown): a reminder that stays keeps everything stored on it, and a call that only adds needs no flag. Changing a reminder\'s time or action is removing it and adding another, so it needs the flag. ' +
               'One shown `unsupported` is never removed here and need not be passed. Omitted, the reminders are untouched; [] removes them all. A call that also changes the event between all-day and timed is refused: make that change first. ' +
-              'Any change to an event that follows its calendar\'s defaults ends that: its reminders become the ones stored on it, the response says so, and no tool here puts it back. With `occurrence` that reaches the whole series: every occurrence stops following the defaults, not only this one.',
+              'Any change to an event that follows its calendar\'s defaults ends that: its reminders become the ones stored on it, the response says so, and no tool here puts it back. On a repeating event it ends for what the change reaches: one occurrence alone, or with `series` the series and each edited occurrence that had its reminders.',
             ),
             replaceReminders: {
               type: ['boolean', 'string'],

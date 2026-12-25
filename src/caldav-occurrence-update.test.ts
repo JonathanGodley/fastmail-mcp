@@ -321,21 +321,38 @@ describe('update_calendar_event occurrence: what is stored', () => {
     } finally { setDefaultTimezone(SYDNEY); }
   });
 
-  it('new reminders on a series that follows its calendar\'s defaults are said to reach the whole of it', async () => {
-    const FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
-    const following = [...without(SERIES, 'SEQUENCE').slice(0, 3), FLAG, ...without(SERIES, 'SEQUENCE').slice(3)];
-    const edited = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H');
-    const said = /The whole repeating event, not only this occurrence, no longer follows its calendar's default reminders: every occurrence now has the reminders stored on it\./;
+  const FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
+  const DEFAULT_ALARM = ALARM.flatMap(l => (l === 'END:VALARM' ? ['X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE', l] : [l]));
+  /** A series that follows its calendar's default reminders, one alarm marked as the default on it. */
+  const FOLLOWING = [...SERIES.slice(0, SERIES.indexOf('BEGIN:VALARM')), FLAG, ...DEFAULT_ALARM, 'END:VEVENT'];
+  const flagOf = (block: string[]) => property(block, 'X-JMAP-USEDEFAULTALERTS');
+  const triggers = (block: string[]) => block.filter(l => l.startsWith('TRIGGER'));
+
+  it('new reminders end the calendar\'s defaults on that occurrence alone, and say so', async () => {
+    const edited = [...without(FOLLOWING, 'DTSTART', 'RRULE', 'EXDATE', 'END:VEVENT'),
+      `RECURRENCE-ID;TZID=${SYDNEY}:20270211T090000`, `DTSTART;TZID=${SYDNEY}:20270211T090000`, 'END:VEVENT'];
     const reminders = [{ amount: 1, unit: 'hours' as const }];
-    for (const blocks of [[following], [following, edited]]) {
-      const fields = { occurrence: FOURTH, reminders, replaceReminders: true };
-      const { result } = await change(record(blocks), THURSDAYS, fields);
-      assert.match(updateCalendarEventContent(result, '')[0].text, said);
-      const plan = await makeServer(record(blocks), THURSDAYS).client.planCalendarUpdate(UID, fields);
-      assert.equal(plan.reminders?.seriesLeavesDefaults, true);
-    }
-    const { result } = await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, reminders, replaceReminders: true });
-    assert.doesNotMatch(updateCalendarEventContent(result, '')[0].text, /default reminders/);
+    const fields = { occurrence: FOURTH, reminders, replaceReminders: true };
+    const { blocks, result, dav } = await change(record([FOLLOWING, edited]), THURSDAYS, fields);
+    assert.equal(putObject(dav).headers?.['X-Cyrus-rewrite-usedefaultalerts'], 'F');
+    assert.deepEqual(blocks.map(flagOf), [FLAG, FLAG, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE']);
+    assert.deepEqual(blocks.map(triggers), [['TRIGGER;RELATED=START:-PT15M'], ['TRIGGER;RELATED=START:-PT15M'], ['TRIGGER;RELATED=START:-PT1H']]);
+    assert.match(updateCalendarEventContent(result, '')[0].text, /This occurrence no longer follows its calendar's default reminders: its reminders are now the ones stored on it\./);
+    // Only the one it changed was not following them.
+    const own = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H', 'SEQUENCE:3', ...ALARM);
+    assert.doesNotMatch(updateCalendarEventContent((await change(record([FOLLOWING, own]), THURSDAYS, fields)).result, '')[0].text, /default reminders/);
+  });
+
+  it('a default reminder the new list keeps stays as stored, its mark included', async () => {
+    const { blocks } = await change(record([FOLLOWING]), THURSDAYS, { occurrence: FOURTH, reminders: [{ amount: 15, unit: 'minutes' }, { amount: 1, unit: 'hours' }] });
+    assert.deepEqual(blocks[1].slice(blocks[1].indexOf('BEGIN:VALARM')).slice(0, DEFAULT_ALARM.length), DEFAULT_ALARM);
+    assert.equal(flagOf(blocks[1]), 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE');
+  });
+
+  it('a change to anything else, or to the reminders it has, leaves it following the defaults', async () => {
+    const { blocks, dav } = await change(record([FOLLOWING]), THURSDAYS, { occurrence: FOURTH, title: 'New', reminders: [{ amount: 15, unit: 'minutes' }] });
+    assert.deepEqual(blocks.map(flagOf), [FLAG, FLAG]);
+    assert.equal(putObject(dav).headers?.['X-Cyrus-rewrite-usedefaultalerts'], 'F');
   });
 
   it('clearFields and reminders reach that occurrence alone', async () => {
@@ -577,6 +594,28 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     await undone(fields, { noPutEtag: true, shows: blocks => blocks.map(b => b.map(wrongTitle)) }, /does not show the change on it/);
   });
 
+  it('puts back a series that follows its calendar\'s defaults, whose default alarm and flag line the server rewrote', async () => {
+    const mark = 'X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE';
+    const flagged = (tag: string) => `X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN${tag}:TRUE`;
+    const following = record([SERIES.flatMap(l => (l === 'BEGIN:VALARM' ? [flagged(';X-JMAP-ATAG=one'), l] : l === 'END:VALARM' ? [mark, l] : [l]))]);
+    const rewrites = (written: string) => written.replace(/X-JMAP-ATAG=one/g, 'X-JMAP-ATAG=two').replace(/DESCRIPTION:Reminder/g, 'DESCRIPTION:Planning');
+    const shows = (blocks: string[][], puts: number) => (puts === 0 ? blocks : blocks.map(b => b.map(wrongTitle)));
+    const back = makeServer(following, THURSDAYS, { stores: rewrites, noPutEtag: true, shows });
+    await assert.rejects(() => back.client.updateCalendarEvent(UID, fields), /The series was put back as it was\.$/);
+    assert.equal(putCount(back.dav), 2);
+    assert.equal(putObject(back.dav, 1).headers?.['X-Cyrus-rewrite-usedefaultalerts'], 'F', 'or the undo would end the defaults');
+    // Any other difference may be someone else's: an alarm with no mark, another block's flag, another parameter.
+    const others: Array<(written: string) => string> = [
+      w => rewrites(w).replace(`${mark}\r\n`, ''), w => rewrites(w).replace('VALUE=BOOLEAN;X-JMAP-ATAG=two:TRUE', 'VALUE=BOOLEAN;X-JMAP-ATAG=two:FALSE'),
+      w => rewrites(w).replace('X-JMAP-ATAG=two', 'X-OTHER=1'), w => rewrites(w).replace('SEQUENCE:', 'X-THEIRS:1\r\nSEQUENCE:'),
+    ];
+    for (const stores of others) {
+      const left = makeServer(following, THURSDAYS, { stores, noPutEtag: true, shows });
+      assert.match((await accepted(left.client.updateCalendarEvent(UID, fields))).unconfirmed?.failure ?? '', /not shown to be put back/);
+      assert.equal(putCount(left.dav), 1);
+    }
+  });
+
   it('counts the record as put back on what is then stored, not on the answer to that write', async () => {
     await undone(fields, { shows: blocks => blocks.map(b => b.map(wrongTitle)), statuses: [204, 503], storesFailed: true }, /does not show the change on it/);
   });
@@ -731,7 +770,6 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     assert.equal(plan.notify, false);
     assert.deepEqual(plan.guests, []);
     assert.equal(plan.reminders?.removed.length, 1);
-    assert.equal(plan.reminders?.seriesLeavesDefaults, undefined);
   });
 });
 

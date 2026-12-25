@@ -206,10 +206,28 @@ describe('update_calendar_event series: a field change', () => {
     assert.deepEqual(blocks.map(b => b.filter(l => l.startsWith('TRIGGER'))), [['TRIGGER;RELATED=START:-PT2H'], ['TRIGGER;RELATED=START:-PT30M', 'TRIGGER;RELATED=START:-PT45M'], ['TRIGGER;RELATED=START:-PT2H']]);
   });
 
-  it('leaving the calendar\'s default reminders is said, whichever block followed them', async () => {
+  it('new reminders end the calendar\'s defaults on the blocks that take them, and on no other', async () => {
+    const FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
+    const flags = (blocks: string[][]) => blocks.map(b => b.find(l => l.startsWith('X-JMAP-USEDEFAULTALERTS'))?.split(':')[1]);
+    const fields = { reminders: [{ amount: 1, unit: 'hours' }], replaceReminders: true };
+    const [series, follower, own] = [SERIES, FOLLOWER, OWN].map(b => inserted(b, FLAG));
+    const { client, puts } = makeServer(record([series, follower, own]));
+    const said = updateCalendarEventContent(await accepted(client.updateCalendarEvent(UID, { series: true, ...fields })), '')[0].text;
+    assert.match(said, /The series no longer follows its calendar's default reminders: its reminders are now the ones stored on it\./);
+    assert.deepEqual(flags(eventBlocks(puts[0].calendarObject.data as string)), ['FALSE', 'FALSE', 'TRUE']);
+    assert.equal(puts[0].headers?.['X-Cyrus-rewrite-usedefaultalerts'], 'F');
+    // Without a change of the reminders themselves the defaults go on, whatever else changes.
+    assert.deepEqual(flags((await changeAll(record([series, follower, own]), { title, reminders: [{ amount: 15, unit: 'minutes' }] })).blocks), ['TRUE', 'TRUE', 'TRUE']);
+    // The one event left where the repeat goes keeps its flag too, unless it is given reminders.
+    const clearFields = ['recurrenceRule'];
+    assert.deepEqual(flags((await changeAll(record([series]), { clearFields })).blocks), ['TRUE']);
+    assert.deepEqual(flags((await changeAll(record([series]), { clearFields, ...fields })).blocks), ['FALSE']);
+  });
+
+  it('leaving the calendar\'s default reminders is not said where no block that changed followed them', async () => {
     const following = inserted(OWN, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE');
     const { result } = await changeAll(record([SERIES, following]), { reminders: [{ amount: 15, unit: 'minutes' }, { amount: 1, unit: 'hours' }] });
-    assert.equal(result.reminders?.leftDefaults, true);
+    assert.equal(result.reminders?.leftDefaults, false);
   });
 
   it('the number goes one above the highest on any block, and the blocks keep their order', async () => {
@@ -520,6 +538,13 @@ describe('update_calendar_event series: the repeat rule', () => {
 
 describe('update_calendar_event: making an event repeat', () => {
   const recurrenceRule = { frequency: 'weekly', count: 5 };
+
+  it('sends the default-reminders header only on a write to a stored series', async () => {
+    const { client, puts } = makeServer(record([inserted(SINGLE, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE')]));
+    await accepted(client.updateCalendarEvent(UID, { recurrenceRule, reminders: [{ amount: 1, unit: 'hours' }] }));
+    assert.equal(puts[0].headers?.['X-Cyrus-rewrite-usedefaultalerts'], undefined);
+    assert.ok((puts[0].calendarObject.data as string).includes('X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE'), 'the server ends them itself there');
+  });
 
   it('adds the rule, raises the number and covers the last occurrence, with no scope', async () => {
     const { blocks, data, result } = await change(record([SINGLE], BOUNDED), { recurrenceRule });

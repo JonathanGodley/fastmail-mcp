@@ -511,8 +511,7 @@ input. `src/approval-preview.ts` puts them there
   series too long or too far off for a time zone definition, show as `3_refused`.
   Reminders are said in words (#200): a create shows the ones it sets as `3_reminders`, and an
   update shows `5_reminders_added` and `5_reminders_removed`, taken from the same run of the
-  write, and `5_reminders_series` when a change to one occurrence takes the whole series off its
-  calendar's defaults. An update that would be refused for removing a reminder without `replaceReminders`
+  write. An update that would be refused for removing a reminder without `replaceReminders`
   shows what would go as `3_refused`.
   Since the inputs are fields, an event that ends between the prompt and the call no longer
   matches, and the call is refused.

@@ -1582,8 +1582,8 @@ function planWholeSeries(
   let reminderChanges: ReminderChanges | undefined;
   const oldReminders = reminders && reminderState(master, login);
   if (reminders) {
-    ({ data: block, outcome: reminderOutcome, changes: reminderChanges } = patchReminders(master, block, reminders, request.replaceReminders, login, lineEnding));
-    if (reminderOutcome) reminderOutcome.leftDefaults = [master, ...overrides].some(followsDefaultReminders);
+    ({ data: block, outcome: reminderOutcome, changes: reminderChanges } = patchBlockReminders(master, block, reminders, request.replaceReminders, login, lineEnding));
+    if (reminderOutcome) reminderOutcome.of = 'series';
   }
 
   const lengthMs = givesTimes && !sameLength(master, block) ? blockTimes(block)?.lengthMs : undefined;
@@ -1600,7 +1600,7 @@ function planWholeSeries(
       out = replaceICalProperty(out, property, line === undefined ? null : fold(line));
     }
     if (reminders && reminderState(edited, login) === oldReminders) {
-      const { data, outcome } = applyReminders(out, reminders, request.replaceReminders, login, lineEnding);
+      const { data, outcome } = patchBlockReminders(out, out, reminders, request.replaceReminders, login, lineEnding);
       out = data;
       if (outcome && reminderOutcome) reminderOutcome.removed = [...new Set([...reminderOutcome.removed, ...outcome.removed])];
     }
@@ -1709,6 +1709,22 @@ function storesSeriesAs(held: string, written: string, configuredZone: string): 
 
 /** A record's text as two reads of it are compared: without its folds. */
 const recordText = (data: unknown) => (typeof data === 'string' ? unfoldedICalLines(data).join('\n') : undefined);
+
+/**
+ * `recordText` without what the server rewrites on a block that follows the calendar's default
+ * reminders: the alarms marked as defaults, which are its own, and the tag on the flag's line.
+ */
+const textAsStored = (data: unknown) => (typeof data !== 'string' ? undefined : recordText(editVEvents(data, (block) => {
+  if (!followsDefaultReminders(block)) return block;
+  const lines = block.split(/\r?\n/);
+  const { stored } = storedReminders(block, '');
+  scanAlarmBlocks(lines).blocks.map((alarm, i) => ({ ...alarm, isDefault: stored[i].reminder.default })).reverse()
+    .forEach(({ start, end, isDefault }) => { if (isDefault) lines.splice(start, end - start + 1); });
+  return mapICalProperties(lines.join(detectLineEnding(block)), 'X-JMAP-USEDEFAULTALERTS', (line) => {
+    const split = splitPropertyLine(line);
+    return split ? `${split.head.filter((p, i) => i === 0 || paramName(p) !== 'X-JMAP-ATAG').join(';')}:${split.value}` : line;
+  });
+})));
 
 /** A fetched record with its final line ending, which the CalDAV library trims, so that putting it back stores the same bytes. */
 const wholeRecord = (data: string) => (data.endsWith('\n') ? data : data + detectLineEnding(data));
@@ -2313,6 +2329,11 @@ function scanAlarmBlocks(lines: string[]): { blocks: AlarmBlock[]; veventEnd: nu
 // every read (docs/fastmail-action-availability.md).
 const DEFAULT_REMINDERS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
 
+// Sent with every update of a stored series. Without it a changed alarm on one block makes the
+// server end the defaults on all of them (measured, docs/fastmail-action-availability.md), so
+// `patchBlockReminders` ends them on the changed block instead.
+const KEEP_DEFAULT_REMINDERS = { 'X-Cyrus-rewrite-usedefaultalerts': 'F' };
+
 function followsDefaultReminders(vevent: string): boolean {
   return parseICalValue(vevent, 'X-JMAP-USEDEFAULTALERTS')?.trim().toUpperCase() === 'TRUE';
 }
@@ -2335,20 +2356,18 @@ function storedReminders(text: string, login: string): { stored: StoredReminder[
 export interface ReminderChanges {
   added: CalendarReminder[];
   removed: CalendarReminder[];
-  /** A change to one occurrence takes the whole series off its calendar's defaults. */
-  seriesLeavesDefaults?: true;
 }
 
 /** What a `reminders` write did, for the response (#200). */
 export interface ReminderOutcome {
   /** The removed alarms, raw as stored: the only copy of what the write took away. */
   removed: string[];
-  /** The event followed its calendar's defaults until this write changed its reminders. */
+  /** What `of` names followed its calendar's defaults until this write changed its reminders. */
   leftDefaults: boolean;
   /** Stored reminders this server cannot write, kept beside a removal. */
   unsupportedKept: number;
-  /** The write was to one occurrence, and `leftDefaults` is of the whole series. */
-  ofOccurrence?: true;
+  /** What was changed, where the event repeats. */
+  of?: 'occurrence' | 'series';
 }
 
 /**
@@ -2356,7 +2375,8 @@ export interface ReminderOutcome {
  * their bytes, the rest are removed (`planReminders` refuses that without `replace`), and new
  * ones go last in the VEVENT. A list equal to what is stored returns `data` untouched. The
  * `X-JMAP-USEDEFAULTALERTS` line is never edited: the server turns it off itself when an
- * update changes the alarms (measured, docs/fastmail-action-availability.md).
+ * update changes the alarms (measured, docs/fastmail-action-availability.md); for a series see
+ * `patchBlockReminders`.
  */
 export function applyReminders(
   data: string, wanted: ReturnType<typeof coerceReminders> & object, replace: boolean, login: string,
@@ -6691,8 +6711,7 @@ function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
   if (!outcome) return '';
   return [
     !outcome.leftDefaults ? ''
-      : outcome.ofOccurrence ? 'The whole repeating event, not only this occurrence, no longer follows its calendar\'s default reminders: every occurrence now has the reminders stored on it.'
-        : 'The event no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.',
+      : `${outcome.of ? { occurrence: 'This occurrence', series: 'The series' }[outcome.of] : 'The event'} no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.`,
     outcome.unsupportedKept > 0
       ? `${outcome.unsupportedKept === 1 ? 'One reminder' : `${outcome.unsupportedKept} reminders`} this server cannot write ${outcome.unsupportedKept === 1 ? 'was' : 'were'} kept; remove ${outcome.unsupportedKept === 1 ? 'it' : 'them'} in Fastmail.`
       : '',
@@ -6957,6 +6976,17 @@ function patchReminders(
     throw new InvalidInputError('This call changes the event between all-day and timed, and reminders are written differently on each. Make that change without reminders, read the event again, then pass reminders in a second call.');
   }
   return applyReminders(data, reminders, replace, login, lineEnding);
+}
+
+/**
+ * `patchReminders` for a block of a stored series. A block whose alarms change stops following the
+ * calendar's defaults; the flag is written `FALSE`, the form tested beside `KEEP_DEFAULT_REMINDERS`,
+ * where the web app takes the line out. Left `TRUE`, the server would drop the new alarms.
+ */
+function patchBlockReminders(...args: Parameters<typeof patchReminders>): ReturnType<typeof patchReminders> {
+  const patched = patchReminders(...args);
+  if (!patched.outcome) return patched;
+  return { ...patched, data: replaceICalProperty(patched.data, 'X-JMAP-USEDEFAULTALERTS', 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE') };
 }
 
 /**
@@ -8048,7 +8078,7 @@ export class CalDAVCalendarClient {
     }
 
     const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), previousICalendar, data, configuredZone,
-      () => client.updateCalendarObject({ calendarObject: { ...obj, data }, headers: { ...SUPPRESS_SCHEDULING } }));
+      () => client.updateCalendarObject({ calendarObject: { ...obj, data }, headers: { ...SUPPRESS_SCHEDULING, ...KEEP_DEFAULT_REMINDERS } }));
     if (failure !== undefined) {
       return { eventId: eventUid, unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
     }
@@ -8237,13 +8267,8 @@ export class CalDAVCalendarClient {
     let reminderChanges: ReminderChanges | undefined;
     if (reminders !== undefined) {
       ({ data: block, outcome: reminderOutcome, changes: reminderChanges } =
-        patchReminders(proven.block, block, reminders, parsed.replaceReminders ?? false, this.config.username, lineEnding));
-      // The server drops the defaults from every block at once (derived from the Cyrus source).
-      if (reminderOutcome) {
-        const leftDefaults = extractVEventBlocks(previousICalendar).some(followsDefaultReminders);
-        reminderOutcome = { ...reminderOutcome, ofOccurrence: true, leftDefaults };
-        if (leftDefaults) reminderChanges = { ...reminderChanges!, seriesLeavesDefaults: true };
-      }
+        patchBlockReminders(proven.block, block, reminders, parsed.replaceReminders ?? false, this.config.username, lineEnding));
+      if (reminderOutcome) reminderOutcome.of = 'occurrence';
     }
     const now = icalNow();
     block = stamped(block, now);
@@ -8292,7 +8317,7 @@ export class CalDAVCalendarClient {
 
     // The series has no guests, so there is no one to mail.
     const put = (calendarObject: DAVCalendarObject) =>
-      davCall(() => client.updateCalendarObject({ calendarObject, headers: { ...SUPPRESS_SCHEDULING } }));
+      davCall(() => client.updateCalendarObject({ calendarObject, headers: { ...SUPPRESS_SCHEDULING, ...KEEP_DEFAULT_REMINDERS } }));
     let written: unknown;
     let putError: Error | undefined;
     try {
@@ -8445,7 +8470,7 @@ export class CalDAVCalendarClient {
     record: { before: string; written: string }, answer: unknown,
   ): Promise<string | undefined> {
     const { object } = match;
-    const text = recordText;
+    const text = textAsStored;
     const readRecord = async () => (await davCall(() => this.readRecord(client, match))).held;
     try {
       let etag = (answer as { headers?: { get?: (name: string) => string | null } })?.headers?.get?.('etag');

@@ -199,8 +199,6 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
 const reminderFields = (plan: WritePlan): Record<string, string | undefined> => ({
   '5_reminders_added': plan.reminders && reminderList(plan.reminders.added),
   '5_reminders_removed': plan.reminders && reminderList(plan.reminders.removed),
-  '5_reminders_series': plan.reminders?.seriesLeavesDefaults
-    && 'This change will take the whole repeating event, not only this occurrence, off its calendar\'s default reminders: every occurrence will have the reminders stored on it.',
 });
 
 type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1];
