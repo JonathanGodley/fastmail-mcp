@@ -1298,6 +1298,19 @@ describe('one occurrence at a time daylight saving skips', () => {
     await refuses(record([NIGHTLY]), odd, { occurrence: '2027-10-10T03:30:00', title: 'x' }, /is not at the series' own start time of day/);
   });
 
+  it('a delete is refused, with nothing written, where two occurrences fall at that time', async () => {
+    const twice = vevent(`DTSTART;TZID=${SYDNEY}:20271001T023000`, 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=12;BYHOUR=2,3', 'SUMMARY:Backup', 'SEQUENCE:3');
+    const starts = ['01', '02', '03', '04'].flatMap(d => [`202710${d}T023000`, `202710${d}T033000`]);
+    // The stub holds one occurrence at an instant, so the second at 03:30 is added here.
+    const shows = (blocks: string[][]) => blocks.flatMap(b => (b.includes('DTSTART:20271002T163000Z') ? [b, b] : [b]));
+    const { client, dav } = makeServer(record([twice]), starts, { shows });
+    await assert.rejects(() => client.deleteCalendarEvent(UID, FALLS),
+      { name: 'InvalidInputError', message: 'The calendar server\'s expansion of "Backup" around occurrence "2027-10-03T03:30:00" cannot be used: the answer holds one occurrence more than once. Nothing was deleted.' });
+    assert.equal(putCount(dav), 0);
+    await client.deleteCalendarEvent(UID, '2027-10-04T02:30:00');
+    assert.equal(putCount(dav), 1);
+  });
+
   it('a new start there is stored as given, and shown where it falls', async () => {
     const { blocks, result } = await change(record([SERIES]), THURSDAYS, { occurrence: FOURTH, start: '2027-10-03T02:30:00' });
     assert.equal(result.unconfirmed, undefined);

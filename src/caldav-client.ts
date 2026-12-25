@@ -992,6 +992,9 @@ function expandedStart(block: string): OccurrenceKey | undefined {
   return { kind: 'instant', ms: msFromICalDateTime(parseICalValue(block, 'DTSTART')!.trim()) };
 }
 
+/** Why an expansion that repeats an occurrence cannot be used. */
+const OCCURRENCE_TWICE = 'the answer holds one occurrence more than once';
+
 /** What `CalDAVCalendarClient.expandSeries` read of one series. */
 type ExpandedSeries = { blocks: string[] } | { absent: true } | { unusable: string };
 
@@ -8603,7 +8606,7 @@ export class CalDAVCalendarClient {
         const block = isDayStoredAsClock(asStored) ? asStored : given;
         // One long enough to reach two windows is in both answers, the same in each.
         if (answered.has(key) || (shown.has(key) && shown.get(key) !== block)) {
-          return { unusable: 'the answer holds one occurrence more than once' };
+          return { unusable: OCCURRENCE_TWICE };
         }
         answered.add(key);
         shown.set(key, block);
@@ -9276,6 +9279,10 @@ export class CalDAVCalendarClient {
 
     const before = await expanded(resolved.target);
     if ('unusable' in before) throw unusableExpansion('delete', title, named, before.unusable);
+    // An exclusion could not say which of two at one moment it takes away.
+    if ('blocks' in before && new Set(before.blocks.map(block => occurrenceMapKey(expandedOccurrenceKey(block)!))).size !== before.blocks.length) {
+      throw unusableExpansion('delete', title, named, OCCURRENCE_TWICE);
+    }
     if ('absent' in before || !expandedHoldsOccurrence(before.blocks, resolved.target)) {
       throw notAnOccurrence('delete', title, named);
     }

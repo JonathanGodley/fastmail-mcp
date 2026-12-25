@@ -361,6 +361,7 @@ Refused, with nothing deleted:
 - An occurrence that has been edited on its own. Its content is not the series', and what to do with its block is undecided.
 - A value that is not an occurrence the calendar server lists for the series, which includes one already deleted; a date-only value against a timed series, or a timed one against an all-day series.
 - An occurrence away from the series' own start time of day, which a `BYHOUR` rule can produce: this server only removes occurrences at that time. Also one in the second pass through an hour the clocks repeat, which an exclusion in the series' zone cannot name.
+- Any occurrence where the server's expansion around it lists one occurrence twice, as where a `BYHOUR` rule puts two at the moment a skipped hour ends: an exclusion could not say which of them goes.
 - The first occurrence of any series, so no series is left empty: a rule can match no date at all, leaving the start as the only occurrence.
 - Any occurrence while the calendar server does not list the first occurrence, unedited, at the start this server reads from the stored record: once the first is gone or has been edited on its own, and also when the record's own time zone definition disagrees with this server's zone data, which would put the exclusion on the wrong occurrence.
 
