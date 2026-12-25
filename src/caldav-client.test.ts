@@ -10458,27 +10458,11 @@ describe('VTIMEZONE embedding (#166)', () => {
     });
   });
 
-  describe('regenerateVTimezones — recurring VEVENT invariant (#166)', () => {
-    it('refuses a VEVENT carrying RRULE or RDATE, rather than computing a span from a single occurrence', () => {
+  describe('regenerateVTimezones — a series that lists its dates (#166)', () => {
+    it('refuses a VEVENT carrying RDATE, whose dates it does not cover', () => {
       // A plain Error, not InvalidInputError: isRecurringSeriesResource refuses every such
       // update before this point is ever reached through the public API, so firing here would
       // mean that upstream guard itself failed — a server bug, not a caller-fixable argument.
-      const withRrule = [
-        'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT',
-        'UID:series@fm', 'DTSTAMP:20260301T000000Z',
-        'DTSTART;TZID=Australia/Sydney:20260320T090000', 'DTEND;TZID=Australia/Sydney:20260320T100000',
-        'RRULE:FREQ=DAILY', 'SUMMARY:Series',
-        'END:VEVENT', 'END:VCALENDAR',
-      ].join('\r\n');
-      assert.throws(() => regenerateVTimezones(withRrule, '\r\n'), (err: Error) => {
-        assert.notEqual(err.name, 'InvalidInputError');
-        assert.equal(
-          err.message,
-          "Cannot work out the time zone span of a repeating event: one occurrence's start and end are the wrong span for a series.",
-        );
-        return true;
-      });
-
       const withRdate = [
         'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT',
         'UID:rdate@fm', 'DTSTAMP:20260301T000000Z',
@@ -15615,6 +15599,16 @@ describe('calendar reads show every time on the configured zone\'s clock, the ev
       // Sydney skips 02:00-03:00 on 3 October 2027, so read on the configured clock this would move.
       assert.equal((await read('RRULE:FREQ=DAILY;UNTIL=20271003T023000', 'DTSTART:20270910T023000')).rule?.until, '2027-10-03T02:30:00');
       assert.equal((await read('RRULE:FREQ=DAILY;UNTIL=20270317', 'DTSTART;VALUE=DATE:20270310')).rule?.until, '2027-03-17');
+    });
+
+    it('shows an all-day series\' `until` as its stored date, whatever time is stored with it', async () => {
+      const allDay = 'DTSTART;VALUE=DATE:20270110';
+      for (const until of ['20270207T000000Z', '20270207T235959Z', '20270207T120000', '20270207']) {
+        assert.equal((await read(`RRULE:FREQ=WEEKLY;UNTIL=${until}`, allDay)).rule?.until, '2027-02-07', until);
+      }
+      const shown = presentCalendarEvent(
+        { id: 'a', url: 'a', title: 'A', start: '2027-01-10', recurrenceRule: 'FREQ=WEEKLY;UNTIL=20270207T000000Z' }, 'America/New_York');
+      assert.equal(shown.recurrenceRule?.until, '2027-02-07');
     });
 
     describe('returns a rule it cannot read whole, as stored, in place of the fields', () => {

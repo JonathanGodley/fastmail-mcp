@@ -2288,13 +2288,17 @@ that gate narrow rather than widening it to accept anything ICU-shaped; (2) a `T
 resolve at all (a vendor id from an external invite) is never written into (an update that would
 is refused, see "Writing a zone" above), but a side left untouched keeps it — there being no ICU
 data to generate a replacement from, its existing block (if any) is left exactly as found rather
-than stripped; (3) `regenerateVTimezones`
-refuses outright on any VEVENT carrying `RRULE` or `RDATE` — a single occurrence's own
-DTSTART/DTEND is the wrong span for a series, which has no one instant range a `TZUNTIL` could
-honestly cover. This is a defended invariant rather than a live path: `update_calendar_event`
-already refuses every repeating event outright (`recurringSeriesRefusal`), so the check can never
-fire through the public API today. A series-aware span (the series' LAST occurrence, not the
-master) is designed under #146.
+than stripped; (3) on a record that repeats (#146), `regenerateVTimezones` covers every block of
+the record: the series block and each edited occurrence, each in its own zones, to the last
+occurrence of a rule `src/recurrence-step.ts` can step (what the web app's repeat menu can
+write). A rule with no end, or one the stepper cannot take, is covered for
+`MAX_VTIMEZONE_SPAN_DAYS`, a century, from the record's earliest start; the observances are
+written one by one and do not repeat, so after that another client reads the event an hour out for
+part of the year. A stored definition with no `TZUNTIL`, the web app's own form for such a series,
+does not run out, so it is left alone. A menu rule whose end lies past the maximum is refused
+with `SeriesTooLongError`, or treated as having no end where the caller says it was already
+stored. A record carrying `RDATE` is refused outright. No tool reaches any of this yet:
+`update_calendar_event` refuses every repeating event first (`recurringSeriesRefusal`).
 
 ### A calendar window's DAY is a local day
 

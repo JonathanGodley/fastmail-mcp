@@ -10,7 +10,9 @@ import { foldICalLine } from './ical-fold.js';
 // A calendar window interprets local dates in the same zone the rest of the server displays,
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
-import { generateVTimezone } from './vtimezone.js';
+import { MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './vtimezone.js';
+import { SeriesTooLongError, lastOccurrence, menuRuleProblem } from './recurrence-step.js';
+import type { SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
 import { assertReminderForms, classifyAlarm, coerceReminders, newEventReminders, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder } from './calendar-reminders.js';
@@ -121,7 +123,8 @@ export interface CalendarEvent {
  * An RRULE written out for the reader (#257). Weekdays and months are named in full, an ordinal
  * weekday reads "2nd monday" or "2nd-last friday", a leap month "march (leap)"; under an `rscale`
  * other than gregorian the months are numbered, up to 13. `interval` 1 and `firstDayOfWeek`
- * monday, the defaults, are left out. `until` follows the display rule.
+ * monday, the defaults, are left out. `until` follows the display rule, and on an all-day series is
+ * a date.
  */
 export interface CalendarRecurrenceRule {
   frequency: string;
@@ -1777,7 +1780,7 @@ export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone:
   for (const [key, value] of Object.entries(row)) {
     if (key === 'start' && start) out.start = start.shown;
     else if (key === 'recurrenceRule') {
-      const rule = parseRecurrenceRule(value as string, configuredZone);
+      const rule = parseRecurrenceRule(value as string, configuredZone, DATE_ONLY_EVENT_VALUE.test(event.start?.trim() ?? ''));
       if (rule) out.recurrenceRule = rule;
       else out.unparsedRecurrenceRule = value;
     }
@@ -2275,8 +2278,11 @@ function ruleNumbers(value: string, min: number, max: number, signed: boolean): 
  * An RRULE value as a read shows it (`CalendarRecurrenceRule`). Undefined for any rule this
  * cannot carry whole (a part RFC 5545 and RFC 7529 do not define, a bad value, a repeated part,
  * no FREQ, or both COUNT and UNTIL), which the read returns as stored instead.
+ *
+ * On an all-day series the date an UNTIL is written with is the last day, whatever time follows
+ * it: the web app stores midnight UTC, which on the configured clock can be the day before.
  */
-function parseRecurrenceRule(text: string, configuredZone: string): CalendarRecurrenceRule | undefined {
+function parseRecurrenceRule(text: string, configuredZone: string, allDay: boolean): CalendarRecurrenceRule | undefined {
   const parts = new Map<string, string>();
   for (const part of text.split(';')) {
     // A part with no `=` has an empty value, which no part accepts; an empty name is unknown.
@@ -2355,7 +2361,7 @@ function parseRecurrenceRule(text: string, configuredZone: string): CalendarRecu
     if (!/^\d{8}(T\d{6}Z?)?$/i.test(value)) return false;
     const iso = formatICalDate(value.toUpperCase());
     if (iso === undefined || rollsOver(iso) || Number.isNaN(Date.parse(iso.endsWith('Z') || iso.length === 10 ? iso : `${iso}Z`))) return false;
-    rule.until = iso.endsWith('Z') ? displayInstant(Date.parse(iso), configuredZone) : iso;
+    rule.until = allDay ? iso.slice(0, 10) : iso.endsWith('Z') ? displayInstant(Date.parse(iso), configuredZone) : iso;
     return true;
   });
   read('WKST', (value) => {
@@ -3168,37 +3174,20 @@ function insertVTimezoneBlock(icalData: string, block: string, lineEnding: strin
 }
 
 /**
- * Recompute the VTIMEZONE block(s) the master VEVENT's current DTSTART/DTEND need, after
- * `updateCalendarEvent` has patched them (#166). Must run after every other patch, so it reads
- * the FINAL start/end, and before `removeOrphanedVTimezones`.
+ * The instants of one VEVENT's own zoned values: DTSTART, RECURRENCE-ID, and DTEND or the end a
+ * DURATION gives, which shares DTSTART's zone (#166).
  */
-export function regenerateVTimezones(icalData: string, lineEnding: string): string {
-  const vevent = extractVEvent(icalData);
-  if (!vevent) return icalData;
-
-  // A plain Error: reaching here means the isRecurringSeriesResource refusal failed, a server
-  // bug. A series-aware span is designed under #146.
-  if (hasICalProperty(vevent, 'RRULE') || hasICalProperty(vevent, 'RDATE')) {
-    throw new Error(
-      'Cannot work out the time zone span of a repeating event: one occurrence\'s start and end are the wrong span for a series.'
-    );
-  }
-
+function veventZoneInstants(vevent: string, startLabel: string): number[] {
   const startLine = parseAllICalProperties(vevent, 'DTSTART')[0];
   const endLine = parseAllICalProperties(vevent, 'DTEND')[0];
+  const recurrenceIdLine = parseAllICalProperties(vevent, 'RECURRENCE-ID')[0];
   const startFrame = startLine ? describeDateProperty(startLine) : undefined;
-  const endFrame = endLine ? describeDateProperty(endLine) : undefined;
-  const frames = [startFrame, endFrame].filter((f): f is DatePropertyFrame => f !== undefined);
-
-  const zoneTzids = referencedZoneTzids(frames);
-  if (zoneTzids.size === 0) return icalData;
-
   const labeled: Array<{ label: string; frame: DatePropertyFrame }> = [];
-  if (startFrame) labeled.push({ label: 'start', frame: startFrame });
-  if (endFrame) labeled.push({ label: 'end', frame: endFrame });
+  if (startFrame) labeled.push({ label: startLabel, frame: startFrame });
+  if (endLine) labeled.push({ label: 'end', frame: describeDateProperty(endLine) });
+  if (recurrenceIdLine) labeled.push({ label: 'the date an edited occurrence replaces', frame: describeDateProperty(recurrenceIdLine) });
   const instants = collectZoneInstants(labeled);
 
-  // A DURATION end shares DTSTART's zone, so it extends the same span (#166).
   if (!endLine && startFrame && startFrame.frame === 'zoned' && startFrame.tzid && isUsableTimezone(startFrame.tzid)) {
     const durationLine = parseAllICalProperties(vevent, 'DURATION')[0];
     if (durationLine) {
@@ -3213,6 +3202,63 @@ export function regenerateVTimezones(icalData: string, lineEnding: string): stri
         instants.push(endMs);
       }
     }
+  }
+  return instants;
+}
+
+/**
+ * Recompute the VTIMEZONE block(s) a record's current values need (#166): one span shared by
+ * every zone, covering every VEVENT of the record. Must run after every other patch, so it reads
+ * the FINAL values, and before `removeOrphanedVTimezones`.
+ *
+ * On a record that repeats (#146), a definition with no TZUNTIL is left as it is: that is how the
+ * web app writes one, and it does not run out. One that is generated reaches the last occurrence,
+ * or, when there is none to reach (a rule with no end, or one the stepper cannot take), the
+ * generator's longest span.
+ *
+ * `overlongRule` says what to do with a menu rule whose end lies past that span. `refuse` throws
+ * `SeriesTooLongError`, for a rule the caller passed; `as-forever` treats it as having no end, for
+ * a rule already stored, so that it does not block an unrelated change.
+ */
+export function regenerateVTimezones(icalData: string, lineEnding: string, overlongRule: 'refuse' | 'as-forever' = 'refuse'): string {
+  const vevents = extractVEventBlocks(icalData);
+  // A plain Error: every tool refuses such a series before this, so reaching here is a server bug.
+  if (vevents.some(vevent => hasICalProperty(vevent, 'RDATE'))) {
+    throw new Error('Cannot work out the time zone span of a repeating event that lists its dates.');
+  }
+
+  const frames = vevents.flatMap(vevent => ['DTSTART', 'DTEND', 'RECURRENCE-ID']
+    .flatMap(name => parseAllICalProperties(vevent, name).slice(0, 1)).map(line => describeDateProperty(line)));
+  let zoneTzids = [...referencedZoneTzids(frames)];
+  if (zoneTzids.length === 0) return icalData;
+
+  const instants = vevents.flatMap(vevent => veventZoneInstants(vevent, hasRecurrenceId(vevent) ? 'the start of an edited occurrence' : 'start'));
+
+  const hasRule = vevents.some(vevent => hasICalProperty(vevent, 'RRULE'));
+  const master = vevents.find(vevent => !hasRecurrenceId(vevent));
+  const masterStart = parseAllICalProperties(master ?? '', 'DTSTART')[0];
+  const masterFrame = masterStart === undefined ? undefined : describeDateProperty(masterStart);
+  // Occurrences of an all-day, floating or UTC series need no definition; its edited ones may.
+  if (hasRule && masterFrame && referencedZoneTzids([masterFrame]).size > 0) {
+    const zone = masterFrame.tzid!;
+    // Measured from the earliest start, which an edited occurrence can put before the series' own.
+    const earliestMs = Math.min(...instants);
+    const maxSpanMs = MAX_VTIMEZONE_SPAN_DAYS * 24 * 60 * 60 * 1000;
+    const series = steppableSeries(vevents, zone);
+    const last = series && lastOccurrence(series.rule, series.at);
+    const lastEndMs = last?.kind === 'last' ? occurrenceEndMs(series!.master, last.start, zone) : undefined;
+    const overlong = last?.kind === 'limit' || (lastEndMs !== undefined && lastEndMs - earliestMs > maxSpanMs);
+    if (overlong && overlongRule === 'refuse') throw new SeriesTooLongError();
+    instants.push(lastEndMs === undefined || overlong ? earliestMs + maxSpanMs : lastEndMs);
+  }
+
+  if (hasRule || vevents.length > 1) {
+    const lines = icalData.split(/\r?\n/);
+    const stored = extractVTimezoneBlocks(lines).map(b => ({ tzid: b.tzid, text: lines.slice(b.start, b.end + 1).join('\n') }));
+    zoneTzids = zoneTzids.filter(tzid => {
+      const own = stored.filter(b => b.tzid === tzid);
+      return own.length === 0 || own.some(b => hasICalProperty(b.text, 'TZUNTIL'));
+    });
   }
 
   const spanMinMs = Math.min(...instants);
@@ -4904,6 +4950,82 @@ function veventEnd(vevent: string, configuredZone: string, nowMs: number): { end
   const ms = latest(instant({ iso: end.iso, zone: end.zone }),
     start !== undefined && start.zone !== null ? instant({ iso: start.iso, zone: start.zone }) : undefined);
   return Number.isFinite(ms) ? { endMs: ms, ended: ms < nowMs } : { ended: false };
+}
+
+interface SteppableSeries {
+  master: string;
+  rule: CalendarRecurrenceRule;
+  at: SeriesStart;
+}
+
+/**
+ * A record's series block with its rule, when the menu-rule stepper can take it. Undefined for
+ * anything else that repeats: a rule outside the menu, a second rule, extra dates, an exclusion
+ * rule, an edited occurrence that applies to a range or repeats on its own, or a start that
+ * cannot be read. `floatingZone` is the zone a floating or all-day series is read in.
+ */
+function steppableSeries(vevents: string[], floatingZone: string): SteppableSeries | undefined {
+  const masters = vevents.filter(vevent => !hasRecurrenceId(vevent));
+  const master = masters[0];
+  if (masters.length !== 1 || vevents.some(vevent => hasICalProperty(vevent, 'RDATE') || hasICalProperty(vevent, 'EXRULE'))) return undefined;
+  const reachesFurther = (vevent: string) => hasICalProperty(vevent, 'RRULE')
+    || parseAllICalProperties(vevent, 'RECURRENCE-ID').some(line => /;RANGE=/i.test(line.slice(0, findValueBoundary(line))));
+  if (vevents.some(vevent => vevent !== master && reachesFurther(vevent))) return undefined;
+
+  const rules = parseAllICalProperties(master, 'RRULE');
+  const startLine = parseAllICalProperties(master, 'DTSTART')[0];
+  if (rules.length !== 1 || startLine === undefined) return undefined;
+  const d = describeDateProperty(startLine);
+  const zone = d.frame === 'utc' ? 'UTC' : d.tzid;
+  if (zone !== undefined && !isUsableTimezone(zone)) return undefined;
+  const untilZone = zone ?? floatingZone;
+  const rule = parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', untilZone, d.frame === 'date');
+  const at = { start: (formatICalDate(d.value) ?? '').replace(/Z$/, ''), zone, untilZone };
+  return rule && !menuRuleProblem(rule, at) ? { master, rule, at } : undefined;
+}
+
+/**
+ * The end instant of the occurrence of `master` that starts at `start`, a clock or date in the
+ * form its DTSTART has: that start plus the series' length, which a DTEND states as elapsed time
+ * for a timed series and as whole days for an all-day one. Undefined when it cannot be placed.
+ */
+function occurrenceEndMs(master: string, start: string, configuredZone: string): number | undefined {
+  const endOf = (...lines: string[]) => veventEnd(['BEGIN:VEVENT', ...lines, 'END:VEVENT'].join('\n'), configuredZone, 0).endMs;
+  const startLine = parseAllICalProperties(master, 'DTSTART')[0];
+  const endLine = parseAllICalProperties(master, 'DTEND')[0];
+  const stored = describeDateProperty(startLine);
+  const moved = `${startLine.slice(0, findValueBoundary(startLine))}:${start.replace(/[-:]/g, '')}${stored.frame === 'utc' ? 'Z' : ''}`;
+  if (endLine === undefined) return endOf(moved, ...parseAllICalProperties(master, 'DURATION').slice(0, 1));
+  if (stored.frame === 'date') {
+    const dayMs = (value: string) => Date.parse(formatICalDate(value) ?? '');
+    const days = (dayMs(describeDateProperty(endLine).value) - dayMs(stored.value)) / (24 * 60 * 60 * 1000);
+    return Number.isInteger(days) && days > 0 ? endOf(moved, `DURATION:P${days}D`) : endOf(moved);
+  }
+  const [movedMs, startMs, endMs] = [endOf(moved), endOf(startLine), endOf(startLine, endLine)];
+  return movedMs === undefined || startMs === undefined || endMs === undefined ? undefined : movedMs + endMs - startMs;
+}
+
+/**
+ * The instant after which a stored record, repeating or not, counts as ended (#146): the latest
+ * of its rule's last occurrence and every edited occurrence, each judged as `veventEnd` judges
+ * one event. Undefined when it never does: a rule with no end or that the stepper cannot take, or
+ * an end that cannot be placed.
+ */
+export function seriesEndMs(icalData: string, configuredZone: string): number | undefined {
+  const vevents = extractVEventBlocks(icalData);
+  const ends = vevents.map(vevent => veventEnd(vevent, configuredZone, 0).endMs);
+  if (vevents.some(vevent => ['RRULE', 'RDATE'].some(name => hasICalProperty(vevent, name)))) {
+    const series = steppableSeries(vevents, configuredZone);
+    const last = series && lastOccurrence(series.rule, series.at);
+    if (last?.kind !== 'last') return undefined;
+    ends.push(occurrenceEndMs(series!.master, last.start, configuredZone));
+  }
+  let latest: number | undefined;
+  for (const end of ends) {
+    if (end === undefined) return undefined;
+    latest = Math.max(latest ?? end, end);
+  }
+  return latest;
 }
 
 /** A property's first SCHEDULE-AGENT parameter, whole: the one Cyrus reads. */
