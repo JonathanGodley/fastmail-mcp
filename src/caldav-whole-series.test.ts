@@ -5,7 +5,7 @@ import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCalendarObjects, type DAVClient } from 'tsdav';
 import { CalDAVCalendarClient, SeriesWriteError, deleteCalendarEventContent, seriesWriteErrorResult, updateCalendarEventContent } from './caldav-client.js';
-import type { UpdateCalendarEventResult, UpdateEventFields } from './caldav-client.js';
+import type { CalendarRecurrenceRule, UpdateCalendarEventResult, UpdateEventFields } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { dataProp, etagProp, makeFakeCalDAVServer, multistatus, resp, type FakeOverride } from './testing/caldav-fake-server.js';
@@ -1145,6 +1145,36 @@ describe('update_calendar_event series: the repeat rule', () => {
     const { blocks, data } = await changeAll(EDITED, { recurrenceRule: { frequency: 'weekly', interval: 2 } });
     assert.deepEqual(sorted(blocks), sorted([changed(SERIES, { RRULE: 'RRULE:FREQ=WEEKLY;INTERVAL=2' }), renumbered(FOLLOWER), renumbered(OWN)]));
     assert.equal(definitionOf(data), definitionOf(EDITED));
+  });
+
+  it('the rule a read shows, passed back, is no new rule, however it is stored', async () => {
+    const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
+    const tuesdays = (rule: string) => vevent(at('DTSTART', '20270105T090000'), 'DURATION:PT1H', `RRULE:${rule}`, 'SUMMARY:Planning', 'SEQUENCE:3');
+    const allDay = vevent(day('DTSTART', '20270107'), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;UNTIL=20270318T115959Z', 'SUMMARY:Planning', 'SEQUENCE:3');
+    const onTuesday = (start: string) => vevent(at('RECURRENCE-ID', '20270112T090000'), start, 'DURATION:PT1H', 'SEQUENCE:3');
+    const shared = onTuesday(at('DTSTART', '20270119T090000'));
+    const cases: Array<[string[][], CalendarRecurrenceRule]> = [
+      [[tuesdays('FREQ=WEEKLY;BYDAY=TU'), shared], { frequency: 'weekly', byDay: ['tuesday'] }],
+      [[tuesdays('FREQ=WEEKLY;BYDAY=TU'), shared], { frequency: 'weekly', interval: 1 }],
+      [[tuesdays('FREQ=WEEKLY;BYDAY=TU;UNTIL=20270302T080000Z'), shared], { frequency: 'weekly', byDay: ['tuesday'], until: '2027-03-02T19:00:00' }],
+      [[tuesdays('FREQ=WEEKLY;BYDAY=TU'), onTuesday('DTSTART;TZID=AUS Eastern Standard Time:20270114T090000')], { frequency: 'weekly', byDay: ['tuesday'] }],
+      [[allDay], { frequency: 'weekly', until: '2027-03-18' }],
+      [[tuesdays('FREQ=DAILY;BYHOUR=9,15')], { frequency: 'daily', byHour: [9, 15] }],
+    ];
+    for (const [blocks, rule] of cases) {
+      const stored = record(blocks);
+      const shown = (await accepted(makeServer(stored).client.getCalendarEventById(UID))).event.recurrenceRule;
+      if (rule.interval === undefined) assert.deepEqual(shown, rule);
+      const { client, puts } = makeServer(stored);
+      assert.deepEqual((await accepted(client.updateCalendarEvent(UID, { series: true, recurrenceRule: rule }))).unchanged, { of: 'series' }, JSON.stringify(rule));
+      assert.equal(puts.length, 0);
+      const titled = await changeAll(stored, { title, recurrenceRule: rule });
+      assert.deepEqual(titled.blocks[0].filter(line => line.startsWith('RRULE')), blocks[0].filter(line => line.startsWith('RRULE')));
+      assert.ok(titled.blocks[0].includes('SUMMARY:New'));
+    }
+    // An end that takes in the rest of its day is another rule.
+    const longer = await changeAll(record([tuesdays('FREQ=WEEKLY;BYDAY=TU;UNTIL=20270302T080000Z')]), { recurrenceRule: { frequency: 'weekly', until: '2027-03-02' } });
+    assert.ok(longer.blocks[0].includes('RRULE:FREQ=WEEKLY;UNTIL=20270302T125959Z'));
   });
 
   it('is checked and written against the start this call leaves, whose own end-of-day form it takes', async () => {

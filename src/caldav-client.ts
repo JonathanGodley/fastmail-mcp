@@ -1936,8 +1936,22 @@ function planWholeSeries(
   const moves = byMs !== 0 || rezones;
 
   const shownRule = (b: string) => parseRecurrenceRule(parseICalValue(b, 'RRULE')?.trim() ?? '', configuredZone, (b === master ? frame : newFrame).frame);
-  // A rule left ending before its start, which no new one may, is still no change when passed back.
-  if (rule && !moves && ruleEnded([master], configuredZone) && sameRule(rule, shownRule(master) ?? { frequency: '' })) rule = undefined;
+  /** Whether a rule says what the stored one does: a read shows it so, or this server would write the two alike. */
+  const isStoredRule = (passed: CalendarRecurrenceRule) => {
+    const shown = shownRule(master);
+    if (!shown || sameRule(passed, shown)) return shown !== undefined;
+    const at = { ...seriesStart(frame), untilZone: configuredZone };
+    // A stored rule this server would not write is only itself, and one passed that it would not is refused below.
+    if (menuRuleProblem(shown, at) || menuRuleProblem(passed, at)) return false;
+    try {
+      return recurrenceRuleLine(passed, at) === recurrenceRuleLine(shown, at);
+    } catch (err) {
+      if (err instanceof InvalidInputError) return false;
+      throw err;
+    }
+  };
+  // One passed back is no change, however it is stored, one no new rule may be like included.
+  if (rule && !moves && isStoredRule(rule)) rule = undefined;
 
   let dropped: DroppedParts | undefined;
   let ruleEnd: SeriesShift['ruleEnd'];
@@ -2025,8 +2039,7 @@ function planWholeSeries(
   };
 
   const next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(b)));
-  const rulesDiffer = rule !== undefined && linesState(block, 'RRULE', ruleState).join() !== linesState(master, 'RRULE', ruleState).join();
-  if (moves || rulesDiffer) refuseSharedStarts(blocks, next, moves ? 'move' : 'rule', configuredZone, refuse);
+  if (moves || rule) refuseSharedStarts(blocks, next, moves ? 'move' : 'rule', configuredZone, refuse);
   const raises = endsRepeat || next.some((b, i) => raisesNumber(blocks[i], b));
   const unchanged = !raises && next.every((b, i) => quietState(b, login) === quietState(blocks[i], login));
   const now = raises ? icalNow() : undefined;
