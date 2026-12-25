@@ -720,6 +720,8 @@ occurrence deleted and one retitled and moved half an hour later; the start was 
   9 February, under a rule of Mondays, Wednesdays and Fridays.
 - **A kept `UNTIL` can lose an occurrence.** Moved to Wednesdays, the third series' rule gives four
   dates by 29 March where it had given five.
+- **Typing a date can tick a further weekday**, because the form acts on a half-typed date †. The moves
+  in the rest of this list were made with its date picker.
 - **A move to an earlier date does the same.** A weekly 15:00 series moved from 3 March 2027 to 1 March
   had its `EXDATE` go from 10 to 8 March and a `RECURRENCE-ID` from 17 to 15 March. That occurrence's
   own start, 15:30 on 17 March, stayed.
@@ -879,8 +881,8 @@ where that one still stands: 17:00 on 1 March in the row to 12 April, and 17:30 
 series that made was cut in turn. The last two rows were each cut from 8 March. The all-day series,
 with nothing deleted, ends at 1 March, the occurrence before. The timed one, whose 1 March
 occurrence had been deleted, ends at 16:00 on 7 March, the day before, as a forever series does.
-That the deletion is what made the difference is *inferred*: the two also differ in being timed or
-all-day.
+That the deletion is what made the difference is *inferred* from comparing it with the timed series
+above, which had none deleted.
 
 A counted series gets no `UNTIL`.
 
@@ -974,8 +976,9 @@ A message left within about two seconds of its save. That the reminder change ma
 
 ### Unmeasured for repeating events
 
-- Whether deleting the occurrence before the chosen one also changes the end "This and all future
-  occurrences" writes on an all-day series that ends on a date.
+- The end written by "This and all future occurrences" on a series that already ends on a date, where the
+  series is not weekly, where it is all-day and the occurrence before the chosen one was deleted, or
+  where a daylight-saving change falls between those two.
 - Whether an edited occurrence is still shown once a date move has put its `RECURRENCE-ID` on a date
   the rule does not give.
 - A whole-series length change where an edited occurrence has a length of its own.
@@ -1561,12 +1564,15 @@ There is no "This and all future occurrences". Edit offers the four settings abo
   answered Going for all; the second had not been answered, and had just been set free. After the second
   no message came in the 16 minutes read. Which difference decides it was not isolated: deleting the
   occurrence the organiser had edited did mail a reply, on a series not answered either.
-- **A new block copies the series**, with the occurrence's own start and its `RECURRENCE-ID`.
+- **A new block copies the series**, with the occurrence's own start and its `RECURRENCE-ID`. The block
+  of a deleted occurrence had no alarm, though its series had one.
+- **An answer adds `RSVP=FALSE` and `X-DTSTAMP`** to this account's line, and in some reads
+  `X-SEQUENCE=0`. The `RSVP` was gone after the next write.
 - **`SEQUENCE` stayed at 0 throughout.** An answer set new stamps on every block. A reminder,
   showing all as free, and deleting one unedited occurrence kept them. Deleting the edited
   occurrence, and showing one as free, set new ones; each was the first save the app made to that
   hand-written record, which may be why.
-- **A block that comes to equal the series is dropped.** One occurrence was set free, then all were, and
+- **An edited block was dropped once it equalled the series**, in the one case seen. One occurrence was set free, then all were, and
   then another occurrence was deleted. After the delete the first one's block was gone, and the series
   carried an `RDATE` at that occurrence's start.
 - **A declined occurrence is hidden** in day view and in the agenda, and "Show declined events" shows it
