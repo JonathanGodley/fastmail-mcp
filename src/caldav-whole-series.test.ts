@@ -1198,6 +1198,19 @@ describe('update_calendar_event series: the repeat rule', () => {
     assert.ok(longer.blocks[0].includes('RRULE:FREQ=WEEKLY;UNTIL=20270302T125959Z'));
   });
 
+  it('is in the plan only where it is a new one, so that the prompt describes no rule the call leaves alone', async () => {
+    const planned = async (rule: string, recurrenceRule: CalendarRecurrenceRule) => {
+      const stored = record([vevent(at('DTSTART', '20270121T090000'), 'DURATION:PT1H', `RRULE:${rule}`, 'SUMMARY:Planning', 'SEQUENCE:3')]);
+      return (await accepted(makeServer(stored).client.planCalendarUpdate(UID, { series: true, title, recurrenceRule }))).repeats;
+    };
+    assert.equal(await planned('FREQ=DAILY;BYHOUR=9,15', { frequency: 'daily', byHour: [9, 15] }), undefined);
+    assert.equal(await planned('FREQ=MONTHLY;BYDAY=TH;BYSETPOS=3', { frequency: 'monthly', byDay: ['thursday'], bySetPosition: [3] }), undefined);
+    assert.equal(await planned('FREQ=MONTHLY;BYMONTHDAY=21,25', { frequency: 'monthly', byMonthDay: [21, 25] }), undefined);
+    assert.equal(await planned('FREQ=YEARLY;BYMONTH=1,7', { frequency: 'yearly', byMonth: ['january', 'july'] }), undefined);
+    assert.equal(await planned('FREQ=WEEKLY;BYDAY=TH', { frequency: 'weekly' }), undefined);
+    assert.equal((await planned('FREQ=DAILY;BYHOUR=9,15', { frequency: 'daily' }))?.rule.frequency, 'daily');
+  });
+
   it('a stored end with no Z is on the series\' own clock when a passed one is compared with it', async () => {
     const NEW_YORK = 'America/New_York';
     for (const [configured, zone, otherZ, otherOffset, ownZ] of [

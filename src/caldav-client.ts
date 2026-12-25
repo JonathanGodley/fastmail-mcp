@@ -1611,6 +1611,8 @@ interface Recount {
 /** A whole-series change worked out in full, with nothing written. */
 interface WholeSeriesChange {
   data: string;
+  /** The rule passed, unless it is the one the series has. */
+  newRule?: CalendarRecurrenceRule;
   shift: SeriesShift;
   startSide?: WrittenSides[number];
   endSide?: WrittenSides[number];
@@ -2066,7 +2068,7 @@ function planWholeSeries(
   });
   const zoneName = (d: DatePropertyFrame) => (d.frame === 'floating' ? FLOATING : d.tzid!);
   return {
-    data, startSide, endSide, lengthNote: endsRepeat || !(startSide || endSide || rule) ? undefined : describeFixedLength(block), reminderOutcome, reminderChanges, dropped, ...(unchanged ? { unchanged } : {}),
+    data, newRule: rule, startSide, endSide, lengthNote: endsRepeat || !(startSide || endSide || rule) ? undefined : describeFixedLength(block), reminderOutcome, reminderChanges, dropped, ...(unchanged ? { unchanged } : {}),
     firstStart,
     shift: {
       ...(lengthMs === undefined ? {}
@@ -8868,11 +8870,11 @@ export class CalDAVCalendarClient {
     const obj = match.object;
     const previousICalendar = obj.data!;
     const refuse = (reason: string) => wholeSeriesRefusal('update', calendarObjectTitle(previousICalendar, eventId), reason);
-    const { rule, endsRepeat } = request;
+    const { endsRepeat } = request;
     const fault = await this.wholeSeriesFault(client, match.calendar.url, previousICalendar, endsRepeat ? 'end-repeat' : 'series');
     if (fault !== undefined) throw refuse(fault);
     if (fields.participants !== undefined) throw refuse('participants cannot be passed with series, since a repeating event with guests cannot yet be changed as a whole');
-    const changes = [fields.title, fields.description, fields.location, fields.start, fields.end, fields.timeZone, fields.transparency, request.reminders, rule];
+    const changes = [fields.title, fields.description, fields.location, fields.start, fields.end, fields.timeZone, fields.transparency, request.reminders, request.rule];
     if (changes.every(value => value === undefined) && !fields.clearFields?.length) {
       throw new InvalidInputError('Nothing to change on that series: pass title, description, location, start, end, transparency, reminders, recurrenceRule or clearFields '
         + '(with recurrenceRule in it to stop the event repeating). notify changes nothing here, since no one is mailed.');
@@ -8881,10 +8883,10 @@ export class CalDAVCalendarClient {
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const series = wholeSeries(previousICalendar) as RuledSeries;
     const change = planWholeSeries(previousICalendar, series, fields, request, configuredZone, refuse);
-    const { data, startSide, endSide, firstStart, dropped, reminderOutcome, reminderChanges, shift, lengthNote } = change;
+    const { data, newRule, startSide, endSide, firstStart, dropped, reminderOutcome, reminderChanges, shift, lengthNote } = change;
     const eventUid = ownUid(obj) || eventId;
     // A new rule repeats the stored start, at another time than a read shows where that is skipped.
-    const startLine = startSide?.formatted.line ?? (rule && !change.unchanged ? parseAllICalProperties(series.master, 'DTSTART')[0] : undefined);
+    const startLine = startSide?.formatted.line ?? (newRule && !change.unchanged ? parseAllICalProperties(series.master, 'DTSTART')[0] : undefined);
     if (dryRun) {
       const start = parseAllICalProperties(series.master, 'DTSTART')[0];
       return {
@@ -8894,7 +8896,7 @@ export class CalDAVCalendarClient {
           ...(change.unchanged ? { unchanged: { of: 'series' as const } } : {}),
           ...(endsRepeat ? {} : toldSkippedStart(startLine, configuredZone)),
           series: { firstStart, ...(endsRepeat ? { stopsRepeating: true as const } : {}), ...(dropped ? { dropped } : {}), ...shift },
-          ...(rule ? { repeats: ruleOnClockOf(rule, start && seriesStart(describeDateProperty(start)).zone, configuredZone) } : {}),
+          ...(newRule ? { repeats: ruleOnClockOf(newRule, start && seriesStart(describeDateProperty(start)).zone, configuredZone) } : {}),
           ...(reminderChanges ? { reminders: reminderChanges } : {}),
         },
       };
