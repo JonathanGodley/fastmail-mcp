@@ -434,13 +434,13 @@ The response and the approval prompt give the first start and the rule before an
 
 #### Putting a series in another time zone
 
-`timeZone` beside both `start` and `end`, given as clock times in the new zone, puts the whole series there ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)); with only one of them it still says only how to read it. A floating series is given a zone the same way.
+`timeZone` beside both `start` and `end`, given as clock times in the new zone, puts the whole series there ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), as the web app does ([measured](../fastmail-action-availability.md#editing-a-whole-series)); with only one of them it still says only how to read it. A floating series is given a zone the same way.
 
 - Every occurrence, exclusion and original start keeps its clock time, now in the new zone, moved by whatever the same call changes of the time or date. So 9:00 in Sydney becomes 9:00 in New York.
-- An edited occurrence with a time of its own in the old zone keeps that clock time in the new one. One in a third zone keeps its start and its zone.
+- An edited occurrence with a time of its own in the old zone keeps that clock time in the new one. One with a time of its own in a third zone, or in UTC, keeps its start and its zone. One still at the series' own moment goes with the series, whatever zone its start is stored in.
 - The day `until` is on stays, and it becomes the last second of that day in the new zone.
 - The start is on another date, and needs `moveSeriesTo`, only where its clock in the new zone is on another date than its clock in the old one.
-- The response and the approval prompt give the old and the new zone, the first start before and after, a changed `until`, and each edited occurrence that starts at another time than it did, with its new start on the configured clock.
+- The response and the approval prompt give the old and the new zone, the first start before and after, a changed `until`, each edited occurrence that starts at another time than it did, with its new start on the configured clock, and how many keep a start in a third zone.
 
 Refused: a series stored in UTC, and a timed series with an all-day edited occurrence, neither of which the web app can make; a rule that sets its own times of day; and a change that would [leave two occurrences on one start](#changing-or-deleting-a-whole-series). An update cannot take the zone off a series.
 

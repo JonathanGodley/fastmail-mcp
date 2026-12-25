@@ -1579,6 +1579,8 @@ interface ZoneChange {
   from: string;
   /** Each edited occurrence that starts at another time than it did: the one it stands for before the change, and its start after it, as reads show them. */
   retimed?: Array<{ of: string; start: string }>;
+  /** How many edited occurrences keep a start of their own that is not on the series' old clock. */
+  keepStart?: number;
 }
 
 /** What moving a series to another date does that its caller may not expect (#146). */
@@ -1979,6 +1981,7 @@ function planWholeSeries(
   const followsLength = (edited: string) => startsOnADate(edited) === startsOnADate(master) && sameLength(edited, master);
   const keepOwn = endsRepeat ? 0 : overrides.filter(edited => !followsLength(edited)).length;
   const cleared = new Set(fields.clearFields);
+  let keepStart = 0;
   const followed = (edited: string): string => {
     let out = edited;
     for (const [field, property] of SERIES_TEXT_FIELDS) {
@@ -1995,7 +1998,9 @@ function planWholeSeries(
     const own = blockTimes(edited);
     const starts = wallOf(edited, 'DTSTART');
     const isAtItsOwn = starts !== undefined && starts === wallOf(edited, 'RECURRENCE-ID');
-    const movesToo = rezones ? onOneClock(describeDateProperty(parseAllICalProperties(edited, 'DTSTART')[0] ?? 'DTSTART:'), frame) : byMs !== 0 && isAtItsOwn;
+    // One at the series' own moment goes with it, in whatever zone its start is spelled.
+    const movesToo = isAtItsOwn ? moves : rezones && onOneClock(describeDateProperty(parseAllICalProperties(edited, 'DTSTART')[0] ?? 'DTSTART:'), frame);
+    if (rezones && !movesToo) keepStart++;
     if (moves) out = mapICalProperties(out, 'RECURRENCE-ID', line => moved(line));
     if (movesToo) out = mapICalProperties(out, 'DTSTART', line => moved(line, isAtItsOwn ? byMs : 0));
     const takesLength = lengthMs !== undefined && followsLength(edited);
@@ -2035,7 +2040,7 @@ function planWholeSeries(
       ...(lengthMs === undefined ? {}
         : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
       ...(ruleEnd ? { ruleEnd } : {}),
-      ...(rezones ? { zone: { before: zoneName(frame), after: zoneName(newFrame), from: firstStart.before, ...(retimed.length ? { retimed } : {}) } } : {}),
+      ...(rezones ? { zone: { before: zoneName(frame), after: zoneName(newFrame), from: firstStart.before, ...(retimed.length ? { retimed } : {}), ...(keepStart ? { keepStart } : {}) } } : {}),
       ...(isMoved ? { move: { from: firstStart.before, ...(movedRule ? { rule: movedRule } : {}), ...describeDateMove(blocks, next, !rule, configuredZone) } } : {}),
       ...(isPastEnd ? { pastEnd: describePastEnd(next, shownRule(block)!.until!) } : {}),
     },
@@ -7381,14 +7386,15 @@ export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrenc
  * What a move of a series did that its caller may not expect, by the names the approval prompt
  * gives them.
  */
-export function describeMoveEffects({ move, zone, pastEnd }: SeriesShift): { retimed?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
+export function describeMoveEffects({ move, zone, pastEnd }: SeriesShift): { retimed?: string; keepStart?: string; undeleted?: string; extra?: string; fewer?: string; more?: string; pastEnd?: string } {
   const { undeleted, extra, fewer, more } = move ?? {};
   const recounted = ({ until, before, after }: Recount) => `The rule still ends on ${until}, up to which it now gives ${counted(after, 'occurrence')}, not ${before}`;
-  const { retimed } = zone ?? {};
+  const { retimed, keepStart } = zone ?? {};
   const [one, edited] = [undeleted?.length === 1, pastEnd?.edited];
   return {
     ...(retimed && { retimed: `${counted(retimed.length, 'edited occurrence')} now ${retimed.length === 1 ? 'starts' : 'start'} at another time: `
       + joinCapped(retimed.map(({ of, start }) => `the one of ${of} at ${start}`), ', ', LISTED_OCCURRENCES) }),
+    ...(keepStart && { keepStart: `${counted(keepStart, 'edited occurrence')} ${keepStart === 1 ? 'keeps its own start, which is' : 'keep their own starts, which are'} not in the series' old time zone` }),
     ...(undeleted && { undeleted: `${counted(undeleted.length, 'deleted occurrence')} ${one ? 'is' : 'are'} no longer left out, because ${one ? 'its exclusion does' : 'their exclusions do'} not fall on a date the rule now gives: `
       + `${one ? 'it was' : 'they were'} deleted from ${joinCapped(undeleted, ', ', LISTED_OCCURRENCES)}` }),
     ...(extra && { extra: `${counted(extra, 'edited occurrence')} no longer ${extra === 1 ? 'stands in for one the rule gives, so it is an extra one' : 'stand in for ones the rule gives, so they are extra ones'}` }),

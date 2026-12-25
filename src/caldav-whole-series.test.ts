@@ -828,14 +828,31 @@ describe('update_calendar_event series: another time zone', () => {
     ]));
     assert.deepEqual(zones(data), [NEW_YORK, 'Asia/Tokyo']);
     assert.deepEqual(zone, { before: SYDNEY, after: NEW_YORK, from: '2027-01-07T09:00:00', retimed: [
-      { of: '2027-01-28T09:00:00', start: '2027-01-29T01:00:00' }, { of: '2027-02-11T09:00:00', start: '2027-02-12T01:30:00' }] });
+      { of: '2027-01-28T09:00:00', start: '2027-01-29T01:00:00' }, { of: '2027-02-11T09:00:00', start: '2027-02-12T01:30:00' }], keepStart: 1 });
     assert.deepEqual(result.series?.ruleEnd, { before: '2027-03-04T23:59:59', after: '2027-03-05T15:59:59' });
     assert.equal(result.series?.move, undefined);
     assert.ok(text.includes('The first start was 2027-01-07T09:00:00. The series\' time zone changed from "Australia/Sydney" to "America/New_York". '
       + 'The end of the repeat rule moved from 2027-03-04T23:59:59 to 2027-03-05T15:59:59. '
       + '2 edited occurrences now start at another time: the one of 2027-01-28T09:00:00 at 2027-01-29T01:00:00, the one of 2027-02-11T09:00:00 at 2027-02-12T01:30:00. '
+      + '1 edited occurrence keeps its own start, which is not in the series\' old time zone. '
       + 'Start 2027-01-08T01:00:00 (written in zone "America/New_York" as 2027-01-07T09:00:00)'), text);
     assert.match((await rezone(record([SERIES, FOLLOWER]))).text, / 1 edited occurrence now starts at another time: the one of 2027-01-28T09:00:00 at 2027-01-29T01:00:00\./);
+  });
+
+  it('takes with it an edited occurrence at the series\' own moment, in whatever zone its start is spelled', async () => {
+    const titled = (start: string, ...lines: string[]) => vevent(at('RECURRENCE-ID', '20270204T090000'), start, ...lines, 'SUMMARY:Retitled', 'SEQUENCE:3');
+    for (const start of ['DTSTART:20270203T220000Z', 'DTSTART;TZID=Asia/Tokyo:20270204T070000']) {
+      const { blocks, zone } = await rezone(record([SERIES, titled(start, 'DURATION:PT1H')]));
+      assert.deepEqual(blocks[1].filter(line => /^(DTSTART|RECURRENCE-ID)/.test(line)).sort(), [ny('DTSTART', '20270204T090000'), ny('RECURRENCE-ID', '20270204T090000')], start);
+      assert.deepEqual(zone?.retimed, [{ of: '2027-02-04T09:00:00', start: '2027-02-05T01:00:00' }]);
+      assert.equal(zone?.keepStart, undefined);
+    }
+    const later = await rezone(record([SERIES, titled('DTSTART:20270203T220000Z', 'DTEND:20270204T003000Z')]), { ...NINE, start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00' });
+    assert.ok(later.blocks[1].includes(ny('DTSTART', '20270204T100000')) && later.blocks[1].includes('DURATION:PT2H30M'), later.blocks[1].join('\n'));
+    // At a moment of its own, half an hour later, it stays.
+    const own = await rezone(record([SERIES, titled('DTSTART:20270203T223000Z', 'DURATION:PT1H')]));
+    assert.ok(own.blocks[1].includes('DTSTART:20270203T223000Z'));
+    assert.deepEqual([own.zone?.retimed, own.zone?.keepStart], [undefined, 1]);
   });
 
   it('moves the time in the same call by the difference between the two clocks', async () => {
