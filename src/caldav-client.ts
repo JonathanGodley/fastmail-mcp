@@ -1643,9 +1643,8 @@ function isRemakeable(master: string, configuredZone: string): boolean {
   if (startLine === undefined || times === undefined) return false;
   const d = describeDateProperty(startLine);
   const start = formatICalDate(d.value)?.replace(/Z$/, '');
-  // Create writes no floating time, and needs the end a timed event can be stored without.
+  // Create writes no floating time.
   if (start === undefined || d.frame === 'floating') return false;
-  if (d.frame !== 'date' && !['DTEND', 'DURATION'].some(name => hasICalProperty(master, name))) return false;
   const endMs = times.startMs + times.lengthMs;
   const zone = d.frame === 'utc' ? 'UTC' : d.tzid!;
   try {

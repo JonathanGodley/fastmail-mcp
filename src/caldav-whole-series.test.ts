@@ -750,12 +750,12 @@ describe('a whole-series write judged by what the server then stores', () => {
     }
     const { client } = makeServer(EDITED, undefined, (land) => { (client as any).client.fetchCalendarObjects = async () => { throw new Error('offline'); }; land(); return { status: 204 }; });
     assert.match((await accepted(client.updateCalendarEvent(UID, { series: true, title }))).unconfirmed!.failure, /was sent, and the read that would show it failed, so whether it was done is unknown; check it with list_calendar_events\.$/);
-    assert.match((await accepted(update({ title }, (land) => { land(null as unknown as string); return { status: 500 }; }))).unconfirmed!.failure, /, and the calendar server no longer holds the event, so whether/);
+    assert.match((await accepted(update({ title }, (land) => { land(null as unknown as string); return { status: 500 }; }))).unconfirmed?.failure ?? '', /, and the calendar server no longer holds the event, so whether/);
   });
 
   it('a stored copy the server spelled its own way still counts as the change', async () => {
     const respell: OnWrite = (land, sent) => {
-      land(sent!.replace('DURATION:PT5400S', 'DURATION:PT1H30M').replace(/^RRULE:.*$/m, 'RRULE:FREQ=WEEKLY;INTERVAL=1;WKST=MO').replace(/^DTSTAMP:.*$/gm, 'DTSTAMP:20270101T000000Z'));
+      land(sent!.replace('DURATION:PT5400S', 'DURATION:PT1H30M').replace('RRULE:FREQ=WEEKLY\r', 'RRULE:WKST=MO;INTERVAL=1;FREQ=WEEKLY\r').replace(/^DTSTAMP:[^\r]*/gm, 'DTSTAMP:20270101T000000Z'));
       return { status: 204 };
     };
     assert.equal((await accepted(update({ end: '2027-01-07T10:30:00' }, respell))).unconfirmed, undefined);
