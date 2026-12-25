@@ -309,7 +309,7 @@ Refused, with nothing deleted:
 - The first occurrence of any series, so no series is left empty: a rule can match no date at all, leaving the start as the only occurrence.
 - Any occurrence while the calendar server does not list the first occurrence, unedited, at the start this server reads from the stored record: once the first is gone or has been edited on its own, and also when the record's own time zone definition disagrees with this server's zone data, which would put the exclusion on the wrong occurrence.
 
-Changing a repeating event, or one occurrence of it, is done in the Fastmail web interface, whose occurrence picker offers "This event only" and "All occurrences" ([measured](../fastmail-action-availability.md#editing-a-whole-series)). Whole-series delete with a recovery artifact, a recurrence-rule parameter on create and series-aware update are still open on [#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146).
+Changing a repeating event, or one occurrence of it, is done in the Fastmail web interface, whose occurrence picker offers "This event only", "This and all future occurrences" and "All occurrences", without the second on a series' first and last occurrence ([measured](../fastmail-action-availability.md#editing-a-whole-series)). Whole-series delete with a recovery artifact, a recurrence-rule parameter on create and series-aware update are still open on [#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146).
 
 Single (non-repeating) events are unaffected.
 

@@ -275,9 +275,11 @@ a **busy/free control**, and its default follows the event's frame, **free** on 
 **busy** on a timed one. All three all-day rows in the table above carry `TRANSP:TRANSPARENT` (a
 single day, a three-day span, a daily series), but three resources authored through one all-day UI
 are equally consistent with that UI merely happening to set the property; a control whose default
-is *keyed on the frame* makes it a deliberate policy. It also explains why **no timed row carries
-`TRANSP` at all**: the timed default is busy, and RFC 5545 §3.8.2.7 already reads an absent `TRANSP`
-as `OPAQUE`. This server's create path matches it ([#195](https://github.com/JonathanGodley/fastmail-mcp/issues/195)):
+is *keyed on the frame* makes it a deliberate policy. The timed default, busy, has been seen stored
+two ways: **no timed row in the table above carries `TRANSP` at all**, while every timed
+series of 2026-12-25 whose full record was kept stores `TRANSP:OPAQUE` (see "Authoring the rest of
+the repeat menu" below). What made them differ was not isolated. Both mean busy, since RFC 5545 §3.8.2.7 reads an absent `TRANSP` as
+`OPAQUE`. This server's create path has the same defaults ([#195](https://github.com/JonathanGodley/fastmail-mcp/issues/195)):
 by **default** a date-only write emits `TRANSP:TRANSPARENT` and a timed write emits nothing.
 
 Only `create_calendar_event`'s default rests on this measurement. `update_calendar_event` writes
@@ -285,11 +287,11 @@ Only `create_calendar_event`'s default rests on this measurement. `update_calend
 how the client spells busy, as `TRANSP:OPAQUE` or as no property at all, never has to be told apart
 on the update path.
 
-**Still unmeasured about the client, as of 10 September 2026: what the editor writes when the
+**Still unmeasured about the client: what the editor writes when the
 busy/free control is moved OFF its default**, in either direction — a timed event set to free, and
-an all-day event set to busy. The all-day case is the sharper one, because it is the only way to
-find out whether the client spells busy as `TRANSP:OPAQUE` or by removing the property, and no
-fixture in the table above was authored that way. Settle it the
+an all-day event set to busy. The all-day case is the sharper one, because the client has been seen
+to store default busy both ways, so nothing here says whether it would write `TRANSP:OPAQUE` or
+remove the property. No fixture in this file was authored either way. Settle it the
 same way the rest of this file is settled — author one of each in the client and read the resource
 off the wire.
 
@@ -318,16 +320,17 @@ only the state after it was kept.
 | Daily, forever | `RRULE:FREQ=DAILY` † |
 | All-day, weekly, last occurring on 7 February 2027 † | `DTSTART;VALUE=DATE:20270117` + `RRULE:FREQ=WEEKLY;UNTIL=20270207T000000Z` |
 
-Every timed series was made with the form's "1 hour" length and stores `DURATION:PT1H` and
-`TRANSP:OPAQUE` (no timed row of the earlier table carries `TRANSP`); the all-day one stores `DURATION:P1D` and `TRANSP:TRANSPARENT`.
+Every timed series was made with the form's "1 hour" length and stores `DURATION:PT1H`. Every one
+whose full record was kept stores `TRANSP:OPAQUE`, with the busy/free control at its default. The
+all-day one stores `DURATION:P1D` and `TRANSP:TRANSPARENT`.
 
 **An all-day series' `UNTIL` is the chosen date at `T000000Z`.**
 
-**The `VTIMEZONE` is bounded only when the event ends.** Every timed record carries one definition,
-whose `STANDARD` and `DAYLIGHT` parts each have a yearly `RRULE`. A forever series' definition has no
-`TZUNTIL`. Otherwise `TZUNTIL` is the end of the last occurrence for a `COUNT` rule, `UNTIL` plus the
-event's length for an `UNTIL` rule, and the event's own end once repeating is turned off. The all-day
-series carries no `VTIMEZONE`.
+**The `VTIMEZONE` is bounded only when the event ends.** Every timed record carries one definition;
+in every one whose full record was kept, its `STANDARD` and `DAYLIGHT` parts each have a yearly
+`RRULE`. A forever series' definition has no `TZUNTIL`. Otherwise `TZUNTIL` is the end of the last
+occurrence for a `COUNT` rule, `UNTIL` plus the event's length for an `UNTIL` rule, and the event's
+own end once repeating is turned off. The all-day series carries no `VTIMEZONE`.
 
 **A timed series holds its wall clock across a daylight-saving change.** A weekly 9:00 series from
 28 March 2027 still showed at 9:00 in the app after Sydney's change on 4 April. Its stored keys after
@@ -390,7 +393,8 @@ rest on. Read an unmarked one as measured.
   VEVENT. It also carries **no `DESCRIPTION`** at all; the three un-edited siblings each carry an
   empty `DESCRIPTION:`, so the rewrite most likely dropped one — *inferred* from the siblings, not
   from a pre-edit fetch. Noise either way, but it suggests the block is rewritten rather than
-  patched. The whole-series edits of 2026-12-25 all kept the empty `DESCRIPTION:`.
+  patched. After the whole-series edits of 2026-12-25, every series whose full record was kept still
+  had its empty `DESCRIPTION:`.
 
 On this series, which had no edited or deleted occurrence, nothing structural distinguishes the
 whole-series edit from an event that was never edited: only `SEQUENCE` and the timestamps record that
@@ -402,7 +406,7 @@ form shows the series' first start, whichever occurrence it was opened from.
 | Whole-series change | What was stored |
 | --- | --- |
 | Title | The new title on the series block, and on an edited occurrence whose title had equalled the series' old one. An edited occurrence with its own title † kept it |
-| Location | `LOCATION` added to the series block and to an edited occurrence that had none, though that occurrence had its own title †. No kept read covers an edited occurrence with its own location |
+| Location | `LOCATION` added to the series block and to an edited occurrence that had none †, though that occurrence had its own title †. No kept read covers an edited occurrence with its own location |
 | Time, 9:00 to 11:00 | `DTSTART`, each `EXDATE` and each `RECURRENCE-ID` moved to `T110000`. An edited occurrence still at the series' time moved to 11:00 with it †; one with its own 9:30 start kept it |
 | First date, a Thursday to the next day † | `DTSTART`, each `EXDATE` and each `RECURRENCE-ID` moved one day later. `RRULE:FREQ=WEEKLY` was unchanged, so the series now falls on Fridays. The edited occurrence kept its own `DTSTART`, `20270121T093000`, under `RECURRENCE-ID;TZID=Australia/Sydney:20270122T090000` |
 | Rule, every week to every other week | `RRULE:FREQ=WEEKLY;INTERVAL=2`. `EXDATE`s and edited occurrences stayed as stored, including those on dates the new rule drops; the app still showed such an edited occurrence |
@@ -480,8 +484,8 @@ The new record's `CREATED` is the original's.
 ### Sequence numbers on a series
 
 Measured on 2026-12-25. Every block of a record carried the same `SEQUENCE` in every read. The last
-row, and a whole-series change of location or date, come from counting several writes between two
-reads; the rest were each seen with one write between two reads.
+two rows, and a whole-series change of location or date, come from counting several writes between
+two reads; the rest were each seen with one write between two reads.
 
 | Change | `SEQUENCE` |
 | --- | --- |
@@ -489,7 +493,8 @@ reads; the rest were each seen with one write between two reads.
 | Deleting an occurrence that had been edited | raised by one |
 | Ending a series by "This and all future occurrences", edit or delete | raised by one on the original |
 | The new series that edit creates | starts at the number the original had before |
-| The first one-occurrence edit or delete after creation | 0 to 1 |
+| The first one-occurrence change after creation, an edit | 0 to 1 |
+| The first one-occurrence change after creation, a delete | 0 to 1 |
 | Later one-occurrence edits, and deletes of unedited occurrences | not raised |
 
 ### Unmeasured for repeating events
