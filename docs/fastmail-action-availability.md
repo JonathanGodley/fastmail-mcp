@@ -1326,11 +1326,10 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 
 **Measured on 2026-12-25** by `scripts/probes/server-authored-series.probe.mjs`
 ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Only `invite`
-wrote events with guests. `raw4` ran on 2026-12-26. Its phases are named below: `create` and `tool`
+wrote events with guests. `raw4` and `raw5` ran on 2026-12-26. Its phases are named below: `create` and `tool`
 wrote through this server's own tools, `app` through them on two series made by hand in the web
 client, `raw` by the probe's own CalDAV requests, on invented series of four occurrences, and
-`raw2`, `raw3`, `raw4` and `invite` by its own requests on the events described where they are
-named. "Lists" means the server's own expansion.
+`raw2` to `raw5` and `invite` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
 
 ### Through this server's tools
 
@@ -1427,11 +1426,27 @@ One new record without the default-reminders flag and one with it, each then cha
   series moved onto the start of occurrence 3, which was unedited, the server listed one block there,
   the moved occurrence 2, and occurrences 1, 2 and 4 in all. That only one occurrence is listed at any
   instant, whichever way they came to share it, is derived from the Cyrus source: an occurrence moved
-  back onto an earlier one, and two edited occurrences at one start, were not measured. The web app
+  back onto an earlier one, and two edited occurrences at one start, were not measured
+  ([two other cases](#two-occurrences-at-one-start) were). The web app
   shows both events, whether the one was moved forward or back †.
 - **One record can be expanded alone**, by a `calendar-multiget` carrying `expand`, or by a
   `calendar-query` filtered to its `UID`, with or without a time range beside the filter. Each answered
   that record only, with the same occurrences as a query over the whole calendar.
+
+### Two occurrences at one start
+
+Measured by probe on 2026-12-26 (`raw5`), on a window that spanned every date. The server lists one
+occurrence at any start, and counts an all-day one as starting at midnight UTC, which was 11:00 in
+Sydney on these dates. Each record was accepted and stored as sent.
+
+| Series, and its edited occurrences | Listed at that start | Control, all listed |
+| --- | --- | --- |
+| All-day, weekly; 10 February 2027 edited to 11:00 in Sydney on 17 February, a date of the series | the edited one, not the series' own of 17 February | edited to 12:00 |
+| Daily at 11:00 in Sydney; 10 February made all-day on 12 February | the edited one, as a date, not the series' own of 12 February | the series at 9:00 |
+| Daily at 10:00; Y is 12 February moved to 14:00, and X is 10 February moved to 12 February at 10:00, the start Y left; X stored before Y | nothing: X is not listed, and Y is, at 14:00 | X at 12:00 |
+| The same, Y stored before X | X, and Y at 14:00 | X at 12:00 |
+
+So an edited occurrence leaves its old start free only to one stored after it in the record.
 
 ### A start the clocks skip, and a start with no zone
 
@@ -1456,6 +1471,11 @@ stores such a rule when a series is moved past its end. Each was accepted.
 | With both dated after the rule's end | as sent | the edited occurrence only |
 
 A series whose rule ended after its start, sent as the control, listed its four occurrences.
+
+An edited occurrence that stands for a date after the series' start is listed wherever it starts
+itself (`raw5`, probe of 2026-12-26). The one of 17 March 2027 was listed when moved to 15:30 on
+12 February, before the series' start, and when left at its own time. The series' first occurrence was
+listed in neither case.
 
 ### A write with no time zone definition
 
