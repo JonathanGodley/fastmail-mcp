@@ -1231,6 +1231,49 @@ describe('update_calendar_event series: between all-day and timed', () => {
     assert.ok(updateCalendarEventContent(result, '')[0].text.includes(' 1 edited occurrence now starts at midnight in time zone "America/New_York": the one of 2027-01-25 at 2027-01-27T00:00:00. '), updateCalendarEventContent(result, '')[0].text);
   });
 
+  describe('and every other change of its times, on a damaged record', () => {
+    // Daily at 09:00 in Sydney from 5 January 2027.
+    const daily = vevent(at('DTSTART', '20270105T090000'), 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=9', 'SEQUENCE:3');
+    const allDay = vevent(day('DTSTART', '20270105'), 'DURATION:P1D', 'RRULE:FREQ=DAILY;COUNT=9', 'SEQUENCE:3');
+    const inUtc = vevent('DTSTART:20270104T220000Z', 'DURATION:PT1H', 'RRULE:FREQ=DAILY;UNTIL=20270112T220000Z', 'SEQUENCE:3');
+    const NAME = /a deleted or edited occurrence of it is stored in a form that cannot be moved with the series/;
+    const changes = [{ start: '2027-01-05' }, { start: '2027-01-05T10:00:00' }, { start: '2027-01-06T09:00:00', moveSeriesTo: true }, { start: '2027-01-06', moveSeriesTo: true }, { start: '2027-02-06T09:00:00', moveSeriesTo: true }];
+    const ruleChange = { recurrenceRule: { frequency: 'weekly' } };
+
+    it('is refused where an edited occurrence is named by two dates or an unreadable one', async () => {
+      for (const named of [at('RECURRENCE-ID', '20270107T090000,20270108T090000'), at('RECURRENCE-ID', 'soon'), 'RECURRENCE-ID:']) {
+        for (const change of changes) await refusesAll(record([daily, vevent(named, at('DTSTART', '20270108T090000'), 'SEQUENCE:3')]), change, NAME);
+      }
+    });
+
+    it('is refused, or made, but never fails on what is stored', async () => {
+      const values = ['', ':', ':soon', ':20270107', ':20270107T090000', ':20270106T220000Z', ':20271332T996199Z', ':00000000T000000', ':99991231T235959Z', ';VALUE=DATE:', ';VALUE=DATE:20270107', ';VALUE=DATE:20270107T000000', ';VALUE=DATE:99991231',
+        `;TZID=${SYDNEY}:20270107T090000`, `;TZID=${SYDNEY}:20270107T090000,20270108T090000`, `;TZID=${SYDNEY}:20270107`, ';TZID=America/New_York:99991231T235959', `;TZID=${SYDNEY}:00010101T000000`, ';TZID=Nowhere/Land:20270107T090000', ';TZID=:20270107T090000', ';TZID=AUS Eastern Standard Time:20270107T090000'];
+      const lengths = ['DURATION:soon', 'DURATION:-P1D', 'DURATION:P99999999999D', 'DTEND:soon', 'DTEND;VALUE=DATE:20270108', 'DTEND:99991231T235959Z', 'SUMMARY:No length'];
+      const rules = ['', 'FREQ=NEVER', 'FREQ=DAILY;UNTIL=soon', 'FREQ=DAILY;UNTIL=99991231T235959Z', 'FREQ=DAILY;UNTIL=00000000', 'FREQ=DAILY;UNTIL=20270107T090000', 'FREQ=DAILY;COUNT=99999999999', 'FREQ=WEEKLY;BYDAY=XX', 'FREQ=YEARLY;INTERVAL=9999'];
+      let refused = 0;
+      for (const series of [daily, allDay, inUtc]) {
+        const edited = (name: string, start: string, length = 'DURATION:PT1H') => vevent(`RECURRENCE-ID${name}`, `DTSTART${start}`, length, 'SEQUENCE:3');
+        const good = series === allDay ? ';VALUE=DATE:20270107' : series === daily ? `;TZID=${SYDNEY}:20270107T090000` : ':20270106T220000Z';
+        const records = [
+          ...values.flatMap(value => [[swapped(series, { DTSTART: `DTSTART${value}` })], [inserted(series, `EXDATE${value}`)], [series, edited(value, good)], [series, edited(good, value)]]),
+          ...lengths.flatMap(length => [[swapped(series, { DURATION: length })], [series, edited(good, good, length)]]),
+          ...rules.map(rule => [swapped(series, { RRULE: `RRULE:${rule}` })]),
+        ];
+        for (const blocks of records) {
+          for (const change of [...changes, ruleChange, { end: '2027-01-05T11:00:00' }]) {
+            const { client } = makeServer(record(blocks));
+            await client.updateCalendarEvent(UID, { series: true, ...change }).catch((err: unknown) => {
+              refused += 1;
+              assert.ok(err instanceof InvalidInputError, `${(err as Error).stack}\n${JSON.stringify(change)}\n${blocks.flat().join('\n')}`);
+            });
+          }
+        }
+      }
+      assert.ok(refused > 500, `${refused} refused`);
+    });
+  });
+
   it('is refused by the end alone, and on a floating series', async () => {
     await refusesAll(record([TIMED]), { end: '2027-01-19' }, /it is timed and the end passed is a date alone\. To make every occurrence all-day, pass start as well\. Nothing/);
     await refusesAll(record([DAYS], []), { end: '2027-01-18T10:00:00' }, /it is all-day and the end passed is a time\. To make every occurrence timed, pass start as well\. Nothing/);
