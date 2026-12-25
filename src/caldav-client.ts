@@ -7336,13 +7336,15 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
 }
 
 /**
- * `patchEventFields` for one occurrence's block. A start or end passed, the ones a read shows
- * included, replaces the start, the length and the mark of an `isDayStoredAsClock` one together.
+ * `patchEventFields` for one occurrence's block. New dates replace the start, the length and the
+ * mark of an `isDayStoredAsClock` one together; the dates a read already shows leave all three.
  */
 function patchOccurrence(block: string, fields: UpdateEventFields, configuredZone: string): ReturnType<typeof patchEventFields> {
-  const givesTimes = fields.start !== undefined || fields.end !== undefined;
-  const patched = patchEventFields(givesTimes ? withItsDates(block) : block, fields, configuredZone, 'occurrence');
-  if (!givesTimes || !isDayStoredAsClock(block)) return patched;
+  const patched = patchEventFields(withItsDates(block), fields, configuredZone, 'occurrence');
+  if (!isDayStoredAsClock(block)) return patched;
+  if (!patched.startSide && !patched.endSide) {
+    return patchEventFields(block, { ...fields, start: undefined, end: undefined, timeZone: undefined }, configuredZone, 'occurrence');
+  }
   return startsOnADate(patched.data) ? { ...patched, data: remindersHeld(patched.data, secondsIntoDay(block)) } : patched;
 }
 

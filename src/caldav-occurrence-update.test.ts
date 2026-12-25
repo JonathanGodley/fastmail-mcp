@@ -1128,6 +1128,21 @@ describe('an edited occurrence of an all-day series stored as a clock with no zo
     assert.ok(['SUMMARY:Count', 'LOCATION:Shed', 'TRANSP:OPAQUE', 'SEQUENCE:4'].every(l => block.includes(l)), block.join('\n'));
   });
 
+  it('the dates a read shows, passed back, change nothing', async () => {
+    const dates: UpdateEventFields[] = [{ start: EIGHTH, end: '2027-02-09' }, { start: EIGHTH }, { end: '2027-02-09' }];
+    for (const length of ['DURATION:P1D', 'DURATION:PT2H']) {
+      for (const shown of dates) {
+        const { client, dav } = makeServer(stored(edited(length)), DAYS);
+        const call = { occurrence: EIGHTH, ...shown };
+        assert.deepEqual((await client.planCalendarUpdate(UID, call)).unchanged, { of: 'occurrence' }, JSON.stringify([length, shown]));
+        assert.deepEqual((await client.updateCalendarEvent(UID, call)).unchanged, { of: 'occurrence' });
+        assert.equal(putCount(dav), 0);
+        const { block } = await update(edited(length), { title: 'Count', ...shown });
+        assert.deepEqual(times(block), times(edited(length)));
+      }
+    }
+  });
+
   it('new dates replace the start and the length, and take the mark away', async () => {
     const as = (start: string, days: string) => ['RECURRENCE-ID;VALUE=DATE:20270208', `DTSTART;VALUE=DATE:${start}`, `DURATION:${days}`];
     const cases: Array<[string, UpdateEventFields, string[]]> = [
@@ -1136,9 +1151,6 @@ describe('an edited occurrence of an all-day series stored as a clock with no zo
       ['DURATION:PT2H', { start: '2027-02-10' }, as('20270210', 'P1D')],
       ['DURATION:P2D', { start: '2027-02-10' }, as('20270210', 'P2D')],
       ['DURATION:PT2H', { end: '2027-02-11' }, as('20270208', 'P3D')],
-      // The dates a read shows are dates given like any others.
-      ['DURATION:PT2H', { start: EIGHTH }, as('20270208', 'P1D')],
-      ['DURATION:P1D', { start: EIGHTH, end: '2027-02-09', title: 'Count' }, as('20270208', 'P1D')],
     ];
     for (const [length, fields, expected] of cases) {
       const { block } = await update(edited(length), fields);

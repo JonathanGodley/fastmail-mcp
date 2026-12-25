@@ -193,7 +193,7 @@ A repeating event is stored as a start and a length (`DURATION`), never an end, 
 - Changing `start` alone keeps the length, and changing `end` alone sets it from the stored start. For one occurrence, a `start` alone that turns a timed event into an all-day one, or the reverse, is refused: pass `end` as well.
 - Only a block whose own times change is rewritten this way. A stored end or length stays as it is on every other change, and an unchanged length keeps its spelling.
 - An end stored in another zone than the start (UTC counts as one) does not fit in a length. A call that changes one side of such an event is refused, naming both zones, and so is making it repeat; passing both `start` and `end` puts both in one zone.
-- An all-day occurrence stored as [a time with no zone](#calendar-times-shown-on-your-clock) keeps that form until a call passes `start` or `end`, even the ones shown; it is then stored as dates and whole days. `start` alone keeps the days it is shown to last.
+- An all-day occurrence stored as [a time with no zone](#calendar-times-shown-on-your-clock) keeps that form until a call gives it other dates than the ones shown; it is then stored as dates and whole days. `start` alone keeps the days it is shown to last.
 - A date beside a time (a start that is a date and an end that is a time, or the reverse, as another client can store) gives no length. A call that would need one is refused. Passing both `start` and `end` mends an event that does not repeat, a series (with `series: true`) or an occurrence already edited; an occurrence not yet edited cannot be changed until its series is mended.
 
 ## Writing calendar times
