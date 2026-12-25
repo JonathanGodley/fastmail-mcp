@@ -2793,11 +2793,12 @@ function datesOnBoth(earlier: string, later: string, configuredZone: string): Fr
     }
     return dates;
   };
+  const msOf = (dates: Iterable<string>) => [...dates].map(date => Date.parse(date)).filter(ms => !Number.isNaN(ms));
+  // An edited occurrence of the later series can be before its start.
+  const from = Math.min(...msOf(extractVEventBlocks(later).map(b => shownStart(withItsDates(b), configuredZone).slice(0, 10))));
   // A clock in the series' zone and the date a listing shows are at most two days apart.
-  const dayMs = (date: string) => Date.parse(date);
-  const start = dayMs(shownStart(extractVEventBlocks(later).find(b => !hasRecurrenceId(b))!, configuredZone).slice(0, 10));
-  const kept = datesOf(earlier, start - 2 * DAY_MS, Infinity);
-  const last = Math.max(...[...kept].map(dayMs).filter(ms => !Number.isNaN(ms)));
+  const kept = datesOf(earlier, from - 2 * DAY_MS, Infinity);
+  const last = msOf(kept).reduce((a, b) => Math.max(a, b), -Infinity);
   const both = [...datesOf(later, -Infinity, last + 3 * DAY_MS)].filter(date => kept.has(date)).sort();
   return both.length ? { count: both.length, first: both.slice(0, LISTED_OCCURRENCES) } : undefined;
 }
@@ -9885,7 +9886,7 @@ export class CalDAVCalendarClient {
     const told = toldChange({ ...change, shift }, later.master, configuredZone);
     const newEventId = newEventUid();
     const earlier = cut.earlierWith(newEventId);
-    const bothOn = firstStart.before === firstStart.after ? undefined : datesOnBoth(earlier, change.data, configuredZone);
+    const bothOn = datesOnBoth(earlier, change.data, configuredZone);
     const from: FromOccurrence = {
       ...cutAt,
       ...(remaining === undefined || (rule !== undefined && !passesStoredRule) ? {} : { remaining }),

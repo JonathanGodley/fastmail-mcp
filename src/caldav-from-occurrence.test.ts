@@ -617,6 +617,17 @@ describe('fromOccurrence: a move back onto dates the original still has, as in t
     assert.match(text, /, 2027-01-24, …and 10 more\./);
   });
 
+  it('names every date they share, one an edited occurrence of the new series is on before its start included', async () => {
+    const twelve = swapped(daily, { 'RRULE:': 'RRULE:FREQ=DAILY;COUNT=12' });
+    const starts = Array.from({ length: 12 }, (_, i) => `202701${String(5 + i).padStart(2, '0')}T090000`);
+    const early = vevent(at('RECURRENCE-ID', '20270114T090000'), at('DTSTART', '20270106T093000'), 'DURATION:PT1H', 'SUMMARY:x', 'SEQUENCE:0');
+    const moved = await split(record([twelve, early]), starts, { fromOccurrence: day('12'), start: day('11') });
+    assert.deepEqual(moved.result.split?.bothOn, { count: 2, first: ['2027-01-06', '2027-01-11'] });
+    // They share that date with no move too, and it is named.
+    const renamed = await split(record([twelve, early]), starts, { fromOccurrence: day('12'), title });
+    assert.deepEqual(renamed.result.split?.bothOn, { count: 1, first: ['2027-01-06'] });
+  });
+
   it('goes by the dates a listing shows', async () => {
     // 09:00 in Los Angeles is the next day in Sydney.
     const abroad = vevent('DTSTART;TZID=America/Los_Angeles:20270105T090000', 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=8', 'SUMMARY:x', 'SEQUENCE:0');
