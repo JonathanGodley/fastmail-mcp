@@ -1,20 +1,18 @@
 // What this probe settles (#146)
 // ------------------------------
 // delete_calendar_event with `occurrence` writes one EXDATE into a repeating event under
-// If-Match, then confirms with an expand read of the window around the occurrence (the
-// occurrence +/- 14 hours). No other probe writes an EXDATE. Run through the BUILT server:
+// If-Match, then confirms with an expand read around the occurrence and the nearest other one.
+// Run through the BUILT server:
 //
 //   1. A middle occurrence of a weekly series bounded by UNTIL: expected to succeed and be
 //      confirmed ("One occurrence deleted ..."), with the EXDATE in the stored bytes.
 //   2. The LAST occurrence of that series (case W4 in #146): the series' stored span, DTSTART to
 //      UNTIL plus the duration, ends inside the confirming read's window. Upstream Cyrus matches
-//      such a resource on its span without expanding it, so the read may hold the resource with
-//      no VEVENT, which the tool reports as NOT CONFIRMED after a write that worked. RECORDs the
-//      tool's answer exactly; checks that the EXDATE landed.
+//      such a resource on its span without expanding it, so a read there may hold the resource
+//      with no VEVENT. RECORDs the tool's answer exactly; checks that the EXDATE landed.
 //   3. A second series whose first occurrence is already excluded by a stored EXDATE: deleting a
-//      middle occurrence must refuse and write nothing. RECORDs which refusal it gives (the
-//      "does not list the first occurrence" explanation, or "the answer holds the series without
-//      any event data"); checks that the stored bytes are unchanged.
+//      middle occurrence is expected to succeed and be confirmed, with both EXDATEs in the stored
+//      bytes.
 //
 // The probe sends its own expand REPORT over the window the tool reads: before any write, around
 // 14 Jun and 28 Jun on the UNTIL series and around 7 Jun (its first occurrence) on the
@@ -241,7 +239,7 @@ try {
   await stage('last occurrence (W4)', async () => {
     const r = await deleteOccurrence(UNTIL_UID, '2027-06-28T10:00:00');
     const head = r.refused ? 'REFUSED' : r.text.startsWith('One occurrence deleted') ? 'confirmed'
-      : r.text.startsWith('NOT CONFIRMED') ? 'NOT CONFIRMED' : r.text.startsWith('NOT REMOVED') ? 'NOT REMOVED' : 'other';
+      : r.text.startsWith('Not confirmed') ? 'NOT CONFIRMED' : r.text.startsWith('Not removed') ? 'NOT REMOVED' : 'other';
     record('last occurrence (W4): tool outcome', head);
     console.log(`  tool: ${toolLine(r.text)}`);
     const s = await stored(untilUrl);
@@ -252,18 +250,12 @@ try {
 
   // --- 3. a series whose first occurrence is excluded -----------------------------------
   await stage('first-excluded series', async () => {
-    const before = await stored(firstxUrl);
     const r = await deleteOccurrence(FIRSTX_UID, '2027-06-14T10:00:00');
-    const head = !r.refused ? 'NOT REFUSED'
-      : r.text.includes('without any event data') ? 'refused: "the answer holds the series without any event data"'
-        : r.text.includes('does not list the first occurrence') ? 'refused: "does not list the first occurrence"'
-          : 'refused: other';
-    record('first-excluded series: tool outcome', head);
     console.log(`  tool: ${toolLine(r.text)}`);
-    check('first-excluded series: refused', r.refused);
+    check('first-excluded series: deleted and confirmed', !r.refused && r.text.startsWith('One occurrence deleted'));
     const after = await stored(firstxUrl);
     console.log(`  stored EXDATE lines: ${after.exdates.join(' | ') || '(none)'}`);
-    check('first-excluded series: the stored bytes are unchanged', after.status === 200 && after.text === before.text);
+    check('first-excluded series: both EXDATEs are stored', ['20270607T100000', '20270614T100000'].every(at => after.exdates.some(l => l.includes(at))));
   });
 } catch (err) {
   check('probe ran to completion', false, redact(err?.message ?? String(err)).slice(0, 240));
