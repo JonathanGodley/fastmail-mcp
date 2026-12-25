@@ -249,7 +249,7 @@ function repeatFields(plan: WritePlan): Record<string, string | undefined> {
   return {
     '3_becomes': switched && `every occurrence becomes ${switched.to}`,
     '3_no_change': unchanged && `nothing will be written: ${shown(describeNoChange(unchanged), REFUSAL_MAX)}`,
-    '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats ? repeatWords(repeats.rule, repeats.untilZone) : becomes(series?.move?.rule),
+    '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats ? repeatWords(repeats.rule, repeats.untilZone) : becomes(series?.move?.rule ?? switched?.rule),
     '3_starts': skippedStart && startWords(skippedStart, plan.occurrence !== undefined),
     '3_time_zone': becomes(series?.zone),
     '3_length': length && [length.before === length.after ? length.after : becomes(length), length.keepOwn && describeOwnLengths(length.keepOwn)].filter(Boolean).join('; '),

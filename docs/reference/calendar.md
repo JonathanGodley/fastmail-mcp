@@ -472,14 +472,16 @@ A `start` that is a date makes a timed series all-day, and a `start` with a time
 | `until` | the same date | the last second of the same date |
 | Deleted occurrences | stay deleted | stay deleted |
 | Edited occurrence with neither a start nor a length of its own | follows the series | follows the series |
-| Edited occurrence with a start of its own | keeps its clock time, in its own zone, as [a time with no zone](#calendar-times-shown-on-your-clock) that reads as all-day | starts at midnight on its own date, or, if it was stored as a time with no zone, at that time |
-| Edited occurrence with a length of its own | keeps it | keeps it |
+| Edited occurrence with a start of its own | keeps its date and clock time, in its own zone or, if it was stored in UTC, as a read shows them, as [a time with no zone](#calendar-times-shown-on-your-clock) that reads as all-day | starts at midnight on its own date, or, if it was stored as a time with no zone, at that time |
+| Edited occurrence with only a length of its own | keeps it, stored as midnight with no zone | keeps it, and starts at the series' new time, or at midnight if it was stored as a time with no zone |
 
-So making a series all-day and then timed again gives an edited occurrence its time back.
+Making a series all-day and then timed again gives an edited occurrence with a start of its own its clock time back, in the series' new zone and not in one of its own. One with only a length of its own starts at midnight afterwards.
+
+A series stored in UTC is made all-day on the dates a read shows, so `moveSeriesTo` is needed for another date than the one its first occurrence is shown on. Where those are not the dates in UTC, a weekly rule's named days move with them. These are refused without a `recurrenceRule`: a monthly or yearly rule that names a weekday, or whose date is after the 28th or in another month, and a rule that names several days and skips weeks.
 
 **Reminders are replaced on every occurrence**, edited ones included, because a reminder for one kind of event cannot stand on the other. With no `reminders` in the call, every occurrence follows the calendar's defaults for the new kind; with a list, in the new kind's form, every occurrence gets that list. `replaceReminders` is not needed, and an entry shown as `unsupported` cannot be kept, so passing one is refused. The response names the reminders replaced and returns them as stored, as `removedReminders`.
 
-The response also gives the first start and the length before and after, the free/busy where the call did not say it, and the edited occurrences that now start at midnight. The approval prompt says first that every occurrence becomes all-day or timed, and gives each edited occurrence's new start.
+The response also gives the first start and the length before and after, the free/busy where the call did not say it, the edited occurrences that now start at midnight, on the series' new clock, and those that are now on another date than a read showed. The approval prompt says first that every occurrence becomes all-day or timed, and gives each edited occurrence's new start.
 
 Refused: a series with an edited occurrence already of the kind asked for, and a floating series made all-day, neither of which the web app can make; a deleted occurrence stored at another time of day than the series'; and a change after which [shared starts cannot be worked out](#changing-or-deleting-a-whole-series).
 
