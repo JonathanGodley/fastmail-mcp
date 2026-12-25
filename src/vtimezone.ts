@@ -29,11 +29,12 @@ const LOOKBACK_MS = 366 * DAY_MS;
 const MIN_LOOKBACK_START_MS = utcMsFromComponents(1, 1, 2, 0, 0, 0);
 
 // The longest span this generator will compute. Both findTransitions (one sample per day) and
-// generateVTimezone (one observance per transition found) are linear in the span, and nothing
+// a listed definition (one observance per transition found) are linear in the span, and nothing
 // else bounds it: the caller controls it, up to validateAndFormatICalDate's own year-9999
-// ceiling. Measured on this code: a century (100 366-day years, this file's own leap-safe unit)
-// costs about 190ms and 201 observances per zone; the reachable ceiling, a DTEND in year 9999,
-// costs about 15 seconds, ~16000 observances and a 1.64 MB payload — unacceptable on a
+// ceiling. A century (100 366-day years, this file's own leap-safe unit) costs 150 to 300 ms the
+// first time a zone is asked for, and 201 observances or more where they are listed (Node 26,
+// December 2026); the reachable ceiling, a DTEND in year 9999, is about 80 times that, ~16000
+// observances and a 1.64 MB payload when listed — unacceptable on a
 // single-threaded stdio server, for a PUT the server rejects on size anyway. The span is bounded
 // here, rather than the observance count or the output size, because it is the only one of the
 // three known before the cost of finding out is paid.
@@ -83,8 +84,7 @@ interface Observance {
  * Requires `fromMs <= toMs`, unchecked: an inverted span silently returns no transitions, and
  * cannot occur because `generateVTimezone`'s two callers pass `Math.min`/`Math.max` of their instants.
  */
-// Exported for its own test coverage; every real caller goes through `generateVTimezone`.
-export function findTransitions(zone: string, fromMs: number, toMs: number): Transition[] {
+function scanTransitions(zone: string, fromMs: number, toMs: number): Transition[] {
   const transitions: Transition[] = [];
   const to = Math.floor(toMs / SECOND_MS) * SECOND_MS;
   let prevMs = Math.floor(fromMs / SECOND_MS) * SECOND_MS;
@@ -102,6 +102,32 @@ export function findTransitions(zone: string, fromMs: number, toMs: number): Tra
     if (offsetMs !== prevOffsetMs) {
       transitions.push({ utcMs: bisectTransition(zone, prevMs, to, prevOffsetMs), fromOffsetMs: prevOffsetMs, toOffsetMs: offsetMs });
     }
+  }
+  return transitions;
+}
+
+// Each zone's changes by UTC year, since one definition reads the same years several times over and
+// the next event in the zone reads them again. Emptied when full: a caller can name any zone and
+// year, and a century in one zone is about a hundred entries.
+const YEAR_CACHE_LIMIT = 20_000;
+const yearTransitionsCache = new Map<string, Transition[]>();
+
+/** What `scanTransitions` finds, read a whole UTC year at a time. */
+// Exported for its own test coverage; every real caller goes through `generateVTimezone`.
+export function findTransitions(zone: string, fromMs: number, toMs: number): Transition[] {
+  const canonical = canonicalZoneName(zone);
+  const transitions: Transition[] = [];
+  const lastYear = new Date(toMs).getUTCFullYear();
+  // A change on the first second of a year belongs to the year before it.
+  for (let year = new Date(fromMs).getUTCFullYear(); year <= lastYear; year++) {
+    const key = `${year} ${canonical}`;
+    let inYear = yearTransitionsCache.get(key);
+    if (inYear === undefined) {
+      inYear = scanTransitions(zone, utcMsFromComponents(year, 1, 1, 0, 0, 0), utcMsFromComponents(year + 1, 1, 1, 0, 0, 0));
+      if (yearTransitionsCache.size >= YEAR_CACHE_LIMIT) yearTransitionsCache.clear();
+      yearTransitionsCache.set(key, inYear);
+    }
+    transitions.push(...inYear.filter(t => t.utcMs > fromMs && t.utcMs <= toMs));
   }
   return transitions;
 }
@@ -379,7 +405,7 @@ function zoneAbbreviation(zone: string, utcMs: number): string {
  * touches exactly two offsets the same way a DST cycle does but never reverts, so it stays
  * `STANDARD` throughout. A zone with only one offset in range is `STANDARD` outright.
  *
- * `TZUNTIL` (RFC 7808 §7.1) is set to `spanEndUtcMs`.
+ * `TZUNTIL` (RFC 7808 §7.1) is `spanEndUtcMs`, in either form, but for the `endless` one above.
  */
 export function generateVTimezone(
   zone: string,
