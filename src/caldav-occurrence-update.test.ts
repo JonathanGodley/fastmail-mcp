@@ -1270,6 +1270,14 @@ describe('one occurrence at a time daylight saving skips', () => {
     assert.deepEqual(times(longer.blocks[1]), [...NAMED.slice(0, 2), 'DURATION:PT2H']);
   });
 
+  it('one stored with an end not after when it falls takes the start a read shows as no change, and no other', async () => {
+    const edited = vevent(...NAMED.slice(0, 2), `DTEND;TZID=${SYDNEY}:20271003T033000`, 'SUMMARY:Backup, full', 'TRANSP:OPAQUE', 'SEQUENCE:3');
+    const { blocks } = await change(record([NIGHTLY, edited]), SUNDAYS, { occurrence: FALLS, start: FALLS, title: 'k' });
+    assert.deepEqual(times(blocks[1]), [...NAMED.slice(0, 2), `DTEND;TZID=${SYDNEY}:20271003T033000`]);
+    assert.ok(blocks[1].includes('SUMMARY:k'));
+    await refuses(record([NIGHTLY, edited]), SUNDAYS, { occurrence: FALLS, start: '2027-10-03T09:00:00' }, /^The stored end "2027-10-03T03:30:00" cannot be kept: /);
+  });
+
   it('is deleted by the series\' own clock, and the result says where it falls and what was written', async () => {
     const { client, dav } = makeServer(record([NIGHTLY]), SUNDAYS);
     const { occurrence } = await accepted(client.deleteCalendarEvent(UID, FALLS));

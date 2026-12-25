@@ -1449,6 +1449,20 @@ describe('a series that starts at a time daylight saving skips', () => {
     }
   });
 
+  it('the start a read shows is still no change on a series with such an end, alone or beside another field', async () => {
+    for (const clock of ['030000', '033000']) {
+      const stored = record([swapped(startingAt('023000'), { DURATION: at('DTEND', `20271003T${clock}`) })]);
+      for (const start of [FALLS, SKIPPED]) {
+        const { client, puts } = makeServer(stored);
+        assert.deepEqual((await accepted(client.updateCalendarEvent(UID, { series: true, start }))).unchanged, { of: 'series' }, `${clock} ${start}`);
+        assert.equal(puts.length, 0);
+        const { blocks } = await changeAll(stored, { start, title });
+        assert.deepEqual(times(blocks[0]), [at('DTSTART', '20271003T023000'), at('DTEND', `20271003T${clock}`)]);
+        assert.ok(blocks[0].includes(`SUMMARY:${title}`));
+      }
+    }
+  });
+
   it('no length is told where the event has none', async () => {
     for (const lines of [[], ['DURATION:PT0S']]) {
       const { result } = await change(record([vevent(at('DTSTART', '20271003T023000'), ...lines, 'SEQUENCE:3')]), { recurrenceRule: { frequency: 'weekly' } });

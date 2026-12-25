@@ -4106,7 +4106,7 @@ function writeSeriesTimes(
     refuseMixedForms(vevent, 'This event');
     refuseTwoZones(vevent, 'This event');
   }
-  if (end === undefined && !(givesNone && ofSeries !== 'new-series')) refuseEndBeforeSkippedStart(storedStart, storedEnd);
+  if (end === undefined && ofSeries === 'new-series') refuseEndBeforeSkippedStart(storedStart, storedEnd);
   const asItWas = ofSeries === 'new-series' && storedEnd !== undefined ? { sides: [], lengthMs: storedLength } : { sides: [] };
   if (givesNone) return asItWas;
   if (end === undefined && storedEnd !== undefined) {
@@ -4148,6 +4148,7 @@ function writeSeriesTimes(
   const hasInstants = (block: string) => ['zoned', 'utc'].includes(describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:').frame);
   if (ofSeries !== 'new-series' && !(ofSeries === 'series' && startSide?.formatted.asGiven) && !(callerZone && start !== undefined && end !== undefined) && keepsLength && hasInstants(moved) && hasInstants(vevent)
     && blockTimes(moved)?.startMs === blockTimes(vevent)?.startMs) return asItWas;
+  if (end === undefined) refuseEndBeforeSkippedStart(storedStart, storedEnd);
   return {
     sides, ...(startSide && startSide.formatted.line !== storedStart ? { startLine: startSide.formatted.line } : {}),
     ...(keepsLength && storedEnd === undefined ? {} : { lengthMs }),
