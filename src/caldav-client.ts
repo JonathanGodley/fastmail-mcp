@@ -752,8 +752,12 @@ function ruledSeries(icalData: string): RuledSeries | { reason: string } {
   return { master, overrides: blocks.filter(b => hasRecurrenceId(b)), count };
 }
 
+/** Whether an edited occurrence carries `RANGE`, and so changes the ones after it as well. */
+const appliesToRange = (block: string) =>
+  parseAllICalProperties(block, 'RECURRENCE-ID').some(line => /;RANGE=/i.test(line.slice(0, findValueBoundary(line))));
+
 /** Why a series is more than its rule and its edited and deleted occurrences, or undefined. */
-function beyondRuleReason({ count }: RuledSeries, cannot: 'verify' | 'make'): string | undefined {
+function beyondRuleReason(count: RuledSeries['count'], cannot: 'verify' | 'make'): string | undefined {
   if (count('RDATE') > 0) return `it lists extra occurrence dates, which this server cannot ${cannot}`;
   if (count('EXRULE') > 0) return `it excludes occurrences by a rule, which this server cannot ${cannot}`;
   return undefined;
@@ -767,8 +771,12 @@ function beyondRuleReason({ count }: RuledSeries, cannot: 'verify' | 'make'): st
 function wholeSeries(icalData: string): RuledSeries | { reason: string } {
   const series = ruledSeries(icalData);
   if ('reason' in series) return series;
-  const beyond = beyondRuleReason(series, 'make');
-  return beyond === undefined ? series : { reason: beyond };
+  const beyond = beyondRuleReason(series.count, 'make');
+  if (beyond !== undefined) return { reason: beyond };
+  if (series.overrides.some(appliesToRange)) {
+    return { reason: 'an edited occurrence of it applies to every later one too, which this server cannot make' };
+  }
+  return series;
 }
 
 /**
@@ -788,7 +796,7 @@ function assessOccurrenceSeries(icalData: string, action: OccurrenceAction): { s
   if (action === 'delete' && count('ATTENDEE') + count('ORGANIZER') > 0) {
     return { reason: 'it has attendees or an organizer, and this server writes no repeating event that could mail them' };
   }
-  const beyond = beyondRuleReason(ruled, 'verify');
+  const beyond = beyondRuleReason(ruled.count, 'verify');
   if (beyond !== undefined) return { reason: beyond };
   const starts = parseAllICalProperties(master, 'DTSTART');
   const start = starts.length === 1 ? readOccurrenceKey(starts[0]) : undefined;
@@ -1438,10 +1446,12 @@ function refuseSeriesMove(
 ): void {
   const day = (block: string) => Math.floor(seriesWallMs(parseAllICalProperties(block, 'DTSTART')[0], series)! / DAY_MS);
   const first = `its first occurrence starts at ${shownStart(was, configuredZone)}`;
+  // The first start is shown on the configured clock, where the two dates can be one.
+  const clock = series.frame === 'floating' || series.frame === 'date' ? ''
+    : ` on the clock of the series' zone, ${series.frame === 'utc' ? 'UTC' : `"${describeUntrustedAt(series.tzid, ZONE_ECHO_LIMIT)}"`}`;
   if (sides.start && day(was) !== day(is)) {
-    const stored = series.frame === 'zoned' ? ` on the clock of the series' zone, "${describeUntrustedAt(series.tzid, ZONE_ECHO_LIMIT)}"` : '';
     if (!moveSeriesTo) {
-      throw refuse(`${first}, and the start passed is on another date${stored}. start and end are the first occurrence's own times, not a later row's. `
+      throw refuse(`${first}, and the start passed is on another date${clock}. start and end are the first occurrence's own times, not a later row's. `
         + 'To move every occurrence by those days, pass moveSeriesTo: true as well; to change one occurrence, pass occurrence instead of series');
     }
     if (!rules.every(movesByDays)) {
@@ -1455,7 +1465,7 @@ function refuseSeriesMove(
       return times && Math.floor((startMs + times.lengthMs) / DAY_MS);
     };
     if (endDay(was) !== endDay(is)) {
-      throw refuse(`${first}, and the end passed is on another date than that occurrence's own end. start and end are the first occurrence's own times, `
+      throw refuse(`${first}, and the end passed is on another date than that occurrence's own end${clock}. start and end are the first occurrence's own times, `
         + 'not a later row\'s. If that end is meant, pass start with it');
     }
   }
@@ -2297,8 +2307,7 @@ export function removeOrphanedVTimezones(icalData: string): string {
  * Remove exception VEVENT blocks whose RECURRENCE-ID matches one of the orphaned dates.
  * Operates on the full iCal string. Never touches the master VEVENT (no RECURRENCE-ID).
  *
- * NO PRODUCTION CALLER, kept deliberately: it is the primitive a series-aware update needs
- * back (#146), and it is pure and tested.
+ * NO PRODUCTION CALLER: a whole-series change drops edited occurrences through `withoutVEvents`.
  */
 export function removeExceptionVEvents(icalData: string, orphanedRecurrenceIds: Date[]): string {
   if (orphanedRecurrenceIds.length === 0) return icalData;
@@ -3146,7 +3155,12 @@ export function recurrenceRuleLine(rule: CalendarRecurrenceRule, at: SeriesStart
   if (fault && fault.part !== 'start' && !WRITABLE_RULE_PARTS.has(fault.part)) {
     throw new InvalidInputError(`recurrenceRule "${describeUntrusted(fault.part)}" is not supported. A new series takes frequency, interval, byDay, and count or until.`);
   }
-  if (fault) throw new InvalidInputError(`${fault.part === 'start' ? 'start' : `recurrenceRule.${fault.part}`} ${fault.problem}.`);
+  if (fault) {
+    // The weekday is the one in the series' zone, where the date can differ from the one a read shows.
+    const clock = fault.part === 'byDay' && at.zone !== undefined && /\bthe start\b/.test(fault.problem)
+      ? `, a ${Object.values(RULE_WEEKDAYS)[new Date(at.start.slice(0, 10)).getUTCDay()]} on the clock of "${describeUntrustedAt(at.zone, ZONE_ECHO_LIMIT)}"` : '';
+    throw new InvalidInputError(`${fault.part === 'start' ? 'start' : `recurrenceRule.${fault.part}`} ${fault.problem}${clock}.`);
+  }
   const { frequency, interval = 1, byDay, count, until } = rule;
   if (interval > MAX_RULE_INTERVAL) throw new InvalidInputError(`recurrenceRule.interval must be at most ${MAX_RULE_INTERVAL}.`);
 
@@ -5815,8 +5829,7 @@ function steppableSeries(vevents: string[], floatingZone: string): SteppableSeri
   const masters = vevents.filter(vevent => !hasRecurrenceId(vevent));
   const master = masters[0];
   if (masters.length !== 1 || vevents.some(vevent => hasICalProperty(vevent, 'RDATE') || hasICalProperty(vevent, 'EXRULE'))) return undefined;
-  const reachesFurther = (vevent: string) => hasICalProperty(vevent, 'RRULE')
-    || parseAllICalProperties(vevent, 'RECURRENCE-ID').some(line => /;RANGE=/i.test(line.slice(0, findValueBoundary(line))));
+  const reachesFurther = (vevent: string) => hasICalProperty(vevent, 'RRULE') || appliesToRange(vevent);
   if (vevents.some(vevent => vevent !== master && reachesFurther(vevent))) return undefined;
 
   const rules = parseAllICalProperties(master, 'RRULE');
@@ -5928,7 +5941,7 @@ function refuseStoredSeriesTimes(vevent: string, configuredZone: string): void {
   const start = startLine === undefined ? undefined : describeDateProperty(startLine);
   if (start?.frame === 'utc' || describeDateProperty(parseAllICalProperties(vevent, 'DTEND')[0] ?? 'DTEND:').frame === 'utc') {
     throw new SeriesTimesError('This event\'s times are stored in UTC, and a repeating event is kept on the clock of a time zone, so that its occurrences keep their time of day. '
-      + 'Pass start and end too, which writes them in the configured time zone, or in timeZone. Nothing was changed.');
+      + 'Pass a new start or end too, which writes both in the configured time zone, or pass both with timeZone. Nothing was changed.');
   }
   const key = startLine === undefined ? undefined : readOccurrenceKey(startLine);
   if (start?.frame === 'zoned' && key?.kind === 'instant' && plainClockIn(key.ms, start.tzid!) !== formatICalDate(start.value)) {
@@ -7531,6 +7544,11 @@ export class CalDAVCalendarClient {
     }
     const scope = writeScope('update', fields);
     const rule = coerceRecurrenceRule(fields.recurrenceRule);
+    const changesMore = Object.entries(fields).some(([name, value]) => value !== undefined && !['recurrenceRule', 'series', 'notify'].includes(name));
+    // Alone on a series it gets that path's own refusal, of a call with nothing in it.
+    if (typeof fields.recurrenceRule === 'string' && rule === undefined && (scope !== 'series' || changesMore)) {
+      throw new InvalidInputError('recurrenceRule is empty. Leave it out to keep the event\'s repeat rule as it is; to stop a series repeating, pass clearFields: ["recurrenceRule"] with series: true. Nothing was changed.');
+    }
     const endsRepeat = fields.clearFields?.includes('recurrenceRule') ?? false;
     if (endsRepeat && rule) throw new InvalidInputError('cannot both set and clear recurrenceRule; pass it as a value or in clearFields, not both');
     const moveSeriesTo = coerceBool(fields.moveSeriesTo, 'moveSeriesTo') ?? false;
@@ -7588,7 +7606,8 @@ export class CalDAVCalendarClient {
       const assessed = assessOccurrenceSeries(data, 'update');
       // Refused whatever the answers, so a failed address lookup only leaves a reason out.
       throw recurringSeriesRefusal('update', calendarObjectTitle(data, eventId), {
-        occurrence: 'reason' in assessed ? assessed.reason : await this.seriesPeopleRefusal(client, url, data, 'occurrence').catch(() => undefined),
+        occurrence: rule || endsRepeat ? 'a repeat rule is the whole series\', not one occurrence\'s'
+          : 'reason' in assessed ? assessed.reason : await this.seriesPeopleRefusal(client, url, data, 'occurrence').catch(() => undefined),
         series: await this.wholeSeriesFault(client, url, data, endsRepeat ? 'end-repeat' : 'series').catch(() => undefined),
       });
     }
@@ -7618,7 +7637,8 @@ export class CalDAVCalendarClient {
     const ownCopyEdit = refuseUpdateNotOrganised(obj.data, eventId, storedFacts.role, ownCopyOnly);
     if (rule) {
       const refused = fields.participants !== undefined ? 'this server does not yet give an event guests and a repeat rule in one call, or a repeating event new guests'
-        : await this.seriesPeopleRefusal(client, matches[0].calendar.url, obj.data, 'repeat');
+        : beyondRuleReason(name => resourcePropertyNames(obj.data!)!.filter(n => n === name).length, 'make')
+          ?? await this.seriesPeopleRefusal(client, matches[0].calendar.url, obj.data, 'repeat');
       if (refused !== undefined) {
         throw new InvalidInputError(`"${echoCallerText(calendarObjectTitle(obj.data, eventId))}" cannot be made to repeat here: ${refused}. Nothing was changed.`);
       }

@@ -250,11 +250,11 @@ describe('create_calendar_event with a repeat rule', () => {
         await refuses({ frequency: 'daily', until }, `recurrenceRule.until must be ISO-8601 date or datetime (got: "${until}"). ${UNTIL_FORMS}`);
       }
       await refuses({ frequency: 'daily', byDay: ['saturday'] }, 'recurrenceRule.byDay is supported only on a weekly or monthly rule.');
-      await refuses({ frequency: 'weekly', byDay: ['monday'] }, 'recurrenceRule.byDay must include the weekday of the start.');
-      await refuses({ frequency: 'weekly', byDay: [] }, 'recurrenceRule.byDay must include the weekday of the start.');
+      await refuses({ frequency: 'weekly', byDay: ['monday'] }, 'recurrenceRule.byDay must include the weekday of the start, a saturday on the clock of "Australia/Sydney".');
+      await refuses({ frequency: 'weekly', byDay: [] }, 'recurrenceRule.byDay must include the weekday of the start, a saturday on the clock of "Australia/Sydney".');
       await refuses({ frequency: 'weekly', byDay: ['SA'] }, 'recurrenceRule.byDay must list weekdays by name, such as "monday", on a weekly rule.');
       await refuses({ frequency: 'weekly', byDay: [6] }, 'recurrenceRule.byDay[0] must be a string; received number.');
-      await refuses({ frequency: 'monthly', byDay: ['2nd saturday'] }, 'recurrenceRule.byDay must be the weekday of the month the start falls on.');
+      await refuses({ frequency: 'monthly', byDay: ['2nd saturday'] }, 'recurrenceRule.byDay must be the weekday of the month the start falls on, a saturday on the clock of "Australia/Sydney".');
       await refuses({ frequency: 'weekly', until: '2027-02-07T09:00:00' }, 'recurrenceRule.until must be a real date.', {}, ALL_DAY);
     });
     it('every other part a read can show, and one it cannot, cleaned', async () => {

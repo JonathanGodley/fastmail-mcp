@@ -364,7 +364,7 @@ describe('update_calendar_event series: a move that is refused', () => {
   it('another date without moveSeriesTo, naming the first start', async () => {
     await refusesAll(EDITED, { start: '2027-02-04T11:00:00' }, /its first occurrence starts at 2027-01-07T09:00:00, and the start passed is on another date on the clock of the series' zone, "Australia\/Sydney"\. [\s\S]*pass moveSeriesTo: true as well[\s\S]*Nothing was changed\.$/);
     await refusesAll(EDITED, { start: '2027-02-04T11:00:00', moveSeriesTo: 'false' }, /pass moveSeriesTo: true/);
-    await refusesAll(EDITED, { end: '2027-02-04T11:00:00' }, /the end passed is on another date than that occurrence's own end\. [\s\S]*pass start with it/);
+    await refusesAll(EDITED, { end: '2027-02-04T11:00:00' }, /the end passed is on another date than that occurrence's own end on the clock of the series' zone, "Australia\/Sydney"\. [\s\S]*pass start with it/);
     const overnight = record([swapped(SERIES, { DTSTART: at('DTSTART', '20270107T220000'), DURATION: 'DURATION:PT4H', EXDATE: undefined })]);
     await refusesAll(overnight, { end: '2027-01-07T23:00:00' }, /the end passed is on another date/);
     await changeAll(overnight, { end: '2027-01-08T03:00:00' });
@@ -532,7 +532,7 @@ describe('update_calendar_event: making an event repeat', () => {
 
   it('is refused for times create refuses, stored or passed', async () => {
     const utc = record([vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'SEQUENCE:3')], []);
-    await refuses(utc, { recurrenceRule }, /^This event's times are stored in UTC[\s\S]*Pass start and end too/);
+    await refuses(utc, { recurrenceRule }, /^This event's times are stored in UTC[\s\S]*Pass a new start or end too, /);
     await refuses(record([swapped(SINGLE, { DTEND: 'DTEND:20270106T230000Z' })]), { recurrenceRule }, /^This event's times are stored in UTC/);
     const passed = await change(utc, { recurrenceRule, start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' });
     assert.ok(passed.blocks[0].includes(at('DTSTART', '20270107T090000')));
@@ -680,6 +680,47 @@ describe('what a whole-series write says and refuses', () => {
   const start = '2027-01-07T11:00:00';
   const until = (value: string) => swapped(SERIES, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${value}` });
   const planOf = (stored: string, fields: UpdateEventFields) => accepted(makeServer(stored).client.planCalendarUpdate(UID, { series: true, ...fields }));
+
+  it('an event with an exclusion rule left on it is not made to repeat', async () => {
+    await refuses(record([inserted(SINGLE, 'EXRULE:FREQ=MONTHLY')]), { recurrenceRule: { frequency: 'weekly' } }, /^"Once" cannot be made to repeat here: it excludes occurrences by a rule, which this server cannot make\. Nothing was changed\.$/);
+  });
+
+  it('an empty recurrenceRule is refused rather than written as a change', async () => {
+    for (const recurrenceRule of ['', '  ']) {
+      await refuses(record([SINGLE]), { recurrenceRule }, /^recurrenceRule is empty\. /);
+      await refuses(record([SINGLE]), { recurrenceRule, title }, /^recurrenceRule is empty\. /);
+      await refusesAll(EDITED, { recurrenceRule, title }, /^recurrenceRule is empty\. /);
+    }
+  });
+
+  it('a refusal over the date names the clock the date is on, UTC included', async () => {
+    // 09:00 on 7 January in Sydney.
+    const utc = record([vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3')], []);
+    await refusesAll(utc, { start: '2027-01-07T11:30:00', end: '2027-01-07T12:30:00' }, /the start passed is on another date on the clock of the series' zone, UTC\. /);
+    await refusesAll(utc, { end: '2027-01-07T11:30:00' }, /than that occurrence's own end on the clock of the series' zone, UTC\. /);
+    await refusesAll(utc, { recurrenceRule: { frequency: 'weekly', byDay: ['thursday'] } }, /^recurrenceRule\.byDay must include the weekday of the start, a wednesday on the clock of "UTC"\.$/);
+  });
+
+  it('a series with an edited occurrence that applies to the later ones too is refused', async () => {
+    const onwards = record([SERIES, swapped(OWN, { RECURRENCE: `RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=${SYDNEY}:20270211T090000` })]);
+    const reason = /an edited occurrence of it applies to every later one too, which this server cannot make\. /;
+    await refusesAll(onwards, { title }, reason);
+    await refusesDelete(onwards, { series: true }, /applies to every later one too, which this server cannot make\. Nothing was deleted\.$/);
+  });
+
+  it('a rule change with no scope is offered series alone', async () => {
+    for (const fields of [{ clearFields: ['recurrenceRule'] }, { recurrenceRule: { frequency: 'daily' } }]) {
+      await refuses(EDITED, fields, /Pass series: true for every occurrence\. occurrence would be refused: a repeat rule is the whole series', not one occurrence's\. Nothing was changed\./);
+    }
+  });
+
+  it('an event stored in UTC is made to repeat with a new start, or a new end, alone', async () => {
+    const utc = record([vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'SEQUENCE:3')], []);
+    const recurrenceRule = { frequency: 'weekly' };
+    const { blocks } = await change(utc, { recurrenceRule, start: '2027-01-07T09:30:00' });
+    assert.ok(blocks[0].includes(at('DTSTART', '20270107T093000')) && blocks[0].includes(at('DTEND', '20270107T100000')), blocks[0].join('\n'));
+    assert.ok((await change(utc, { recurrenceRule, end: '2027-01-07T10:30:00' })).blocks[0].includes(at('DTSTART', '20270107T090000')));
+  });
 
   it('works out a zone once, however many occurrences were edited', async () => {
     const formatters = async (edited: number) => {

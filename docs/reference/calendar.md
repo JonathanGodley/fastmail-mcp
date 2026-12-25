@@ -366,14 +366,14 @@ Refused, with nothing deleted:
 
 **`clearFields: ["recurrenceRule"]`** with `series: true` stops the event repeating. One event is left, at the first occurrence's start; every other occurrence, exclusion and edited occurrence goes. The response counts what was dropped and returns the record from before, raw, as `previousICalendar`. It is refused where the first occurrence was deleted or edited on its own, because the event left would not be the one shown on that day.
 
-**`recurrenceRule` on an event that does not repeat**, with neither `series` nor `occurrence`, makes it repeat, under create's rules for a repeating event's times. An event stored in UTC needs a new `start` and `end` in the same call, which give it a time zone. It mails no one, and an event with guests is refused, as is `participants` in the same call.
+**`recurrenceRule` on an event that does not repeat**, with neither `series` nor `occurrence`, makes it repeat, under create's rules for a repeating event's times. An event stored in UTC needs a new `start` or `end` in the same call, which gives both a time zone. An event that carries an exclusion rule (`EXRULE`) is refused. It mails no one, and an event with guests is refused, as is `participants` in the same call.
 
 **Deleting** with `series: true` removes the record. The response returns it whole, raw, as `previousICalendar`. `create_calendar_event` can make a series again from its start, end, title, description, location and repeat rule, without the deleted and edited occurrences and anything else it has no parameter for; where the rule is one it cannot make, the response says so.
 
 Refused, with nothing written:
 
 - A series with a guest or another person's organizer line anywhere in the record, more than one organizer on a block, or attendees but no organizer; and `participants` beside `series`.
-- A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE` or an `EXRULE`.
+- A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE`, an `EXRULE` or an edited occurrence stored with `RANGE=THISANDFUTURE`.
 - A change of the time zone a side of the series is stored in, or between all-day and timed. `timeZone` says how to read the new times.
 - A new start where the rule sets its own times of day (`BYHOUR` and the like, or a rule finer than daily) or cannot be read, or where an exclusion or an edited occurrence's original start cannot be moved with it.
 - On an update, a stored `SEQUENCE` that is not a whole number that can go up by one within the format's range (2147483647).

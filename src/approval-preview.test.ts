@@ -236,7 +236,7 @@ describe('a create\'s approval states its repeat rule', () => {
   });
   it('gives the write\'s own refusal, and asks', async () => {
     for (const [rule, input, refusal] of [
-      [{ frequency: 'weekly', byDay: ['monday'] }, event, 'recurrenceRule.byDay must include the weekday of the start.'],
+      [{ frequency: 'weekly', byDay: ['monday'] }, event, 'recurrenceRule.byDay must include the weekday of the start, a saturday on the clock of \'Europe/London\'.'],
       [{ frequency: 'daily', until: '2027-01-05T09:00:00' }, allDay, 'recurrenceRule.until must be a real date.'],
       ['often', event, /^recurrenceRule must be an object such as/],
     ] as Array<[unknown, object, string | RegExp]>) {
