@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEnds, describeEventLeft, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -230,17 +230,27 @@ function eventWhen(event: CalendarEvent): string {
 
 const occurrenceWhen = ({ on, now }: { on: string; now?: string }) => `one occurrence, on ${now === undefined ? on : `${now}, moved from ${on}`}`;
 
-const seriesWhen = ({ firstStart: { before, after }, from }: NonNullable<WritePlan['series']>) =>
-  `${from ? `this occurrence and every later one, from ${from.now === undefined ? '' : `${shown(from.now)}, moved from `}` : 'every occurrence, the first on '}${shown(before)}${after === before ? '' : `, which moves to ${shown(after)}`}`;
+const seriesWhen = (series: NonNullable<WritePlan['series']>) => {
+  const { firstStart: { before, after }, from } = series;
+  const moves = after === before || (from && laterOnesMove(series)) ? '' : `, which moves to ${shown(after)}`;
+  return `${from ? `this occurrence and every later one, from ${from.now === undefined ? '' : `${shown(from.now)}, moved from `}` : 'every occurrence, the first on '}${shown(before)}${moves}`;
+};
+
+/** Whether a change moves the occurrences after the one it names, which stays at a start of its own. */
+const laterOnesMove = ({ firstStart: { before, after }, from }: NonNullable<WritePlan['series']>) =>
+  before !== after && from !== undefined && (from.now !== undefined || from.keeps?.what.includes('start') === true);
 
 /** What becomes of the series a write cuts in two (#146), and of the edited and deleted occurrences on the later side. */
 function cutFields({ series, unchanged }: WritePlan): Record<string, string | undefined> {
   if (!series?.from || unchanged) return {};
-  const { ends, parts, remaining } = series.from;
+  const { ends, parts, remaining, keeps } = series.from;
+  const { before, after } = series.firstStart;
   const isDelete = series.dropped !== undefined;
   return {
     '3_original': `keeps the earlier occurrences and ends ${describeEnds(ends)}`,
     '3_new_series': isDelete ? undefined : `the change goes to a new series${remaining === undefined ? '' : ` of the ${remaining} left`}`,
+    '3_keeps': keeps && `this occurrence ${describeKeeps(keeps)}, and the later ones change`,
+    '3_later_ones_move': laterOnesMove(series) ? `the series' start for this occurrence, ${shown(before)}, becomes ${shown(after)}, and the later ones move with it` : undefined,
     '4_go_to_new_series': isDelete ? undefined : describeDropped(parts),
   };
 }

@@ -2558,6 +2558,8 @@ interface FromOccurrence {
   ends: SeriesEnd;
   parts: DroppedParts;
   remaining?: number;
+  /** Set where that occurrence was edited on its own and a change passed does not reach it: what it keeps, and the start the new series has it under. */
+  keeps?: { what: string[]; under: string };
 }
 
 const newEventUid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}@fastmail-mcp`;
@@ -2706,17 +2708,25 @@ function asNewSeries(data: string, original: string, uid: string, configuredZone
   return inListedOrder(removeOrphanedVTimezones(regenerateVTimezones(next, lineEnding, 'as-forever')), configuredZone);
 }
 
-/** Whether an edited occurrence already has every value a call passes, as where a read of it is passed back. */
-function hasEveryValue(block: string, fields: UpdateEventFields, { reminders, replaceReminders, login }: WholeSeriesRequest, configuredZone: string): boolean {
-  try {
-    let { data } = patchOccurrence(block, fields, configuredZone);
-    if (reminders) ({ data } = patchBlockReminders(block, data, reminders, replaceReminders, login, detectLineEnding(block)));
-    return !raisesNumber(block, data) && quietState(block, login) === quietState(data, login);
-  } catch (err) {
-    // What one occurrence cannot take is no value it has.
-    if (err instanceof InvalidInputError) return false;
-    throw err;
-  }
+/**
+ * What of the values a call passes the first occurrence of the changed later series does not have,
+ * where it was edited on its own. As in the web app, the change is judged against the series' values
+ * and reaches such an occurrence only where it still had them (measured).
+ */
+function keptByFirst(changed: string, fields: UpdateEventFields, { reminders, login }: WholeSeriesRequest, shift: SeriesShift): string[] {
+  const { master, overrides } = wholeSeries(changed) as RuledSeries;
+  const keyOf = (block: string, name: string) => { const line = parseAllICalProperties(block, name)[0]; const key = line === undefined ? undefined : placedKey(line); return key && expandedMs(key); };
+  const first = keyOf(master, 'DTSTART');
+  const own = overrides.find(block => first !== undefined && keyOf(block, 'RECURRENCE-ID') === first);
+  if (own === undefined) return [];
+  const names = { title: 'title', description: 'description', location: 'location', transparency: 'free/busy' };
+  const [ofSeries, ofOwn] = [master, own].map(block => blockTimes(block));
+  return [
+    ...SERIES_TEXT_FIELDS.filter(([field, property]) => (fields[field] !== undefined || fields.clearFields?.includes(field)) && fieldValue(own, property) !== fieldValue(master, property)).map(([field]) => names[field]),
+    ...(fields.start !== undefined && ofOwn?.startMs !== ofSeries?.startMs ? ['start'] : []),
+    ...((fields.end !== undefined || shift.length) && ofOwn?.lengthMs !== ofSeries?.lengthMs ? ['length'] : []),
+    ...(reminders && reminderState(own, login) !== reminderState(master, login) ? ['reminders'] : []),
+  ];
 }
 
 /** What a whole-series change says of itself, and what of it is in the plan alone. */
@@ -8116,9 +8126,14 @@ export function describeDropped({ exclusions, edited }: DroppedParts): string | 
 /** Where the earlier part of a series that was cut now ends. */
 export const describeEnds = (ends: SeriesEnd) => ('count' in ends ? `after ${counted(ends.count, 'occurrence')}, deleted ones counted` : `on ${ends.until}`);
 
-function describeSplit({ at, newEventId, ends, parts, remaining }: NonNullable<UpdateCalendarEventResult['split']>): string {
+/** What an occurrence edited on its own keeps of a change to it and every later one. */
+export const describeKeeps = ({ what }: NonNullable<FromOccurrence['keeps']>) =>
+  `was edited on its own and keeps its own ${what.length > 1 ? `${what.slice(0, -1).join(', ')} and ` : ''}${what[what.length - 1]}`;
+
+function describeSplit({ at, newEventId, ends, parts, remaining, keeps }: NonNullable<UpdateCalendarEventResult['split']>): string {
   const went = describeDropped(parts);
-  return `The occurrence of ${at} and every later one are now a series of their own, event ID "${newEventId}", which has the change. `
+  return `The occurrence of ${at} and every later one are now a series of their own, event ID "${newEventId}"${keeps ? '' : ', which has the change'}. `
+    + (keeps ? `The later ones have the change. The one of ${at} ${describeKeeps(keeps)}. To change it, pass that event ID with occurrence "${keeps.under}". ` : '')
     + `The original series keeps the earlier ones and now ends ${describeEnds(ends)}.`
     + (remaining === undefined ? '' : ` The new series has the ${counted(remaining, 'occurrence')} that were left, deleted ones counted.`)
     + (went === undefined ? '' : ` Moved to the new series: ${went}.`);
@@ -9734,7 +9749,7 @@ export class CalDAVCalendarClient {
     const { ends, parts, remaining } = cut;
     const isClock = proven.series.frame === 'floating' && !startsOnADate(block);
     return {
-      cut, proven, series, refuse,
+      cut, series, refuse,
       told: { at: resolved.display, ends, parts, ...(remaining === undefined ? {} : { remaining }) } satisfies FromOccurrence,
       now: sameOccurrence(currentStart, resolved.target) ? {} : { now: isClock ? shownStart(block, configuredZone) : displayOccurrence(currentStart, configuredZone) },
     };
@@ -9768,7 +9783,7 @@ export class CalDAVCalendarClient {
     const obj = match.object;
     const previousICalendar = obj.data!;
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
-    const { cut, proven, series, refuse, told: whole, now } = await this.cutAtOccurrence(client, match, eventId, fields.fromOccurrence, 'update-from', configuredZone);
+    const { cut, series, refuse, told: whole, now } = await this.cutAtOccurrence(client, match, eventId, fields.fromOccurrence, 'update-from', configuredZone);
     const ids = { eventId: ownUid(obj) || eventId };
     const broken = { brokenCollections: asBrokenCollectionsField(brokenCollections) };
 
@@ -9777,21 +9792,21 @@ export class CalDAVCalendarClient {
     const rule = passesStoredRule && cut.remaining !== undefined ? { ...asked.rule!, count: cut.remaining } : asked.rule;
     // A new rule says itself how many there are.
     const { remaining, ...cutAt } = whole;
-    const from: FromOccurrence = remaining === undefined || (rule !== undefined && !passesStoredRule) ? cutAt : { ...cutAt, remaining };
     const request: WholeSeriesRequest = { ...asked, rule, moveSeriesTo: true, fromOccurrence: true };
     const tail = cut.later();
     const later = wholeSeries(tail);
     if ('reason' in later) throw refuse(later.reason);
-    const isPassedBack = proven.editedAt !== undefined && (rule === undefined || passesStoredRule) && hasEveryValue(proven.block, fields, request, configuredZone);
-    if (isPassedBack) {
-      const unchanged: NoChange = { of: 'occurrence' };
-      if (!dryRun) return { ...ids, unchanged, ...broken };
-      return { ...ids, plan: { ...NO_ONE_MAILED, unchanged, series: { firstStart: { before: from.at, after: from.at }, from: { ...from, ...now } } } };
-    }
-
     const change = planWholeSeries(tail, later, fields, request, configuredZone, refuse);
     const { reminderChanges, shift, firstStart } = change;
     const told = toldChange(change, later.master, configuredZone);
+    const newEventId = newEventUid();
+    const earlier = cut.earlierWith(newEventId);
+    const kept = keptByFirst(change.data, fields, request, shift);
+    const from: FromOccurrence = {
+      ...cutAt,
+      ...(remaining === undefined || (rule !== undefined && !passesStoredRule) ? {} : { remaining }),
+      ...(kept.length ? { keeps: { what: kept, under: firstStart.after } } : {}),
+    };
     if (dryRun) {
       return {
         ...ids,
@@ -9807,9 +9822,7 @@ export class CalDAVCalendarClient {
     }
     if (change.unchanged) return { ...ids, unchanged: { of: 'series' }, ...broken };
 
-    const newEventId = newEventUid();
     const data = asNewSeries(change.data, previousICalendar, newEventId, configuredZone);
-    const earlier = cut.earlierWith(newEventId);
     const filename = `${newEventId}.ics`;
     const created = { calendar: match.calendar, object: { url: new URL(filename, match.calendar.url).href, data } };
     const title = echoCallerText(calendarObjectTitle(previousICalendar, eventId));

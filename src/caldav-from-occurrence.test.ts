@@ -451,15 +451,62 @@ describe('fromOccurrence: values the event already has', () => {
     await unchanged(COUNTED, { ...shown, recurrenceRule: { frequency: 'weekly', count: 8 } }, 'series');
   });
 
-  it('nor does what a read of an edited one shows, though the series has other values', async () => {
-    const chosen = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270130T140000'), 'DURATION:PT2H', 'SUMMARY:Offsite', 'SEQUENCE:3');
-    await unchanged(record([SERIES, chosen]), { title: 'Offsite', start: '2027-01-30T14:00:00', end: '2027-01-30T16:00:00' }, 'occurrence');
-    // So does a new repeat rule beside values it has.
-    const daily = await makeServer(record([SERIES, chosen]), THURSDAYS).client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, title: 'Offsite', recurrenceRule: { frequency: 'daily' } });
-    assert.deepEqual([daily.unchanged, daily.split !== undefined], [undefined, true]);
-    // One value it does not have makes it a change, and the others then reach the later ones too.
-    const { later } = await split(record([SERIES, chosen]), THURSDAYS, { fromOccurrence: FOURTH, title: 'Offsite', location: 'Hall' });
-    assert.ok(later[0].includes('SUMMARY:Offsite') && later[0].includes('LOCATION:Hall'));
+  it('goes by the series, and not by an edited occurrence', async () => {
+    const own = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T140000'), 'DURATION:PT1H', 'SUMMARY:own', 'SEQUENCE:3');
+    const stored = record([SERIES, own]);
+    // The series' title is no change, though that occurrence has another.
+    await unchanged(stored, { title: 'Planning', start: FOURTH }, 'series');
+    // That occurrence's title is one, and the later ones take it.
+    const { client, log } = makeServer(stored, THURSDAYS);
+    const result = await client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, title: 'own' });
+    assert.deepEqual([result.unchanged, log], [undefined, ['create', 'update']]);
+    const { later, result: named } = await split(stored, THURSDAYS, { fromOccurrence: FOURTH, title: 'own', recurrenceRule: { frequency: 'daily' } });
+    assert.deepEqual([later[0].includes('SUMMARY:own'), ruleOf(later[0])], [true, 'FREQ=DAILY']);
+    assert.equal(named.split?.keeps, undefined, 'the title passed is the one it has');
+  });
+});
+
+describe('fromOccurrence: an occurrence edited on its own, as in the web app', () => {
+  // The series and the edit the app was measured on.
+  const x = vevent(at('DTSTART', '20270107T090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SUMMARY:x', 'SEQUENCE:1');
+  const own = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T140000'), 'DURATION:PT1H', 'SUMMARY:own', 'SEQUENCE:1');
+  const stored = record([x, own]);
+  const short = (block: string[]) => block.filter(l => /^(RECURRENCE-ID|DTSTART|DURATION|SUMMARY)/.test(l));
+
+  it('a new title is the later ones\', and that one keeps its own', async () => {
+    const { earlier, later, text, result, newId } = await split(stored, THURSDAYS, { fromOccurrence: FOURTH, title: 'NEW' });
+    assert.equal(earlier.length, 1);
+    assert.deepEqual(later.map(short), [[at('DTSTART', '20270128T090000'), 'DURATION:PT1H', 'SUMMARY:NEW'],
+      [at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T140000'), 'DURATION:PT1H', 'SUMMARY:own']]);
+    assert.deepEqual(result.split?.keeps, { what: ['title'], under: FOURTH });
+    assert.ok(text.includes(`event ID "${newId}". The later ones have the change. The one of ${FOURTH} was edited on its own and keeps its own title. To change it, pass that event ID with occurrence "${FOURTH}". The original series`), text);
+    assert.doesNotMatch(text, /which has the change/);
+  });
+
+  it('a new time is the later ones\', and that one stays, stored under the new start', async () => {
+    const fields = { fromOccurrence: FOURTH, start: '2027-01-28T11:00:00', end: '2027-01-28T12:00:00' };
+    const { later, text, result } = await split(stored, THURSDAYS, fields);
+    assert.deepEqual(later.map(short), [[at('DTSTART', '20270128T110000'), 'DURATION:PT1H', 'SUMMARY:x'],
+      [at('RECURRENCE-ID', '20270128T110000'), at('DTSTART', '20270128T140000'), 'DURATION:PT1H', 'SUMMARY:own']]);
+    assert.deepEqual(result.split?.keeps, { what: ['start'], under: '2027-01-28T11:00:00' });
+    assert.match(text, /keeps its own start\. To change it, pass that event ID with occurrence "2027-01-28T11:00:00"\./);
+    const plan = await makeServer(stored, THURSDAYS).client.planCalendarUpdate(UID, fields);
+    assert.deepEqual([plan.series?.firstStart, plan.series?.from?.now, plan.series?.from?.keeps?.what],
+      [{ before: FOURTH, after: '2027-01-28T11:00:00' }, '2027-01-28T14:00:00', ['start']]);
+  });
+
+  it('names each value passed that it keeps, and none that it takes', async () => {
+    const keeps = async (edited: string[], fields: UpdateEventFields, series = x) =>
+      (await split(record([series, edited]), THURSDAYS, { fromOccurrence: FOURTH, ...fields })).result.split?.keeps?.what;
+    const placed = inserted(x, 'LOCATION:Room 1', 'DESCRIPTION:Agenda');
+    const all = inserted(swapped(own, { 'DURATION:': 'DURATION:PT2H' }), 'LOCATION:Hall', 'DESCRIPTION:Mine', 'TRANSP:TRANSPARENT', ...ALARM);
+    assert.deepEqual(await keeps(all, { title: 'NEW', description: 'd', clearFields: ['location'], transparency: 'busy', start: '2027-01-28T11:00:00', end: '2027-01-28T12:30:00', reminders: [{ amount: 1, unit: 'hours' }] } as UpdateEventFields, placed),
+      ['title', 'description', 'location', 'free/busy', 'start', 'length', 'reminders']);
+    // Edited in its location alone, it follows a new title and a new time.
+    const elsewhere = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T090000'), 'DURATION:PT1H', 'SUMMARY:x', 'LOCATION:Hall', 'SEQUENCE:1');
+    assert.equal(await keeps(elsewhere, { title: 'NEW', start: '2027-01-28T11:00:00' }), undefined);
+    // Another edited occurrence is not the one named.
+    assert.equal(await keeps(LATER, { title: 'NEW' }), undefined);
   });
 });
 
