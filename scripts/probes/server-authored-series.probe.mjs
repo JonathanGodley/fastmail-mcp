@@ -41,7 +41,8 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
 //
 // `calendarName` defaults to "MCP series probe calendar" and must be the SAME in every phase.
-// `sinceISO` ends in Z or an offset (2026-12-25T22:15:00+11:00); `titlePrefix` defaults to "mcp-146 ".
+// `sinceISO` ends in Z or an offset (2026-12-25T22:15:00+11:00); `titlePrefix` defaults to "mcp-146 ",
+// and one that does not start with "mcp-146" is refused: it is all that parts test events from real mail.
 //
 // WHY THE FIXTURES PERSIST. A person has to view them, so `create` leaves them in place and only
 // `cleanup` removes them. Three never end (five with the invitations), so an un-run `cleanup`
@@ -77,7 +78,8 @@
 // WHAT `mail` PRINTS, per message whose event has a title with the prefix: when it was received,
 // bounce or direct, the recipient as a, b, organiser(.invalid) or other, and from its calendar part
 // METHOD and each event block's title, SEQUENCE, RECURRENCE-ID, STATUS, EXDATE and guest answers;
-// then a summary per title. Every other match is only counted. Never an id, a mailbox, a subject
+// then a summary per title. Every other match is only counted, and of those the bounces from an
+// invented address by that address's label. Never an id, a mailbox, a subject
 // line, a name, an address or body text.
 
 import { makeChecker, mintedPath, text, jsonOf } from './probelib.mjs';
@@ -1496,14 +1498,15 @@ const mailRoles = addresses => [...new Set(addresses.map(mailRole))].sort().join
 const wholeValue = line => /^[\w.-]+(?:;[\w-]+=(?:"[^"]*"|[^";:])*)*:(.*)$/.exec(line ?? '')?.[1];
 /** A value that is a plain protocol word or number; anything else is not printed. */
 const tokenOf = line => (line === undefined ? 'none' : /^[\w-]+$/.exec(wholeValue(line) ?? '')?.[0] ?? '<not printed>');
-const titleOf = block => wholeValue(prop(block, 'SUMMARY')) ?? '';
+const titleOf = block => (wholeValue(prop(block, 'SUMMARY')) ?? '').replace(/\\([\\;,nN])/g, (_, c) => (/n/i.test(c) ? '\n' : c));
+const isOccurrence = block => prop(block, 'RECURRENCE-ID') !== undefined;
 const shownTitle = (title, prefix) => (title.startsWith(prefix) ? redact(title.replace(/\p{C}/gu, '?')) : '<not printed>');
 
 function describeMailBlock(block, prefix) {
   const dates = name => linesNamed(block.lines, name).map(line => shownLine(line)).join(' ');
   const answers = linesNamed(block.lines, 'ATTENDEE').map(line =>
     `${mailRole(wholeValue(line) ?? '')} ${/;PARTSTAT=([\w-]+)/i.exec(line)?.[1] ?? 'no PARTSTAT'}`);
-  const kind = editedKey(block) !== undefined ? 'one occurrence' : prop(block, 'RRULE') ? 'whole series (RRULE)' : 'an event with no RRULE';
+  const kind = isOccurrence(block) ? 'one occurrence' : prop(block, 'RRULE') ? 'whole series (RRULE)' : 'an event with no RRULE';
   return `[${[kind, `SUMMARY ${shownTitle(titleOf(block), prefix)}`, `SEQUENCE ${tokenOf(prop(block, 'SEQUENCE'))}`,
     dates('RECURRENCE-ID'), `STATUS ${tokenOf(prop(block, 'STATUS'))}`, dates('EXDATE') || 'no EXDATE',
     `guests: ${answers.join(', ') || 'none'}`].filter(Boolean).join(', ')}]`;
@@ -1532,12 +1535,13 @@ async function readMail({ read, download }, email, prefix) {
     const data = await download(part);
     const blocks = recordBlocks(data);
     if (!blocks.some(block => titleOf(block).startsWith(prefix))) continue;
-    event = { method: tokenOf(calendarLines(data).find(line => nameOf(line) === 'METHOD')), blocks };
+    const cut = (unfold(data).match(/^BEGIN:VEVENT$/gm) ?? []).length !== blocks.length;
+    event = { method: tokenOf(calendarLines(data).find(line => nameOf(line) === 'METHOD')), blocks, cut };
     break;
   }
   // An update's original can name every guest, so a bounce's own report says whose it was.
   let recipients = to.map(({ email: address }) => address ?? '');
-  if (event && status) {
+  if (status) {
     const named = [...(await download(status)).matchAll(/^Final-Recipient:\s*rfc822;\s*<?([^\s>]+)>?/gim)].map(([, address]) => address);
     if (named.length) recipients = named;
   }
@@ -1547,8 +1551,8 @@ async function readMail({ read, download }, email, prefix) {
 async function runMail({ getSession, jmap, downloadBlob }) {
   const [since = '', prefix = 'mcp-146 '] = process.argv.slice(3);
   const sinceMs = /T.*(Z|[+-]\d\d:\d\d)$/i.test(since) ? Date.parse(since) : NaN;
-  if (Number.isNaN(sinceMs) || !prefix.trim()) {
-    check('mail: given a start time ending in Z or an offset, and a prefix that is not blank', false);
+  if (Number.isNaN(sinceMs) || !/^mcp-146/i.test(prefix)) {
+    check('mail: given a start time ending in Z or an offset, and a prefix that starts with "mcp-146"', false, 'nothing was requested');
     console.error(`      ${SCRIPT} mail 2026-12-25T22:15:00+11:00 "mcp-146 "`);
     return;
   }
@@ -1568,18 +1572,23 @@ async function runMail({ getSession, jmap, downloadBlob }) {
 
   const ids = new Set();
   for (const words of [prefix.trim(), GUEST_DOMAIN, INVITE_DOMAIN]) {
+    // Stopped by a page with nothing new to this search: a server that ignored `position` would
+    // repeat one for ever.
+    const matched = new Set();
     for (let position = 0; ;) {
       const page = (await read('Email/query', {
         filter: { text: words, after: seconds(sinceMs) }, sort: [{ property: 'receivedAt', isAscending: true }], position, limit: 100,
       })).ids;
-      if (!page.length) break;
-      page.forEach(id => ids.add(id));
+      if (page.every(id => matched.has(id))) break;
+      page.forEach(id => matched.add(id));
       position += page.length;
     }
+    matched.forEach(id => ids.add(id));
   }
   const lag = 'A bounce can lag: run this again later before reading a missing message as none sent.';
   if (!ids.size) {
-    console.log(`Nothing matches in that window, ${span}. ${lag}`);
+    console.log(`Nothing matches in that window, ${span}. Every folder was searched, with no mailbox filter; whether a`);
+    console.log(`text search finds a bare domain inside an address is not measured. ${lag}`);
     return;
   }
 
@@ -1601,23 +1610,37 @@ async function runMail({ getSession, jmap, downloadBlob }) {
   const found = messages.filter(({ event }) => event).sort((a, b) => a.at - b.at);
   console.log('');
   const byTitle = new Map();
-  for (const { at, bounce, to, event: { method, blocks } } of found) {
-    const occurrences = blocks.filter(block => editedKey(block) !== undefined).length;
-    const holds = `${blocks.some(block => editedKey(block) === undefined && prop(block, 'RRULE')) ? 'the whole series' : 'no whole series'}, ${occurrences} single-occurrence block(s)`;
-    console.log(`${seconds(at)} (${clockIn(at, zone)} local) | ${bounce ? 'bounce' : 'direct'} | to ${to} | METHOD ${method} | ${holds} | ` +
-      blocks.map(block => describeMailBlock(block, prefix)).join(' '));
+  const undescribed = [];
+  for (const { at, bounce, to, event: { method, blocks, cut } } of found) {
+    const way = bounce ? 'bounce' : 'direct';
+    try {
+      const occurrences = blocks.filter(isOccurrence).length;
+      const holds = `${blocks.some(block => !isOccurrence(block) && prop(block, 'RRULE')) ? 'the whole series' : 'no whole series'}, ` +
+        `${occurrences} single-occurrence block(s)${cut ? ', and the calendar part is cut off' : ''}`;
+      console.log(`${seconds(at)} (${clockIn(at, zone)} local) | ${way} | to ${to} | METHOD ${method} | ${holds} | ` +
+        blocks.map(block => describeMailBlock(block, prefix)).join(' '));
+    } catch (err) {
+      undescribed.push(mailErrorText(err));
+      continue;
+    }
     for (const title of new Set(blocks.map(titleOf).filter(t => t.startsWith(prefix)))) {
-      byTitle.set(title, [...(byTitle.get(title) ?? []), { at, method, to }]);
+      byTitle.set(title, [...(byTitle.get(title) ?? []), { at, way, method, to }]);
     }
   }
+  check('every message with such a title could be described', undescribed.length === 0,
+    undescribed.length ? `${undescribed.length} could not, and are left out of the summary: ${[...new Set(undescribed)].join('; ')}` : `${found.length}`);
   const others = messages.filter(({ event }) => !event);
   console.log(`${others.length} other matches not printed (${others.filter(({ bounce, readable }) => bounce && !readable).length} of them bounces with no calendar part to read)`);
+  // One with a calendar part cut off, or a reply with no title, would otherwise pass for unrelated mail.
+  const invented = others.filter(({ bounce, to }) => bounce && to !== 'other').map(({ to }) => to);
+  console.log(`Of those, bounces from an invented address: ${[...new Set(invented)].sort().map(to => `${to} ${invented.filter(t => t === to).length}`).join(', ') || 'none'}`);
 
   console.log('\nPer title (a message holding two titles is under both):');
   for (const [title, sent] of byTitle) {
     const methods = [...new Set(sent.map(({ method }) => method))].map(method => `${sent.filter(s => s.method === method).length} ${method}`);
-    console.log(`  ${shownTitle(title, prefix)}: ${sent.length} message(s), ${methods.join(', ')}: ` +
-      sent.map(({ at, method, to }) => `${seconds(at)} ${method} to ${to}`).join('; '));
+    const count = kind => sent.filter(({ way }) => way === kind).length;
+    console.log(`  ${shownTitle(title, prefix)}: ${count('bounce')} bounce(s), ${count('direct')} direct; ${methods.join(', ')}: ` +
+      sent.map(({ at, way, method, to }) => `${seconds(at)} ${way} ${method} to ${to}`).join('; '));
   }
   if (!byTitle.size) console.log('  none');
   console.log(lag);
