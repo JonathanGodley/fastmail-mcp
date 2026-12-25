@@ -342,6 +342,18 @@ describe('fromOccurrence: where the original series ends', () => {
     assert.ok(later[0].includes(at('DTSTART', '20271003T023000')), later[0].join('|'));
   });
 
+  it('where the first one meets a clock change, the length is stored, as a whole series given that start has it', async () => {
+    const times = (block: string[]) => block.filter(l => /^(DTSTART|DTEND|DURATION)/.test(l));
+    const third = vevent(at('DTSTART', '20270915T023000'), at('DTEND', '20270915T033000'), 'RRULE:FREQ=DAILY;INTERVAL=3', 'SUMMARY:Backup', 'SEQUENCE:3');
+    const starts = ['0915', '0918', '0921', '0924', '0927', '0930', '1003', '1006'].map(d => `2027${d}T023000`);
+    const wanted = [at('DTSTART', '20271003T023000'), 'DURATION:PT1H'];
+    const { later } = await split(record([third]), starts, { fromOccurrence: '2027-10-03T03:30:00', title });
+    assert.deepEqual(times(later[0]), wanted);
+    const whole = makeServer(record([third]), starts);
+    await accepted(whole.client.updateCalendarEvent(UID, { series: true, start: '2027-10-03T02:30:00', moveSeriesTo: true }));
+    assert.deepEqual(times(eventBlocks(whole.puts[0].calendarObject.data as string)[0]), wanted);
+  });
+
   it('an end stored as an end moves with the start, in the form it had', async () => {
     const times = async (block: string[], starts: string[], from: string, definition?: string[]) =>
       (await split(record([block], definition), starts, { fromOccurrence: from, title })).later[0].filter(l => /^(DTSTART|DTEND|DURATION)/.test(l));
@@ -446,6 +458,14 @@ describe('fromOccurrence: what is refused', () => {
     const counted = rule('FREQ=WEEKLY;COUNT=8');
     await refuses(counted, THURSDAYS, '2027-01-07T09:00:00', /^"Planning" is a repeating event, but one occurrence of it and every later one cannot be (changed|deleted) here: that is its first occurrence\. To (change|delete) every occurrence, pass series: true in place of fromOccurrence/);
     await refuses(counted, THURSDAYS, '2027-02-25T09:00:00', /that is its last occurrence\. Pass occurrence in place of fromOccurrence/);
+    // delete's occurrence takes neither an edited one nor a floating series, so it is not pointed at.
+    const four = vevent(at('DTSTART', '20270107T090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Planning', 'SEQUENCE:3');
+    const lastEdited = record([four, vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T110000'), 'DURATION:PT1H', 'SUMMARY:Own', 'SEQUENCE:3')]);
+    const loose = record([swapped(four, { DTSTART: 'DTSTART:20270107T090000' })], []);
+    for (const stored of [lastEdited, loose]) {
+      await refuses(stored, THURSDAYS.slice(0, 4), FOURTH, /that is its last occurrence\. This server cannot delete that one by itself: delete it in Fastmail/, 'delete');
+      await refuses(stored, THURSDAYS.slice(0, 4), FOURTH, /that is its last occurrence\. Pass occurrence in place of fromOccurrence/, 'update');
+    }
     await refuses(rule('FREQ=WEEKLY;UNTIL=20270225T125959Z'), THURSDAYS, '2027-02-25T09:00:00', /that is its last occurrence/);
     await refuses(counted, THURSDAYS, '2027-01-29T09:00:00', /fromOccurrence "2027-01-29T09:00:00" (is not a current|does not name an) occurrence of/);
     await refuses(counted, THURSDAYS, '2027-01-21T09:00:00', /fromOccurrence "2027-01-21T09:00:00" /);

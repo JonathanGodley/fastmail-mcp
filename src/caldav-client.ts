@@ -2600,13 +2600,17 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, resolved:
   const { rule, at } = steppable;
   const { frame } = describeDateProperty(startLine);
   const targetMs = expandedMs(resolved.target);
+  // A delete with occurrence takes fewer series than this, and no edited occurrence.
+  const isEdited = overrides.some((block) => { const key = placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0]); return key && expandedMs(key) === targetMs; });
+  const alone = verb === 'delete' && (isEdited || 'reason' in assessOccurrenceSeries(stored, 'delete'))
+    ? 'This server cannot delete that one by itself: delete it in Fastmail' : 'Pass occurrence in place of fromOccurrence';
   const found = occurrencePosition(rule, at, at.zone === undefined ? chosenClock : new Date(targetMs).toISOString().replace('.000Z', 'Z'));
   if (found.kind === 'limit') throw refuse('that occurrence is too far on for this server to work out which one of the series it is');
-  if (found.kind === 'not-an-occurrence') throw refuse('that occurrence is an edited one on a date the repeat rule does not give, so the series cannot be cut there. Pass occurrence in place of fromOccurrence, or name another one');
+  if (found.kind === 'not-an-occurrence') throw refuse(`that occurrence is an edited one on a date the repeat rule does not give, so the series cannot be cut there. ${alone}, or name another one`);
   const { position } = found;
   if (position === 1) throw refuse(`that is its first occurrence. To ${verb} every occurrence, pass series: true in place of fromOccurrence`);
   const last = lastOccurrence(rule, at);
-  if (last.kind === 'last' && last.position === position) throw refuse('that is its last occurrence. Pass occurrence in place of fromOccurrence');
+  if (last.kind === 'last' && last.position === position) throw refuse(`that is its last occurrence. ${alone}`);
 
   const isLater = (line: string) => {
     const key = placedKey(line);
@@ -2666,6 +2670,8 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, resolved:
       const isFloating = frame === 'floating' && describeDateProperty(endLine).frame === 'floating';
       block = replaceICalProperty(block, 'DTEND', fold(frame === 'date' ? `DTEND;VALUE=DATE:${icalUtc(endsAt).slice(0, 8)}`
         : isFloating ? `DTEND:${icalUtc(endsAt).slice(0, -1)}` : timedEndLine(endLine, targetMs, endsAt)));
+      // Here an end would give the later ones another length, so it is a length, as a changed start of a series has.
+      if (zoneState(startLine) === zoneState(endLine) && describeFixedLength(block) !== undefined) block = withLength(block, endsAt - targetMs);
     }
     if (remaining !== undefined) block = mapICalProperties(block, 'RRULE', line => ruleLineEnding(line, `COUNT=${remaining}`));
     block = withExclusions(block, isLater);

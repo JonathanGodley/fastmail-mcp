@@ -546,7 +546,7 @@ The new series keeps an end date, or has the number of occurrences that were lef
 
 **Refused, with nothing written:**
 
-- the first occurrence, or one with none left before it (use `series: true`), and the last one the rule gives (use `occurrence`);
+- the first occurrence, or one with none left before it (use `series: true`), and the last one the rule gives (use `occurrence`; to delete it where it was edited on its own or the series is floating, use Fastmail);
 - `recurrenceRule` in `clearFields`: to end the series there, delete with `fromOccurrence`;
 - a series with guests, or one someone else organises;
 - a rule `create_calendar_event` could not make, since the occurrences before the cut cannot then be worked out;
