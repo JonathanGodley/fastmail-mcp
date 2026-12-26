@@ -8162,7 +8162,6 @@ function decideSeriesNotify(request: SeriesPeopleRequest, scope: MailScope, next
   const reason = outcome?.reason === 'ended' ? (scope.of === 'occurrence' ? 'occurrence-ended' as const : 'series-ended' as const) : outcome?.reason;
   return {
     notify, outcome: { ...outcome!, ...(reason ? { reason } : {}) },
-    // A series with no end is not one whose end cannot be read.
     ended: { ended, endKnown: endMs !== undefined },
   };
 }
