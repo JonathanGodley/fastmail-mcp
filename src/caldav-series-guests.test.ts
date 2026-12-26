@@ -69,7 +69,7 @@ describe('a repeating event with guests: what each scope sends', () => {
       const { requests, error } = await makeCall(call, { people: PEOPLE, notify: false });
       const bare = (list: Array<SentWrite | string>) => list.map(r => (typeof r === 'string' || !r.body ? r : { ...r, body: r.body.filter(line => !line.startsWith('ATTENDEE')) }));
       if (name === 'create') {
-        // It has always marked such guests silent and turned scheduling off.
+        // Create marks such guests silent and turns scheduling off, with a series or without.
         const [sent] = requests.slice(-1) as SentWrite[];
         assert.deepEqual(sent.headers, { 'Scheduling-Enabled': 'F' });
         assert.deepEqual(sent.body!.filter(line => !/^(ORGANIZER|ATTENDEE)/.test(line)), recorded[name].alone[0].body);

@@ -1029,17 +1029,17 @@ failed (`sendEventWrite`, #304).
 
 A write to a whole series is always read back, a success answer included, and is judged the same
 way. Its error is a `SeriesWriteError`, returned as an `isError` result rather than thrown, so that
-`previousICalendar` goes with it as a second content item: the write was sent, and a gateway can
-give up on one the server goes on to store, so the caller may yet need the record.
+`previousICalendar` goes with it as a second content item: the write may still land, so the caller
+may yet need the record.
 
 A change from one occurrence on (`fromOccurrence`) is two writes, and nothing makes them one. The new
 series goes first, and the original is ended only once a read shows the new one stored: a failure
 between them leaves occurrences listed twice, which can be seen and put right, where the other order
 would leave them nowhere.
-Once a read has shown the new series stored as sent, it is taken back only where the server refused to end the original and a read then shows the original as it was; a refusal alone
-is not enough, since a request sent twice on its way can be stored and then answered with a 412. After a 5xx or
-a lost answer that write may still land, and with the new series gone the later occurrences would be
-too, so both are left and the result names both. A new series that reads back as something else,
+Once a read has shown the new series stored as sent, it is taken back only where the server refused
+to end the original and a read then shows the original as it was; a refusal alone is not enough, as
+above. After a 5xx or a lost answer that write may still land, and with the new series gone the later
+occurrences would be too, so both are left and the result names both. A new series that reads back as something else,
 or that a first read could not show and the next one finds, is taken back before the original is
 touched, even where it was stored as sent.
 

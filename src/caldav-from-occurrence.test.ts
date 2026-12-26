@@ -26,8 +26,6 @@ let zoneBefore: string | undefined;
 before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
 after(() => setDefaultTimezone(zoneBefore));
 
-// ---- records ----
-
 const vevent = (...lines: string[]) => ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:20261225T000000Z', ...lines, 'END:VEVENT'];
 const DEFINITION = [
   'BEGIN:VTIMEZONE', `TZID:${SYDNEY}`,
@@ -58,8 +56,6 @@ const LATER = vevent(at('RECURRENCE-ID', '20270218T090000'), at('DTSTART', '2027
 const EDITED = record([SERIES, EARLIER, LATER]);
 const FOURTH = '2027-01-28T09:00:00';
 const title = 'Planning, long';
-
-// ---- a server holding any number of records ----
 
 /** How the server answers one write: `land` stores it, and what is returned (or thrown) is the answer. */
 type OnWrite = (land: (as?: string) => void, sent: string) => unknown;
