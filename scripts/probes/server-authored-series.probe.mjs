@@ -2517,13 +2517,17 @@ async function callThatMails(client, raw, tool, args, record) {
   return callTool(client, tool, sent);
 }
 
-/** Whether an answer says the server was left to mail someone, and its sentences about mail. */
+/** Print whether an answer says the server was left to mail someone, and its sentences about mail.
+ *  Returns the first in a few words. */
 function sayMail({ message }) {
   const said = scrubbed(message).split(/(?<=\.)\s+/).filter(sentence => /\b(e?mail|scheduling|invit|cancell|organi[sz]er)/i.test(sentence)).join(' ');
-  measured('it says someone was mailed', /scheduling was left on/i.test(said) ? 'yes: scheduling was left on'
-    : /may (have |be )?(been )?mail/i.test(said) ? 'yes: someone may be mailed'
-    : /scheduling was suppressed|mail(s|ed)? no ?one/i.test(said) ? 'no: nobody was to be mailed' : 'it does not say in words this probe knows');
+  const [verdict, short] = /scheduling was left on/i.test(said) ? ['yes: scheduling was left on', 'scheduling on']
+    : /may (already )?(have |be )?(already )?(been )?mail/i.test(said) ? ['yes: someone may be mailed, or may have been', 'someone may be mailed']
+    : /scheduling was suppressed|mail(s|ed)? no ?one/i.test(said) ? ['no: nobody was to be mailed', 'scheduling off']
+    : ['it does not say in words this probe knows', 'nothing known said of mail'];
+  measured('it says someone was mailed', verdict);
   console.log(`  its words: ${said || 'none about mail'}`);
+  return short;
 }
 
 async function printGuestState(calendarUrl, raw, when) {
@@ -2609,10 +2613,12 @@ async function runGuests(client, calendarUrl) {
             `${isRefusal ? 'it refuses one, so no further call was made' : 'no further call was made'}: ${firstSentence(answer.message)}`);
           return;
         }
-        called.push([name, args.notify === false ? 'scheduling off' : 'scheduling on', outcome, titled(name), args.title]);
+        // The mail label is what the answer says: some calls are sent with scheduling off whatever `notify` is.
+        const entry = { name, mail: 'nothing said of mail', outcome, titles: [titled(name), args.title] };
+        called.push(entry);
         if (outcome === 'no answer') return;
         measured('the tool\'s answer', outcome === 'done' ? outcome : `${outcome}: ${firstSentence(answer.message)}`);
-        sayMail(answer);
+        entry.mail = sayMail(answer);
         await printGuestState(calendarUrl, raw, 'after');
         stopped = false;
       });
@@ -2622,7 +2628,7 @@ async function runGuests(client, calendarUrl) {
   if (!called.length) return;
   console.log(`\nRun stamp ${RUN}. The titles to look for in the mail; a bounce can lag. To read it, with this prefix as spelled:`);
   console.log(`  ${SCRIPT} mail ${new Date(startedAt).toISOString()} "MCP-146 guests "`);
-  for (const [name, scheduling, outcome, ...titles] of called) console.log(`  ${name}  ${[...new Set(titles)].filter(Boolean).join('  then  ')}  (${scheduling}, ${outcome})`);
+  for (const { name, mail, outcome, titles } of called) console.log(`  ${name}  ${[...new Set(titles)].filter(Boolean).join('  then  ')}  (${mail}, ${outcome})`);
 }
 
 // --- received: this server's own answers, edits and deletes of a repeating invitation. SENDS MAIL.
