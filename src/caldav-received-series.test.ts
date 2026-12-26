@@ -3,6 +3,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { approvalPreview } from './approval-preview.js';
 import { deleteCalendarEventContent, type SeriesWriteError } from './caldav-client.js';
@@ -333,6 +334,13 @@ describe('answering a repeating invitation', () => {
     const single = invited().filter(l => !/^(RRULE|EXDATE)/.test(l));
     await assert.rejects(answers([single], { series: true }), /series was passed, but "Planning" is not a repeating event\. Nothing was answered\. To answer this event, call again without series\./);
     await assert.rejects(answers([single], { occurrence: FOURTH }), /occurrence was passed, but "Planning" is not a repeating event/);
+  });
+
+  it('the tool takes the part named and hands it to the client', () => {
+    const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+    const handler = source.slice(source.indexOf("case 'respond_to_calendar_event'"), source.indexOf("case 'set_email_memo'"));
+    assert.match(handler, /const \{ eventId, response, occurrence, series \} = args/);
+    assert.match(handler, /respondToCalendarEvent\(eventId, response, \{ occurrence, series \}\)/);
   });
 
   it('one not shown to be stored is told with the record from before, and nothing is written back', async () => {

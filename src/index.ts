@@ -1806,9 +1806,10 @@ const TOOLS = [
         description:
           'Answer an invitation in this account\'s calendar: accepted, declined or tentative.' +
           ' Sends mail: Fastmail\'s calendar server emails the organizer your reply as soon as it is written, one email for each of your addresses it answers, with no send_draft call.' +
-          ' Only your own attendee status changes; every other line of the event stays as stored. Each of this account\'s calendar addresses the invitation lists is answered. Answering with the status you already have writes and sends nothing and returns `unchanged: true`; otherwise `answered` lists the addresses answered.' +
-          ' Refused, with nothing written: a repeating event (answer it in the Fastmail web interface), one that has ended or cannot be placed in time, your own event, one with no organizer, one not listing you, a cancelled one, and one whose organizer or your line leaves scheduling to another client.' +
-          ' Nothing else about an invitation can be changed, here or by update_calendar_event.' +
+          ' A repeating invitation is answered one part at a time: `occurrence` for one occurrence, or `series: true` for all; neither or both is refused, and so is either on an event that does not repeat. An answer to one occurrence leaves your answer to the series as it is. An answer to all does not change an occurrence you had given another answer by itself, and `keptAnswers` counts those.' +
+          ' Only your own attendee status changes, with a few marks kept beside an answer to a repeating one; everything else stays as stored. Each of this account\'s calendar addresses the invitation lists is answered. Answering with the status you already have writes and sends nothing and returns `unchanged: true`; otherwise `answered` lists the addresses answered.' +
+          ' Refused, with nothing written: an event or occurrence that has ended, an event that cannot be placed in time, your own event, one with no organizer, one not listing you, a cancelled one, and one whose organizer or your line leaves scheduling to another client.' +
+          ' An answer to a repeating event is read back: `unconfirmed` in place of `answered` means it was not shown to be stored as asked, and holds what is known in `failure` and the stored record from before, raw, in `previousICalendar`, as an error raised once it was sent also does. Nothing is written back then, and the organizer may already have been mailed.' +
           ' A collection broken in the calendar listing was not searched: the copy found is answered, with a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" naming its path; a "Calendar event not found" error carries it too.',
         inputSchema: {
           type: 'object',
@@ -1821,6 +1822,15 @@ const TOOLS = [
               type: 'string',
               enum: ['accepted', 'declined', 'tentative'],
               description: 'Your answer. Read in any case.',
+            },
+            occurrence: {
+              // 'null' is admitted because it reads as omitted; a validating client would refuse it first.
+              type: ['string', 'null'],
+              description: 'Answer one occurrence of the repeating invitation eventId names: ' + CALENDAR_OCCURRENCE_DESC,
+            },
+            series: {
+              type: ['boolean', 'string'],
+              description: lenientBool('true answers every occurrence of the repeating invitation eventId names'),
             },
           },
           required: ['eventId', 'response'],
@@ -2470,7 +2480,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       case 'respond_to_calendar_event': {
-        const { eventId, response } = args as any;
+        const { eventId, response, occurrence, series } = args as any;
         if (eventId == null) {
           throw new McpError(ErrorCode.InvalidParams, 'eventId is required');
         }
@@ -2478,7 +2488,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         if (!davClient) {
           throw new McpError(ErrorCode.InvalidRequest, 'CalDAV not configured. Set FASTMAIL_CALDAV_USERNAME and FASTMAIL_CALDAV_PASSWORD in the environment or in ~/.fastmail-mcp/.env.');
         }
-        const { brokenCollections, ...answer } = await davClient.respondToCalendarEvent(eventId, response);
+        const { brokenCollections, ...answer } = await davClient.respondToCalendarEvent(eventId, response, { occurrence, series });
         return { content: [{ type: 'text', text: `${toolJson(answer)}${buildBrokenCollectionNote(brokenCollections, 'write')}` }] };
       }
 
