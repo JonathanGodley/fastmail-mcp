@@ -420,6 +420,23 @@ describe('deleting one occurrence: judged by a reading after the write', () => {
   });
 });
 
+it('one is said to have moved by where a listing shows it, not by its digits', async () => {
+  const starts = ['05', '06', '07', '08', '09', '10', '11', '12'].map(d => `202701${d}T233000`);
+  const series = vevent('DTSTART:20270105T233000', 'DURATION:PT30M', 'RRULE:FREQ=DAILY;COUNT=8', 'SUMMARY:Nightly', 'SEQUENCE:0');
+  const on = '2027-01-08T23:30:00';
+  // Sydney is 11 hours ahead: the first has the floating clock's digits and is shown elsewhere, the second the reverse.
+  for (const [own, now] of [['20270108T233000Z', '2027-01-09T10:30:00'], ['20270108T123000Z', undefined]] as const) {
+    const edited = vevent('RECURRENCE-ID:20270108T233000', `DTSTART:${own}`, 'DURATION:PT30M', 'SUMMARY:e', 'SEQUENCE:0');
+    const { client } = makeServer(record(series, edited), starts);
+    const row = (await client.getCalendarEvents(undefined, 50, '2027-01-04', '2027-01-15')).events.find(e => e.title === 'e');
+    assert.equal(row?.start, now ?? on, 'the premise: where a listing shows it');
+    const expected = { on, title: 'e', ...(now && { now }) };
+    assert.deepEqual((await client.planCalendarDelete(UID, undefined, undefined, on)).occurrence, expected);
+    assert.deepEqual((await client.planCalendarUpdate(UID, { occurrence: on, title: 'x' })).occurrence, expected);
+    assert.equal((await client.planCalendarUpdate(UID, { fromOccurrence: on, title: 'x' })).series?.from?.now, now);
+  }
+});
+
 it('a dry run says which occurrence, its own title and where it is, and writes nothing', async () => {
   const { client, puts } = makeServer(record(SERIES, swapped(FOURTH_EDITED, 'SUMMARY:Planning', 'SUMMARY:Own')), THURSDAYS);
   const plan = async (occurrence: string) => (await client.planCalendarDelete(UID, undefined, undefined, occurrence)).occurrence;
