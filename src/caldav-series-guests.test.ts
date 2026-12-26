@@ -5,8 +5,10 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { approvalPreview } from './approval-preview.js';
-import { SeriesWriteError, deleteCalendarEventContent, updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
+import { SeriesWriteError, definitionOffsetMs, deleteCalendarEventContent, updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
+import { zoneOffsetMsAt } from './coerce.js';
+import { generateVTimezone } from './vtimezone.js';
 import { eventBlocks } from './testing/caldav-expansion.js';
 import {
   EVENT_URL, LOGIN, SYDNEY, UID, at, inserted, lands, makeSeriesServer, peopleOf, record, vevent,
@@ -211,6 +213,38 @@ describe('what can be known before a write that can mail is checked before it', 
     }
     const guestless = makeSeriesServer(contradicted([SERIES]), { starts: THURSDAYS });
     await guestless.client.deleteCalendarEvent(UID, FOURTH);
+  });
+
+  it('the offset compared is the one the definition gives on that day', async () => {
+    const part = (kind: string, start: string, from: string, to: string, ...rule: string[]) => [`BEGIN:${kind}`, `DTSTART:${start}`, ...rule, `TZOFFSETFROM:${from}`, `TZOFFSETTO:${to}`, `END:${kind}`];
+    const definition = (...parts: string[][]) => ['BEGIN:VTIMEZONE', `TZID:${SYDNEY}`, ...parts.flat(), 'END:VTIMEZONE'];
+    const isTaken = async (parts: string[], clock = FOURTH, starts = THURSDAYS) => {
+      const made = makeSeriesServer(record([WITH_ANN], parts), { starts });
+      return made.client.updateCalendarEvent(UID, { occurrence: clock, title }).then(() => true, (err: Error) => { assert.match(err.message, /does not agree with/); assert.deepEqual(made.writes, []); return false; });
+    };
+    const later = definition(part('STANDARD', '19700101T000000', '-1300', '-1300'), part('STANDARD', '20400101T000000', '-1300', '+1100'));
+    assert.equal(await isTaken(later), false);
+    // Before 2008 Sydney's clocks went back on the last Sunday of March.
+    const old = definition(part('STANDARD', '19700329T030000', '+1100', '+1000', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU'), part('DAYLIGHT', '19701025T020000', '+1000', '+1100', 'RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU'));
+    const [april, starts] = ['2027-04-01T09:00:00', [...THURSDAYS, '20270401T090000']];
+    assert.deepEqual([await isTaken(old), await isTaken(old, april, starts), await isTaken(record([]).split('\r\n').slice(2, -1), april, starts)], [true, false, true]);
+    // A rule that cannot be worked out here.
+    assert.equal(await isTaken(definition(part('STANDARD', '19700101T000000', '+1100', '+1100', 'RRULE:FREQ=MONTHLY'))), false);
+  });
+
+  it('reads every definition this server writes, and the forms other clients do', () => {
+    const [from, to] = [Date.UTC(2026, 0, 1), Date.UTC(2032, 0, 1)];
+    for (const zone of [SYDNEY, 'America/New_York', 'Europe/London', 'Europe/Dublin', 'Asia/Kolkata', 'Australia/Lord_Howe', 'America/Santiago', 'Africa/Casablanca', 'Asia/Jerusalem', 'Pacific/Auckland', 'America/Nuuk']) {
+      for (const endless of [true, false]) {
+        const written = generateVTimezone(zone, from, to, '\n', endless);
+        for (let ms = from; ms <= to; ms += 5 * 86_400_000 + 3_600_000) assert.equal(definitionOffsetMs(written, ms), zoneOffsetMsAt(ms, zone), `${zone} ${new Date(ms).toISOString()}`);
+      }
+    }
+    const offsetOn = (rule: string, day: string) => definitionOffsetMs(['BEGIN:VTIMEZONE', 'BEGIN:STANDARD', 'DTSTART:20000101T000000', 'TZOFFSETFROM:+0000', 'TZOFFSETTO:+0000', 'END:STANDARD',
+      'BEGIN:DAYLIGHT', 'DTSTART:20000312T020000', rule, 'TZOFFSETFROM:+0000', 'TZOFFSETTO:+0100', 'END:DAYLIGHT', 'END:VTIMEZONE'].join('\n'), Date.parse(`${day}T12:00:00Z`));
+    assert.deepEqual([offsetOn('RDATE:20050101T000000,20100101T000000', '2000-03-01'), offsetOn('RRULE:FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=8,9,10,11,12,13,14;BYDAY=SU', '2005-01-01')], [0, 3_600_000]);
+    for (const rule of ['RRULE:FREQ=YEARLY;BYDAY=20SU', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU;COUNT=4', 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=SU', 'RDATE;VALUE=PERIOD:x', 'RRULE:FREQ=YEARLY;INTERVAL=2;BYMONTH=3;BYDAY=2SU']) assert.equal(offsetOn(rule, '2027-01-01'), undefined, rule);
+    assert.equal(offsetOn('X-A:1', '1999-01-01'), undefined);
   });
 });
 
