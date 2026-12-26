@@ -1,20 +1,22 @@
 # Syncing with upstream
 
-This fork tracks `MadLlama25/fastmail-mcp`. The two trees have diverged enough
-that a sync is a deliberate operation rather than a `git pull`.
+This fork merges `MadLlama25/fastmail-mcp` only when the operator asks for it
+(`CLAUDE.md`, Working with upstream); this file is the method. The two trees
+have diverged enough that a sync is a deliberate operation rather than a
+`git pull`.
 
 ## When to sync
 
-The trigger is a **release**, so the `/release` skill carries a drift check:
+When the operator asks for one. The `/release` skill carries a drift check:
 
 ```
 git fetch upstream
 git log --oneline $(git merge-base HEAD upstream/main)..upstream/main
 ```
 
-If that list is long, a sync is due before the release rather than after it. The
-v1.13.4 sync ran at 97 commits of drift, which is well past the point where the
-work is comfortable — a two-digit list is a good moment to schedule one.
+That list is read for work worth reimplementing, and its length does not make a
+sync due. The v1.13.4 sync ran at 97 commits of drift, which is well past the
+point where the work is comfortable.
 
 The per-PR adopt issues (`CLAUDE.md`, Working with upstream) catch incoming
 work one PR at a time; the drift check catches what merged while nobody was looking.

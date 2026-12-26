@@ -51,9 +51,9 @@ Per-feature behaviour rationale lives in the relevant fork GitHub issue, e.g. `e
 
 `upstream` = `MadLlama25/fastmail-mcp` (the fork's base); `origin` = `JonathanGodley/fastmail-mcp`. `gh` resolves bare commands to the fork: `gh repo set-default JonathanGodley/fastmail-mcp` is stored in this checkout (`remote.origin.gh-resolved`). Pass `--repo MadLlama25/fastmail-mcp` only when upstream is deliberately the target, such as reading their PRs for the adopt issues below, and never write there.
 
-Strategy. Track upstream by merging it into the fork whenever that is doable: a periodic two-parent merge of upstream's latest that keeps the fork's differentiators (response simplification, the calendar work). Fixes are not offered back upstream.
+Strategy. The fork does not merge upstream. Upstream is read for ideas and security fixes, and anything worth having is reimplemented in the fork's style under a fork issue. Fixes are not offered back upstream.
 
-Doing the sync itself: the method lives in `docs/upstream-sync.md`. The trigger is a release; the `/release` skill carries the drift check.
+Reading upstream: the `/release` skill carries the drift check, which lists what upstream has that the fork has not merged. A merge happens only when the operator asks for one; `docs/upstream-sync.md` is the method for it.
 
 Adopting an upstream PR. File a fork issue for every open third-party upstream PR (every PR authored by someone other than us, excluding bot dependency bumps), one issue per PR, titled so it names the PR. Do NOT pre-filter by whether a PR looks worth carrying: the adopt-or-decline call is made *in the issue*. In the issue, capture what the PR adds and how it interacts with the fork's differentiators (especially response simplification: the fork trims the body from *output* but still *fetches* it, so "metadata-only / never-fetch" PRs are NOT redundant with us). Where the fork's structure has diverged, reimplement in the fork's style rather than cherry-pick verbatim. Link the upstream PR with the fully-qualified `MadLlama25/fastmail-mcp#NN` form (a bare `#NN` in a fork issue links to a fork issue).
 

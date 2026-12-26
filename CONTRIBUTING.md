@@ -228,7 +228,8 @@ that span several tools, or that describe the JMAP/Fastmail platform, live in
   mailbox-query scoping, result serialisation, untrusted values in messages,
   calendar window bounds, free/busy handling, the quote sanitiser, and
   dependency and build notes.
-- `docs/upstream-sync.md`: how this fork merges from upstream.
+- `docs/upstream-sync.md`: the method for a merge from upstream, which this
+  fork does only when the operator asks for one.
 
 `docs/reference/` is the user-facing reference for what each tool takes and
 returns; the files listed above are rationale for maintainers.
