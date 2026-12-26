@@ -53,10 +53,10 @@ describe('a repeating event with guests: what each scope sends', () => {
       const isRemindersAlone = name === 'whole series, reminders';
       assert.deepEqual(writes.map(isMailing), writes.map(() => !isRemindersAlone));
       assert.deepEqual(writes.map(w => w.method), recorded[name].alone.filter((r: unknown) => typeof r !== 'string').map((w: SentWrite) => w.method));
-      const reason = name === 'create' ? 'create' : isRemindersAlone ? 'reminders-only' : 'mailed-guests';
+      const reason = name === 'create' ? 'create' : isRemindersAlone ? 'quiet-fields' : 'mailed-guests';
       assert.deepEqual(result.scheduling, { notify: !isRemindersAlone, source: 'default', reason, role: 'organised' });
       const [{ text }] = name.includes('delete') ? deleteCalendarEventContent(result, '') : updateCalendarEventContent({ eventId: UID, ...result }, '');
-      assert.match(text, isRemindersAlone ? /Scheduling was suppressed, as always for a change to a repeating event's reminders alone \(Scheduling-Enabled: F\)/ : /Scheduling was left on, by default[^:]*: the calendar server decides what to mail\./);
+      assert.match(text, isRemindersAlone ? /Scheduling was suppressed, as always for a change to nothing but the reminders or free\/busy of a repeating event, or of one occurrence \(Scheduling-Enabled: F\)/ : /Scheduling was left on, by default[^:]*: the calendar server decides what to mail\./);
       // Every write to a stored series asks the server to leave its reminders as they are.
       for (const { method, headers } of writes.filter(w => w.method === 'update')) {
         assert.equal(headers['X-Cyrus-rewrite-usedefaultalerts'], name === 'repeat on' ? undefined : 'F', method);
@@ -479,19 +479,59 @@ describe('when notify is left out, what the call names decides', () => {
     assert.equal((await update([once], { recurrenceRule: { frequency: 'weekly', count: 2 } }, late)).result.scheduling?.reason, 'ended');
   });
 
-  it('reminders alone mail no one, even asked to, so a wrong write of them is still undone', async () => {
+  it('reminders and free/busy alone mail no one, even asked to, so a wrong write of them is still undone', async () => {
     const reminders = [{ amount: 1, unit: 'hours' as const }];
     for (const scope of [{ series: true }, { occurrence: FOURTH }]) {
-      for (const notify of [undefined, true]) {
-        const { writes, result } = await update([WITH_ANN], { ...scope, reminders, notify });
-        assert.deepEqual([writes.length, isMailing(writes[0]), result.scheduling?.reason], [1, false, 'reminders-only']);
+      for (const fields of [{ reminders }, { transparency: 'free' as const }, { reminders, transparency: 'free' as const }]) {
+        for (const notify of [undefined, true]) {
+          const { writes, result } = await update([WITH_ANN], { ...scope, ...fields, notify });
+          assert.deepEqual([writes.length, isMailing(writes[0]), result.scheduling?.reason], [1, false, 'quiet-fields']);
+        }
       }
+      assert.ok(isMailing((await update([WITH_ANN], { ...scope, reminders, title })).writes[0]));
     }
     const { client, writes } = server([WITH_ANN], { shows: (blocks, n) => (n === 1 ? blocks.map(b => b.map(l => l.replace('SUMMARY:', 'SUMMARY:x'))) : blocks) });
     await assert.rejects(() => client.updateCalendarEvent(UID, { occurrence: FOURTH, reminders }), /The series was put back as it was\.$/);
     assert.equal(writes.length, 2);
-    // Free/busy is not among them.
-    assert.equal(isMailing((await update([WITH_ANN], { series: true, transparency: 'free' })).writes[0]), true);
+  });
+
+  it('a split is mailed for both series, even for reminders or free/busy alone', async () => {
+    for (const fields of [{ reminders: [{ amount: 1, unit: 'hours' as const }] }, { transparency: 'free' as const }]) {
+      const { writes, result } = await update([WITH_ANN], { fromOccurrence: FOURTH, ...fields });
+      assert.deepEqual([writes.map(isMailing), result.scheduling?.reason], [[true, true], 'mailed-guests']);
+    }
+  });
+
+  it('a series a call leaves over was running before it, so its guests are told', async () => {
+    const now = after('2027-02-01');
+    const running = { notify: true, source: 'default', reason: 'was-running', role: 'organised' };
+    const recurrenceRule = { frequency: 'weekly', count: 2 };
+    for (const fields of [{ clearFields: ['recurrenceRule'] }, { recurrenceRule }]) {
+      const { result, writes, text } = await update([WITH_ANN], { series: true, ...fields }, { now });
+      assert.deepEqual([result.scheduling, isMailing(writes[0])], [running, true]);
+      assert.match(text, /Scheduling was left on, by default, because the event has a guest the server mails and had not ended before this change: /);
+    }
+    assert.deepEqual((await update([COUNTED], { series: true, clearFields: ['recurrenceRule'] }, { now: after('2027-02-25') })).result.scheduling?.reason, 'series-ended');
+    // One that had ended and is given more occurrences has some to come.
+    assert.equal((await update([COUNTED], { series: true, recurrenceRule: { frequency: 'weekly' } }, { now: after('2027-02-25') })).result.scheduling?.reason, 'mailed-guests');
+    // An event still to come, made to repeat and moved to dates now past.
+    const once = inserted(SINGLE.map(l => l.replace('20270107T', '20270301T')), ...PEOPLE);
+    const { result } = await update([once], { recurrenceRule, start: '2027-01-04T09:00:00', end: '2027-01-04T10:00:00' }, { now });
+    assert.deepEqual(result.scheduling, running);
+  });
+
+  it('the result says what has ended', async () => {
+    const ended = async (blocks: string[][], fields: UpdateEventFields) => (await update(blocks, fields, { now: after('2027-02-25') })).text;
+    assert.match(await ended([COUNTED], { series: true, title }), /Scheduling was suppressed, by default, because the last occurrence has ended \(/);
+    assert.match(await ended([COUNTED], { occurrence: FOURTH, title }), /Scheduling was suppressed, by default, because that occurrence has ended \(/);
+  });
+
+  it('an occurrence whose end cannot be placed is planned as one with no known end', async () => {
+    const endKnown = async (length: string) => {
+      const odd = vevent(at('RECURRENCE-ID', '20270211T090000'), at('DTSTART', '20270211T093000'), length, 'SUMMARY:x', 'SEQUENCE:3', ...PEOPLE);
+      return (await server([WITH_ANN, odd]).client.planCalendarUpdate(UID, { occurrence: SIXTH, title })).endKnown;
+    };
+    assert.deepEqual([await endKnown('DURATION:PT2H'), await endKnown('DURATION:P3500000D')], [true, false]);
   });
 
   it('an occurrence with no guest left on it mails no one when it is changed, though the series has some', async () => {
@@ -561,7 +601,12 @@ describe('the approval prompt for a repeating event with guests', () => {
     assert.deepEqual([ended.asks, ended.shown['3_email']], [false, 'no by default: that occurrence has ended']);
     // A write to more than one occurrence always asks.
     assert.equal((await prompt('update_calendar_event', { series: true, title, notify: false })).asks, true);
-    assert.equal((await prompt('update_calendar_event', { series: true, reminders: [{ amount: 1, unit: 'hours' }] })).shown['3_email'], 'no by default: only reminders change');
+    assert.equal((await prompt('update_calendar_event', { series: true, reminders: [{ amount: 1, unit: 'hours' }] })).shown['3_email'], 'no by default: nothing but reminders or free/busy changes');
+    assert.equal((await prompt('update_calendar_event', { occurrence: FOURTH, transparency: 'free' })).asks, false);
+    const over = await prompt('update_calendar_event', { series: true, clearFields: ['recurrenceRule'] }, [WITH_ANN], Date.parse('2027-02-01T00:00:00Z'));
+    assert.equal(over.shown['3_email'], 'yes by default: a guest is one the server mails and the event had not ended before this change');
+    const counted = WITH_ANN.map(l => (l.startsWith('RRULE') ? 'RRULE:FREQ=WEEKLY;COUNT=2' : l));
+    assert.equal((await prompt('update_calendar_event', { series: true, title }, [counted], Date.parse('2027-02-01T00:00:00Z'))).shown['3_email'], 'no by default: its last occurrence has ended');
   });
 
   it('an event made to repeat', async () => {

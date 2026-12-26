@@ -145,7 +145,8 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'own-copy': 'this changes only your copy of an invitation you received',
   'series-ended': 'its last occurrence has ended',
   'occurrence-ended': 'that occurrence has ended',
-  'reminders-only': 'only reminders change',
+  'was-running': 'a guest is one the server mails and the event had not ended before this change',
+  'quiet-fields': 'nothing but reminders or free/busy changes',
 };
 
 const FATE_TEXT: Record<GuestFate, string> = {

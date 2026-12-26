@@ -2479,7 +2479,7 @@ function planWholeSeries(
   const { fromOccurrence: from } = request;
   const people = changeSeriesPeople(request.people, {
     of: from ? 'fromOccurrence' : 'series', stored: from ? extractVEventBlocks(from.stored) : blocks, others: from && extractVEventBlocks(from.earlier),
-    end: after => seriesOver([after.join('\n'), ...(from ? [from.earlier] : [])], configuredZone, request.nowMs),
+    end: after => seriesOver(from ? from.stored : stored, [after.join('\n'), ...(from ? [from.earlier] : [])], configuredZone, request.nowMs),
   }, blocks, next, blocks.indexOf(master), after => (endsRepeat ? after.filter(b => !hasRecurrenceId(b)) : after));
   next = people.next;
   const sharedStarts = !(moves || rule) ? undefined : countSharedStarts(blocks, next, moves ? 'move' : 'rule', request.fromOccurrence ? 'fromOccurrence' : 'series', configuredZone, refuse);
@@ -7416,8 +7416,8 @@ export interface SchedulingFacts {
 }
 
 export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'organizer-silent' | 'own-copy'
-  /** Of a repeating event (#146): what the call names has ended, or its reminders alone change. */
-  | 'series-ended' | 'occurrence-ended' | 'reminders-only';
+  /** Of a repeating event (#146): what the call names has ended, had not before the call, or changes in reminders and free/busy alone. */
+  | 'series-ended' | 'occurrence-ended' | 'was-running' | 'quiet-fields';
 
 /** What a write asked of the server's scheduling, as its result reports it. Never that mail went. */
 export interface SchedulingOutcome {
@@ -7582,12 +7582,16 @@ export function seriesEndMs(icalData: string, configuredZone: string): number | 
   return latest;
 }
 
-/** Whether every one of `records` is over by `nowMs`, by `seriesEndMs`. */
-function seriesOver(records: string[], configuredZone: string, nowMs: number): { endMs?: number; ended: boolean } {
-  const ends = records.map(record => seriesEndMs(record, configuredZone));
+/** `wasRunning`: a series over once the call is done, and not before it, so that its guests still hold an occurrence to come. */
+type ScopeEnd = { endMs?: number; ended: boolean; wasRunning?: true };
+
+/** Whether every one of the records a call leaves of the one it is `stored` as is over by `nowMs`, by `seriesEndMs`. */
+function seriesOver(stored: string, left: string[], configuredZone: string, nowMs: number): ScopeEnd {
+  const [before, ...ends] = [stored, ...left].map(record => seriesEndMs(record, configuredZone));
   if (ends.some(end => end === undefined)) return { ended: false };
   const endMs = Math.max(...ends as number[]);
-  return { endMs, ended: endMs < nowMs };
+  const ended = endMs < nowMs;
+  return { endMs, ended, ...(ended && !(before !== undefined && before < nowMs) ? { wasRunning: true as const } : {}) };
 }
 
 /** The `timeZone` that asks for times with no zone; no zone has this name. */
@@ -8021,6 +8025,10 @@ function decideNotify(
   };
 }
 
+/** The outcome of a call that leaves a series over which was not over before it. */
+const becauseItWasRunning = <T extends SchedulingOutcome | undefined>(outcome: T): T =>
+  (outcome?.reason === 'mailed-guests' ? { ...outcome, reason: 'was-running' } : outcome);
+
 const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'create': ', by default',
   'mailed-guests': ', by default, because the event has a guest the server mails and has not ended',
@@ -8031,7 +8039,8 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'own-copy': ', as always for a change to your own copy of an invitation you received',
   'series-ended': ', by default, because the last occurrence has ended',
   'occurrence-ended': ', by default, because that occurrence has ended',
-  'reminders-only': ', as always for a change to a repeating event\'s reminders alone',
+  'was-running': ', by default, because the event has a guest the server mails and had not ended before this change',
+  'quiet-fields': ', as always for a change to nothing but the reminders or free/busy of a repeating event, or of one occurrence',
 };
 
 /** The sentence a calendar write's result carries about scheduling; '' when it has nothing to say. */
@@ -8092,7 +8101,7 @@ interface MailScope {
   /** Blocks the call leaves, which a guest it takes off `stored` can still be on. */
   others?: string[];
   /** When what the call names is over, once the call is done. */
-  end: (next: string[]) => { endMs?: number; ended: boolean };
+  end: (next: string[]) => ScopeEnd;
 }
 
 /** The people lines of `blocks` as one block's, for what reads the people of one. */
@@ -8128,12 +8137,13 @@ function seriesGuests(request: SeriesPeopleRequest, notify: boolean, { of, store
 /** Whether the server's scheduling is left on for a call on a series, as `notify` decides on a single event. */
 function decideSeriesNotify(request: SeriesPeopleRequest, scope: MailScope, next: string[], gainsFirst: boolean) {
   const { notifyArg } = request;
-  const { endMs, ended } = scope.end(next);
+  const { endMs, ended, wasRunning } = scope.end(next);
   const guests = guestsOn(scope.stored, key => request.own?.has(key) ?? false).map(([, { guest }]) => guest);
-  const facts: SchedulingFacts = { role: 'organised', mailed: guests.filter(g => !g.silent), silent: guests.filter(g => g.silent), endMs, ended };
-  const { notify, outcome } = gainsFirst
+  const facts: SchedulingFacts = { role: 'organised', mailed: guests.filter(g => !g.silent), silent: guests.filter(g => g.silent), endMs, ended: ended && !wasRunning };
+  const { notify, outcome: decided } = gainsFirst
     ? { notify: notifyArg ?? true, outcome: notifyArg === undefined ? { notify: true, source: 'default' as const, reason: 'create' as const, role: 'organised' as const } : { notify: notifyArg, source: 'caller' as const, role: 'organised' as const } }
     : decideNotify(facts, notifyArg);
+  const outcome = wasRunning ? becauseItWasRunning(decided) : decided;
   const reason = outcome?.reason === 'ended' ? (scope.of === 'occurrence' ? 'occurrence-ended' as const : 'series-ended' as const) : outcome?.reason;
   return {
     notify, outcome: { ...outcome!, ...(reason ? { reason } : {}) },
@@ -8149,9 +8159,8 @@ function seriesDeleteMail(request: SeriesPeopleRequest, scope: MailScope, next: 
   return { isOn: notify, outcome, plan: { notify, outcome, role: 'organised', ...ended, ...seriesGuests(request, notify, scope, next) } };
 }
 
-/** Whether a call that turns `was` into `next` changes reminders and nothing else, which the server mails no one about (measured for the web app's). */
-const changesRemindersAlone = (was: string[], next: string[]) =>
-  next.length === was.length && next.every((block, i) => mainState(block) === mainState(was[i]) && readTransparency(block) === readTransparency(was[i]));
+/** Whether a call that turns `was` into `next` changes at most reminders and free/busy, which the server mails no one about (measured). */
+const isQuietChange = (was: string[], next: string[]) => !next.some((block, i) => raisesNumber(was[i], block));
 
 /**
  * The guest lists a change leaves on `next`, the blocks `was` became, and what it asks of the
@@ -8212,10 +8221,10 @@ function changeSeriesPeople(
     return hasICalProperty(out, 'ORGANIZER') ? out : replaceICalProperty(out, 'ORGANIZER', foldICalLine(organizer, lineEnding));
   });
 
-  // A split writes both records whatever it changes.
-  const isQuiet = scope.of !== 'fromOccurrence' && changesRemindersAlone(was, changed);
+  // A split is mailed to every guest of both series whatever it changes (measured).
+  const isQuiet = scope.of !== 'fromOccurrence' && isQuietChange(was, changed);
   const notify = decided.notify && !isQuiet;
-  const outcome: SchedulingOutcome = isQuiet ? { notify: false, source: 'default', reason: 'reminders-only', role: 'organised' }
+  const outcome: SchedulingOutcome = isQuiet ? { notify: false, source: 'default', reason: 'quiet-fields', role: 'organised' }
     : { ...decided.outcome, ...(silenced.size ? { silentGuests: silenced.size } : {}), ...(unsilenced.size ? { unsilenced: unsilenced.size } : {}) };
   return {
     next: changed,
@@ -9902,7 +9911,7 @@ export class CalDAVCalendarClient {
     // "Ended" is judged on the end this write leaves. Guests added to an event with no guest of its
     // own are invited by default, as on create (#282); on an event with no organizer they make this
     // account its organizer.
-    const endAfter = rule ? seriesOver([data], configuredZone, nowMs) : veventEnd(extractVEvent(data) ?? '', configuredZone, nowMs);
+    const endAfter: ScopeEnd = rule ? seriesOver(obj.data, [data], configuredZone, nowMs) : veventEnd(extractVEvent(data) ?? '', configuredZone, nowMs);
     let guestsIn: Array<{ email: string; name?: string }> | undefined;
     let gainedOwn: Map<string, string> | undefined;
     if (fields.participants !== undefined) {
@@ -9925,11 +9934,11 @@ export class CalDAVCalendarClient {
     const facts: SchedulingFacts = {
       ...storedFacts,
       role: gainsOrganizer ? 'organised' : storedFacts.role,
-      ended: endAfter.ended,
+      ended: endAfter.ended && !endAfter.wasRunning,
     };
     // An edit to this account's copy of someone else's event always goes with scheduling off.
     const ownCopyOutcome: SchedulingOutcome = { notify: false, source: 'default', reason: 'own-copy', role: 'received' };
-    const { notify, outcome } = ownCopyEdit ? { notify: false, outcome: ownCopyOutcome } : firstGuests
+    const { notify, outcome: decided } = ownCopyEdit ? { notify: false, outcome: ownCopyOutcome } : firstGuests
       ? {
         notify: notifyArg ?? true,
         outcome: notifyArg === undefined
@@ -9938,6 +9947,7 @@ export class CalDAVCalendarClient {
       }
       // An event made to repeat with no guest on it has no one to mail, whatever is asked.
       : decideNotify(facts, rule && guestsOn([originalVevent], storedFacts.isSelf).length + unreadableGuestsOn([originalVevent]) === 0 ? undefined : notifyArg);
+    const outcome = endAfter.wasRunning ? becauseItWasRunning(decided) : decided;
     const inviteSilent = notifyArg === true && facts.role === 'organised';
     let silentGuests = 0;
     let unsilenced = 0;
@@ -10047,7 +10057,7 @@ export class CalDAVCalendarClient {
           notify,
           ...(outcome ? { outcome } : {}),
           role: facts.role,
-          ended: facts.ended,
+          ended: endAfter.ended,
           // A series with no end is not one whose end cannot be read.
           endKnown: rule !== undefined || endAfter.endMs !== undefined,
           ...planGuests(originalVevent, extractVEvent(data) ?? '', storedFacts.role, facts.role, notify, {
@@ -10157,7 +10167,7 @@ export class CalDAVCalendarClient {
     const series = wholeSeries(previousICalendar) as RuledSeries;
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const mail = seriesDeleteMail(await this.seriesPeopleRequest(client, match, eventId, gate.own, notify), {
-      of: 'series', stored: extractVEventBlocks(previousICalendar), end: () => seriesOver([previousICalendar], configuredZone, this.nowMs()),
+      of: 'series', stored: extractVEventBlocks(previousICalendar), end: () => seriesOver(previousICalendar, [previousICalendar], configuredZone, this.nowMs()),
     });
     const ids = { eventId: ownUid(obj) || eventId, url: obj.url };
     const remakeable = isRemakeable(series.master, configuredZone);
@@ -10356,7 +10366,7 @@ export class CalDAVCalendarClient {
     // The web app links the series to a next one here too, under an id no record has (measured).
     const data = cut.earlierWith(newEventUid());
     const mail = seriesDeleteMail(await this.seriesPeopleRequest(client, match, eventId, own, notify), {
-      of: 'series', stored: extractVEventBlocks(previousICalendar), end: () => seriesOver([previousICalendar], configuredZone, this.nowMs()),
+      of: 'series', stored: extractVEventBlocks(previousICalendar), end: () => seriesOver(previousICalendar, [previousICalendar], configuredZone, this.nowMs()),
     }, extractVEventBlocks(data));
     if (dryRun) {
       return { ...ids, plan: { ...mail.plan, series: { firstStart: { before: from.at, after: from.at }, dropped: from.parts, from: { ...from, ...now } } } };

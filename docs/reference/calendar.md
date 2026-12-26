@@ -24,7 +24,7 @@ An email reminder ([Reminders](#reminders)) is also mail the server sends with n
 
 ### Repeating events with guests
 
-`notify` works on a repeating event you organise as on a single one, for every part a call can name ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). Left out, it goes by the guests of that part and by when that part ends. With `occurrence` that is the occurrence's own guests and end; a delete of one also reaches the guests of the series, since what is stored is an exclusion on the series. With `series` and `fromOccurrence` it is every guest of the series, and the end of its last occurrence, edited ones counted; a series with no end, or with a rule this server cannot work out, never counts as ended.
+`notify` works on a repeating event you organise as on a single one, for every part a call can name ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). Left out, it goes by the guests of that part and by when that part ends. With `occurrence` that is the occurrence's own guests and end; a delete of one also reaches the guests of the series, since what is stored is an exclusion on the series. With `series` and `fromOccurrence` it is every guest of the series, and the end of its last occurrence, edited ones counted; a series with no end, or with a rule this server cannot work out, never counts as ended. Neither does one that had an occurrence still to come before the change and has none after it, as where the repeat is taken off or the rule made shorter, since its guests still have those occurrences on their calendars.
 
 What the calendar server sends for each change, as [measured for the web app's writes](../fastmail-action-availability.md#a-series-with-guests); for this server's own it is not yet measured:
 
@@ -38,10 +38,10 @@ What the calendar server sends for each change, as [measured for the web app's w
 | A guest added to one occurrence, or to the series | that guest alone: the occurrence, or the series |
 | A guest taken off one occurrence | that guest alone: the series with that date excluded |
 | A guest taken off the series | that guest alone: a cancellation |
-| One occurrence and every later one changed | each guest: both series |
+| One occurrence and every later one changed, whatever changes | each guest: both series; for a change of reminders alone, measured in the web app |
 | One occurrence and every later one deleted | each guest: the series with its new end |
 | The whole series deleted | each guest: a cancellation |
-| Only reminders changed, of the series or of one occurrence | no one; this server sends such a write with scheduling off, even with `notify: true`. One occurrence's is inferred |
+| Nothing but reminders or free/busy changed, of the series or of one occurrence | no one: this server sends such a write with scheduling off, even with `notify: true`. In the web app it mailed no one either; free/busy was measured on a series that already had an edited occurrence |
 
 **Guest lists.** `participants` with `occurrence` is that occurrence's own list, and an occurrence left with no guest is not deleted. With `series` the list also goes to each edited occurrence whose guests were the series', and with `fromOccurrence` it is the new series' list. A guest who stays keeps everything stored of them, their answer included, which a list on an event that does not repeat replaces. The first guests of a series with none are invited, with you as its organizer; where they are one occurrence's, the organizer is still written on every block, because Cyrus schedules a record only where its first block names one (read from its source).
 
@@ -310,7 +310,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 
 **Changing the reminders of an event that follows its calendar's defaults ends that.** The server stops supplying the defaults to that event, its reminders become the ones stored on it, and the response says so. Nothing here puts an event back on its calendar's defaults except [making a whole series all-day or timed](#making-a-series-all-day-or-timed); otherwise do that in Fastmail. On a repeating event this is judged for each event block by itself: a change to one occurrence ends the defaults for that occurrence alone, and one with `series: true` for the series and for each edited occurrence that takes the new reminders. A list equal to the reminders already there changes nothing, and neither does a change to other fields.
 
-A reminder change leaves `SEQUENCE` alone on an event that does not repeat; on a repeating one see [The number and the stamps](#the-number-and-the-stamps). On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests when this server changes reminders alone is not measured, and `notify: false` rules it out. On a repeating event such a change is always sent with scheduling off, since the web app's own change to a series' reminders [mailed no one that was seen](../fastmail-action-availability.md#a-series-with-guests).
+A reminder change leaves `SEQUENCE` alone on an event that does not repeat; on a repeating one see [The number and the stamps](#the-number-and-the-stamps). On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests when this server changes reminders alone is not measured, and `notify: false` rules it out. On a repeating event such a change, of the whole series or one occurrence, is always sent with scheduling off, since the web app's own [mailed no one that was seen](../fastmail-action-availability.md#a-series-with-guests); one made with `fromOccurrence` splits the series, which mails every guest.
 
 ## One `eventId` can name more than one record
 
