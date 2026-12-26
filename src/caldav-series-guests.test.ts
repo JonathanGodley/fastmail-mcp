@@ -169,6 +169,47 @@ describe('nothing is written back once a request that can mail has gone', () => 
     await assert.doesNotReject(async () => assert.equal((await client.updateCalendarEvent(UID, { series: true, title })).unconfirmed, undefined));
   });
 
+  it('one occurrence: a reading that fails, after a success or an error, says so with the clause', async () => {
+    for (const [name, call] of Object.entries(scopes).filter(([scope]) => scope.startsWith('one occurrence'))) {
+      for (const onWrite of [lands, lost(true)]) {
+        const made = server([WITH_ANN], { onWrite, shows: (blocks, n) => { if (n) throw new Error('offline'); return blocks; } });
+        const result = await call(made.client);
+        const { failure } = result.unconfirmed ?? result.occurrence;
+        assert.match(failure, onWrite === lands ? /^Not confirmed: the (change|series) / : /^Not confirmed: the write that (changes|deletes) .* gave an error/, name);
+        assert.match(failure, CAN_MAIL_AGAIN, name);
+      }
+    }
+  });
+
+  describe('an event with guests made to repeat', () => {
+    const once = inserted(SINGLE, ...PEOPLE);
+    const repeat = (onWrite: OnWrite, options: Partial<SeriesServerOptions> = {}, fields: UpdateEventFields = {}) => update([once], { recurrenceRule: { frequency: 'weekly' }, ...fields }, { onWrite, ...options });
+    const mailed = / Its guests may already have been mailed about it, and another try can mail them again: look for it with list_calendar_events first\.$/;
+    it('a lost answer is read back: done, still as it was, or not known', async () => {
+      await assert.doesNotReject(async () => assert.equal((await repeat(lost(true))).result.scheduling?.notify, true));
+      const cases: Array<[OnWrite, Partial<SeriesServerOptions>, RegExp]> = [
+        [lost(false), {}, /^CalDAV request failed: "socket hang up"\. The event read as unchanged just afterwards, but the write may still land\./],
+        [lost(true), { onRead: () => ({ status: 503, body: '' }) }, /^CalDAV request failed: "socket hang up", and the read that would show it failed, so whether the event is stored as asked is unknown\./],
+        [(land, sent) => { land(sent.replace('SUMMARY:Once', 'SUMMARY:Other')); return { status: 502 }; }, {}, /server returned 502, and what the calendar server now holds is neither /],
+      ];
+      for (const [onWrite, options, pattern] of cases) {
+        await assert.rejects(() => repeat(onWrite, options), (err: Error) => {
+          assert.ok(err instanceof SeriesWriteError);
+          assert.match(err.message, pattern);
+          assert.match(err.message, mailed);
+          assert.equal(err.previousICalendar.trim(), record([once]));
+          return true;
+        });
+      }
+    });
+    it('a refusal that left it as it was mailed no one, and with notify false nothing is read', async () => {
+      await assert.rejects(() => repeat(() => ({ status: 412 })), /^Error: Failed to update calendar event: server returned 412$/);
+      const { requests } = await repeat(lands);
+      assert.equal(typeof requests.at(-1), 'object', 'nothing is read after a success');
+      await assert.rejects(() => repeat(lost(false), {}, { notify: false }), /^Error: CalDAV request failed: "socket hang up"$/);
+    });
+  });
+
   it('a read that fails after the write says so with the clause', async () => {
     const { text, writes } = await update([WITH_ANN], { series: true, title }, { onRead: () => ({ status: 503, body: '' }) });
     assert.equal(writes.length, 1);
