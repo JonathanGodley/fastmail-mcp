@@ -2410,6 +2410,8 @@ class MailGuardError extends Error {}
 /** Refuse a record that could mail anyone real: its organiser is this account, and everyone else in
  *  it is at `.invalid`. A line it cannot read is refused too. */
 function guardPeople(data) {
+  // A parser can take one for a line break, so the rest of a folded address would go unread here.
+  if (/\r(?!\n)/.test(data)) throw new MailGuardError('a record holds a carriage return on its own');
   const lines = unfold(data).split(/[\r\n]+/).filter(line => /^([\w-]+\.)?(ORGANIZER|ATTENDEE)/i.test(line) || /mailto:/i.test(line));
   const people = lines.map((line) => {
     const address = /^mailto:([^\s%]+@[^\s%]+)$/i.exec(wholeValue(line) ?? '')?.[1].toLowerCase();
