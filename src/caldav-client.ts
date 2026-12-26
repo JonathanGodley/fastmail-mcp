@@ -8163,7 +8163,7 @@ function decideSeriesNotify(request: SeriesPeopleRequest, scope: MailScope, next
   return {
     notify, outcome: { ...outcome!, ...(reason ? { reason } : {}) },
     // A series with no end is not one whose end cannot be read.
-    ended: { ended, endKnown: scope.of !== 'occurrence' || endMs !== undefined },
+    ended: { ended, endKnown: endMs !== undefined },
   };
 }
 
