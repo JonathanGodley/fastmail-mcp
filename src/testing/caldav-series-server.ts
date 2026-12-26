@@ -51,6 +51,8 @@ export interface SeriesServerOptions {
   /** Replaces the answer to a read by url. */
   onRead?: (writes: SentWrite[], urls: string[]) => FakeOverride | undefined;
   now?: number;
+  /** This account's scheduling addresses. */
+  addresses?: string[];
 }
 
 /** A body with what differs from run to run replaced: stamps, event ids and alarm ids. */
@@ -59,14 +61,14 @@ export const settledBody = (body: string): string[] => body.replace(/\r\n[ \t]/g
   .replace(/\d{10,}-[a-z0-9]+@fastmail-mcp/g, 'NEW').replace(/^UID:[0-9a-f-]{36}/gm, 'UID:alarm').split('\r\n');
 const settledUrl = (url: string) => url.replace(/\d{10,}-[a-z0-9]+(@|%40)fastmail-mcp/g, 'NEW');
 
-export function makeSeriesServer(stored: string, { starts, onWrite = lands, shows = blocks => blocks, onRead, now = Date.parse('2026-12-26T00:00:00Z') }: SeriesServerOptions) {
+export function makeSeriesServer(stored: string, { starts, onWrite = lands, shows = blocks => blocks, onRead, now = Date.parse('2026-12-26T00:00:00Z'), addresses = [LOGIN] }: SeriesServerOptions) {
   const held = new Map<string, { data: string; etag: string }>([[EVENT_URL, { data: stored, etag: '"v0"' }]]);
   const writes: SentWrite[] = [];
   /** Every request in order, the reads as a word. */
   const requests: Array<SentWrite | string> = [];
   const store = (url: string, data: string) => { held.set(url, { data, etag: `"v${writes.length}"` }); };
   const write = (sent: SentWrite) => { writes.push(sent); requests.push(sent); return sent; };
-  const stubs = scheduleAddressStubs([`mailto:${LOGIN}`]);
+  const stubs = scheduleAddressStubs(addresses.map(address => `mailto:${address}`));
   const client = new CalDAVCalendarClient({ username: LOGIN, password: 'x', now: () => now });
   (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: CAL_URL }], {
     ...stubs,

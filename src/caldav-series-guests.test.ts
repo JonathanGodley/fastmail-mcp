@@ -355,8 +355,50 @@ describe('changing who is on a repeating event', () => {
     const one = await update([SERIES, OWN], { occurrence: FOURTH, participants: [bob] });
     assert.deepEqual(people(one.writes[0]), [[organizer], [organizer], sorted(organizer, accepted, BOB)]);
     assert.ok(isMailing(one.writes[0]));
+    const unasked = await update([SERIES], { series: true, participants: [bob], notify: false });
+    assert.deepEqual(people(unasked.writes[0]), [sorted(organizer, silent(BOB))]);
     const ownLine = await update([inserted(SERIES, ORGANIZER)], { series: true, participants: [bob] });
     assert.deepEqual(people(ownLine.writes[0]), [sorted(ORGANIZER, `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`, BOB)]);
+  });
+
+  it('a block without the organizer gets it with every write that can mail', async () => {
+    const [bare, own] = [SERIES, inserted(OWN, ORGANIZER, ANN)];
+    const early = vevent(at('RECURRENCE-ID', '20270114T090000'), at('DTSTART', '20270114T093000'), 'DURATION:PT1H', 'SUMMARY:x', 'SEQUENCE:3', ORGANIZER, ANN);
+    const calls: Array<(client: ReturnType<typeof server>['client'], notify?: boolean) => Promise<unknown>> = [
+      (client, notify) => client.updateCalendarEvent(UID, { series: true, title, notify }), (client, notify) => client.updateCalendarEvent(UID, { occurrence: SIXTH, title, notify }),
+      (client, notify) => client.deleteCalendarEvent(UID, SIXTH, notify), (client, notify) => client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, title, notify }),
+      (client, notify) => client.deleteCalendarEvent(UID, undefined, notify, { fromOccurrence: FOURTH }),
+    ];
+    for (const [i, call] of calls.entries()) {
+      const mailing = server([bare, early, own]);
+      await call(mailing.client);
+      for (const write of mailing.writes) {
+        assert.ok(isMailing(write));
+        assert.ok(people(write).every(lines => lines.includes(ORGANIZER)), `call ${i}`);
+      }
+      const quiet = server([bare, early, own]);
+      await call(quiet.client, false);
+      assert.deepEqual(people(quiet.writes.at(-1)!)[0], [], `call ${i}, no mail`);
+    }
+  });
+
+  it('a new guest is refused where the login is not an address of this account, or theirs is not an address', async () => {
+    const made = server([SERIES], { addresses: ['alias@example.com'] });
+    for (const scope of [{ series: true }, { occurrence: FOURTH }, { fromOccurrence: FOURTH }]) {
+      await assert.rejects(() => made.client.updateCalendarEvent(UID, { ...scope, participants: [bob] }), /login|calendar addresses/i);
+      await assert.rejects(() => update([WITH_ANN], { ...scope, participants: [{ email: 'bob@example.com\r\nX:1' }] }), /InvalidInputError/);
+    }
+    assert.deepEqual(made.writes, []);
+  });
+
+  it('a long guest line is folded', async () => {
+    const guest = { email: 'bob@example.com', name: 'Bob '.repeat(30).trim() };
+    for (const scope of [{ series: true }, { occurrence: FOURTH }]) {
+      const { held } = await update([WITH_ANN], { ...scope, participants: [ann, guest] });
+      const lines = held.get(EVENT_URL)!.data.split('\r\n');
+      assert.ok(lines.some(line => line.startsWith('ATTENDEE;CN=Bob')));
+      assert.ok(lines.every(line => Buffer.byteLength(line) <= 75));
+    }
   });
 
   it('with notify false a new guest is marked silent, and one who was invited is left as stored', async () => {
@@ -586,6 +628,26 @@ describe('the approval prompt for a repeating event with guests', () => {
     assert.deepEqual([whole['4_added'], whole['4_removed']], ['bob@example.com (invited)', 'ann@example.com (cancelled)']);
     const later = (await prompt('update_calendar_event', { fromOccurrence: FOURTH, participants: ['bob@example.com'] }, [WITH_ANN])).shown;
     assert.deepEqual([later['4_added'], later['4_kept'], later['4_removed']], ['bob@example.com (invited)', undefined, told('ann')]);
+  });
+
+  it('heads each guest by the list the call names, and lists those on other occurrences alone apart', async () => {
+    const mixed = [WITH_ANN, inserted(OWN, ...PEOPLE, BOB)];
+    const headed = async (input: object, blocks = mixed) => {
+      const { shown } = await prompt('update_calendar_event', input, blocks);
+      return ['4_added', '4_kept', '4_removed', '4_on_other_occurrences'].map(key => shown[key]);
+    };
+    assert.deepEqual(await headed({ series: true, participants: [] }), [undefined, undefined, told('ann'), told('bob')]);
+    assert.deepEqual(await headed({ series: true, participants: ['ann@example.com', 'bob@example.com'] }), [told('bob'), told('ann'), undefined, undefined]);
+    // The earlier part keeps cat's occurrence, and the new series never had her.
+    const early = vevent(at('RECURRENCE-ID', '20270114T090000'), at('DTSTART', '20270114T093000'), 'DURATION:PT1H', 'SUMMARY:x', 'SEQUENCE:3', ORGANIZER, CAT);
+    assert.deepEqual(await headed({ fromOccurrence: FOURTH, title, participants: ['ann@example.com'] }, [WITH_ANN, early]), [undefined, told('ann'), undefined, told('cat')]);
+    assert.equal((await prompt('update_calendar_event', { fromOccurrence: FOURTH, title }, [WITH_ANN, early])).shown['4_guests'], `${told('ann')}, ${told('cat')}`);
+  });
+
+  it('a delete of one occurrence that cannot be planned says whether it may mail only where there is a guest', async () => {
+    const emails = async (blocks: string[][]) => (await prompt('delete_calendar_event', { occurrence: '2027-01-29T09:00:00' }, blocks)).shown['3_email'];
+    const cannotTell = 'cannot tell: the server could not plan this write now';
+    assert.deepEqual([await emails([inserted(SERIES, ORGANIZER)]), await emails([WITH_ANN]), await emails([inserted(SERIES, ORGANIZER), inserted(OWN, ORGANIZER, CAT)])], [undefined, cannotTell, cannotTell]);
   });
 
   it('shows a long list cut short, with how many more', async () => {

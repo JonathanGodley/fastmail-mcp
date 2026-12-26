@@ -499,7 +499,9 @@ input. `src/approval-preview.ts` puts them there
   its date, or where it is now and where the series had it. A delete of one shows the same two, and
   always asks. A guest taken off one occurrence, or off the later part of a series, who is still on
   another part of it shows as one who may be told, since that is what the server sends them
-  (measured for the web app's writes). A delete of one occurrence lists the guests of the series too.
+  (measured). A delete of one occurrence lists the guests of the series too. With `participants`, a guest
+  is headed added, kept or removed by the list the call names, and one who is on another occurrence
+  alone goes under `4_on_other_occurrences`.
   A write with `series: true` (#146) says "every occurrence" there, with the first one's start and
   where a move puts it, and always gets an `ask`, whether or not it mails anyone: it reaches every
   occurrence, past ones included. One whose every value the series already has says so as

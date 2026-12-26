@@ -2487,7 +2487,7 @@ function planWholeSeries(
   const unchanged = !raises && next.every((b, i) => quietState(b, login) === quietState(blocks[i], login));
   const now = raises ? icalNow() : undefined;
   const sequence = raisedSequence(blocks)! - (raises ? 0 : 1);
-  let data = editVEvents(stored, (_, i) => numberedBlock(next[i], sequence, now, lineEnding));
+  let data = organisedBlocks(editVEvents(stored, (_, i) => numberedBlock(next[i], sequence, now, lineEnding)), people.mail);
   if (endsRepeat) data = withoutVEvents(data, hasRecurrenceId);
   if (givesTimes || rule || endsRepeat) data = removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, rule ? 'refuse' : 'as-forever'));
   if (moves) data = inListedOrder(data, configuredZone);
@@ -7410,6 +7410,8 @@ export interface SchedulingFacts {
   silent: Participant[];
   /** A received copy whose ORGANIZER carries a SCHEDULE-AGENT other than SERVER, so Cyrus sends no reply. */
   organizerSilent?: true;
+  /** Another block of the record has a guest who is on neither list, or some block one that cannot be read. */
+  hasOtherGuests?: true;
   /** The event's end instant, when it can be placed. */
   endMs?: number;
   ended: boolean;
@@ -7805,11 +7807,14 @@ export function eventSchedulingFacts(
   const guests = [...attendeesByAddress(vevent)].filter(([key]) => !isSelf(key)).map(([, entry]) => entry.guest);
   const scheduled = role !== 'none' && !organizerSilent;
   const { endMs, ended } = veventEnd(withItsDates(vevent), configuredZone, nowMs);
+  const blocks = extractVEventBlocks(data);
+  const others = guestsOn(blocks, isSelf).length > guests.length || unreadableGuestsOn(blocks) > 0;
   return {
     role,
     mailed: scheduled ? guests.filter(g => !g.silent) : [],
     silent: guests.filter(g => g.silent),
     ...(organizerSilent ? { organizerSilent: true as const } : {}),
+    ...(others ? { hasOtherGuests: true as const } : {}),
     ...(endMs === undefined ? {} : { endMs }),
     ended,
     isSelf,
@@ -7915,7 +7920,8 @@ export type GuestFate = 'invited' | 'told' | 'cancelled' | 'silent' | 'not maile
 export interface GuestPlan {
   email: string;
   name?: string;
-  change: 'added' | 'kept' | 'removed';
+  /** What the call does to the list it names; `elsewhere`, a guest who is on another occurrence alone. */
+  change: 'added' | 'kept' | 'removed' | 'elsewhere';
   fate: GuestFate;
 }
 
@@ -8088,6 +8094,8 @@ interface SeriesMail {
   /** The requests go with scheduling on, so that nothing may be written back after the first of them. */
   isOn: boolean;
   outcome?: SchedulingOutcome;
+  /** The ORGANIZER line for each block without one: the server mails for a record only if its first block has it (derived from the Cyrus source, `add_attendees`). */
+  organizer?: string;
   plan: Omit<WritePlan, 'reminders'>;
 }
 
@@ -8112,24 +8120,31 @@ const guestsOn = (blocks: string[], isSelf: (key: string) => boolean) => [...att
 
 const unreadableGuestsOn = (blocks: string[]) => blocks.flatMap(block => parseAllICalProperties(block, 'ATTENDEE')).filter(line => !splitPropertyLine(line)).length;
 
+const organizerOn = (blocks: string[]): string | undefined => parseAllICalProperties(peopleAsOne(blocks), 'ORGANIZER')[0];
+
+const organisedBlocks = (data: string, { organizer }: SeriesMail) => (organizer === undefined ? data
+  : editVEvents(data, block => (hasICalProperty(block, 'ORGANIZER') ? block : replaceICalProperty(block, 'ORGANIZER', foldICalLine(organizer, detectLineEnding(data))))));
+
 const seriesHeaders = (mail: SeriesMail) => (mail.isOn ? {} : SUPPRESS_SCHEDULING);
 const seriesDeleteHeaders = (mail: SeriesMail) => (mail.isOn ? {} : SUPPRESS_SCHEDULING_DELETE);
 
 /** What a failure says of a call whose requests may have mailed the guests; nothing is written back after one. */
 const mayHaveMailed = (mail: SeriesMail) => (mail.isOn ? ' The guests may already have been mailed about it, and another try can mail them again.' : '');
 
-/** The guests' fates over a call that leaves `next` of `stored`, of which `others` stay as they are. */
-function seriesGuests(request: SeriesPeopleRequest, notify: boolean, { of, stored, others = [] }: MailScope, next: string[]): Pick<WritePlan, 'guests' | 'unreadableGuests'> {
+/** The guests' fates over a call that leaves `next` of `stored`, of which `others` stay as they are; `named` is the block whose list the call names. */
+function seriesGuests(request: SeriesPeopleRequest, notify: boolean, { stored, others = [] }: MailScope, next: string[], named?: { was: string; is: string }): Pick<WritePlan, 'guests' | 'unreadableGuests'> {
   const isSelf = (key: string) => request.own?.has(key) ?? false;
   const storedRole = request.isOrganised ? 'organised' : 'none';
   const planned = planGuests(peopleAsOne(stored), peopleAsOne(next), storedRole, 'organised', notify, { isSelf });
   const elsewhere = new Set(guestsOn(others, isSelf).map(([key]) => key));
   // One still on another part of the series is sent the series as it now is, not a cancellation.
   const guests = planned.guests.map(g => (g.fate === 'cancelled' && elsewhere.has(calendarAddressKey(`mailto:${g.email}`)) ? { ...g, fate: 'told' as const } : g));
-  if (of === 'fromOccurrence') {
-    const known = new Set(guests.map(g => calendarAddressKey(`mailto:${g.email}`)));
-    const earlier = planGuests(peopleAsOne(others), peopleAsOne(others), storedRole, 'organised', notify, { isSelf }).guests;
-    guests.push(...earlier.filter(g => !known.has(calendarAddressKey(`mailto:${g.email}`))));
+  if (named) {
+    const [was, is] = [named.was, named.is].map(block => new Set(guestsOn([block], isSelf).map(([key]) => key)));
+    for (const guest of guests) {
+      const key = calendarAddressKey(`mailto:${guest.email}`);
+      guest.change = was.has(key) ? (is.has(key) ? 'kept' : 'removed') : is.has(key) ? 'added' : 'elsewhere';
+    }
   }
   return { guests, unreadableGuests: Math.max(planned.unreadableGuests, unreadableGuestsOn(stored)) };
 }
@@ -8156,7 +8171,10 @@ function decideSeriesNotify(request: SeriesPeopleRequest, scope: MailScope, next
 function seriesDeleteMail(request: SeriesPeopleRequest, scope: MailScope, next: string[] = []): SeriesMail {
   if (guestsOn(scope.stored, key => request.own?.has(key) ?? false).length + unreadableGuestsOn(scope.stored) === 0) return NO_MAIL;
   const { notify, outcome, ended } = decideSeriesNotify(request, scope, next, false);
-  return { isOn: notify, outcome, plan: { notify, outcome, role: 'organised', ...ended, ...seriesGuests(request, notify, scope, next) } };
+  return {
+    isOn: notify, outcome, ...(notify ? { organizer: organizerOn([...scope.stored, ...(scope.others ?? [])]) } : {}),
+    plan: { notify, outcome, role: 'organised', ...ended, ...seriesGuests(request, notify, scope, next) },
+  };
 }
 
 /** Whether a call that turns `was` into `next` changes at most reminders and free/busy, which the server mails no one about (measured). */
@@ -8166,12 +8184,11 @@ const isQuietChange = (was: string[], next: string[]) => !next.some((block, i) =
  * The guest lists a change leaves on `next`, the blocks `was` became, and what it asks of the
  * server's scheduling. A new list goes to the blocks that had the one on `was[main]`, as the web
  * app's does (docs/fastmail-action-availability.md, "A series with guests"); a guest who stays keeps
- * their stored line, answer included. `organizer` is set where the event had none: the server
- * mails for a record only if its first block names one (derived from the Cyrus source, `add_attendees`).
+ * their stored line, answer included.
  */
 function changeSeriesPeople(
   request: SeriesPeopleRequest, scope: MailScope, was: string[], next: string[], main: number, left: (next: string[]) => string[] = blocks => blocks,
-): { next: string[]; mail: SeriesMail; organizer?: string } {
+): { next: string[]; mail: SeriesMail } {
   const isSelf = (key: string) => request.own?.has(key) ?? false;
   const { participants, notifyArg } = request;
   const unreadable = unreadableGuestsOn(scope.stored);
@@ -8183,7 +8200,7 @@ function changeSeriesPeople(
   const gainsFirst = stored.length + unreadable === 0;
   const decided = decideSeriesNotify(request, scope, left(next), gainsFirst);
   const { cn, login } = request.organizer;
-  const organizer = parseAllICalProperties(peopleAsOne(scope.stored.concat(scope.others ?? [])), 'ORGANIZER')[0] ?? `ORGANIZER${cn}:mailto:${login}`;
+  const organizer = organizerOn([...scope.stored, ...(scope.others ?? [])]) ?? `ORGANIZER${cn}:mailto:${login}`;
   const listOf = (block: string) => guestsOn([block], isSelf).map(([key]) => key).sort().join('\n');
   const list = listOf(was[main]);
   const [silenced, unsilenced] = [new Set<string>(), new Set<string>()];
@@ -8216,9 +8233,8 @@ function changeSeriesPeople(
       });
     }
     if (after.join('\n') === lines.join('\n')) return block;
-    let out = removeAllICalProperties(block, 'ATTENDEE');
-    if (after.length > 0) out = insertBeforeEndVEvent(out, after.map(line => foldICalLine(line, lineEnding)).join(lineEnding));
-    return hasICalProperty(out, 'ORGANIZER') ? out : replaceICalProperty(out, 'ORGANIZER', foldICalLine(organizer, lineEnding));
+    const out = removeAllICalProperties(block, 'ATTENDEE');
+    return after.length > 0 ? insertBeforeEndVEvent(out, after.map(line => foldICalLine(line, lineEnding)).join(lineEnding)) : out;
   });
 
   // A split is mailed to every guest of both series whatever it changes (measured).
@@ -8228,8 +8244,10 @@ function changeSeriesPeople(
     : { ...decided.outcome, ...(silenced.size ? { silentGuests: silenced.size } : {}), ...(unsilenced.size ? { unsilenced: unsilenced.size } : {}) };
   return {
     next: changed,
-    mail: { isOn: notify, outcome, plan: { notify, outcome, role: 'organised', ...decided.ended, ...seriesGuests(request, notify, scope, left(changed)) } },
-    ...(request.isOrganised ? {} : { organizer }),
+    mail: {
+      isOn: notify, outcome, ...(notify || !request.isOrganised ? { organizer } : {}),
+      plan: { notify, outcome, role: 'organised', ...decided.ended, ...seriesGuests(request, notify, scope, left(changed), { was: was[main], is: changed[main] }) },
+    },
   };
 }
 
@@ -10257,7 +10275,7 @@ export class CalDAVCalendarClient {
     // A new rule says itself how many there are.
     const { remaining, ...cutAt } = whole;
     const newEventId = newEventUid();
-    const earlier = cut.earlierWith(newEventId);
+    let earlier = cut.earlierWith(newEventId);
     const request: WholeSeriesRequest = {
       ...asked, rule, moveSeriesTo: true, login: this.config.username, nowMs: this.nowMs(), fromOccurrence: { stored: previousICalendar, earlier },
       people: await this.seriesPeopleRequest(client, match, eventId, own, asked.notify, fields.participants),
@@ -10267,6 +10285,7 @@ export class CalDAVCalendarClient {
     if ('reason' in later) throw refuse(later.reason);
     const change = planWholeSeries(tail, later, fields, request, configuredZone, refuse);
     const { reminderChanges, firstStart, mail } = change;
+    earlier = organisedBlocks(earlier, mail);
     const { keeps, shift } = toldOfFirst(tail, change.data, fields, request, change.shift, configuredZone);
     const told = toldChange({ ...change, shift }, later.master, configuredZone);
     const bothOn = datesOnBoth(earlier, change.data, configuredZone);
@@ -10364,10 +10383,11 @@ export class CalDAVCalendarClient {
     const { cut, own, told: from, now } = await this.cutAtOccurrence(client, match, eventId, named, 'delete-from', configuredZone);
     const ids = { eventId: ownUid(obj) || eventId, url: obj.url };
     // The web app links the series to a next one here too, under an id no record has (measured).
-    const data = cut.earlierWith(newEventUid());
+    let data = cut.earlierWith(newEventUid());
     const mail = seriesDeleteMail(await this.seriesPeopleRequest(client, match, eventId, own, notify), {
       of: 'series', stored: extractVEventBlocks(previousICalendar), end: () => seriesOver(previousICalendar, [previousICalendar], configuredZone, this.nowMs()),
     }, extractVEventBlocks(data));
+    data = organisedBlocks(data, mail);
     if (dryRun) {
       return { ...ids, plan: { ...mail.plan, series: { firstStart: { before: from.at, after: from.at }, dropped: from.parts, from: { ...from, ...now } } } };
     }
@@ -10632,12 +10652,11 @@ export class CalDAVCalendarClient {
     const numbered = (b: string) => numberedBlock(b, sequence, now, lineEnding);
     const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
     const sentenceText = () => `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)}`;
-    const { organizer } = peopled;
     let data = editVEvents(previousICalendar, (b, at) => {
       if (at === editedAt) return numbered(block);
-      const other = numbered(organizer === undefined ? b : replaceICalProperty(b, 'ORGANIZER', foldICalLine(organizer, lineEnding)));
-      return editedAt === undefined && at === stored.length - 1 ? `${other}${lineEnding}${numbered(block)}` : other;
+      return editedAt === undefined && at === stored.length - 1 ? `${numbered(b)}${lineEnding}${numbered(block)}` : numbered(b);
     });
+    data = organisedBlocks(data, mail);
     if (mail.isOn) refuseContradictedZone(data, proven, 'update', title);
     if (startSide || endSide) data = inListedOrder(removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever')), configuredZone);
 
@@ -11308,6 +11327,7 @@ export class CalDAVCalendarClient {
       const numbered = numberedBlock(b, sequence, now, lineEnding);
       return hasRecurrenceId(b) || isExcluded ? numbered : insertBeforeEndVEvent(numbered, foldICalLine(`EXDATE${resolved.params}:${resolved.value}`, lineEnding));
     });
+    data = organisedBlocks(data, mail);
     if (isEdited) {
       const targetMs = expandedMs(resolved.target);
       data = inListedOrder(removeOrphanedVTimezones(withoutVEvents(data, b => hasRecurrenceId(b) && isNamed(b, targetMs)), previousICalendar), configuredZone);

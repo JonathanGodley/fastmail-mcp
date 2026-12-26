@@ -196,7 +196,7 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
   const of = (change: GuestPlan['change']) => guestList(plan.guests.filter(g => g.change === change));
   return {
     '3_email': email,
-    ...(byChange ? { '4_added': of('added'), '4_kept': of('kept'), '4_removed': of('removed') } : { '4_guests': guestList(plan.guests) }),
+    ...(byChange ? { '4_added': of('added'), '4_kept': of('kept'), '4_removed': of('removed'), '4_on_other_occurrences': of('elsewhere') } : { '4_guests': guestList(plan.guests) }),
   };
 }
 
@@ -309,8 +309,9 @@ async function eventFields(
   const from = args.fromOccurrence != null;
   const deletesOne = one && verb === 'delete' && !all && !from;
   let plan: WritePlan | undefined;
-  // On a series with no organizer it mails no one, planned or not.
-  let planned = deletesOne && scheduling.role === 'none';
+  // On a series with no organizer, or with no guest on any occurrence, it mails no one, planned or not.
+  const hasGuests = scheduling.mailed.length + scheduling.silent.length > 0 || scheduling.hasOtherGuests;
+  let planned = deletesOne && (scheduling.role === 'none' || (scheduling.role === 'organised' && !hasGuests));
   let refused: string | undefined;
   try {
     plan = verb === 'change'
