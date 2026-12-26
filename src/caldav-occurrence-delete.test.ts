@@ -37,7 +37,11 @@ type OnPut = (land: (as?: string) => void, sent: string, attempt: number) => unk
 const lands: OnPut = (land) => { land(); return { status: 204 }; };
 
 /** `shows` replaces what the server lists, `puts` being how many writes it has had; `addresses` are this account's own. */
-interface ServerOptions { onPut?: OnPut; shows?: (blocks: string[][], puts: number) => string[][] | undefined; addresses?: string[] }
+interface ServerOptions {
+  onPut?: OnPut;
+  shows?: (blocks: string[][], puts: number) => string[][] | undefined;
+  addresses?: string[];
+}
 
 function makeServer(stored: string, starts: string[], { onPut = lands, shows = blocks => blocks, addresses = [`mailto:${LOGIN}`] }: ServerOptions = {}) {
   const held = { data: stored, etag: '"v0"' };
@@ -272,6 +276,19 @@ describe('deleting one of two occurrences at one start', () => {
       await fails(lands, /^SeriesWriteError: Nothing was deleted: .* shows another occurrence of the series changed too\. The series was put back as it was\.$/);
     }
   });
+
+  it('the blocks keep their order where none is removed', async () => {
+    // In another order the server would list one at 14 January.
+    const away = vevent(at('RECURRENCE-ID', '20270114T090000'), at('DTSTART', '20270115T140000'), 'DURATION:PT1H', 'SUMMARY:Away', 'SEQUENCE:1');
+    const { blocks } = await deletes(record(SERIES, JOINED, away), THURSDAYS, '2027-01-07T09:00:00');
+    assert.deepEqual(blocks.map(b => property(b, 'SUMMARY')), ['SUMMARY:Planning', 'SUMMARY:Joined', 'SUMMARY:Away']);
+  });
+
+  it('one more at the edited one\'s start than the rule gives there is not taken for one it hid', async () => {
+    const extra = ['BEGIN:VEVENT', 'DTSTART:20270128T030000Z', 'DTEND:20270128T040000Z', 'RECURRENCE-ID:20270128T030000Z', 'SUMMARY:Planning', 'END:VEVENT'];
+    const { client } = makeServer(record(SERIES, FOURTH_EDITED), THURSDAYS, { shows: (blocks, puts) => (puts === 1 ? [...blocks, extra] : blocks) });
+    await assert.rejects(() => client.deleteCalendarEvent(UID, FOURTH), /shows another occurrence of the series changed too\. The series was put back as it was\.$/);
+  });
 });
 
 describe('deleting one occurrence: another must be found first', () => {
@@ -331,6 +348,20 @@ describe('deleting one occurrence: another must be found first', () => {
 });
 
 describe('deleting one occurrence: refusals of its own', () => {
+  const twice = (start: string) => (blocks: string[][]) => blocks.flatMap(b => (property(b, 'RECURRENCE-ID') === `RECURRENCE-ID:${instant(start)}` ? [b, b] : [b]));
+
+  it('one the server lists twice, but not one beside another it lists twice', async () => {
+    await refuses(record(SERIES), THURSDAYS, FOURTH, /cannot be used: the answer holds one occurrence more than once\./, { shows: twice('2027-01-27T22:00:00Z') });
+    await deletes(record(SERIES), THURSDAYS, FOURTH, { shows: twice('2027-01-20T22:00:00Z') });
+  });
+
+  it('not for an end this server cannot read, which stops an update', async () => {
+    const ends = swapped(SERIES, 'DURATION:PT1H', at('DTEND', '20270107T100000'));
+    const shows = (blocks: string[][]) => blocks.map(b => b.map(l => l.replace(/^DTEND:.*/, 'DTEND:soon')));
+    await deletes(record(ends), THURSDAYS, FOURTH, { shows });
+    await assert.rejects(() => makeServer(record(ends), THURSDAYS, { shows }).client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'x' }), /The end of that occurrence cannot be read/);
+  });
+
   it('two edited copies of it', async () => {
     await refuses(record(SERIES, FOURTH_EDITED, FOURTH_EDITED), THURSDAYS, FOURTH, /cannot be deleted here: it stores more than one edited copy of that occurrence\./);
   });
@@ -455,9 +486,9 @@ it('one is said to have moved by where a listing shows it, not by its digits', a
 });
 
 it('a dry run says which occurrence, its own title and where it is, and writes nothing', async () => {
-  const { client, puts } = makeServer(record(SERIES, swapped(FOURTH_EDITED, 'SUMMARY:Planning', 'SUMMARY:Own')), THURSDAYS);
+  const { client, puts } = makeServer(record(SERIES, swapped(FOURTH_EDITED, 'SUMMARY:Planning', 'SUMMARY:Own\\, long')), THURSDAYS);
   const plan = async (occurrence: string) => (await client.planCalendarDelete(UID, undefined, undefined, occurrence)).occurrence;
-  assert.deepEqual(await plan(FOURTH), { on: FOURTH, title: 'Own', now: '2027-01-28T14:00:00' });
+  assert.deepEqual(await plan(FOURTH), { on: FOURTH, title: 'Own, long', now: '2027-01-28T14:00:00' });
   assert.deepEqual(await plan('2027-01-07T09:00:00'), { on: '2027-01-07T09:00:00', title: 'Planning' });
   assert.equal(puts.length, 0);
 });

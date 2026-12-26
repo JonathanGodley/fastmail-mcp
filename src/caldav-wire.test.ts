@@ -228,7 +228,7 @@ describe('a success answer that is not a complete multistatus is an error (#239)
       assert.equal(result.occurrence?.failure, undefined);
     });
 
-    it(`does not confirm the delete when every range answers calendar data holding no event ${label}`, async () => {
+    it(`undoes the delete and fails when every range answers calendar data holding no event ${label}`, async () => {
       const { client } = setupSeries(({ written }) => (written ? seriesAnswer(props) : undefined));
       await assert.rejects(client.deleteCalendarEvent('series@fm', '2026-04-03T10:00:00Z'),
         { message: /^Nothing was deleted: .* shows another occurrence of the series changed too\./ });
