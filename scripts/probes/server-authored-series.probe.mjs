@@ -4,14 +4,14 @@
 // Fastmail as sent, expanded by Fastmail's server to the occurrences asked for, and shown by the
 // Fastmail web app as its own series would be. The first two are checked here; the third is a
 // person looking at a screen, so `create` and `cleanup` are two phases with that person in
-// between, as in `server-authored-events.probe.mjs`. ONE PHASE SENDS MAIL ON PURPOSE: `guests`. Three phases between them measure what a
-// later write to a stored series does: `tool` changes single occurrences of the series `create`
-// made through update_calendar_event, `app` does so on two series made by hand in the web app,
-// and `raw` writes the probe's own records. `tool` also makes six series of its own, removed at its
+// between, as in `server-authored-events.probe.mjs`. TWO PHASES SEND MAIL ON PURPOSE: `guests` and
+// `received`. Three phases between them measure what a later write to a stored series does: `tool`
+// changes single occurrences of the series `create` made through update_calendar_event, `app` does
+// so on two series made by hand in the web app, and `raw` writes the probe's own records. `tool` also makes six series of its own, removed at its
 // end: one on the calendar's default reminders, for one occurrence's own reminder, and five for
 // changes to a whole series. It checks each write's SEQUENCE and stamps against the table under
 // "The number and the stamps" in docs/reference/calendar.md, so it needs a build whose
-// update_calendar_event takes `series`, and stops before any write without one. Nine more need
+// update_calendar_event takes `series`, and stops before any write without one. Ten more need
 // only the calendar `create` minted:
 //
 //   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
@@ -63,13 +63,22 @@
 //           a person to answer (one not at all, one yes, one no) and then delete single occurrences of
 //           in the web app. Settles what Fastmail mails the organiser when one occurrence of a received
 //           repeating invitation is deleted there, which `mail` then reads. Refuses to add a second.
+//   received SENDS REAL MAIL, replies to an invented organiser at `probe.invalid`; each bounces back to
+//           this account. Settles what this server's own answers, edits and deletes of a repeating
+//           invitation store, and what the calendar server mails for each, read later with `mail`.
+//           Each case has an invitation of its own, as `invite3` writes them; where a case needs one
+//           answered before, it is written so, with scheduling off. Prints the class of the tool's
+//           answer and what it says of mail, then the blocks, rule, exclusions, numbers, this account's
+//           answer, free/busy and reminders stored before and after, and whether the stamps moved. Runs
+//           only when given `i-know-this-sends-mail`, on a build whose three tools take an occurrence
+//           and a series. Waits 10 seconds between calls. Removes all it makes but the bounces.
 //
 // One phase stands apart, needing neither that calendar nor a build:
 //
 //   mail    READ-ONLY. What Fastmail mailed for repeating events a person made and changed in the
 //           web app, with guests at the invented `guests.invalid`, and for answers to the organiser
-//           of the `invite` and `invite3` phases, at `probe.invalid`: each such message bounces back. Reads the
-//           account's mail received since a given time and matching the title prefix or either
+//           of the `invite`, `invite3` and `received` phases, at `probe.invalid`: each such message
+//           bounces back. Reads the account's mail received since a given time and matching the title prefix or either
 //           domain, through one function that refuses any JMAP method but Email/query, Email/get
 //           and Email/parse, plus downloads of the matched messages' parts. Marks and moves
 //           nothing. A bounce can lag, so a message missing from a run is not proof that none went.
@@ -92,6 +101,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs guests i-know-this-sends-mail [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite3 [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs received i-know-this-sends-mail [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
 //
@@ -111,11 +121,13 @@
 // mints a fresh collection on every run, with no fallback, and addresses its writes by that URL.
 // Anything else is refused, non-zero.
 //
-// MAIL: `guests` SENDS IT. In code, before any request that could mail: every attendee it writes, and
+// MAIL: `received` SENDS IT, to its invented organiser: in code, before any request that could mail,
+// the organiser is at `.invalid` and every attendee is too or is this account, or the phase ends there.
+// `guests` SENDS IT, to its invented guests. In code, before any request that could mail: every attendee it writes, and
 // every one on the record a tool is about to change, is at `.invalid` or is this account as its
-// organiser, or the phase ends there; its own PUTs and deletes turn scheduling off, so only the call
-// under test can mail. A run that is killed leaves a record with guests: `cleanup` removes it without
-// mail, and deleting it in the web app would mail them.
+// organiser, or the phase ends there. The PUTs and deletes of both turn scheduling off, so only the
+// call under test can mail. A run that is killed leaves a record: `cleanup` removes it without mail,
+// and deleting it in the web app would mail.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
 // `invite` and `invite3` write participants (an attendee can make the server send real mail, see the
@@ -150,7 +162,8 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'split', 'delete1', 'guests', 'invite', 'invite3', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'split', 'delete1', 'guests', 'invite', 'invite3', 'received', 'cleanup', 'mail'];
+const MAILING_MODES = ['guests', 'received'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 
 if (!USERNAME || !PASSWORD) {
@@ -163,16 +176,17 @@ const MODE = process.argv[2];
 if (!MODES.includes(MODE)) {
   console.error(`FAIL  first argument must be one of ${MODES.join(', ')}.`);
   console.error(`      ${SCRIPT} <phase> [calendarName]`);
-  console.error(`      ${SCRIPT} guests ${MAIL_CONFIRMATION} [calendarName]`);
+  console.error(`      ${SCRIPT} <${MAILING_MODES.join('|')}> ${MAIL_CONFIRMATION} [calendarName]`);
   console.error(`      ${SCRIPT} mail <sinceISO> [titlePrefix]`);
   process.exit(1);
 }
-if (MODE === 'guests' && process.argv[3] !== MAIL_CONFIRMATION) {
-  console.error('FAIL  guests sends real mail from this account, which bounces back to it. Nothing was requested. To run it:');
-  console.error(`      ${SCRIPT} guests ${MAIL_CONFIRMATION} [calendarName]`);
+const SENDS_MAIL = MAILING_MODES.includes(MODE);
+if (SENDS_MAIL && process.argv[3] !== MAIL_CONFIRMATION) {
+  console.error(`FAIL  ${MODE} sends real mail from this account, which bounces back to it. Nothing was requested. To run it:`);
+  console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION} [calendarName]`);
   process.exit(1);
 }
-const CAL_NAME = process.argv[MODE === 'guests' ? 4 : 3] || 'MCP series probe calendar';
+const CAL_NAME = process.argv[SENDS_MAIL ? 4 : 3] || 'MCP series probe calendar';
 const printCleanupCommand = (print = console.log) => {
   print(`  ${SCRIPT} cleanup ${JSON.stringify(CAL_NAME)}`);
   print('  Once `invite` has run, use only a version of this probe that has that phase: the `cleanup` of an');
@@ -657,7 +671,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw to raw5, split, delete1, guests, invite, invite3: what a write to a stored series does
+// --- tool, app, raw to raw5, split, delete1, guests, invite, invite3, received: what a write to a stored series does
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -681,8 +695,8 @@ async function section(title, run) {
   }
 }
 
-/** A message without the ids and addresses in it: they are always quoted or a URL. */
-const scrubbed = message => redact(message).replace(/"[^"]*"/g, '"..."').replace(/\s+/g, ' ');
+/** A message without the ids and addresses in it: each is quoted or a URL, but for the id create gives. */
+const scrubbed = message => redact(message).replace(/[^\s"]+@fastmail-mcp\b/g, '<id>').replace(/"[^"]*"/g, '"..."').replace(/\s+/g, ' ');
 const publishable = message => scrubbed(message).slice(0, 1000);
 
 /** The one collection `create` minted under this name. With several, nothing says which holds the
@@ -1320,7 +1334,7 @@ const DEFAULTS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
 
 async function writeRaw(method, url, body, headers = {}) {
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
-  if (MODE === 'guests' && body !== undefined) guardPeople(body);
+  if (SENDS_MAIL && body !== undefined) guardPeople(body);
   return dav(method, url, {
     body, headers: { ...(body === undefined ? {} : { 'Content-Type': 'text/calendar; charset=utf-8' }), ...headers, 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' },
   });
@@ -1405,7 +1419,7 @@ async function withRawRecords(calendarUrl, run) {
 /** The records this run made to remove: by UID, or by the title of any block when this server made them. */
 const rawRecordsLeft = async calendarUrl => (await fetchResources(calendarUrl)).filter(({ data }) => recordBlocks(data).some((block) => {
   const [uid, title] = ['UID', 'SUMMARY'].map(name => prop(block, name) ?? '');
-  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (/^SUMMARY:MCP-146 (raw2|tool|split|delete1|guests) /.test(title) && title.endsWith(RUN));
+  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (/^SUMMARY:MCP-146 (raw2|tool|split|delete1|guests|recv) /.test(title) && title.endsWith(RUN));
 })).map(({ href }) => abs(href));
 
 /** Two texts of a record compared: byte for byte, else the property names that differ. */
@@ -1739,14 +1753,24 @@ async function runRaw2(client, calendarUrl) {
 
 const INVITE_DOMAIN = 'probe.invalid';
 const inviteAddress = (who, name) => `mcp146-${who}-${name}-${RUN}@${INVITE_DOMAIN}`.toLowerCase();
-/** The people of an invitation to this account (`me`, a mailto: URI), which it has not answered. */
-const inviteLines = (name, me, sequence) => [
+/** The people of an invitation to this account (`me`, a mailto: URI), with its answer. */
+const inviteLines = (name, me, sequence, answer = 'NEEDS-ACTION') => [
   `SEQUENCE:${sequence}`,
   `ORGANIZER;CN=Probe Organiser:mailto:${inviteAddress('org', name)}`,
   `ATTENDEE;CN=Probe Organiser;PARTSTAT=ACCEPTED;ROLE=CHAIR:mailto:${inviteAddress('org', name)}`,
   `ATTENDEE;CN=Probe Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:mailto:${inviteAddress('guest', name)}`,
-  `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:${me}`,
+  `ATTENDEE;PARTSTAT=${answer};RSVP=${answer === 'NEEDS-ACTION' ? 'TRUE' : 'FALSE'};ROLE=REQ-PARTICIPANT:${me}`,
 ];
+/** The event blocks of a weekly invitation of 8 whose 5th occurrence the organiser moved two hours:
+ *  the series' first change, which raises the number of every block. */
+const movedInvite = (name, title, first, me, answer) => {
+  const people = inviteLines(name, me, 1, answer);
+  const fifth = addDays(first, 28);
+  return [
+    [onDay('DTSTART', first), onDay('DTEND', first, '10:00'), 'RRULE:FREQ=WEEKLY;COUNT=8', `SUMMARY:${title}`, ...people],
+    [onDay('RECURRENCE-ID', fifth), onDay('DTSTART', fifth, '11:00'), onDay('DTEND', fifth, '12:00'), `SUMMARY:${title}`, ...people],
+  ];
+};
 
 /** The two invitations, each a list of event blocks. The organiser is never this account, which
  *  would make the server treat the guests as this account's to invite. */
@@ -1806,14 +1830,9 @@ async function runInvite3(calendarUrl) {
         return;
       }
       const [second, fifth] = [1, 4].map(weeks => addDays(first, 7 * weeks));
-      // A move by the organiser is the series' first change, which raises the number of every block.
-      const people = inviteLines(`inv3-${letter}`, me, 1);
       const uid = `mcp-146-invite3-${letter}-${RUN}`.toLowerCase();
       const url = new URL(`${uid}.ics`, calendarUrl).href;
-      const put = await writeRaw('PUT', url, recordText(uid, RAW_ZONE_DEFINITION, [
-        [onDay('DTSTART', first), onDay('DTEND', first, '10:00'), 'RRULE:FREQ=WEEKLY;COUNT=8', `SUMMARY:${title}`, ...people],
-        [onDay('RECURRENCE-ID', fifth), onDay('DTSTART', fifth, '11:00'), onDay('DTEND', fifth, '12:00'), `SUMMARY:${title}`, ...people],
-      ]), { 'If-None-Match': '*' });
+      const put = await writeRaw('PUT', url, recordText(uid, RAW_ZONE_DEFINITION, movedInvite(`inv3-${letter}`, title, first, me)), { 'If-None-Match': '*' });
       check(`${letter}: stored`, succeeded(put), outcomeOf(put));
       if (!succeeded(put)) return;
       const got = await dav('GET', url);
@@ -2456,8 +2475,9 @@ let ownAddresses = new Set();
 /** Ends the phase, before the request it was raised for. */
 class MailGuardError extends Error {}
 
-/** Refuse a record that could mail anyone real: its organiser is this account, and everyone else in
- *  it is at `.invalid`. A line it cannot read is refused too. */
+/** Refuse a record that could mail anyone real. For `guests` its organiser is this account and
+ *  everyone else in it is at `.invalid`; for `received` everyone but this account is, its organiser
+ *  included. A line it cannot read is refused too. */
 function guardPeople(data) {
   // A parser can take one for a line break, so the rest of a folded address would go unread here.
   if (/\r(?!\n)/.test(data)) throw new MailGuardError('a record holds a carriage return on its own');
@@ -2471,20 +2491,25 @@ function guardPeople(data) {
     return { isOrganiser: /^([\w-]+\.)?ORGANIZER/i.test(line), address };
   });
   const organisers = people.filter(({ isOrganiser }) => isOrganiser).map(({ address }) => address);
+  if (MODE === 'received') {
+    if (!organisers.length || !organisers.every(isUnreachable)) throw new MailGuardError('an invitation has no organiser at .invalid');
+    return;
+  }
   if (!organisers.every(address => ownAddresses.has(address))) throw new MailGuardError('a record is organised by someone else');
   if (!people.every(({ address }) => isUnreachable(address) || organisers.includes(address))) throw new MailGuardError('a record has a guest that is not at .invalid');
 }
 
-/** Refuse arguments that name an address other than the run's two guests. */
+/** Refuse arguments that name an address: any for `received`, one other than the run's two guests for `guests`. */
 function guardArguments({ eventId, calendarId, ...args }) {
+  const allowed = MODE === 'guests' ? GUESTS : [];
   const named = [...(args.participants ?? []).map(({ email }) => email), ...(JSON.stringify(args).match(ADDRESSES) ?? [])];
-  if (!named.every(address => GUESTS.includes(address) && isUnreachable(address))) throw new MailGuardError('a tool would be given an address that is not one of the two guests');
+  if (!named.every(address => allowed.includes(address) && isUnreachable(address))) throw new MailGuardError('a tool would be given an address that is not one of the invented guests');
 }
 
-/** The only way this phase calls a tool: on its own calendar, with what the call and the stored
- *  record name checked first. Without a `record`, the call makes one. */
-async function callWithGuests(client, raw, tool, args, record) {
-  if (!['create_calendar_event', 'update_calendar_event', 'delete_calendar_event'].includes(tool)) throw new MailGuardError('not a tool this phase calls');
+/** The only way a phase that mails calls a tool: on its own calendar, with what the call and the
+ *  stored record name checked first. Without a `record`, the call makes one. */
+async function callThatMails(client, raw, tool, args, record) {
+  if (![MODE === 'guests' ? 'create_calendar_event' : 'respond_to_calendar_event','update_calendar_event', 'delete_calendar_event'].includes(tool)) throw new MailGuardError('not a tool this phase calls');
   if (!isMinted(record ? new URL('.', record.url).href : args.calendarId)) throw new Error('refusing a write outside a collection this probe minted');
   const sent = record ? { ...args, eventId: record.url } : args;
   guardArguments(sent);
@@ -2494,8 +2519,9 @@ async function callWithGuests(client, raw, tool, args, record) {
 
 /** Whether an answer says the server was left to mail someone, and its sentences about mail. */
 function sayMail({ message }) {
-  const said = scrubbed(message).split(/(?<=\.)\s+/).filter(sentence => /\bmail|scheduling|invit|cancell/i.test(sentence)).join(' ');
+  const said = scrubbed(message).split(/(?<=\.)\s+/).filter(sentence => /\b(e?mail|scheduling|invit|cancell|organi[sz]er)/i.test(sentence)).join(' ');
   measured('it says someone was mailed', /scheduling was left on/i.test(said) ? 'yes: scheduling was left on'
+    : /may (have |be )?(been )?mail/i.test(said) ? 'yes: someone may be mailed'
     : /scheduling was suppressed|mail(s|ed)? no ?one/i.test(said) ? 'no: nobody was to be mailed' : 'it does not say in words this probe knows');
   console.log(`  its words: ${said || 'none about mail'}`);
 }
@@ -2574,7 +2600,7 @@ async function runGuests(client, calendarUrl) {
       stopped = true;
       await runCase(`${name}. ${what}`, `guests-${name}`, RAW_ZONE_DEFINITION, stored(name, count), async (record) => {
         if (record) await printGuestState(calendarUrl, raw, 'before');
-        const answer = await callWithGuests(client, raw, tool, { notify: true, ...args }, record);
+        const answer = await callThatMails(client, raw, tool, { notify: true, ...args }, record);
         const outcome = splitOutcome(answer);
         isGated = name === 'G18' && !['done', 'no answer'].includes(outcome);
         if (isGated) {
@@ -2599,7 +2625,141 @@ async function runGuests(client, calendarUrl) {
   for (const [name, scheduling, outcome, ...titles] of called) console.log(`  ${name}  ${[...new Set(titles)].filter(Boolean).join('  then  ')}  (${scheduling}, ${outcome})`);
 }
 
-/** `tool`, `app`, `raw2` to `raw4`, `split`, `delete1` and `guests` need the built server; `raw`, `raw5`, `invite` and `invite3` do not. */
+// --- received: this server's own answers, edits and deletes of a repeating invitation. SENDS MAIL.
+
+const MAIL_GAP_MS = 10_000;
+
+/** What a tool's answer says in words: an answer to an invitation comes as JSON, which lists this
+ *  account's addresses, so of that only the names of its fields and its other strings are kept. */
+function wordsOf(message) {
+  const end = message.lastIndexOf('}') + 1;
+  try {
+    const { answered, ...rest } = JSON.parse(message.slice(0, end));
+    return {
+      fields: [...(answered ? [`answered (${[answered].flat().length})`] : []), ...Object.keys(rest)],
+      outcome: rest.unchanged === true ? 'nothing written' : answered ? 'done' : 'unrecognised',
+      said: [...Object.values(rest).filter(value => typeof value === 'string'), message.slice(end)].join(' '),
+    };
+  } catch {
+    return { said: message };
+  }
+}
+
+const STAMPS_OF = block => STAMPS.map(name => valueOf(prop(block, name)) ?? 'none').join();
+/** What is stored of an invitation, but for who is in it; `before` holds the blocks to compare stamps with. */
+function printInvitation(when, blocks, before) {
+  if (blocks === undefined) return measured(`${when}, the record`, 'gone');
+  const perBlock = (label, say) => measured(`${when}, ${label} per block`, blocks.map(say).join(' | '));
+  const series = seriesBlock(blocks);
+  measured(`${when}, event blocks`, blocks.length);
+  for (const block of blocks) console.log(`  ${timesOf(block)}  ${titleLine(block)}`);
+  measured(`${when}, rule`, linesNamed(series?.lines ?? [], 'RRULE').map(line => shownLine(line)).join(' and ') || 'none');
+  measured(`${when}, exclusions`, blocks.flatMap(block => linesNamed(block.lines, 'EXDATE')).map(line => shownLine(line)).join(', ') || 'none');
+  perBlock('SEQUENCE', numberIn);
+  perBlock('this account\'s answer', ({ lines }) => linesNamed(lines, 'ATTENDEE')
+    .filter(line => ownAddresses.has((wholeValue(line) ?? '').replace(/^mailto:/i, '').toLowerCase()))
+    .map(line => /;PARTSTAT=([\w-]+)/i.exec(line)?.[1] ?? 'no PARTSTAT').join('+') || 'not listed');
+  perBlock('free/busy', block => (/^(OPAQUE|TRANSPARENT)$/.exec(valueOf(prop(block, 'TRANSP')) ?? '')?.[0] ?? 'none stored'));
+  perBlock('reminders', block => `${block.alarms.length}, ${triggersOf(block).filter(trigger => trigger === '-PT47M').length} of them the probe's`);
+  if (before) {
+    perBlock('stamps', (block) => {
+      const was = before.find(other => editedKey(other) === editedKey(block));
+      return was === undefined ? `a new block, ${STAMPS_OF(block) === STAMPS_OF(seriesBlock(before)) ? 'the series\' stamps' : 'stamps of its own'}`
+        : STAMPS_OF(was) === STAMPS_OF(block) ? 'as they were' : 'moved';
+    });
+  }
+  return undefined;
+}
+
+async function runReceived(client, calendarUrl) {
+  const own = await calendarAddresses(calendarUrl);
+  const me = await ownAddress();
+  ownAddresses = new Set(own.map(address => address.toLowerCase()));
+  const isListed = ownAddresses.has(me.replace(/^mailto:/i, '').toLowerCase());
+  check('the address invited is one of the calendar\'s own', isListed);
+  if (!isListed) return;
+
+  // Six weeks out: the server can send nothing for an event that has ended.
+  const first = addDays(msDate(Date.now()), 42);
+  const [plain, movedOne] = [1, 4].map(weeks => ({ occurrence: isoOf(keyOf(onDay('DTSTART', addDays(first, 7 * weeks)))) }));
+  const series = { series: true };
+  const [respond, update, remove] = ['respond_to_calendar_event', 'update_calendar_event', 'delete_calendar_event'];
+  const reminders = { reminders: [{ amount: 47, unit: 'minutes' }], replaceReminders: true };
+  const free = { transparency: 'free' };
+  const [accepted, declined] = ['ACCEPTED', 'DECLINED'];
+  const titled = name => `MCP-146 recv ${name} ${RUN}`;
+
+  /** Name, what is called, the tool, its arguments, and this account's answer beforehand. */
+  const cases = [
+    ['R01', 'accept, the series', respond, { ...series, response: 'accepted' }],
+    ['R02', 'decline, the series', respond, { ...series, response: 'declined' }],
+    ['R03', 'accept, one plain occurrence', respond, { ...plain, response: 'accepted' }],
+    ['R04', 'decline, the occurrence the organiser moved', respond, { ...movedOne, response: 'declined' }],
+    ['R05', 'tentative, one plain occurrence of an accepted series', respond, { ...plain, response: 'tentative' }, accepted],
+    ['R06', 'only the reminders, one occurrence', update, { ...plain, ...reminders }],
+    ['R07', 'only the reminders, the series', update, { ...series, ...reminders }],
+    ['R08', 'only free/busy, one occurrence', update, { ...plain, ...free }],
+    ['R09', 'only free/busy, the series', update, { ...series, ...free }],
+    ['R10', 'the title of the series, to be refused', update, { ...series, title: `MCP-146 recv R10 changed ${RUN}` }],
+    ['R11', 'the reminders from one occurrence on, to be refused', update, { fromOccurrence: plain.occurrence, ...reminders }],
+    ['R12', 'delete a plain occurrence, series unanswered', remove, plain],
+    ['R13', 'delete the occurrence the organiser moved, series unanswered', remove, movedOne],
+    ['R14', 'delete a plain occurrence, series accepted', remove, plain, accepted],
+    ['R15', 'delete a plain occurrence, series declined', remove, plain, declined],
+    ['R16', 'the control: delete a plain occurrence with notify: false, series accepted, which must mail nobody', remove, { ...plain, notify: false }, accepted],
+    ['R17', 'delete the series, unanswered', remove, series],
+    ['R18', 'delete the series, accepted', remove, series, accepted],
+    ['R19', 'the control: delete the series with notify: false, accepted, which must mail nobody', remove, { ...series, notify: false }, accepted],
+  ];
+
+  let stopped = false;
+  let lastEnded = -Infinity;
+  const startedAt = new Date().toISOString();
+  const called = [];
+  await withCases(calendarUrl, async (raw, runCase) => {
+    for (const [name, what, tool, args, answered] of cases) {
+      if (stopped) break;
+      // Only a case that ran to its end, on a server that answered, lets the next one mail.
+      stopped = true;
+      await runCase(`${name}. ${what}`, `recv-${name}`, RAW_ZONE_DEFINITION, movedInvite(`recv-${name}`, titled(name), first, me, answered), async (record) => {
+        const { text: was } = await raw.read(record);
+        const before = recordBlocks(was);
+        printInvitation('before', before);
+        // Replies are told apart by when they came, to the second.
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, lastEnded + MAIL_GAP_MS - Date.now())));
+        const at = new Date().toISOString();
+        const answer = await callThatMails(client, raw, tool, args, record);
+        lastEnded = Date.now();
+        const words = wordsOf(answer.message);
+        const outcome = answer.failed || !words.outcome ? splitOutcome(answer) : words.outcome;
+        called.push([name, at, args.notify === false ? 'notify: false' : 'notify not passed', outcome, titled(name)]);
+        measured('called at', `${at}, ${clockIn(Date.parse(at), RAW_ZONE)} in ${RAW_ZONE}`);
+        if (outcome === 'no answer') return;
+        measured('the tool\'s answer', ['done', 'nothing written'].includes(outcome) ? outcome : `${outcome}: ${firstSentence(words.said)}`);
+        if (words.fields) measured('the fields of its answer', publishable(words.fields.join(', ')));
+        sayMail({ message: words.said });
+
+        const got = await dav('GET', record.url);
+        if (!succeeded(got) && got.status !== 404) throw new Error(`GET of the record after the call answered ${outcomeOf(got)}`);
+        const isThere = got.status !== 404;
+        printInvitation('after', isThere ? recordBlocks(got.text) : undefined, before);
+        if (['R10', 'R11'].includes(name)) check(`${name}: refused`, outcome === 'refused');
+        if (outcome === 'refused') check(`${name}: the record is as it was, as a refusal means`, isThere && got.text === was);
+        stopped = false;
+      });
+    }
+  });
+  if (stopped) check('every case was run', false, `the phase stopped after ${called.length} of ${cases.length} calls`);
+  if (!called.length) return;
+  console.log(`\nRun stamp ${RUN}. The calls, each about a title of its own:`);
+  for (const [name, at, notify, outcome, title] of called) console.log(`  ${name}  ${at}  ${title}  (${notify}, ${outcome})`);
+  console.log('To read what was mailed, with this prefix as spelled; a bounce can lag:');
+  console.log(`  ${SCRIPT} mail ${startedAt} "MCP-146 recv "`);
+  console.log('To remove the calendar, with everything in it, mailing nobody:');
+  printCleanupCommand();
+}
+
+/** `tool`, `app`, `raw2` to `raw4`, `split`, `delete1`, `guests` and `received` need the built server; `raw`, `raw5`, `invite` and `invite3` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -2632,6 +2792,20 @@ async function runWrites() {
         return;
       }
     }
+    if (MODE === 'received') {
+      const lacking = Object.entries({
+        respond_to_calendar_event: ['response', 'occurrence', 'series'],
+        update_calendar_event: ['occurrence', 'series', 'fromOccurrence', 'reminders', 'replaceReminders', 'transparency'],
+        delete_calendar_event: ['occurrence', 'series', 'notify'],
+      }).flatMap(([name, wanted]) => {
+        const has = tools.find(tool => tool.name === name)?.inputSchema?.properties ?? {};
+        return wanted.filter(argument => !(argument in has)).map(argument => `${name} ${argument}`);
+      });
+      if (lacking.length) {
+        check('the built server\'s calendar tools take every argument this phase passes', false, `no call was made, for want of ${lacking.join(', ')}: build a version that has them first`);
+        return;
+      }
+    }
     // Without it a delete would take the whole series.
     if (MODE === 'delete1' && !('occurrence' in (remove?.inputSchema?.properties ?? {}))) {
       check('the built server\'s delete_calendar_event takes occurrence', false, 'no call was made: build a version that has it first');
@@ -2648,7 +2822,7 @@ async function runWrites() {
       console.error('\nStopping: nothing was written.');
       return;
     }
-    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3, raw4: runRaw4, split: runSplit, delete1: runDelete1, guests: runGuests }[MODE](client, calendarUrl, zone);
+    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3, raw4: runRaw4, split: runSplit, delete1: runDelete1, guests: runGuests, received: runReceived }[MODE](client, calendarUrl, zone);
   } finally {
     client.close();
   }
