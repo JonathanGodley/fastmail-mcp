@@ -2194,8 +2194,8 @@ async function runRaw5(calendarUrl) {
 function splitOutcome({ failed, message, noAnswer }) {
   if (noAnswer) return 'no answer';
   const said = message.replace(/^(MCP error -?\d+: )?(Tool execution failed: )?/, '');
-  return /^(Not confirmed|Not as asked|Not removed|Nothing was (changed|written|deleted))/.exec(said)?.[0] ?? (failed ? 'refused'
-    : /^(Calendar event (updated|created|deleted)\.|Deleted the occurrence of|One occurrence deleted from|Repeating event deleted)/.test(said) ? 'done' : 'unrecognised');
+  return /^(Not confirmed|Not as asked|Not removed|Not declined|Nothing was (changed|written|deleted))/.exec(said)?.[0] ?? (failed ? 'refused'
+    : /^(Calendar event (updated|created|deleted)\.|Deleted the occurrence of|One occurrence deleted from|One occurrence of a repeating invitation declined|Repeating event deleted)/.test(said) ? 'done' : 'unrecognised');
 }
 
 /** One block's reminders: those the probe invented by action, trigger and whether the id line is the
@@ -2517,17 +2517,26 @@ async function callThatMails(client, raw, tool, args, record) {
   return callTool(client, tool, sent);
 }
 
-/** Print whether an answer says the server was left to mail someone, and its sentences about mail.
- *  Returns the first in a few words. */
-function sayMail({ message }) {
+/** What the result of an answer to an invitation means for mail: it has no words about it, so this is
+ *  from the description of `respond_to_calendar_event`. */
+const RESPOND_MAIL = {
+  answered: ['nothing in this result; the tool\'s description says the server emails the organizer a reply for each address answered', 'answered'],
+  unchanged: ['nothing in this result; the tool\'s description says an answer already given sends nothing', 'nothing sent'],
+};
+/** Print what an answer says of mail, never that any went, and its sentences about it. `result` is
+ *  the field an answer to an invitation came with. Returns the first in a few words. */
+function sayMail({ message, result }) {
   const said = scrubbed(message).split(/(?<=\.)\s+/).filter(sentence => /\b(e?mail|scheduling|invit|cancell|organi[sz]er)/i.test(sentence)).join(' ');
-  const [verdict, short] = /scheduling was left on/i.test(said) ? ['yes: scheduling was left on', 'scheduling on']
-    : /may (already )?(have |be )?(already )?(been )?mail/i.test(said) ? ['yes: someone may be mailed, or may have been', 'someone may be mailed']
-    : /scheduling was suppressed|mail(s|ed)? no ?one/i.test(said) ? ['no: nobody was to be mailed', 'scheduling off']
-    : ['it does not say in words this probe knows', 'nothing known said of mail'];
-  measured('it says someone was mailed', verdict);
+  const found = [
+    [/scheduling was left on/i, 'scheduling was left on, so the calendar server decides', 'scheduling on'],
+    [/may be mailed/i, 'someone may be mailed', 'someone may be mailed'],
+    [/may (already )?have (already )?(been )?mailed/i, 'someone may already have been mailed', 'someone may have been mailed'],
+    [/scheduling was suppressed|mail(s|ed)? no ?one/i, 'scheduling was suppressed, so nobody was to be mailed', 'scheduling off'],
+  ].filter(([words]) => words.test(said)).map(([, ...says]) => says);
+  if (!found.length) found.push(RESPOND_MAIL[result] ?? ['nothing in words this probe knows', 'nothing known said of mail']);
+  measured('what it says of mail', found.map(([verdict]) => verdict).join('; '));
   console.log(`  its words: ${said || 'none about mail'}`);
-  return short;
+  return found[0][1];
 }
 
 async function printGuestState(calendarUrl, raw, when) {
@@ -2640,11 +2649,16 @@ const MAIL_GAP_MS = 10_000;
 function wordsOf(message) {
   const end = message.lastIndexOf('}') + 1;
   try {
-    const { answered, ...rest } = JSON.parse(message.slice(0, end));
+    const { answered, unconfirmed, ...rest } = JSON.parse(message.slice(0, end));
+    const failure = unconfirmed?.failure;
+    const isUnchanged = rest.unchanged === true;
     return {
-      fields: [...(answered ? [`answered (${[answered].flat().length})`] : []), ...Object.keys(rest)],
-      outcome: rest.unchanged === true ? 'nothing written' : answered ? 'done' : 'unrecognised',
-      said: [...Object.values(rest).filter(value => typeof value === 'string'), message.slice(end)].join(' '),
+      fields: [...(answered ? [`answered (${[answered].flat().length})`] : []), ...(unconfirmed ? ['unconfirmed'] : []),
+        ...Object.entries(rest).map(([name, value]) => (typeof value === 'number' ? `${name} (${value})` : name))],
+      // `unconfirmed` also holds the stored record, which names people.
+      outcome: failure !== undefined ? splitOutcome({ message: failure }) : isUnchanged ? 'nothing written' : answered ? 'done' : 'unrecognised',
+      result: failure !== undefined ? undefined : isUnchanged ? 'unchanged' : answered && 'answered',
+      said: [failure, ...Object.values(rest), message.slice(end)].filter(value => typeof value === 'string').join(' '),
     };
   } catch {
     return { said: message };
@@ -2743,7 +2757,7 @@ async function runReceived(client, calendarUrl) {
         if (outcome === 'no answer') return;
         measured('the tool\'s answer', ['done', 'nothing written'].includes(outcome) ? outcome : `${outcome}: ${firstSentence(words.said)}`);
         if (words.fields) measured('the fields of its answer', publishable(words.fields.join(', ')));
-        sayMail({ message: words.said });
+        sayMail({ message: words.said, result: words.result });
 
         const got = await dav('GET', record.url);
         if (!succeeded(got) && got.status !== 404) throw new Error(`GET of the record after the call answered ${outcomeOf(got)}`);
