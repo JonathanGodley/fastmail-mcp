@@ -252,7 +252,7 @@ describe('deleting one of two occurrences at one start', () => {
 
   it('a hidden one the write did not take is seen, though the server\'s own list never changes', async () => {
     const { client, puts } = makeServer(record(SERIES, JOINED), THURSDAYS, { onPut: () => ({ status: 204 }) });
-    await assert.rejects(() => client.deleteCalendarEvent(UID, SECOND), /^Error: Nothing was deleted: .* still lists that occurrence\. The series is stored as it was\.$/);
+    await assert.rejects(() => client.deleteCalendarEvent(UID, SECOND), /^SeriesWriteError: Nothing was deleted: .* still lists that occurrence\. The series is stored as it was\.$/);
     assert.equal(puts.length, 1);
   });
 });
@@ -341,7 +341,7 @@ describe('deleting one occurrence: judged by a reading after the write', () => {
   it('another occurrence\'s reminders changed: the earlier record is put back, and the call fails', async () => {
     const { client, held, puts } = makeServer(STORED, THURSDAYS, { shows: (blocks, n) => (n === 0 ? blocks : reminded(blocks)) });
     await assert.rejects(() => client.deleteCalendarEvent(UID, FOURTH),
-      { message: `Nothing was deleted: ${text} could not be deleted as asked, because after the write the calendar server shows another occurrence of the series changed too. The series was put back as it was.` });
+      { name: 'SeriesWriteError', message: `Nothing was deleted: ${text} could not be deleted as asked, because after the write the calendar server shows another occurrence of the series changed too. The series was put back as it was.` });
     assert.equal(held.data, STORED);
     assert.deepEqual(puts[1].headers, puts[0].headers);
     assert.equal(puts[1].calendarObject.etag, '"v1"', 'only what this call wrote is written over');
@@ -355,7 +355,7 @@ describe('deleting one occurrence: judged by a reading after the write', () => {
     ['the reading fails', { shows: (blocks, n) => (n === 0 ? blocks : undefined) },
       'Not confirmed: the series "Planning" now carries an exclusion for 2027-01-28T09:00:00 (written in zone "Australia/Sydney"), but the read that would confirm it failed, so whether occurrence "2027-01-28T09:00:00" is gone is unknown; check the series with list_calendar_events.'],
     ['the write gave an error, and the reading fails', { onPut: () => { throw new Error('socket hang up'); }, shows: (blocks, n) => (n === 0 ? blocks : undefined) },
-      `Not confirmed: the write that deletes ${text} gave an error (CalDAV request failed: "socket hang up"), and the read that would confirm it failed, so whether it is gone is unknown; check the series with list_calendar_events.`],
+      `Not confirmed: the write that deletes ${text} gave an error (CalDAV request failed: "socket hang up"), and the read that would confirm it failed, so what became of it is unknown; check the series with list_calendar_events.`],
   ];
   for (const [label, options, failure] of cases) {
     it(`${label}: the result leads with that, and carries the record`, async () => {
@@ -376,6 +376,47 @@ describe('deleting one occurrence: judged by a reading after the write', () => {
       assert.equal(err.previousICalendar, `${STORED}\r\n`);
       return true;
     });
+  });
+
+  const recovers = (call: Promise<unknown>, message: RegExp | string) => assert.rejects(call, (err: unknown) => {
+    assert.ok(err instanceof SeriesWriteError, `expected SeriesWriteError, got ${err}`);
+    if (typeof message === 'string') assert.equal(err.message, message);
+    else assert.match(err.message, message);
+    assert.equal(err.previousICalendar, `${STORED}\r\n`);
+    return true;
+  });
+  // A request sent twice on its way can be stored the first time and refused the second.
+  for (const status of [400, 403, 404, 409, 412, 429]) {
+    for (const [which, occurrence] of [['an edited one', FOURTH], ['an unedited one', '2027-01-14T09:00:00']]) {
+      it(`a ${status} to ${which}, stored all the same: a success with the record, and a retry says it is already deleted`, async () => {
+        const { client, puts } = makeServer(STORED, THURSDAYS, { onPut: (land) => { land(); return { status }; } });
+        const result = await client.deleteCalendarEvent(UID, occurrence).catch((err: Error) => assert.fail(`refused: ${err.message}`));
+        assert.equal(result.occurrence?.failure, undefined);
+        assert.equal(result.occurrence?.previousICalendar, `${STORED}\r\n`);
+        await assert.rejects(client.deleteCalendarEvent(UID, occurrence), /is already deleted: the series excludes it\. Nothing was deleted\./);
+        assert.equal(puts.length, 1);
+      });
+
+      it(`a ${status} to ${which}, not stored: the refusal, with the record`, async () => {
+        const { client, puts } = makeServer(STORED, THURSDAYS, { onPut: () => ({ status }) });
+        await recovers(client.deleteCalendarEvent(UID, occurrence),
+          new RegExp(`^Failed to delete one occurrence: server returned ${status}.*\\. Nothing was deleted: the series read as unchanged just afterwards\\.$`));
+        assert.equal(puts.length, 1);
+      });
+
+      it(`a ${status} to ${which}, with something else stored: not confirmed, with the record`, async () => {
+        const { client, puts } = makeServer(STORED, THURSDAYS, { onPut: (land, sent) => { land(sent.replace(/SUMMARY:Planning/, 'SUMMARY:Elsewhere')); return { status }; } });
+        const result = await client.deleteCalendarEvent(UID, occurrence).catch((err: Error) => assert.fail(`refused: ${err.message}`));
+        assert.match(result.occurrence?.failure ?? '', new RegExp(`^Not confirmed: the write that deletes .* gave an error \\(.*${status}.*\\), and after it the calendar server shows another occurrence of the series changed too, so what became of it is unknown; `));
+        assert.equal(result.occurrence?.previousICalendar, `${STORED}\r\n`);
+        assert.equal(puts.length, 1, 'what is stored may not be this call\'s write');
+      });
+    }
+  }
+
+  it('"Nothing was deleted" after the write carries the record, put back or never changed', async () => {
+    await recovers(makeServer(STORED, THURSDAYS, { shows: (blocks, n) => (n === 0 ? blocks : reminded(blocks)) }).client.deleteCalendarEvent(UID, FOURTH), /^Nothing was deleted: .* The series was put back as it was\.$/);
+    await recovers(makeServer(STORED, THURSDAYS, { onPut: () => ({ status: 204 }) }).client.deleteCalendarEvent(UID, FOURTH), /^Nothing was deleted: .* The series is stored as it was\.$/);
   });
 });
 

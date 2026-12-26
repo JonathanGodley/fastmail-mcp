@@ -2996,7 +2996,7 @@ const textAsStored = (data: unknown) => (typeof data !== 'string' ? undefined : 
 /** A fetched record with its final line ending, which the CalDAV library trims, so that putting it back stores the same bytes. */
 const wholeRecord = (data: string) => (data.endsWith('\n') ? data : data + detectLineEnding(data));
 
-/** A write to a whole series, or to an occurrence and every later one, that was sent and not done, with the record as it was before it (#146). */
+/** A write to a series, in whole or in part, that was sent and not done, with the record as it was before it (#146). */
 export class SeriesWriteError extends Error {
   readonly previousICalendar: string;
   constructor(message: string, previousICalendar: string) {
@@ -10364,21 +10364,25 @@ export class CalDAVCalendarClient {
    * Write a record in which one occurrence is changed or deleted, and judge it by `check`, a reading
    * of the series: a write after which that differs from what was asked for is undone. A write that
    * gave an error may have been stored all the same, so it is judged by the same reading, and never undone.
+   * `readsRefusal` judges a refusal so too: a request sent twice on its way can be stored the first time and refused the second.
    */
   private async settleOccurrenceWrite(
     client: DAVClient, match: CalendarObjectMatch, data: string, operation: string, check: () => Promise<OccurrenceCheck>,
+    { readsRefusal = false }: { readsRefusal?: boolean } = {},
   ): Promise<SettledOccurrence> {
     // The series has no guests, so there is no one to mail.
     const put = (calendarObject: DAVCalendarObject) =>
       davCall(() => client.updateCalendarObject({ calendarObject, headers: { ...SUPPRESS_SCHEDULING, ...KEEP_DEFAULT_REMINDERS } }));
     let written: unknown;
     let putError: string | undefined;
+    let isRefusal = false;
     try {
       written = await put({ ...match.object, data });
       assertDavOk(written, operation);
     } catch (err) {
       const status = (written as { status?: number } | undefined)?.status;
-      if (status !== undefined && status < 500) throw err;
+      isRefusal = status !== undefined && status < 500;
+      if (isRefusal && !readsRefusal) throw err;
       putError = (err as Error).message;
     }
 
@@ -10386,6 +10390,7 @@ export class CalDAVCalendarClient {
     if ('unusable' in seen) return { state: 'unknown', putError, why: seen.unusable };
     const { mismatch } = seen;
     if (putError !== undefined && seen.isUnchanged) {
+      if (isRefusal) return { state: 'unchanged', message: `${putError}. Nothing was deleted: the series read as unchanged just afterwards.` };
       // A gateway can give up on a write the server goes on to store.
       return { state: 'unchanged', message: `${putError}. The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again.` };
     }
@@ -10918,12 +10923,13 @@ export class CalDAVCalendarClient {
         isUnchanged: isSameListing(before.shown, after.shown),
       };
     };
-    const settled = await this.settleOccurrenceWrite(client, match, data, 'delete one occurrence', check);
+    const settled = await this.settleOccurrenceWrite(client, match, data, 'delete one occurrence', check, { readsRefusal: true });
 
     const named = `occurrence "${echoCallerText(proven.named)}"`;
     const text = `${named} of "${echoCallerText(title)}"`;
-    if (settled.state === 'unchanged') throw new SeriesWriteError(settled.message, wholeRecord(previousICalendar));
-    if (settled.state === 'undone') throw new Error(`Nothing was deleted: ${text} could not be deleted as asked, because after the write the calendar server ${settled.mismatch}. The series ${settled.now}.`);
+    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(previousICalendar));
+    if (settled.state === 'unchanged') throw failed(settled.message);
+    if (settled.state === 'undone') throw failed(`Nothing was deleted: ${text} could not be deleted as asked, because after the write the calendar server ${settled.mismatch}. The series ${settled.now}.`);
     const exclusion = `an exclusion for ${describeExcludedOccurrence(resolved.display, resolved.written, resolved.writtenAs)}`;
     let failure: string | undefined;
     if (settled.state === 'not-undone') {
@@ -10933,7 +10939,7 @@ export class CalDAVCalendarClient {
         : `Not confirmed: after the write that deletes ${text} the calendar server ${settled.mismatch}, and the series was not shown to be put back as it was; check it with list_calendar_events.`;
     } else if (settled.state === 'unknown') {
       failure = settled.putError !== undefined
-        ? `Not confirmed: the write that deletes ${text} gave an error (${settled.putError}), and ${settled.why}, so whether it is gone is unknown; check the series with list_calendar_events.`
+        ? `Not confirmed: the write that deletes ${text} gave an error (${settled.putError}), and ${settled.why}, so what became of it is unknown; check the series with list_calendar_events.`
         : `Not confirmed: the series "${echoCallerText(title)}" now carries ${exclusion}, but ${settled.why}, so whether ${named} is gone is unknown; check the series with list_calendar_events.`;
     }
 

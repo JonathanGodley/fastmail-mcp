@@ -1001,16 +1001,17 @@ argument can fix, so it is re-thrown in the plain class with its own wording.
 pointing a different id at it, passing one of those, or doing the edit in the web client, all
 caller-side changes. `InternalError` would say a bare retry might work, and it never will: the
 event repeats, and it will still repeat next time. The delete-occurrence refusals that come before
-the write are `InvalidInputError` for the same reason. After it a refused PUT is a plain `Error`,
-and so is a write that was undone: the record is as it was, so there is nothing to recover. An
-occurrence still listed, or one the read could not show gone, is returned as a result that leads
-with `Not removed:` or `Not confirmed:` and still carries `previousICalendar`, because an error
-would drop the recovery copy of a write that happened. An update of one occurrence does the same.
-For both, a PUT that
-gets a 5xx or no answer may have been stored, so the same read decides: a success where the
-occurrence reads as asked, the PUT's own error where the series reads as before (saying the write may still
-land, since a gateway can give up on one the server goes on to store), and otherwise
-`Not confirmed:`. Nothing is undone there, since what is stored may not be this call's write.
+the write are `InvalidInputError` for the same reason. Once the write is sent, every
+outcome of the delete carries `previousICalendar`: what an edited occurrence had of its own is
+nowhere else. A write that was undone, or refused with the series read as it was, is a
+`SeriesWriteError` (below). An occurrence still listed, or one the read could not show gone, is
+returned as a result that leads with `Not removed:` or `Not confirmed:`. An update of one
+occurrence returns such results too, but its refused PUT and its undone write are plain `Error`s
+with no record. A PUT that gets a 5xx or no answer may have been stored, so the same read decides:
+a success where the occurrence reads as asked, the PUT's own error where the series reads as before
+(saying the write may still land, since a gateway can give up on one the server goes on to store),
+and otherwise `Not confirmed:`. The delete judges a refusal the same way. Nothing is undone there,
+since what is stored may not be this call's write.
 
 A write to a whole series is always read back, a success answer included, and is judged the same
 way. Its error is a `SeriesWriteError`, returned as an `isError` result rather than thrown, so that

@@ -5363,7 +5363,6 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
    */
   function makeClient(stored: string, instances: Instance[], options: {
     expand?: (params: FetchObjectsParams, written: string | undefined) => DAVCalendarObjectLike[] | Promise<DAVCalendarObjectLike[]>;
-    putStatus?: number;
     calendars?: Array<{ displayName: string; url: string }>;
     storedFor?: (calendarUrl: string) => DAVCalendarObjectLike[];
   } = {}) {
@@ -5384,7 +5383,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       }),
       updateCalendarObject: mock.fn(async (params: UpdateObjectParams) => {
         written = params.calendarObject.data;
-        return { status: options.putStatus ?? 204 };
+        return { status: 204 };
       }),
       deleteCalendarObject: mock.fn(async (_params: DeleteObjectParams) => ({ status: 204 })),
       // The follow-up read list_calendar_events makes of each listed resource's stored record.
@@ -5963,16 +5962,6 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
   });
 
   describe('after the write', () => {
-    it('surfaces a rejected PUT as an error', async () => {
-      const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES, { putStatus: 412 });
-      await assert.rejects(() => client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z'), (err: Error) => {
-        assert.equal(err.name, 'Error');
-        assert.match(err.message, /server returned 412/);
-        return true;
-      });
-      assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
-    });
-
     const WRITTEN = 'now carries an exclusion for 2026-09-05T09:00:00 \\(written in zone "Australia/Sydney"\\)';
 
     /** Run the golden delete with `after` answering every expand query made after the PUT. */
@@ -6033,7 +6022,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     it('an answer that does not hold the series is not taken for the occurrence being gone', async () => {
       const noEvent = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR';
       for (const answer of [[], [{ data: noEvent, url: EVENT_URL, etag: '"e"' }], [{ data: expandedBlob(GOLDEN_INSTANCES), url: CAL_URL + 'Weekly-copy.ics', etag: '"e"' }]]) {
-        await assert.rejects(() => afterWrite(() => answer), /^Error: Nothing was deleted: .* because after the write the calendar server shows another occurrence of the series changed too\. The series was put back as it was\.$/);
+        await assert.rejects(() => afterWrite(() => answer), /^SeriesWriteError: Nothing was deleted: .* because after the write the calendar server shows another occurrence of the series changed too\. The series was put back as it was\.$/);
       }
     });
   });
