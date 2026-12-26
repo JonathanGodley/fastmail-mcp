@@ -1,0 +1,81 @@
+// A write of one event that can mail its guests and then fails: what the caller is told of
+// whether it is stored, and of who may have been mailed (#304).
+
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { SeriesWriteError, type CalDAVCalendarClient } from './caldav-client.js';
+import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
+import { CAL_URL, SYDNEY, UID, inserted, lands, makeSeriesServer, record, type OnWrite, type SeriesServerOptions } from './testing/caldav-series-server.js';
+import { ANN, ORGANIZER, SINGLE, THURSDAYS } from './testing/series-calls.js';
+
+let zoneBefore: string | undefined;
+before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
+after(() => setDefaultTimezone(zoneBefore));
+
+const STORED = record([inserted(SINGLE, ORGANIZER, ANN)]);
+const GUESTS = [{ email: 'ann@example.com' }];
+type Call = (client: CalDAVCalendarClient, notify?: boolean) => Promise<{ eventId: string }>;
+const create: Call = (client, notify) => client.createCalendarEvent({ calendarId: CAL_URL, title: 'Once', start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00', participants: GUESTS, notify });
+const updates: Record<string, { call: Call; stored?: string }> = {
+  'a title': { call: (client, notify) => client.updateCalendarEvent(UID, { title: 'New', notify }) },
+  'the first guest': { call: (client, notify) => client.updateCalendarEvent(UID, { participants: GUESTS, notify }), stored: record([SINGLE]) },
+  'the last guest taken off': { call: (client, notify) => client.updateCalendarEvent(UID, { participants: [], notify }) },
+};
+const unread: Partial<SeriesServerOptions> = { onRead: () => ({ status: 503, body: '' }) };
+const lost = (isStored: boolean): OnWrite => (land) => { if (isStored) land(); throw new Error('socket hang up'); };
+const failure = async (call: Call, onWrite: OnWrite, { stored = STORED, notify, ...options }: Partial<SeriesServerOptions> & { stored?: string; notify?: boolean } = {}) => {
+  const made = makeSeriesServer(stored, { starts: THURSDAYS, onWrite, ...options });
+  return { ...made, err: await call(made.client, notify).then(() => undefined, (err: Error) => err) };
+};
+
+describe('a create that can mail and fails', () => {
+  const again = / Its guests may already have been mailed about it, and another try would make a second event and mail them again: look for event ID "\S+@fastmail-mcp" with get_calendar_event first\.$/;
+  it('is a success where the event reads as sent', async () => {
+    assert.equal((await failure(create, lost(true))).err, undefined);
+    assert.equal((await failure(create, (land) => { land(); return { status: 412 }; })).err, undefined);
+  });
+  it('says what was read of it, and that its guests may have been mailed', async () => {
+    const absent = await failure(create, lost(false));
+    assert.match(absent.err!.message, /^CalDAV request failed: "socket hang up"\. The event read as not stored just afterwards, but the write may still land\. /);
+    const unknown = await failure(create, lost(true), unread);
+    assert.match(unknown.err!.message, /^CalDAV request failed: "socket hang up", and the read that would show it failed, so whether the event is stored as asked is unknown\. /);
+    for (const { err, writes } of [absent, unknown]) {
+      assert.match(err!.message, again);
+      assert.equal(writes.length, 1);
+    }
+  });
+  it('gives the server\'s own error where it was refused and is not there, or could mail no one', async () => {
+    assert.equal((await failure(create, () => ({ status: 403 }))).err!.message, 'Failed to create calendar event: server returned 403');
+    assert.equal((await failure(create, lost(false), { notify: false })).err!.message, 'CalDAV request failed: "socket hang up"');
+  });
+});
+
+describe('an update of an event that does not repeat, which can mail and fails', () => {
+  const again = / Its guests may already have been mailed about it, and another try can mail them again: look for it with list_calendar_events first\.$/;
+  for (const [name, { call, stored = STORED }] of Object.entries(updates)) {
+    it(`${name}: is told by what is read back`, async () => {
+      assert.equal((await failure(call, lost(true), { stored })).err, undefined);
+      const [unchanged, unknown] = [await failure(call, lost(false), { stored }), await failure(call, lost(true), { stored, ...unread })];
+      assert.match(unchanged.err!.message, /The event read as unchanged just afterwards, but the write may still land\. /);
+      assert.match(unknown.err!.message, /so whether the event is stored as asked is unknown\. /);
+      for (const { err, writes } of [unchanged, unknown]) {
+        assert.match(err!.message, again);
+        assert.ok(err instanceof SeriesWriteError);
+        assert.equal(err.previousICalendar.trim(), stored);
+        assert.equal(writes.length, 1);
+      }
+      assert.equal((await failure(call, () => ({ status: 412 }), { stored })).err!.message, 'Failed to update calendar event: server returned 412');
+      assert.equal((await failure(call, lost(false), { stored, notify: false })).err!.message, 'CalDAV request failed: "socket hang up"');
+    });
+  }
+  it('with no guest is not read back, whatever notify says', async () => {
+    for (const stored of [record([SINGLE]), record([inserted(SINGLE, ORGANIZER)])]) {
+      const { err, requests } = await failure(updates['a title'].call, lost(false), { stored, notify: true });
+      assert.equal(err!.message, 'CalDAV request failed: "socket hang up"');
+      assert.equal(typeof requests.at(-1), 'object');
+    }
+  });
+  it('nothing is read after a success', async () => {
+    for (const call of [create, updates['a title'].call]) assert.equal(typeof (await failure(call, lands)).requests.at(-1), 'object');
+  });
+});

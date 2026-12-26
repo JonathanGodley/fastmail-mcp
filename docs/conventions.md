@@ -1023,8 +1023,9 @@ server's scheduling on only where the series has guests and `notify` is on (`Ser
 taking the new series of a split away, would be a second write, and mail the guests a second time.
 So the result says what is stored and that another try can mail them again, and what can be known
 beforehand is checked before such a write instead. A request the server refused, with a read that
-shows the series as it was, mailed no one and gets no such sentence. Making an event with guests
-repeat reads the record back only when its write failed (`sendMailedWrite`).
+shows the series as it was, mailed no one and gets no such sentence. Creating an event with guests,
+and updating or making repeat one that does not repeat, reads the record back only when that write
+failed (`sendMailedWrite`, #304).
 
 A write to a whole series is always read back, a success answer included, and is judged the same
 way. Its error is a `SeriesWriteError`, returned as an `isError` result rather than thrown, so that

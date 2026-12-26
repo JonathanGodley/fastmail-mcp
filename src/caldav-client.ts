@@ -3005,7 +3005,7 @@ const textAsStored = (data: unknown) => (typeof data !== 'string' ? undefined : 
 /** A fetched record with its final line ending, which the CalDAV library trims, so that putting it back stores the same bytes. */
 const wholeRecord = (data: string) => (data.endsWith('\n') ? data : data + detectLineEnding(data));
 
-/** A write to a series, in whole or in part, that was sent and not done, with the record as it was before it (#146). */
+/** A write to a series, in whole or in part, or one that can mail an event's guests, that was sent and not done, with the record as it was before it (#146, #304). */
 export class SeriesWriteError extends Error {
   readonly previousICalendar: string;
   constructor(message: string, previousICalendar: string) {
@@ -9756,13 +9756,17 @@ export class CalDAVCalendarClient {
     // Trailing CRLF per RFC 5545 §3.1.
     const ical = icalLines.join('\r\n') + '\r\n';
 
-    const createResp = await davCall(() => client.createCalendarObject({
+    const filename = `${uid}.ics`;
+    const send = () => client.createCalendarObject({
       calendar: targetCal,
-      filename: `${uid}.ics`,
+      filename,
       iCalString: ical,
       ...(hasGuests && !notify ? { headers: { ...SUPPRESS_SCHEDULING } } : {}),
-    }));
-    assertDavOk(createResp, 'create calendar event');
+    });
+    if (hasGuests && notify) {
+      const created = { calendar: targetCal, object: { url: `${targetCal.url}${filename}`, data: ical } };
+      await this.sendMailedWrite(client, created, undefined, ical, send, `another try would make a second event and mail them again: look for event ID "${uid}" with get_calendar_event first.`);
+    } else assertDavOk(await davCall(send), 'create calendar event');
 
     const scheduling: SchedulingOutcome | undefined = !hasGuests ? undefined : {
       notify,
@@ -10099,7 +10103,7 @@ export class CalDAVCalendarClient {
       const split = splitPropertyLine(line);
       return !split || !storedFacts.isSelf(calendarAddressKey(split.value));
     }));
-    if (rule && isMailed) await this.sendMailedWrite(client, matches[0], previousICalendar, data, send);
+    if (isMailed) await this.sendMailedWrite(client, matches[0], previousICalendar, data, send, 'another try can mail them again: look for it with list_calendar_events first.');
     else assertDavOk(await davCall(send), 'update calendar event');
 
     return {
@@ -10867,16 +10871,17 @@ export class CalDAVCalendarClient {
    * read back, and says that they may have been mailed. One that a read shows stored is no failure.
    */
   private async sendMailedWrite(
-    client: DAVClient, match: Pick<CalendarObjectMatch, 'calendar' | 'object'>, before: string | undefined, written: string, send: () => Promise<unknown>,
+    client: DAVClient, match: Pick<CalendarObjectMatch, 'calendar' | 'object'>, before: string | undefined, written: string, send: () => Promise<unknown>, retry: string,
   ): Promise<void> {
     const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: true, trustsSuccess: true });
     if (judged.state === 'done') return;
     if (judged.state === 'refused') throw new Error(judged.message);
     const { message } = judged.sendError!;
-    throw new SeriesWriteError(`${judged.state === 'unchanged'
+    const failure = `${judged.state === 'unchanged'
       ? `${message}. The event read as ${before === undefined ? 'not stored' : 'unchanged'} just afterwards, but the write may still land`
       : `${message}, and ${judged.why}, so whether the event is stored as asked is unknown`}. `
-      + 'Its guests may already have been mailed about it, and another try can mail them again: look for it with list_calendar_events first.', wholeRecord(before!));
+      + `Its guests may already have been mailed about it, and ${retry}`;
+    throw before === undefined ? new Error(failure) : new SeriesWriteError(failure, wholeRecord(before));
   }
 
   /**
