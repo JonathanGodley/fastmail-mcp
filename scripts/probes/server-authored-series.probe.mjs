@@ -2306,7 +2306,7 @@ const occurrenceNamed = line => (formOf(line) === 'floating' ? isoOf(valueOf(lin
 const titleLine = block => shownLine(prop(block, 'SUMMARY') ?? 'SUMMARY:(none)');
 
 /** Print what a GET holds of a record and what the expansion lists, and return both. */
-async function printDeleteState(raw, record, when, window) {
+async function printDeleteState(raw, record, when, windows) {
   const blocks = recordBlocks((await raw.read(record)).text);
   const inSeries = name => linesNamed(seriesBlock(blocks)?.lines ?? [], name);
   measured(`${when}, event blocks`, blocks.length);
@@ -2315,11 +2315,14 @@ async function printDeleteState(raw, record, when, window) {
   measured(`${when}, rule`, rule);
   measured(`${when}, exclusions`, inSeries('EXDATE').map(line => `${shownLine(line)} (${FORM_WORDS[formOf(line)]})`).join(', ') || 'none');
   measured(`${when}, SEQUENCE per block`, blocks.map(numberIn).join(' | '));
-  const { answer, blocks: found } = await raw.expand(record, daysFrom(...window));
-  const listed = inOrder(found);
-  measured(`${when}, occurrences listed, ${window.join(' to ')}`, listed.length || `none, ${answer}`);
-  for (const block of listed) console.log(`  ${timesOf(block)}  ${titleLine(block)}`);
-  return { blocks, rule, listed };
+  const listed = [];
+  for (const window of windows) {
+    const { answer, blocks: found } = await raw.expand(record, daysFrom(...window));
+    measured(`${when}, occurrences listed, ${window.join(' to ')}`, found.length || `none, ${answer}`);
+    for (const block of inOrder(found)) console.log(`  ${timesOf(block)}  ${titleLine(block)}`);
+    listed.push(...found);
+  }
+  return { blocks, rule, listed: inOrder(listed) };
 }
 
 async function runDelete1(client, calendarUrl) {
@@ -2331,15 +2334,15 @@ async function runDelete1(client, calendarUrl) {
   await withCases(calendarUrl, async (raw, runCase) => {
     /** One case. `target` is the occurrence's original start; `leaves`, the start the listing should
      *  lose: null where another occurrence stands there too, at `shared`. */
-    const deleteCase = (what, name, { definition = RAW_ZONE_DEFINITION, blocks, target, leaves = target, shared, window = DELETE_WINDOW }) =>
+    const deleteCase = (what, name, { definition = RAW_ZONE_DEFINITION, blocks, target, leaves = target, shared, windows = [DELETE_WINDOW] }) =>
       runCase(`${name}. ${what}`, `delete1-${name}`, definition, blocks, async (record) => {
-        const before = await printDeleteState(raw, record, 'before', window);
+        const before = await printDeleteState(raw, record, 'before', windows);
         if (!isMinted(new URL('.', record.url).href)) throw new Error('refusing a write outside a collection this probe minted');
         const answer = await callTool(client, 'delete_calendar_event', { eventId: record.url, occurrence: occurrenceNamed(target) });
         const outcome = splitOutcome(answer);
         measured('the tool\'s answer', ['done', 'no answer'].includes(outcome) ? outcome : `${outcome}: ${firstSentence(answer.message)}`);
         if (!answer.noAnswer) sayPrevious(answer);
-        const after = await printDeleteState(raw, record, 'after', window);
+        const after = await printDeleteState(raw, record, 'after', windows);
 
         const [was, is] = [startsOf(before), startsOf(after)];
         const [lost, gained] = [was.filter(start => !is.includes(start)), is.filter(start => !was.includes(start))];
@@ -2386,9 +2389,10 @@ async function runDelete1(client, calendarUrl) {
     }
     await deleteCase('The last occurrence, edited', 'D7',
       { blocks: [series('D7', 'COUNT=4'), edited('D7', '2027-02-24', on('2027-02-24'))], target: on('2027-02-24') });
-    // Just under the 8 years the tool looks, and before 2038, where a clock of 32 bits ends.
+    // Just under the 8 years the tool looks, and before 2038, where a clock of 32 bits ends. Listed in
+    // two short windows: one across them would expand the calendar's other endless series for 8 years.
     await deleteCase('The only other occurrence is 417 weeks away', 'D8',
-      { blocks: [series('D8', 'INTERVAL=417', 'COUNT=2')], target: on('2027-02-03'), window: ['2027-01-31', '2035-03-01'] });
+      { blocks: [series('D8', 'INTERVAL=417', 'COUNT=2')], target: on('2027-02-03'), windows: [DELETE_WINDOW, ['2035-01-28', '2035-02-04']] });
   });
 }
 
