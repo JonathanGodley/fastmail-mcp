@@ -998,6 +998,19 @@ line had a `ROLE` or a `SCHEDULE-` parameter, and every block was `STATUS:CONFIR
 A message left within about two seconds of its save. That the reminder change mailed nobody is
 *inferred* from no message having come.
 
+Measured on 2026-12-26 in the same way, on a series this account organises with two guests:
+
+| Change | What was stored | `SEQUENCE` | What was mailed |
+| --- | --- | --- | --- |
+| Only the reminder of one occurrence | a block for it | 0 to 1 | no message seen |
+| Only "show as free", on one occurrence, on a series that already had an edited one | not noted | not raised | no message seen |
+| Only "show as free", on all occurrences, on a series that already had an edited one | not noted | not raised | no message seen |
+| "This and all future occurrences", only the reminder | two records | not noted | to each guest: each of the two series |
+| "This and all future occurrences", one guest added | two records; only the new one names the new guest | not noted | to the two guests of the original: that series; to all three: the new one |
+
+So the app mails the guests of both series for a split whatever it changes, where the same reminder
+change made to one occurrence or to all mails nobody.
+
 ### Unmeasured for repeating events
 
 - The end written by "This and all future occurrences" on a series that already ends on a date, where the
@@ -1013,7 +1026,7 @@ A message left within about two seconds of its save. That the reminder change ma
 - How the monthly "last weekday" option is stored.
 - Deleting the only occurrence a series has left.
 - What is stored for a start in the hour Sydney skips; only New York's was read.
-- `SEQUENCE` after changing one occurrence's description, location, length or free/busy once the first
+- `SEQUENCE` after changing one occurrence's description, location or length once the first
   such change has been made, except a location on an occurrence already edited.
 - Removing a guest from one occurrence as the first change to a series.
 - Which side produces these stored states, the web client or the server. The client speaks JMAP, so
@@ -1626,6 +1639,15 @@ There is no "This and all future occurrences". Edit offers the four settings abo
   deleted. After the delete the first one's block was gone, and the series carried an `RDATE` at that occurrence's start.
 - **A declined occurrence is hidden** in day view and in the agenda, and "Show declined events" shows it
   greyed. †
+
+Measured again on 2026-12-26, for deleting one occurrence ("Delete, this event only"):
+
+- **It adds no `EXDATE`.** That occurrence is stored as declined, and the organiser is mailed a decline
+  for it alone. That held for a series not answered and one accepted, and for a plain occurrence and
+  one the organiser had moved. So the second pair's silence in the table above is not the rule for a
+  series not answered.
+- **On a series already declined it mailed nothing.**
+- **Showing as free, alone,** raised no number, changed no stamp and mailed nothing.
 
 ## Authoring: adding a guest to an event that has ended
 

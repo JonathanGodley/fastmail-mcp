@@ -12194,7 +12194,7 @@ describe('CalDAVCalendarClient broken calendar-home entries (#136)', () => {
         calendarId: 'Personal',
       }),
       (err: Error) => {
-        assert.equal(err.message, 'Failed to create calendar event: server returned 500');
+        assert.match(err.message, /^Failed to create calendar event: server returned 500, and the read /);
         return true;
       },
     );
@@ -12217,7 +12217,7 @@ describe('CalDAVCalendarClient broken calendar-home entries (#136)', () => {
         calendarId: 'Personal',
       }),
       (err: Error) => {
-        assert.equal(err.message, `Failed to create calendar event: server returned 409 "${phrase}"`);
+        assert.ok(err.message.startsWith(`Failed to create calendar event: server returned 409 "${phrase}", and the read `), err.message);
         return true;
       },
     );
@@ -15127,8 +15127,10 @@ describe('a tsdav rejection is rendered as an untrusted value at every call site
         assert.ok(err.message.startsWith('CalDAV request failed: "Collection query failed: 500 Internal Server Error.'), err.message);
         assert.doesNotMatch(err.message, /[\r\n\u2028\u2029]/, 'the message must stay one line');
         assert.ok(!err.message.includes('zzQX'), 'the credential must not survive');
-        assert.ok(err.message.endsWith('\u2026"'), 'a body past the bound is cut with a visible marker');
-        assert.equal(err.message, `CalDAV request failed: "${describeUntrustedAt(HOSTILE, DAV_REJECTION_ECHO_LIMIT)}"`);
+        // A failed create goes on to say what a read of it showed.
+        const [rendered] = err.message.split(/(?<=")(?=, and the read that would show it )/);
+        assert.ok(rendered.endsWith('\u2026"'), 'a body past the bound is cut with a visible marker');
+        assert.equal(rendered, `CalDAV request failed: "${describeUntrustedAt(HOSTILE, DAV_REJECTION_ECHO_LIMIT)}"`);
         return true;
       });
     });

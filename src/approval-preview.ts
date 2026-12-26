@@ -143,6 +143,10 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'received': 'a received invitation that has not ended',
   'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
   'own-copy': 'this changes only your copy of an invitation you received',
+  'series-ended': 'its last occurrence has ended',
+  'occurrence-ended': 'that occurrence has ended',
+  'was-running': 'a guest is one the server mails and the event had not ended before this change',
+  'quiet-fields': 'nothing but reminders or free/busy changes',
 };
 
 const FATE_TEXT: Record<GuestFate, string> = {
@@ -192,7 +196,7 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
   const of = (change: GuestPlan['change']) => guestList(plan.guests.filter(g => g.change === change));
   return {
     '3_email': email,
-    ...(byChange ? { '4_added': of('added'), '4_kept': of('kept'), '4_removed': of('removed') } : { '4_guests': guestList(plan.guests) }),
+    ...(byChange ? { '4_added': of('added'), '4_kept': of('kept'), '4_removed': of('removed'), '4_on_other_occurrences': of('elsewhere') } : { '4_guests': guestList(plan.guests) }),
   };
 }
 
@@ -305,8 +309,9 @@ async function eventFields(
   const from = args.fromOccurrence != null;
   const deletesOne = one && verb === 'delete' && !all && !from;
   let plan: WritePlan | undefined;
-  // A single-occurrence delete refuses any series that schedules, so it mails no one, planned or not.
-  let planned = deletesOne;
+  // On a series with no organizer, or with no guest on any occurrence, it mails no one, planned or not.
+  const hasGuests = scheduling.mailed.length + scheduling.silent.length > 0 || scheduling.hasOtherGuests;
+  let planned = deletesOne && (scheduling.role === 'none' || (scheduling.role === 'organised' && !hasGuests));
   let refused: string | undefined;
   try {
     plan = verb === 'change'

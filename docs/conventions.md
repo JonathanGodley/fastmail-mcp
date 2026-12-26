@@ -496,10 +496,14 @@ input. `src/approval-preview.ts` puts them there
   change to this account's own free/busy or reminders on an invitation it received (#287)
   shows `3_email` as no, by default, since that write always goes with scheduling off.
   An update of one occurrence of a series (#146) shows that occurrence's own title, and in `2_when`
-  its date, or where it is now and where the series had it. It takes no series with guests, so it
-  mails no one and gets no `ask`. A delete of one shows the same two, and always asks.
+  its date, or where it is now and where the series had it. A delete of one shows the same two, and
+  always asks. A guest taken off one occurrence, or off the later part of a series, who is still on
+  another part of it shows as one who may be told, since that is what the server sends them
+  (measured). A delete of one occurrence lists the guests of the series too. With `participants`, a guest
+  is headed added, kept or removed by the list the call names, and one who is on another occurrence
+  alone goes under `4_on_other_occurrences`.
   A write with `series: true` (#146) says "every occurrence" there, with the first one's start and
-  where a move puts it, and always gets an `ask`, though it too mails no one: it reaches every
+  where a move puts it, and always gets an `ask`, whether or not it mails anyone: it reaches every
   occurrence, past ones included. One whose every value the series already has says so as
   `3_no_change`, for one occurrence too. A new repeat rule shows as `3_repeats`, and so does taking the
   rule off; that and a delete count the exclusions and edited occurrences that go, as `4_drops`, and
@@ -1012,6 +1016,16 @@ time and refused the second. So the same read decides: a success where the serie
 the PUT's own error where it reads as before (saying the write may still land, unless it was
 refused, since a gateway can give up on one the server goes on to store), and otherwise `Not
 confirmed:`. Nothing is undone there, since what is stored may not be this call's write.
+
+**Nothing is undone once a write may have mailed guests** (#146). A series write goes with the
+server's scheduling on only where the series has guests and `notify` is on (`SeriesMail` in
+`caldav-client.ts`, one decision per call that every request reads). Putting the record back, or
+taking the new series of a split away, would be a second write, and mail the guests a second time.
+So the result says what is stored and that another try can mail them again, and what can be known
+beforehand is checked before such a write instead. A request the server refused, with a read that
+shows the series as it was, mailed no one and gets no such sentence. Creating an event, and
+a mailed update or delete of one that does not repeat, reads the record back only when that write
+failed (`sendEventWrite`, #304).
 
 A write to a whole series is always read back, a success answer included, and is judged the same
 way. Its error is a `SeriesWriteError`, returned as an `isError` result rather than thrown, so that

@@ -161,7 +161,7 @@ The tool looks the item up again before it acts, and refuses if the details you 
 
 For `create_calendar_event` and `update_calendar_event`, the hook asks when the call will email someone, or when it cannot tell (the event or calendar could not be looked up, an attendee is stored in a form the server cannot read, or the prompt shows the call as refused). When the call emails nobody, the hook adds the details and leaves the decision to your own rules: an `ask` rule still prompts, and an `allow` rule lets the call run.
 
-Emailing nobody means: a new event with no attendees, with `notify` false, or whose only attendees are your own addresses; or a change that invites, updates or cancels no attendee. A reminder by email goes only to you, so it does not count.
+Emailing nobody means: a new event with no attendees, with `notify` false, or whose only attendees are your own addresses; or a change that invites, updates or cancels no attendee. A change to a whole repeating event, or to an occurrence and every later one, always asks. A reminder by email goes only to you, so it does not count.
 
 To be asked only when a calendar write emails someone, put the two tools on your `allow` list, take them off your `ask` list, and give them a hook entry of their own that blocks the call if the hook cannot run:
 

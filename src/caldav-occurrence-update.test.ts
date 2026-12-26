@@ -494,21 +494,17 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
   it('a call with no occurrence, naming it as the way to change one', async () => {
     await refuses(record([SERIES]), THURSDAYS, { title }, /so the call must say which part of it is changed\.[\s\S]*occurrence for one: the recurrenceId/);
     await refuses(record([SERIES]), THURSDAYS, { occurrence: null, title }, /or occurrence for one: /);
-    const guests = inserted(`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE:mailto:guest@example.com');
-    await refuses(record([guests]), THURSDAYS, { title }, /occurrence would be refused: it has guests/);
+    const received = inserted('ORGANIZER:mailto:boss@example.com', 'ATTENDEE:mailto:guest@example.com');
+    await refuses(record([received]), THURSDAYS, { title }, /occurrence would be refused: someone else organises it/);
     await refuses(record([inserted(`RDATE;TZID=${SYDNEY}:20270301T090000`)]), THURSDAYS, { title }, /occurrence would be refused: it lists extra occurrence dates/);
   });
 
-  it('a series with a guest in any block, or one someone else organises', async () => {
+  it('a series with guests and no organizer, or one someone else organises', async () => {
     const GUEST = 'ATTENDEE:mailto:guest@example.com';
-    const cannot = /one occurrence of it cannot be changed here: it has guests, and an occurrence of an event with guests cannot yet be changed here\. Nothing was changed\./;
-    await refuses(record([inserted(`ORGANIZER:mailto:${LOGIN}`, GUEST)]), THURSDAYS, { occurrence: FOURTH, title }, cannot);
     const unorganized = /cannot be changed here: it lists attendees but no organizer, so whether anyone would be mailed is unknown\. Nothing/;
     await refuses(record([inserted(GUEST)]), THURSDAYS, { occurrence: FOURTH, title }, unorganized);
     await refuses(record([inserted(`ATTENDEE:mailto:${LOGIN}`)]), THURSDAYS, { occurrence: FOURTH, title }, unorganized);
-    await refuses(record([inserted(`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;CN="unclosed:mailto:guest@example.com')]), THURSDAYS, { occurrence: FOURTH, title }, cannot);
     const other = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270204T090000`, 'DURATION:PT1H', `ORGANIZER:mailto:${LOGIN}`, GUEST);
-    await refuses(record([SERIES, other]), THURSDAYS, { occurrence: FOURTH, title }, cannot);
 
     const invited = inserted('ORGANIZER:mailto:boss@example.com', `ATTENDEE:mailto:${LOGIN}`);
     await refuses(record([invited]), THURSDAYS, { occurrence: FOURTH, transparency: 'free' }, /cannot be changed here: someone else organises it, and this server does not change one occurrence of an invitation\. Nothing/);
@@ -526,9 +522,9 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
       [[inserted(OWN, BOSS)], /it names more than one organizer\./],
       [[inserted(OWN, OWN)], /it names more than one organizer\./],
       [[nested(BOSS)], /someone else organises it/],
-      [[nested(GUEST)], /it has guests/],
+      [[nested(GUEST)], /it is stored in a malformed form/],
       [[inserted(OWN), sibling(BOSS)], /someone else organises it/],
-      [[inserted(OWN), sibling(GUEST)], /it has guests/],
+      [[inserted(OWN), sibling(GUEST)], /it is stored in a malformed form/],
       [[SERIES, sibling(BOSS)], /someone else organises it/],
     ];
     for (const [blocks, pattern] of cases) await refuses(record(blocks), THURSDAYS, { occurrence: FOURTH, title }, pattern);
@@ -595,11 +591,10 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     assert.equal((await change(record([mailed]), THURSDAYS, { occurrence: FOURTH, title })).blocks.length, 2);
   });
 
-  it('a rule or guests for one occurrence, and a call with nothing to change on it', async () => {
+  it('a rule for one occurrence, and a call with nothing to change on it', async () => {
     await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, recurrenceRule: { frequency: 'daily' } }, /recurrenceRule cannot be passed with occurrence: a repeat rule belongs to the whole series/);
-    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, title, participants: [] }, /participants cannot be passed with occurrence/);
     await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH }, /Nothing to change on that occurrence/);
-    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, notify: true, clearFields: [] }, /Nothing to change on that occurrence/);
+    await refuses(record([SERIES]), THURSDAYS, { occurrence: FOURTH, notify: true, clearFields: [] }, /Nothing to change on that occurrence: .* notify by itself is a change only when it is true and a guest is marked silent\.$/);
   });
 
   it('a new start in the second pass of an hour daylight saving repeats, or an end in one it skips', async () => {

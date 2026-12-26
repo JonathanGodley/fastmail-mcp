@@ -371,9 +371,8 @@ describe('deleting one occurrence: refusals of its own', () => {
     await refuses(record(stuck), THURSDAYS, FOURTH, /cannot be deleted here: the revision number stored on it is not one this server can raise\./);
   });
 
-  it('a series with guests, or someone else\'s; not one this account organises alone, nor an email reminder', async () => {
+  it('someone else\'s series; not one this account organises alone, nor an email reminder', async () => {
     const ours = `ORGANIZER:mailto:${LOGIN}`;
-    await refuses(record(inserted(SERIES, ours, 'ATTENDEE:mailto:guest@example.com')), THURSDAYS, FOURTH, /cannot be deleted here: it has guests, and one occurrence of an event with guests cannot yet be deleted here\./);
     await refuses(record(inserted(SERIES, 'ORGANIZER:mailto:host@example.com')), THURSDAYS, FOURTH, /cannot be deleted here: someone else organises it, and this server does not yet delete one occurrence of an invitation\./);
     const { puts } = await deletes(record(inserted(SERIES, ours)), THURSDAYS, FOURTH);
     assert.equal(puts[0].headers?.['Scheduling-Enabled'], 'F');
