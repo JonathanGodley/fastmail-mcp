@@ -719,19 +719,16 @@ describe('fromOccurrence: what is refused', () => {
     await refuses(record([inserted(SERIES, 'EXDATE;TZID=Nowhere/Else:20270304T090000')]), THURSDAYS, FOURTH, /a deleted or edited occurrence of it is stored in a form that cannot be placed before or after that one/, undefined, { expands: record([SERIES]) });
   });
 
-  it('guests, and someone else\'s series', async () => {
-    const guests = record([inserted(SERIES, `ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE:mailto:guest@example.com')]);
-    await refuses(guests, THURSDAYS, FOURTH, /it has guests, and part of a repeating event with guests cannot yet be (changed|deleted) here/);
+  it('someone else\'s series', async () => {
     const theirs = record([inserted(SERIES, 'ORGANIZER:mailto:boss@example.com', `ATTENDEE:mailto:${LOGIN}`)]);
     await refuses(theirs, THURSDAYS, FOURTH, /someone else organises it, and this server does not (change a|yet delete part of a) repeating invitation/);
     const alone = await split(record([inserted(SERIES, `ORGANIZER:mailto:${LOGIN}`)]), THURSDAYS, { fromOccurrence: FOURTH, title });
     assert.ok(alone.later[0].includes(`ORGANIZER:mailto:${LOGIN}`), 'an organizer with no guests is no bar');
   });
 
-  it('taking the rule off, new guests, and nothing to change', async () => {
+  it('taking the rule off, and nothing to change', async () => {
     const stored = record([SERIES]);
     await refusesFields(stored, THURSDAYS, { clearFields: ['recurrenceRule'] }, /^recurrenceRule cannot be cleared with fromOccurrence\. To end the series before that occurrence, call delete_calendar_event with the same fromOccurrence\./);
-    await refusesFields(stored, THURSDAYS, { participants: [{ email: 'guest@example.com' }] }, /^participants cannot be passed with fromOccurrence/);
     await refusesFields(stored, THURSDAYS, { notify: false }, /^Nothing to change from that occurrence on/);
     await refusesFields(stored, THURSDAYS, { start: '2027-01-29T09:00:00', moveSeriesTo: true }, /with fromOccurrence, a start on another date needs no flag/);
   });

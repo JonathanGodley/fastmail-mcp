@@ -628,7 +628,7 @@ describe('bulk and event details', () => {
     const unplanned = await show(() => { throw new Error('offline'); });
     assert.equal(unplanned['1_delete'], 'one occurrence of Lunch');
     assert.equal(unplanned['2_when'], '2026-02-05T12:00');
-    assert.ok(!('3_email' in unplanned));
+    assert.equal(unplanned['3_email'], 'cannot tell: the server could not plan this write now');
   });
 
   it('says when a new start daylight saving skips really falls, and what the other occurrences do', async () => {
@@ -978,9 +978,10 @@ describe('bulk and event details', () => {
     assert.equal((await show('update_calendar_event', { notify: true }, { outcome: { notify: true, source: 'caller', role: 'organised' } }))['3_email'], 'yes: notify is true');
     assert.match((await show('delete_calendar_event', {}, { ended: true }))['2_when'], /, has ended$/);
     assert.match((await show('delete_calendar_event', {}, { endKnown: false }))['2_when'], /, end unreadable, so counted as not ended$/);
-    // A plan the server refuses leaves the outcome unknown; one occurrence's delete never mails.
+    // A plan the server refuses leaves the outcome unknown, but for one occurrence of a series with no organizer, which mails no one.
     assert.equal((await show('delete_calendar_event', {}, new Error('offline')))['3_email'], 'cannot tell: the server could not plan this write now');
-    assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }, new Error('offline')))));
+    assert.equal((await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }, new Error('offline')))['3_email'], 'cannot tell: the server could not plan this write now');
+    assert.ok(!('3_email' in (await show('delete_calendar_event', { occurrence: '2027-01-11T09:00' }, new Error('offline'), NO_GUESTS))));
     const received = await show('delete_calendar_event', {}, {
       notify: false, outcome: { notify: false, source: 'default', reason: 'organizer-silent', role: 'received' }, role: 'received', guests: [],
     }, { role: 'received', mailed: [], silent: [], ended: false, organizerSilent: true });

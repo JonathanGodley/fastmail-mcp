@@ -143,6 +143,9 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'received': 'a received invitation that has not ended',
   'organizer-silent': 'the organizer line leaves this event\'s mail to another client',
   'own-copy': 'this changes only your copy of an invitation you received',
+  'series-ended': 'its last occurrence has ended',
+  'occurrence-ended': 'that occurrence has ended',
+  'reminders-only': 'only reminders change',
 };
 
 const FATE_TEXT: Record<GuestFate, string> = {
@@ -305,8 +308,8 @@ async function eventFields(
   const from = args.fromOccurrence != null;
   const deletesOne = one && verb === 'delete' && !all && !from;
   let plan: WritePlan | undefined;
-  // A single-occurrence delete refuses any series that schedules, so it mails no one, planned or not.
-  let planned = deletesOne;
+  // On a series with no organizer it mails no one, planned or not.
+  let planned = deletesOne && scheduling.role === 'none';
   let refused: string | undefined;
   try {
     plan = verb === 'change'
