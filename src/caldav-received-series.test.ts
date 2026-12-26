@@ -252,8 +252,20 @@ describe('deleting a whole repeating invitation', () => {
   it('goes by the answer to the series, or to its occurrences where the series does not list this account', async () => {
     const whole = await mailsBy([invited(), moved('ACCEPTED')]);
     assert.match(textOf(deleteCalendarEventContent(whole.result, '')), /because you have not answered this invitation as a whole/);
-    assert.deepEqual(await mailsBy([SERIES, moved('ACCEPTED')]).then(r => [r.mails, r.reason]), [true, 'answered']);
-    assert.deepEqual(await mailsBy([SERIES, moved()]).then(r => [r.mails, r.reason]), [false, 'unanswered']);
+    assert.deepEqual(await mailsBy([SERIES, moved('ACCEPTED')]).then(r => [r.mails, r.reason]), [true, 'occurrence-answered']);
+    assert.deepEqual(await mailsBy([SERIES, moved()]).then(r => [r.mails, r.reason]), [false, 'no-occurrence-answered']);
+  });
+
+  it('counts no occurrence that is cancelled or has ended where the series does not list this account', async () => {
+    const series = SERIES.map(line => line.replace('20270107', '20261210').replace('FREQ=WEEKLY', 'FREQ=WEEKLY;COUNT=20'));
+    const on = (date: string, ...of: Parameters<typeof moved>) => moved(...of).map(line => line.replace(/20270204/g, date));
+    const cancelled = on('20270107', 'ACCEPTED', 'STATUS:CANCELLED');
+    const ended = on('20261224', 'ACCEPTED');
+    for (const [blocks, mails] of [[[cancelled, on('20270114')], false], [[ended], false], [[cancelled], false], [[cancelled, ended, on('20270114', 'DECLINED')], true]] as Array<[string[][], boolean]>) {
+      const { result, ...told } = await mailsBy([series, ...blocks], undefined, Date.parse('2026-12-26T00:00:00Z'));
+      assert.deepEqual(told, { mails, reason: mails ? 'occurrence-answered' : 'no-occurrence-answered' });
+      assert.match(textOf(deleteCalendarEventContent(result, '')), mails ? /because you have answered an occurrence of this invitation that is neither cancelled nor known to have ended/ : /because you have answered no occurrence of this invitation that is neither cancelled nor ended/);
+    }
   });
 
   it('one the organizer cancelled is not mailed about by default, nor is a cancelled occurrence', async () => {
@@ -270,6 +282,18 @@ describe('deleting a whole repeating invitation', () => {
     }
   });
 
+  it('an occurrence of a cancelled series is not mailed about by default, though its own block is not cancelled', async () => {
+    const it = server([invited('ACCEPTED', 'STATUS:CANCELLED'), moved('ACCEPTED')]);
+    assert.equal((await it.client.deleteCalendarEvent(UID, FIFTH)).scheduling!.reason, 'cancelled');
+    assert.ok(!isMailing(it));
+  });
+
+  it('an occurrence whose end cannot be placed is not said to have not ended', async () => {
+    const it = server([invited('ACCEPTED'), moved('ACCEPTED').map(line => line.replace('DURATION:PT1H', 'DURATION:P'))]);
+    const result = await it.client.deleteCalendarEvent(UID, FIFTH);
+    assert.deepEqual([isMailing(it), result.scheduling!.reason], [true, 'occurrence-end-unknown']);
+  });
+
   it('a rule this server cannot step has ended once its end date is past, and otherwise its end cannot be told', async () => {
     const ruled = (rule: string, ...more: string[]) => [invited('ACCEPTED', ...more).map(line => line.replace('RRULE:FREQ=WEEKLY', `RRULE:${rule}`).replace('20270107', '20260930')).filter(line => !line.startsWith('EXDATE'))];
     const past = ruled('FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20261115T000000Z');
@@ -283,6 +307,22 @@ describe('deleting a whole repeating invitation', () => {
     assert.equal((await mailsBy(ruled('FREQ=MONTHLY;BYMONTHDAY=-1'))).reason, 'answered');
     // An extra date can lie past the rule's end, and here nothing tells whether one does.
     assert.equal((await mailsBy(ruled('FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20261115T000000Z', at('RDATE', '20270301T090000')))).reason, 'answered-end-unknown');
+    const toCome = moved('ACCEPTED').map(line => line.replace('RECURRENCE-ID;TZID=Australia/Sydney:20270204', 'RECURRENCE-ID;TZID=Australia/Sydney:20261031'));
+    assert.equal((await mailsBy([...past, toCome])).reason, 'answered', 'an edited occurrence still to come');
+  });
+
+  it('an extra date on a floating series is not over before it is on the configured clock', async () => {
+    setDefaultTimezone('America/Los_Angeles');
+    try {
+      const floating = invited('ACCEPTED', 'RDATE:20261214T090000').filter(line => !line.startsWith('EXDATE'))
+        .map(line => line.replace(at('DTSTART', '20270107T090000'), 'DTSTART:20260930T090000').replace('FREQ=WEEKLY', 'FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20261115T000000'));
+      const reasonAt = async (now: string) => (await mailsBy([floating], undefined, Date.parse(now))).reason;
+      // It ends at 18:00Z, an hour later than the same clock in September.
+      assert.equal(await reasonAt('2026-12-14T17:30:00Z'), 'answered-end-unknown');
+      assert.equal(await reasonAt('2026-12-16T00:00:00Z'), 'series-ended');
+    } finally {
+      setDefaultTimezone(SYDNEY);
+    }
   });
 
   it('notify decides either way, and the result says what went', async () => {

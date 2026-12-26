@@ -151,6 +151,8 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'answered': 'you have answered this invitation and its last occurrence has not ended',
   'answered-end-unknown': 'you have answered this invitation, and whether its last occurrence has ended cannot be told',
   'unanswered': 'you have not answered this invitation as a whole',
+  'occurrence-answered': 'you have answered an occurrence of this invitation that is neither cancelled nor known to have ended',
+  'no-occurrence-answered': 'you have answered no occurrence of this invitation that is neither cancelled nor ended',
   'occurrence-received': 'that occurrence is of an invitation you received and has not ended',
   'occurrence-end-unknown': 'that occurrence is of an invitation you received, and whether it has ended cannot be told',
   'cancelled': 'its organizer has cancelled it',

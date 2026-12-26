@@ -7447,7 +7447,7 @@ export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' |
   /** Of a repeating event (#146): what the call names has ended, had not before the call, or changes in reminders and free/busy alone. */
   | 'series-ended' | 'occurrence-ended' | 'was-running' | 'quiet-fields'
   /** Of a delete of a repeating invitation, whole or of one occurrence. */
-  | 'answered' | 'answered-end-unknown' | 'unanswered' | 'occurrence-received' | 'occurrence-end-unknown' | 'cancelled' | 'no-reply';
+  | 'answered' | 'answered-end-unknown' | 'unanswered' | 'occurrence-answered' | 'no-occurrence-answered' | 'occurrence-received' | 'occurrence-end-unknown' | 'cancelled' | 'no-reply';
 
 /** What a write asked of the server's scheduling, as its result reports it. Never that mail went. */
 export interface SchedulingOutcome {
@@ -8122,6 +8122,8 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'answered': ', by default, because you have answered this invitation and its last occurrence has not ended',
   'answered-end-unknown': ', by default, because you have answered this invitation, and whether its last occurrence has ended cannot be told',
   'unanswered': ', by default, because you have not answered this invitation as a whole',
+  'occurrence-answered': ', by default, because you have answered an occurrence of this invitation that is neither cancelled nor known to have ended',
+  'no-occurrence-answered': ', by default, because you have answered no occurrence of this invitation that is neither cancelled nor ended',
   'occurrence-received': ', by default, because that occurrence is of an invitation you received and has not ended',
   'occurrence-end-unknown': ', by default, because that occurrence is of an invitation you received, and whether it has ended cannot be told',
   'cancelled': ', by default, because its organizer has cancelled it',
@@ -8397,18 +8399,22 @@ const receivedPlan = (blocks: string[], isOwn: IsOwn, outcome: SchedulingOutcome
  * the organizer may be mailed a decline of `blocks`. By default a whole one mails no one where the
  * series itself is not answered, as in the web app, which was measured; the default for one
  * answered tentative or declined is derived. A series that does not list this account goes by the
- * occurrences that do.
+ * occurrences that do and are neither cancelled nor over.
  */
-function receivedDeleteMail(of: 'occurrence' | 'series', blocks: string[], master: string, isOwn: IsOwn, notifyArg: boolean | undefined, end: ScopeEnd): SeriesMail {
+function receivedDeleteMail(
+  of: 'occurrence' | 'series', blocks: string[], master: string, isOwn: IsOwn, notifyArg: boolean | undefined, end: ScopeEnd, hasEnded: (block: string) => boolean,
+): SeriesMail {
   const reaches = blocks.some(block => canReply(block, isOwn));
   const listing = blocks.filter(block => answersOn(block, isOwn).size > 0);
-  const judged = of === 'series' && listing.includes(master) ? [master] : listing;
+  const isByOccurrence = of === 'series' && !listing.includes(master);
+  const judged = isByOccurrence ? listing.filter(block => !isCancelled(block) && !hasEnded(block)) : of === 'series' ? [master] : blocks;
   const isAnswered = judged.some(block => [...answersOn(block, isOwn).values()].some(answer => answer !== 'needs-action'));
   const received: SchedulingReason = of === 'occurrence' ? (end.endMs === undefined ? 'occurrence-end-unknown' : 'occurrence-received')
+    : isByOccurrence ? (isAnswered ? 'occurrence-answered' : 'no-occurrence-answered')
     : !isAnswered ? 'unanswered' : end.isUnknown ? 'answered-end-unknown' : 'answered';
-  const reason: SchedulingReason = !reaches ? 'no-reply' : end.ended ? `${of}-ended` : isCancelled(master) || judged.every(isCancelled) ? 'cancelled' : received;
+  const reason: SchedulingReason = !reaches ? 'no-reply' : end.ended ? `${of}-ended` : isCancelled(master) || (of === 'occurrence' && blocks.every(isCancelled)) ? 'cancelled' : received;
   const outcome: SchedulingOutcome = reaches && notifyArg !== undefined ? { notify: notifyArg, source: 'caller', role: 'received' }
-    : { notify: reason === received && reason !== 'unanswered', source: 'default', reason, role: 'received' };
+    : { notify: reason === received && (of === 'occurrence' || isAnswered), source: 'default', reason, role: 'received' };
   return { isOn: outcome.notify, outcome, isReceived: true, plan: receivedPlan(blocks, isOwn, outcome, end) };
 }
 
@@ -10429,7 +10435,8 @@ export class CalDAVCalendarClient {
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const stored = extractVEventBlocks(previousICalendar);
     const end = () => seriesOver(previousICalendar, [previousICalendar], configuredZone, this.nowMs());
-    const mail = gate.isReceived ? receivedDeleteMail('series', stored, series.master, key => gate.own!.has(key), notify, invitationOver(previousICalendar, await this.datesReading(client, match.calendar.url, previousICalendar), configuredZone, this.nowMs()))
+    const hasEnded = (block: string) => veventEnd(withItsDates(block), configuredZone, this.nowMs()).ended;
+    const mail = gate.isReceived ? receivedDeleteMail('series', stored, series.master, key => gate.own!.has(key), notify, invitationOver(previousICalendar, await this.datesReading(client, match.calendar.url, previousICalendar), configuredZone, this.nowMs()), hasEnded)
       : seriesDeleteMail(await this.seriesPeopleRequest(client, match, eventId, gate.own, notify), { of: 'series', stored, end });
     const ids = { eventId: ownUid(obj) || eventId, url: obj.url };
     const remakeable = isRemakeable(series.master, configuredZone);
@@ -11153,7 +11160,8 @@ export class CalDAVCalendarClient {
         `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}" is already declined, which is how one occurrence of an invitation is deleted. Nothing was deleted. It stays listed by list_calendar_events.`,
       );
     }
-    const mail = receivedDeleteMail('occurrence', [was], master, isOwn, notify, veventEnd(withItsDates(was), configuredZone, this.nowMs()));
+    const end = veventEnd(withItsDates(was), configuredZone, this.nowMs());
+    const mail = receivedDeleteMail('occurrence', [was], master, isOwn, notify, end, () => end.ended);
     const data = withBlock(stored, proven, block);
     if (mail.isOn) refuseContradictedZone(data, proven, 'delete', title, 'its organizer');
     const ids = { eventId: ownUid(obj) || eventId, url: obj.url };

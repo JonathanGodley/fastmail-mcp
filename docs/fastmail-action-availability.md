@@ -1661,8 +1661,9 @@ Measured again on 2026-12-26, for deleting one occurrence ("Delete, this event o
   and mailed nothing.
 - **The app asked nothing about notifying** at any of these saves. †
 
-This server's own answers, one-occurrence deletes and whole deletes mailed the same that day:
-[Repeating invitations](reference/calendar.md#repeating-invitations).
+This server's own answers and one-occurrence deletes, sent on 2026-12-26, mailed the same as the app's.
+Its whole delete of an accepted series mailed one decline, where the app's, measured on 2026-12-25,
+mailed two: [Repeating invitations](reference/calendar.md#repeating-invitations).
 
 `delete_calendar_event` asks for mail by default when the whole of a repeating invitation answered Maybe
 or Not going is deleted. That is *derived* from the accepted one in the table above.
