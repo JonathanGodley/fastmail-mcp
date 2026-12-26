@@ -9073,11 +9073,15 @@ export class CalDAVCalendarClient {
     this.config = config;
   }
 
+  private serverUrl(): string {
+    return this.config.serverUrl || 'https://caldav.fastmail.com';
+  }
+
   private async getClient(): Promise<DAVClient> {
     if (this.client) return this.client;
 
     const client = new DAVClient({
-      serverUrl: this.config.serverUrl || 'https://caldav.fastmail.com',
+      serverUrl: this.serverUrl(),
       credentials: {
         username: this.config.username,
         password: this.config.password,
@@ -9765,7 +9769,7 @@ export class CalDAVCalendarClient {
       ...(hasGuests && !notify ? { headers: { ...SUPPRESS_SCHEDULING } } : {}),
     });
     if (hasGuests && notify) {
-      const created = { calendar: targetCal, object: { url: `${targetCal.url}${filename}`, data: ical } };
+      const created = { calendar: targetCal, object: { url: new URL(filename, new URL(targetCal.url, this.serverUrl())).href, data: ical } };
       await this.sendMailedWrite(client, created, undefined, ical, send, `another try would make a second event and mail them again: look for event ID "${uid}" with get_calendar_event first.`);
     } else assertDavOk(await davCall(send), 'create calendar event');
 
