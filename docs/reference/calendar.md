@@ -26,7 +26,7 @@ An email reminder ([Reminders](#reminders)) is also mail the server sends with n
 
 `notify` works on a repeating event you organise as on a single one, for every part a call can name ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). Left out, it goes by the guests of that part and by when that part ends. With `occurrence` that is the occurrence's own guests and end; a delete of one also reaches the guests of the series, since what is stored is an exclusion on the series. With `series` and `fromOccurrence` it is every guest of the series, and the end of its last occurrence, edited ones counted; a series with no end, or with a rule this server cannot work out, never counts as ended. Neither does one that had an occurrence still to come before the change and has none after it, as where the repeat is taken off or the rule made shorter, since its guests still have those occurrences on their calendars.
 
-What the calendar server sends for each change, as [measured for the web app's writes](../fastmail-action-availability.md#a-series-with-guests); for this server's own it is not yet measured:
+What the calendar server sends for each change, measured on 2026-12-26 for this server's own writes on a series with two invented guests, except where a row says otherwise. It is the same as [for the web app's writes](../fastmail-action-availability.md#a-series-with-guests):
 
 | Change | Who is mailed what |
 |---|---|
