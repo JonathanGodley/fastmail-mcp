@@ -11,7 +11,7 @@
 // end: one on the calendar's default reminders, for one occurrence's own reminder, and five for
 // changes to a whole series. It checks each write's SEQUENCE and stamps against the table under
 // "The number and the stamps" in docs/reference/calendar.md, so it needs a build whose
-// update_calendar_event takes `series`, and stops before any write without one. Eight more need
+// update_calendar_event takes `series`, and stops before any write without one. Nine more need
 // only the calendar `create` minted:
 //
 //   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
@@ -59,12 +59,16 @@
 //           first with scheduling off; stops there without one. Removes all it makes but the bounces.
 //   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
 //           to look at in the web app and for later phases. Refuses to add a second of either.
+//   invite3 PUTs three more, weekly with the 5th occurrence moved by the organiser, and LEAVES THEM for
+//           a person to answer (one not at all, one yes, one no) and then delete single occurrences of
+//           in the web app. Settles what Fastmail mails the organiser when one occurrence of a received
+//           repeating invitation is deleted there, which `mail` then reads. Refuses to add a second.
 //
 // One phase stands apart, needing neither that calendar nor a build:
 //
 //   mail    READ-ONLY. What Fastmail mailed for repeating events a person made and changed in the
 //           web app, with guests at the invented `guests.invalid`, and for answers to the organiser
-//           of the `invite` phase, at `probe.invalid`: each such message bounces back. Reads the
+//           of the `invite` and `invite3` phases, at `probe.invalid`: each such message bounces back. Reads the
 //           account's mail received since a given time and matching the title prefix or either
 //           domain, through one function that refuses any JMAP method but Email/query, Email/get
 //           and Email/parse, plus downloads of the matched messages' parts. Marks and moves
@@ -87,6 +91,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs delete1 [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs guests i-know-this-sends-mail [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite3 [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
 //
@@ -113,19 +118,20 @@
 // mail, and deleting it in the web app would mail them.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
-// `invite` writes participants (an attendee can make the server send real mail, see the README), and
-// always with an organiser at `.invalid`, never this account:
+// `invite` and `invite3` write participants (an attendee can make the server send real mail, see the
+// README), and always with an organiser at `.invalid`, never this account:
 //  - The PUT of a received invitation mailed nobody on 2026-12-17: README row of
 //    `calendar-schedule-agent.probe.mjs`, case A2, created with no scheduling header and deleted
 //    with `Schedule-Reply: F`, 0 bounces beside a control that bounced. That was a single event.
-//    `invite` sends `Scheduling-Enabled: F` as well, which Cyrus's source reads as no scheduling at
+//    Both send `Scheduling-Enabled: F` as well, which Cyrus's source reads as no scheduling at
 //    all for the request.
 //  - `cleanup` DELETEs each event with `Schedule-Reply: F` (case A2 again) and
 //    `Scheduling-Enabled: F`, then the collection only once it reads as empty: deleting a
 //    collection that still holds an invitation declines it by mail (#271). The `cleanup` of a
 //    checkout older than the `invite` phase does just that: never run it once `invite` has run.
-//  - NEVER ANSWER OR DELETE an invitation in the web app, nor delete this calendar there: that
-//    mails the organiser, and the mail bounces back to this account.
+//  - NEVER ANSWER OR DELETE an invitation in the web app, nor delete this calendar there, but for
+//    what the `invite3` measurement asks: that mails the organiser, and the mail bounces back to
+//    this account.
 //
 // WHAT `create` PRINTS, per series: the tool's response verbatim, the stored resource raw (REPORT,
 // no expand), the starts the server expanded it to, the checks, and what to look for in the web app.
@@ -144,7 +150,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'split', 'delete1', 'guests', 'invite', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'split', 'delete1', 'guests', 'invite', 'invite3', 'cleanup', 'mail'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 
 if (!USERNAME || !PASSWORD) {
@@ -651,7 +657,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw to raw5, split, delete1, guests, invite: what a write to a stored series does
+// --- tool, app, raw to raw5, split, delete1, guests, invite, invite3: what a write to a stored series does
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -1732,6 +1738,15 @@ async function runRaw2(client, calendarUrl) {
 }
 
 const INVITE_DOMAIN = 'probe.invalid';
+const inviteAddress = (who, name) => `mcp146-${who}-${name}-${RUN}@${INVITE_DOMAIN}`.toLowerCase();
+/** The people of an invitation to this account (`me`, a mailto: URI), which it has not answered. */
+const inviteLines = (name, me, sequence) => [
+  `SEQUENCE:${sequence}`,
+  `ORGANIZER;CN=Probe Organiser:mailto:${inviteAddress('org', name)}`,
+  `ATTENDEE;CN=Probe Organiser;PARTSTAT=ACCEPTED;ROLE=CHAIR:mailto:${inviteAddress('org', name)}`,
+  `ATTENDEE;CN=Probe Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:mailto:${inviteAddress('guest', name)}`,
+  `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:${me}`,
+];
 
 /** The two invitations, each a list of event blocks. The organiser is never this account, which
  *  would make the server treat the guests as this account's to invite. */
@@ -1748,15 +1763,9 @@ async function runInvite(calendarUrl) {
         check(`${title}: not in the calendar yet`, false, 'one is there from an earlier run; nothing was written');
         return;
       }
-      const address = who => `mcp146-${who}-${name}-${RUN}@${INVITE_DOMAIN}`.toLowerCase();
-      const people = new Map([[address('org'), '<organiser>'], [address('guest'), '<other guest>'], [me.replace(/^mailto:/i, '').toLowerCase(), '<this account>']]);
-      const guests = [
-        'SEQUENCE:0',
-        `ORGANIZER;CN=Probe Organiser:mailto:${address('org')}`,
-        `ATTENDEE;CN=Probe Organiser;PARTSTAT=ACCEPTED;ROLE=CHAIR:mailto:${address('org')}`,
-        `ATTENDEE;CN=Probe Guest;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:mailto:${address('guest')}`,
-        `ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;ROLE=REQ-PARTICIPANT:${me}`,
-      ];
+      const people = new Map([[inviteAddress('org', name), '<organiser>'], [inviteAddress('guest', name), '<other guest>'],
+        [me.replace(/^mailto:/i, '').toLowerCase(), '<this account>']]);
+      const guests = inviteLines(name, me, 0);
       const blocks = [[start, end, 'RRULE:FREQ=WEEKLY', ...ownLines, `SUMMARY:${title}`, ...guests]];
       if (edited) blocks.push([`RECURRENCE-ID${on(start, 2).slice('DTSTART'.length)}`, on(start, 2), on(end, 2), `SUMMARY:${title}, one occurrence`, ...guests]);
 
@@ -1780,6 +1789,46 @@ async function runInvite(calendarUrl) {
   console.log('\nThe invitations are LEFT IN PLACE. Do NOT answer or delete them, or delete this calendar, in the web');
   console.log('app: that mails the organiser. This removes them, with everything else. It is expected to send no');
   console.log('mail, as this phase is; neither was measured for a repeating invitation:');
+  printCleanupCommand();
+}
+
+/** Three invitations a person answers differently, then deletes occurrences of. Each ends before
+ *  daylight saving does, so every occurrence shows at the same time. */
+async function runInvite3(calendarUrl) {
+  const me = await ownAddress();
+  const found = (await fetchResources(calendarUrl)).map(({ data }) => titleOf(seriesBlock(recordBlocks(data))));
+  const startedAt = new Date().toISOString();
+  for (const [letter, what, first] of [['A', 'unanswered', '2027-02-02'], ['B', 'to accept', '2027-02-03'], ['C', 'to decline', '2027-02-04']]) {
+    const title = `MCP-146 inv3 ${letter} ${what} ${RUN}`;
+    await section(title, async () => {
+      if (found.some(other => other.startsWith(`MCP-146 inv3 ${letter} `))) {
+        check(`${letter}: not in the calendar yet`, false, 'one is there from an earlier run; nothing was written');
+        return;
+      }
+      const [second, fifth] = [1, 4].map(weeks => addDays(first, 7 * weeks));
+      // A move by the organiser is the series' first change, which raises the number of every block.
+      const people = inviteLines(`inv3-${letter}`, me, 1);
+      const uid = `mcp-146-invite3-${letter}-${RUN}`.toLowerCase();
+      const url = new URL(`${uid}.ics`, calendarUrl).href;
+      const put = await writeRaw('PUT', url, recordText(uid, RAW_ZONE_DEFINITION, [
+        [onDay('DTSTART', first), onDay('DTEND', first, '10:00'), 'RRULE:FREQ=WEEKLY;COUNT=8', `SUMMARY:${title}`, ...people],
+        [onDay('RECURRENCE-ID', fifth), onDay('DTSTART', fifth, '11:00'), onDay('DTEND', fifth, '12:00'), `SUMMARY:${title}`, ...people],
+      ]), { 'If-None-Match': '*' });
+      check(`${letter}: stored`, succeeded(put), outcomeOf(put));
+      if (!succeeded(put)) return;
+      const got = await dav('GET', url);
+      if (!succeeded(got)) throw new Error(`GET of a record just written answered ${outcomeOf(got)}`);
+      const blocks = recordBlocks(got.text);
+      measured('event blocks', blocks.length);
+      measured('rule', linesNamed(seriesBlock(blocks)?.lines ?? [], 'RRULE').map(line => shownLine(line)).join(' and ') || 'none');
+      console.log(`  2nd occurrence: ${humanDate(second)}, 09:00 to 10:00 in ${RAW_ZONE}`);
+      console.log(`  5th occurrence: ${humanDate(fifth)}, 11:00 to 12:00 in ${RAW_ZONE}, moved from 09:00`);
+    });
+  }
+  console.log('\nThe invitations are LEFT IN PLACE. Do not delete one whole, or this calendar, in the web app. To read');
+  console.log('what was mailed, with this prefix as spelled:');
+  console.log(`  ${SCRIPT} mail ${startedAt} "MCP-146 inv3 "`);
+  console.log('To remove them, with everything else in the calendar, mailing nobody:');
   printCleanupCommand();
 }
 
@@ -2550,7 +2599,7 @@ async function runGuests(client, calendarUrl) {
   for (const [name, scheduling, outcome, ...titles] of called) console.log(`  ${name}  ${[...new Set(titles)].filter(Boolean).join('  then  ')}  (${scheduling}, ${outcome})`);
 }
 
-/** `tool`, `app`, `raw2` to `raw4`, `split`, `delete1` and `guests` need the built server; `raw`, `raw5` and `invite` do not. */
+/** `tool`, `app`, `raw2` to `raw4`, `split`, `delete1` and `guests` need the built server; `raw`, `raw5`, `invite` and `invite3` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -2560,6 +2609,7 @@ async function runWrites() {
   if (MODE === 'raw') return runRaw(calendarUrl);
   if (MODE === 'raw5') return runRaw5(calendarUrl);
   if (MODE === 'invite') return runInvite(calendarUrl);
+  if (MODE === 'invite3') return runInvite3(calendarUrl);
   const client = createClient({ env: process.env });
   try {
     await client.init();
