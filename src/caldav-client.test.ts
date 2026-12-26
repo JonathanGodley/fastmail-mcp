@@ -5357,13 +5357,12 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
   }
 
   /**
-   * A fake server: the UID lookup answers with `stored`; an expand query answers with the
+   * A fake server: a read of the record answers with `stored`, or what the last PUT wrote; an expand query answers with the
    * instances inside its time range, minus any whose EXDATE the last PUT wrote, unless
    * `expand` overrides the answer.
    */
   function makeClient(stored: string, instances: Instance[], options: {
     expand?: (params: FetchObjectsParams, written: string | undefined) => DAVCalendarObjectLike[] | Promise<DAVCalendarObjectLike[]>;
-    putStatus?: number;
     calendars?: Array<{ displayName: string; url: string }>;
     storedFor?: (calendarUrl: string) => DAVCalendarObjectLike[];
   } = {}) {
@@ -5374,7 +5373,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
         if (!params.expand) {
           return options.storedFor
             ? options.storedFor(String(params.calendar.url))
-            : [{ data: stored, url: EVENT_URL, etag: '"stored-etag"' }];
+            : [{ data: written ?? stored, url: EVENT_URL, etag: '"stored-etag"' }];
         }
         if (options.expand) return options.expand(params, written);
         const from = Date.parse(params.timeRange!.start);
@@ -5384,7 +5383,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       }),
       updateCalendarObject: mock.fn(async (params: UpdateObjectParams) => {
         written = params.calendarObject.data;
-        return { status: options.putStatus ?? 204 };
+        return { status: 204 };
       }),
       deleteCalendarObject: mock.fn(async (_params: DeleteObjectParams) => ({ status: 204 })),
       // The follow-up read list_calendar_events makes of each listed resource's stored record.
@@ -5419,7 +5418,9 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
   const writtenBody = (mockDAVClient: ReturnType<typeof makeClient>['mockDAVClient']) =>
     callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data as string;
 
-  it('writes exactly one EXDATE in the client\'s form and changes nothing else but the timestamps', async () => {
+  const WITH_EXCLUSION = GOLDEN.replace('SEQUENCE:1\r\nBEGIN:VALARM', 'SEQUENCE:1\r\nEXDATE;TZID=Australia/Sydney:20260905T090000\r\nBEGIN:VALARM');
+
+  it('writes exactly one EXDATE in the client\'s form and changes nothing else', async () => {
     const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
     const result = await client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z');
 
@@ -5428,15 +5429,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     const put = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject;
     assert.equal(put.etag, '"stored-etag"', 'the PUT is conditioned on the etag the lookup read');
     assert.equal(put.url, EVENT_URL);
-
-    const body = writtenBody(mockDAVClient);
-    const stamp = /\r\nDTSTAMP:(\d{8}T\d{6}Z)\r\n/.exec(body)?.[1];
-    assert.ok(stamp, 'the master carries a fresh DTSTAMP');
-    const expected = GOLDEN
-      .replace('DTSTAMP:20260822T000000Z\r\nLAST-MODIFIED:20260822T000000Z', `DTSTAMP:${stamp}\r\nLAST-MODIFIED:${stamp}`)
-      .replace('SEQUENCE:1\r\nBEGIN:VALARM', 'SEQUENCE:1\r\nEXDATE;TZID=Australia/Sydney:20260905T090000\r\nBEGIN:VALARM');
-    assert.notEqual(expected, GOLDEN, 'the premise: both replacements matched');
-    assert.equal(body, expected);
+    // One occurrence of GOLDEN was deleted before and one edited, so no number or stamp moves.
+    assert.equal(writtenBody(mockDAVClient), WITH_EXCLUSION);
 
     assert.deepEqual(result.occurrence, {
       excluded: '2026-09-05T09:00:00',
@@ -5448,12 +5442,14 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
   });
 
   // #271: notify is accepted beside occurrence and changes nothing on this path.
-  it('accepts notify with occurrence and sends the PUT without scheduling headers', async () => {
-    const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
-    const result = await client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z', false);
-    assert.equal('headers' in callArguments(mockDAVClient.updateCalendarObject)[0], false);
-    assert.equal(result.scheduling, undefined);
-    assert.ok(result.occurrence);
+  it('accepts notify with occurrence, and asks for no mail and for the default reminders to be kept either way', async () => {
+    for (const notify of [undefined, true, false]) {
+      const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
+      const result = await client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z', notify);
+      assert.deepEqual(callArguments(mockDAVClient.updateCalendarObject)[0].headers, { 'Scheduling-Enabled': 'F', 'X-Cyrus-rewrite-usedefaultalerts': 'F' });
+      assert.equal(result.scheduling, undefined);
+      assert.ok(result.occurrence);
+    }
   });
 
   // #239: the occurrence path reaches the same refusal before it reads the series. The series
@@ -5561,18 +5557,14 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     assert.ok(sent.every(end => /^\d{4}-/.test(end)), `every bound keeps a four-digit year: ${sent.join(', ')}`);
   });
 
-  it('moves the master first when an override is stored before it, keeping every block\'s bytes', async () => {
+  it('keeps the blocks in their stored order when an override comes before the master', async () => {
     const blocks = GOLDEN.split('\r\nBEGIN:VEVENT\r\n');
     const overrideFirst = [blocks[0], blocks[2].replace('\r\nEND:VCALENDAR', ''), blocks[1] + '\r\nEND:VCALENDAR'].join('\r\nBEGIN:VEVENT\r\n');
     assert.ok(overrideFirst.indexOf('RECURRENCE-ID') < overrideFirst.indexOf('RRULE:FREQ=WEEKLY'), 'the premise: the override comes first');
     const { client, mockDAVClient } = makeClient(overrideFirst, GOLDEN_INSTANCES);
     await client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z');
-    const body = writtenBody(mockDAVClient);
-    const stamp = /\r\nDTSTAMP:(\d{8}T\d{6}Z)\r\n/.exec(body)![1];
-    const expected = GOLDEN
-      .replace('DTSTAMP:20260822T000000Z\r\nLAST-MODIFIED:20260822T000000Z', `DTSTAMP:${stamp}\r\nLAST-MODIFIED:${stamp}`)
-      .replace('SEQUENCE:1\r\nBEGIN:VALARM', 'SEQUENCE:1\r\nEXDATE;TZID=Australia/Sydney:20260905T090000\r\nBEGIN:VALARM');
-    assert.equal(body, expected);
+    const excluded = 'SEQUENCE:1\r\nEXDATE;TZID=Australia/Sydney:20260905T090000\r\nBEGIN:VALARM';
+    assert.equal(writtenBody(mockDAVClient), overrideFirst.replace('SEQUENCE:1\r\nBEGIN:VALARM', excluded));
   });
 
   describe('the recurrenceId a listing shows, passed back, names the same occurrence (#257)', () => {
@@ -5671,17 +5663,13 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assert.ok(text.text.endsWith('Excluded occurrence: 2027-08-22 (all-day, no time component).'), text.text);
     });
 
-    it('a floating series: its own clock, which meets the refusal of a series whose start has no time zone', async () => {
+    it('a floating series: its own clock, written with no zone', async () => {
       // The calendar server stamps a floating clock `Z` without shifting it.
       const fixture = weekly('DTSTART:20270310T090000',
         ['2027-03-10T09:00:00Z', '2027-03-17T09:00:00Z', '2027-03-24T09:00:00Z'], 'EXDATE:20270317T090000', 1);
-      const { client, mockDAVClient } = makeClient(fixture.stored, fixture.instances);
-      const { events } = await client.getCalendarEvents(undefined, 50, '2027-03-10', '2027-03-25');
-      assert.equal(events[1].recurrenceId, '2027-03-17T09:00:00');
-      await assert.rejects(() => client.deleteCalendarEvent(UID, events[1].recurrenceId), {
-        message: /^"Planning sync" is a repeating event, but one occurrence of it cannot be deleted here: its start is a time with no time zone, /,
-      });
-      assertNothingWritten(mockDAVClient);
+      const result = await roundTrip(fixture, ['2027-03-10', '2027-03-25'], 1, '2027-03-17T09:00:00');
+      const [text] = deleteCalendarEventContent({ eventId: UID, url: EVENT_URL, occurrence: result.occurrence }, '');
+      assert.ok(text.text.endsWith('Excluded occurrence: 2027-03-17T09:00:00 (floating, no time zone).'), text.text);
     });
 
     it('a floating series\' edited occurrence: its RECURRENCE-ID\'s own clock, even one the configured zone skips', async () => {
@@ -5766,12 +5754,10 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       ['a master with no DTSTART', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000\r\n', ''), /: its start cannot be read/],
       ['a master with two DTSTARTs', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000',
         'DTSTART;TZID=Australia/Sydney:20260822T090000\r\nDTSTART;TZID=Australia/Sydney:20260823T090000'), /: its start cannot be read/],
-      ['an ATTENDEE on the master', mutate('SUMMARY:Planning sync\r\nSEQUENCE:1\r\nBEGIN:VALARM', 'SUMMARY:Planning sync\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1\r\nBEGIN:VALARM'), /has attendees or an organizer/],
-      ['an ORGANIZER on an override', mutate('DTSTART;TZID=Australia/Sydney:20260829T093000', 'DTSTART;TZID=Australia/Sydney:20260829T093000\r\nORGANIZER:mailto:host@example.com'), /has attendees or an organizer/],
-      ['an ATTENDEE inside a VALARM', mutate('TRIGGER:-PT15M', 'TRIGGER:-PT15M\r\nATTENDEE:mailto:me@example.com'), /has attendees or an organizer/],
+      ['an ATTENDEE on the master', mutate('SUMMARY:Planning sync\r\nSEQUENCE:1\r\nBEGIN:VALARM', 'SUMMARY:Planning sync\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1\r\nBEGIN:VALARM'), /it lists attendees but no organizer/],
+      ['an ORGANIZER on an override', mutate('DTSTART;TZID=Australia/Sydney:20260829T093000', 'DTSTART;TZID=Australia/Sydney:20260829T093000\r\nORGANIZER:mailto:host@example.com'), /someone else organises it, and this server does not yet delete one occurrence of an invitation/],
       ['an RDATE', mutate('DURATION:PT1H\r\nRRULE', 'DURATION:PT1H\r\nRDATE;TZID=Australia/Sydney:20261003T090000\r\nRRULE'), /: it lists extra occurrence dates, which this server cannot verify/],
       ['an EXRULE', mutate('DURATION:PT1H\r\nRRULE', 'DURATION:PT1H\r\nEXRULE:FREQ=MONTHLY\r\nRRULE'), /: it excludes occurrences by a rule, which this server cannot verify/],
-      ['a floating start', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART:20260822T090000'), /no time zone/],
       ['a start in a zone ICU cannot resolve', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART;TZID=Mars/Olympus_Mons:20260822T090000'), /time zone "Mars\/Olympus_Mons" is not one this server can resolve/],
       ['a start whose TZID parameter is malformed', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART;TZID=Austra"lia/Sydney:20260822T090000'), /time zone parameter on its start cannot be read/],
       // The parameter is not recognised at all, so the start would otherwise read as floating.
@@ -5807,7 +5793,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       ['an event whose outermost component is not a VCALENDAR',
         GOLDEN.replace('BEGIN:VCALENDAR', 'BEGIN:X-ROOT').replace('END:VCALENDAR', 'END:X-ROOT'), NESTED],
       ['an ATTENDEE in a top-level X- component',
-        mutate('END:VTIMEZONE', 'END:VTIMEZONE\r\nBEGIN:X-WRAP\r\nATTENDEE:mailto:guest@example.com\r\nEND:X-WRAP'), /has attendees or an organizer/],
+        mutate('END:VTIMEZONE', 'END:VTIMEZONE\r\nBEGIN:X-WRAP\r\nATTENDEE:mailto:guest@example.com\r\nEND:X-WRAP'), /it lists attendees but no organizer/],
       ['an RRULE in a top-level X- component',
         mutate('END:VTIMEZONE', 'END:VTIMEZONE\r\nBEGIN:X-WRAP\r\nRRULE:FREQ=DAILY\r\nEND:X-WRAP'), /not one series with a single repeat rule/],
       // A marker with parameters reads as a property line, so the VTIMEZONE would seem still open.
@@ -5816,7 +5802,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       ['a second event opened and closed by markers carrying parameters',
         mutate('END:VTIMEZONE', 'END:VTIMEZONE\r\nBEGIN;X-P=1:VEVENT\r\nUID:other@example.com\r\nDTSTART:20260823T090000Z\r\nEND;X-P=1:VEVENT'), NESTED],
       ['an ATTENDEE in the top-level VTIMEZONE',
-        mutate('TZOFFSETTO:+1000', 'TZOFFSETTO:+1000\r\nATTENDEE:mailto:guest@example.com'), /has attendees or an organizer/],
+        mutate('TZOFFSETTO:+1000', 'TZOFFSETTO:+1000\r\nATTENDEE:mailto:guest@example.com'), /it lists attendees but no organizer/],
       ['an RDATE in a VTIMEZONE nested in the master',
         mutate('SEQUENCE:1\r\nBEGIN:VALARM', 'SEQUENCE:1\r\nBEGIN:VTIMEZONE\r\nRDATE;TZID=Australia/Sydney:20261003T090000\r\nEND:VTIMEZONE\r\nBEGIN:VALARM'), /extra occurrence dates/],
     ] as Array<[string, string, RegExp]>) {
@@ -5842,13 +5828,6 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
         .replace('RRULE:FREQ=WEEKLY;COUNT=4', 'RRULE:FREQ=DAILY');
       // 01:30 on 1 Nov 2026 happens twice in New York: 05:30Z (EDT), then 06:30Z (EST).
       await refuses(newYork, '2026-11-01T06:30:00Z', /^occurrence "2026-11-01T06:30:00Z" of "Planning sync" falls in the second pass through an hour the clocks repeat, which an exclusion in the series' zone cannot name\. Nothing was deleted\./);
-    });
-
-    it('refuses an occurrence that has been edited on its own', async () => {
-      const EDITED = /has been edited on its own, and this server does not delete an edited occurrence\. Nothing was deleted\.$/;
-      await refuses(GOLDEN, '2026-08-28T23:00:00Z', EDITED);
-      // Named in another frame, it is still the same occurrence.
-      await refuses(GOLDEN, '2026-08-29T09:00:00', EDITED);
     });
 
     it('refuses when the server\'s expansion lacks the resource or the occurrence', async () => {
@@ -5885,41 +5864,8 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assertNothingWritten(unexpanded.mockDAVClient);
     });
 
-    const FIRST = /is the first occurrence of "[^"]+", which this server never removes, so a series can never be left empty\. Nothing was deleted\.$/;
-    const FIRST_NOT_LISTED = /the calendar server does not list the first occurrence of "[^"]+", unedited, at the start this server reads.* Nothing was deleted\.$/;
-
-    it('refuses the first occurrence of any series, bounded or not', async () => {
-      await refuses(GOLDEN, '2026-08-21T23:00:00Z', FIRST);
-      const until = mutate('RRULE:FREQ=WEEKLY;COUNT=4', 'RRULE:FREQ=WEEKLY;UNTIL=20260919T135959Z');
-      await refuses(until, '2026-08-21T23:00:00Z', FIRST);
-      await refuses(UNBOUNDED_UTC, '2026-04-06T10:00:00Z', FIRST, UNBOUNDED_INSTANCES);
-    });
-
-    it('refuses the only instance of a rule that matches no date', async () => {
-      // February has no 30th, so the start is the series' only instance.
-      const onlyStart = ALL_DAY.replace('RRULE:FREQ=YEARLY;COUNT=3', 'RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30');
-      assert.notEqual(onlyStart, ALL_DAY);
-      await refuses(onlyStart, '2026-08-22', FIRST, [{ ...ALL_DAY_INSTANCES[0], exdate: 'EXDATE;VALUE=DATE:20260822' }]);
-    });
-
-    it('refuses any occurrence of a series whose first instance is gone, bounded or not', async () => {
-      await refuses(GOLDEN, '2026-09-04T23:00:00Z', FIRST_NOT_LISTED, GOLDEN_INSTANCES.slice(1));
-      await refuses(UNBOUNDED_UTC, '2026-04-13T10:00:00Z', FIRST_NOT_LISTED, UNBOUNDED_INSTANCES.slice(1));
-    });
-
-    it('refuses any occurrence of a series whose first instance is edited on its own', async () => {
-      // Retitled only, so it still starts at the series' start; it comes back with a
-      // RECURRENCE-ID all the same, so no block lacks one.
-      const firstEdited = mutate('RECURRENCE-ID;TZID=Australia/Sydney:20260829T090000', 'RECURRENCE-ID;TZID=Australia/Sydney:20260822T090000')
-        .replace('DTSTART;TZID=Australia/Sydney:20260829T093000', 'DTSTART;TZID=Australia/Sydney:20260822T090000');
-      await refuses(firstEdited, '2026-09-04T23:00:00Z', FIRST_NOT_LISTED, [
-        { ms: at('2026-08-21T23:00:00Z'), lines: ['RECURRENCE-ID:20260821T230000Z', 'DTSTART:20260821T230000Z'] },
-        ...GOLDEN_INSTANCES.slice(2),
-      ]);
-    });
-
     // The stored VTIMEZONE is what the calendar server expands with; this server resolves the
-    // zone with its own data. A disagreement moves the first instance, which the check catches.
+    // zone with its own data. A disagreement puts the exclusion on another occurrence, or on none.
     const zoneDisagreement = (zone: string, rule: string, offset: string) => [
       'BEGIN:VCALENDAR', 'VERSION:2.0',
       'BEGIN:VTIMEZONE', `TZID:${zone}`, 'BEGIN:STANDARD', 'DTSTART:19700101T000000',
@@ -5928,35 +5874,44 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       'DURATION:PT1H', rule, 'SUMMARY:Island call', 'END:VEVENT', 'END:VCALENDAR',
     ].join('\r\n');
 
-    it('refuses when the stored zone puts the first instance a day from where this server reads it', async () => {
+    async function undoes(stored: string, occurrence: string, instances: Instance[], why: string) {
+      const { client, mockDAVClient } = makeClient(stored, instances);
+      await assert.rejects(() => client.deleteCalendarEvent(UID, occurrence), {
+        message: `Nothing was deleted: occurrence "${occurrence}" of "Island call" could not be deleted as asked, because after the write the calendar server ${why}. The series was put back as it was.`,
+      });
+      const sent = mockDAVClient.updateCalendarObject.mock.calls.map(c => c.arguments[0].calendarObject.data);
+      assert.equal(sent.length, 2);
+      assert.equal(sent[1], stored);
+    }
+
+    it('undoes a write the stored zone placed a day from where this server reads it', async () => {
       // Kiritimati is UTC+14 to ICU; the stored VTIMEZONE says UTC-10, so the server's instances
       // fall a day after this server's reading of the start.
       const kiritimati = zoneDisagreement('Pacific/Kiritimati', 'RRULE:FREQ=WEEKLY', '-1000');
-      await refuses(kiritimati, '2026-08-24T19:00:00Z', FIRST_NOT_LISTED, [
+      await undoes(kiritimati, '2026-08-24T19:00:00Z', [
         { ms: at('2026-08-10T19:00:00Z'), lines: ['DTSTART:20260810T190000Z'] },
         { ms: at('2026-08-17T19:00:00Z'), lines: ['RECURRENCE-ID:20260817T190000Z', 'DTSTART:20260817T190000Z'] },
         { ms: at('2026-08-24T19:00:00Z'), lines: ['RECURRENCE-ID:20260824T190000Z', 'DTSTART:20260824T190000Z'], exdate: 'EXDATE;TZID=Pacific/Kiritimati:20260824T090000' },
-      ]);
+      ], 'still lists that occurrence');
     });
 
-    it('takes only the block without a RECURRENCE-ID as the first instance', async () => {
-      // Honolulu is UTC-10 to ICU; the stored VTIMEZONE says UTC+14, so this server's reading of
-      // the start lands on the server's SECOND daily instance, which carries a RECURRENCE-ID.
+    it('undoes a write that removed the next day\'s occurrence instead', async () => {
+      // Honolulu is UTC-10 to ICU; the stored VTIMEZONE says UTC+14, a day apart.
       const honolulu = zoneDisagreement('Pacific/Honolulu', 'RRULE:FREQ=DAILY', '+1400');
-      await refuses(honolulu, '2026-08-12T19:00:00Z', FIRST_NOT_LISTED, [
+      const exclusion = 'EXDATE;TZID=Pacific/Honolulu:20260812T090000';
+      await undoes(honolulu, '2026-08-12T19:00:00Z', [
         { ms: at('2026-08-09T19:00:00Z'), lines: ['DTSTART:20260809T190000Z'] },
-        { ms: at('2026-08-10T19:00:00Z'), lines: ['RECURRENCE-ID:20260810T190000Z', 'DTSTART:20260810T190000Z'] },
-        { ms: at('2026-08-11T19:00:00Z'), lines: ['RECURRENCE-ID:20260811T190000Z', 'DTSTART:20260811T190000Z'], exdate: 'EXDATE;TZID=Pacific/Honolulu:20260812T090000' },
+        { ms: at('2026-08-11T19:00:00Z'), lines: ['RECURRENCE-ID:20260811T190000Z', 'DTSTART:20260811T190000Z'], exdate: exclusion },
         { ms: at('2026-08-12T19:00:00Z'), lines: ['RECURRENCE-ID:20260812T190000Z', 'DTSTART:20260812T190000Z'] },
-      ]);
+      ], 'still lists that occurrence');
     });
 
     it('refuses an occurrence the series already excludes, compared parsed', async () => {
       // The fake lists it anyway, as a server reading the zone differently could.
       const listed: Instance[] = [...GOLDEN_INSTANCES, { ms: at('2026-09-11T23:00:00Z'), lines: ['RECURRENCE-ID:20260911T230000Z', 'DTSTART:20260911T230000Z'] }];
-      await refuses(GOLDEN, '2026-09-11T23:00:00Z', /is already excluded by the series/, listed);
+      await refuses(GOLDEN, '2026-09-11T23:00:00Z', /is already deleted: the series excludes it\. Nothing was deleted\./, listed);
       const inList = mutate('EXDATE;TZID=Australia/Sydney:20260912T090000', 'EXDATE;TZID=Australia/Sydney:20260801T090000,20260912T090000');
-      await refuses(inList, '2026-09-12T09:00:00', /is already excluded by the series/, listed);
+      await refuses(inList, '2026-09-12T09:00:00', /is already deleted: the series excludes it\. Nothing was deleted\./, listed);
     });
 
     it('refuses before the write when any block in an answer has a date that cannot be read', async () => {
@@ -6007,16 +5962,6 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
   });
 
   describe('after the write', () => {
-    it('surfaces a rejected PUT as an error', async () => {
-      const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES, { putStatus: 412 });
-      await assert.rejects(() => client.deleteCalendarEvent(UID, '2026-09-04T23:00:00Z'), (err: Error) => {
-        assert.equal(err.name, 'Error');
-        assert.match(err.message, /server returned 412/);
-        return true;
-      });
-      assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
-    });
-
     const WRITTEN = 'now carries an exclusion for 2026-09-05T09:00:00 \\(written in zone "Australia/Sydney"\\)';
 
     /** Run the golden delete with `after` answering every expand query made after the PUT. */
@@ -6045,16 +5990,6 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       assert.match(failure, /so whether occurrence "2026-09-04T23:00:00Z" is gone is unknown; check the series with list_calendar_events\.$/);
     };
 
-    it('reports NOT REMOVED, with the recovery copy, when the server still lists the occurrence', async () => {
-      const { result } = await afterWrite(() => [{ data: expandedBlob([GOLDEN_INSTANCES[2]]), url: EVENT_URL, etag: '"e"' }]);
-      assert.equal(
-        result.occurrence?.failure,
-        'Not removed: the calendar server still lists occurrence "2026-09-04T23:00:00Z" of "Planning sync" after the write. '
-          + 'The series now carries an exclusion for 2026-09-05T09:00:00 (written in zone "Australia/Sydney"), which may have removed a different occurrence; '
-          + 'check the series with list_calendar_events.',
-      );
-    });
-
     it('reports NOT CONFIRMED when the read after the write fails', async () => {
       const { result } = await afterWrite(() => { throw new Error('Collection query failed: 503 Service Unavailable'); });
       unconfirmed(result, /, but the read that would confirm it failed, /);
@@ -6063,12 +5998,6 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
     it('reports NOT CONFIRMED when the answer holds the resource without calendar data', async () => {
       const { result } = await afterWrite(() => [{ data: undefined, url: EVENT_URL, etag: '"e"' }]);
       unconfirmed(result, /, but the answer holds the series without any event data, /);
-    });
-
-    it('reports NOT CONFIRMED when both reads after the write hold the resource with no event in it', async () => {
-      const { result, queries } = await afterWrite(() => [{ data: 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR', url: EVENT_URL, etag: '"e"' }]);
-      assert.equal(queries.length, 2, 'the empty answer is checked by a second read around the first occurrence');
-      unconfirmed(result, /, but the answer does not hold the series, and neither does a second read for its first occurrence, /);
     });
 
     it('reports NOT CONFIRMED when a block in the answer after the write has a date that cannot be read', async () => {
@@ -6088,55 +6017,13 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       unconfirmed(over.result, new RegExp(`, but it expanded to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences, more than the ${CALENDAR_MAX_OCCURRENCES_PER_SERIES} `));
     });
 
-    // An answer without the resource is what a window with no instance looks like (RFC 4791
-    // section 7.8: a calendar-query returns only the resources that match), but also what a
-    // server spelling the href differently looks like. A second read, of the first instance the
-    // series is known to keep, tells them apart.
-    it('reports NOT CONFIRMED when no answer after the write holds the resource', async () => {
-      const empty = await afterWrite(() => []);
-      unconfirmed(empty.result, /, but the answer does not hold the series, and neither does a second read for its first occurrence, /);
-      assert.equal(empty.queries.length, 2, 'the occurrence, then the first instance');
-
-      const elsewhere = await afterWrite((params) => {
-        const from = Date.parse(params.timeRange!.start);
-        const to = Date.parse(params.timeRange!.end);
-        return [{ data: expandedBlob(GOLDEN_INSTANCES.filter(i => i.ms >= from && i.ms < to)), url: CAL_URL + 'Weekly-copy.ics', etag: '"e"' }];
-      });
-      unconfirmed(elsewhere.result, /, but the answer does not hold the series, and neither does a second read for its first occurrence, /);
-    });
-
-    it('confirms from one read when the answer holds the series\' other occurrences without this one', async () => {
-      const daily = ALL_DAY.replace('RRULE:FREQ=YEARLY;COUNT=3', 'RRULE:FREQ=DAILY');
-      const instances: Instance[] = [
-        { ms: at('2026-08-22T00:00:00Z'), lines: ['DTSTART;VALUE=DATE:20260822'] },
-        { ms: at('2026-08-24T00:00:00Z'), lines: ['RECURRENCE-ID;VALUE=DATE:20260824', 'DTSTART;VALUE=DATE:20260824'], exdate: 'EXDATE;VALUE=DATE:20260824' },
-        // Inside the window around the 24th, which runs 14 hours past its UTC day.
-        { ms: at('2026-08-25T00:00:00Z'), lines: ['RECURRENCE-ID;VALUE=DATE:20260825', 'DTSTART;VALUE=DATE:20260825'] },
-      ];
-      let afterWriteQueries = 0;
-      const { client } = makeClient(daily, instances, {
-        expand: (params, written) => {
-          if (written !== undefined) afterWriteQueries++;
-          const from = Date.parse(params.timeRange!.start);
-          const to = Date.parse(params.timeRange!.end);
-          const live = instances.filter(i => i.ms >= from && i.ms < to && !(i.exdate && written?.includes(i.exdate)));
-          return live.length === 0 ? [] : [{ data: expandedBlob(live), url: EVENT_URL, etag: '"e"' }];
-        },
-      });
-      const result = await client.deleteCalendarEvent(UID, '2026-08-24');
-      assert.equal(result.occurrence?.failure, undefined);
-      assert.equal(afterWriteQueries, 1, 'no second read: the answer itself shows the occurrence gone');
-    });
-
-    it('confirms an empty window by finding the first instance in a second read', async () => {
-      const { result, queries } = await afterWrite((params) => {
-        const from = Date.parse(params.timeRange!.start);
-        const to = Date.parse(params.timeRange!.end);
-        const live = GOLDEN_INSTANCES.slice(0, 2).filter(i => i.ms >= from && i.ms < to);
-        return live.length === 0 ? [] : [{ data: expandedBlob(live), url: EVENT_URL, etag: '"e"' }];
-      });
-      assert.equal(result.occurrence?.failure, undefined);
-      assert.equal(queries.length, 2);
+    // An answer without the series is also what a server naming the record otherwise gives, so it
+    // never shows the occurrence gone: another occurrence must still be listed.
+    it('an answer that does not hold the series is not taken for the occurrence being gone', async () => {
+      const noEvent = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR';
+      for (const answer of [[], [{ data: noEvent, url: EVENT_URL, etag: '"e"' }], [{ data: expandedBlob(GOLDEN_INSTANCES), url: CAL_URL + 'Weekly-copy.ics', etag: '"e"' }]]) {
+        await assert.rejects(() => afterWrite(() => answer), /^SeriesWriteError: Nothing was deleted: .* because after the write the calendar server shows another occurrence of the series changed too\. The series was put back as it was\.$/);
+      }
     });
   });
 
@@ -6162,7 +6049,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       const { client, mockDAVClient } = makeClient(GOLDEN, GOLDEN_INSTANCES);
       await assert.rejects(() => client.deleteCalendarEvent(UID), (err: Error) => {
         assert.ok(isInvalidInput(err));
-        assert.match(err.message, /occurrence for one other than the first: the recurrenceId of that occurrence's list_calendar_events row; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing was deleted\./);
+        assert.match(err.message, /occurrence for one: the recurrenceId of that occurrence's list_calendar_events row, or its start for the first occurrence, whose row has no recurrenceId; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing was deleted\./);
         return true;
       });
       assertNothingWritten(mockDAVClient);
@@ -6172,7 +6059,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       const meeting = GOLDEN.replace('SUMMARY:Planning sync\r\nSEQUENCE:1\r\nBEGIN:VALARM', 'SUMMARY:Planning sync\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1\r\nBEGIN:VALARM');
       const { client, mockDAVClient } = makeClient(meeting, GOLDEN_INSTANCES);
       await assert.rejects(() => client.deleteCalendarEvent(UID), (err: Error) => {
-        assert.match(err.message, /occurrence would be refused: it has attendees or an organizer, and this server writes no repeating event that could mail them\. fromOccurrence would be refused: it lists attendees but no organizer, so whether anyone would be mailed is unknown\. Nothing was deleted\. get_calendar_event still works/);
+        assert.match(err.message, /occurrence would be refused: it lists attendees but no organizer, so whether anyone would be mailed is unknown\. fromOccurrence would be refused: it lists attendees but no organizer, so whether anyone would be mailed is unknown\. Nothing was deleted\. get_calendar_event still works/);
         assert.doesNotMatch(err.message, /pass (occurrence|series)/i);
         assert.doesNotMatch(err.message, /web interface|Fastmail client/i);
         return true;

@@ -612,6 +612,11 @@ Measured on 2026-12-25, with "This event only":
 - Deleting an occurrence that had been edited removes its block and adds an `EXDATE` at its
   **original** start: the block with `RECURRENCE-ID;TZID=Australia/Sydney:20270211T090000` and a
   9:30 start became `EXDATE;TZID=Australia/Sydney:20270211T090000`.
+- **So does deleting an edited *last* occurrence**, which ends no series (measured 2026-12-26). On a
+  weekly series of four at 9:00 from 7 January 2027, the fourth, 28 January, was moved to 14:00 on
+  its own and then deleted. The rule still said `COUNT=4`, the exclusion was at 28 January 9:00, the
+  edited block was gone, `SEQUENCE` went up by one and the stamps moved. On a series' last occurrence
+  the app's menus offer only "This event only" and "All occurrences" †.
 - Deleting the **first** occurrence adds an `EXDATE` equal to the series' `DTSTART`, value and form,
   and changes neither `DTSTART` nor the rule. Read back on a daily series made to occur five times
   (the probe's `app` phase, below): `RRULE:FREQ=DAILY;COUNT=5` still, with one `TZID` exclusion at

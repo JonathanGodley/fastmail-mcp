@@ -137,7 +137,7 @@ describe('the scope of a write to a repeating event', () => {
   it('is refused when it is not stated, naming the choices', async () => {
     await refuses(record([SERIES]), { title }, /^"Planning" is a repeating event, so the call must say which part of it is changed\. Pass series: true for every occurrence; or occurrence for one: the recurrenceId of that occurrence's list_calendar_events row, or its start for the first occurrence, whose row has no recurrenceId; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing was changed\. /);
     await refuses(record([SERIES]), { title, series: 'false', occurrence: null }, /so the call must say which part/);
-    await refusesDelete(record([SERIES]), {}, /^"Planning" is a repeating event, so the call must say which part of it is deleted\. Pass series: true for every occurrence; or occurrence for one other than the first: the recurrenceId of that occurrence's list_calendar_events row; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing was deleted\. /);
+    await refusesDelete(record([SERIES]), {}, /^"Planning" is a repeating event, so the call must say which part of it is deleted\. Pass series: true for every occurrence; or occurrence for one: the recurrenceId of that occurrence's list_calendar_events row, or its start for the first occurrence, whose row has no recurrenceId; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing was deleted\. /);
   });
 
   it('is refused when both are passed, on any event', async () => {
@@ -156,8 +156,8 @@ describe('the scope of a write to a repeating event', () => {
   it('a series no choice would work on gets the reasons, and is offered neither', async () => {
     const guests = record([inserted(SERIES, OURS, GUEST)]);
     await refuses(guests, { title }, /cannot be changed here, whole or in part, and no other parameter allows it\. series would be refused: it has guests, and a repeating event with guests cannot yet be changed as a whole here\. occurrence would be refused: it has guests, [\s\S]*fromOccurrence would be refused: it has guests, and part of a repeating event with guests cannot yet be changed here\. Nothing/);
-    await refusesDelete(guests, {}, /series would be refused: it has guests, and a repeating event with guests cannot yet be deleted as a whole here\. occurrence would be refused: it has attendees or an organizer/);
-    await refusesDelete(record([inserted(SERIES, OURS)]), {}, /Pass series: true for every occurrence; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. occurrence would be refused: /);
+    await refusesDelete(guests, {}, /series would be refused: it has guests, and a repeating event with guests cannot yet be deleted as a whole here\. occurrence would be refused: it has guests, and one occurrence of an event with guests cannot yet be deleted here\. fromOccurrence would be refused: /);
+    await refusesDelete(record([inserted(SERIES, OURS)]), {}, /Pass series: true for every occurrence; or occurrence for one: .*; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing/);
   });
 });
 

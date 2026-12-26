@@ -228,7 +228,8 @@ function eventWhen(event: CalendarEvent): string {
   return [clock(start, unresolvedTimeZone), clock(end, unresolvedEndTimeZone)].filter(Boolean).join(' to ');
 }
 
-const occurrenceWhen = ({ on, now }: { on: string; now?: string }) => `one occurrence, on ${now === undefined ? on : `${now}, moved from ${on}`}`;
+const occurrenceDate = ({ on, now }: { on: string; now?: string }) => (now === undefined ? on : `${now}, moved from ${on}`);
+const occurrenceWhen = (of: { on: string; now?: string }) => `one occurrence, on ${occurrenceDate(of)}`;
 
 const seriesWhen = (series: NonNullable<WritePlan['series']>) => {
   const { firstStart: { before, after }, from } = series;
@@ -303,22 +304,20 @@ async function eventFields(
   // Beside `series` or `fromOccurrence` it is refused, which the plan finds.
   const from = args.fromOccurrence != null;
   const deletesOne = one && verb === 'delete' && !all && !from;
-  // A single-occurrence delete refuses any series that schedules, so it mails no one.
   let plan: WritePlan | undefined;
+  // A single-occurrence delete refuses any series that schedules, so it mails no one, planned or not.
   let planned = deletesOne;
   let refused: string | undefined;
-  if (!deletesOne) {
-    try {
-      plan = verb === 'change'
-        ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
-        : await calendar.planCalendarDelete(args.eventId, args.notify, args.series, args.occurrence, args.fromOccurrence);
-      planned = true;
-    } catch (err) {
-      // The write will refuse as the plan did; the prompt says why when no argument can fix it,
-      // and otherwise that it cannot tell what the write would send.
-      if (err instanceof UpdateNotOrganisedError) refused = shown(err.why, REFUSAL_MAX);
-      if (err instanceof ReminderRemovalError) refused = `would remove ${reminderList(err.wouldRemove)}, and replaceReminders is not set`;
-    }
+  try {
+    plan = verb === 'change'
+      ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
+      : await calendar.planCalendarDelete(args.eventId, args.notify, args.series, args.occurrence, args.fromOccurrence);
+    planned = true;
+  } catch (err) {
+    // The write will refuse as the plan did; the prompt says why when no argument can fix it,
+    // and otherwise that it cannot tell what the write would send.
+    if (err instanceof UpdateNotOrganisedError) refused = shown(err.why, REFUSAL_MAX);
+    if (err instanceof ReminderRemovalError) refused = `would remove ${reminderList(err.wouldRemove)}, and replaceReminders is not set`;
   }
   // Shown whenever the default turns on it, so an event ending after the prompt changes what was approved.
   // An update that moves the event is judged on its new end, while `eventWhen` shows the stored one.
@@ -332,7 +331,7 @@ async function eventFields(
     : 'cannot tell: the server could not plan this write now';
   return {
     [`1_${verb}`]: `${deletesOne ? 'one occurrence of ' : ''}${eventTitle(plan?.occurrence ?? event)}`,
-    '2_when': deletesOne ? shown(args.occurrence) : plan?.series ? seriesWhen(plan.series)
+    '2_when': deletesOne ? (plan?.occurrence ? occurrenceDate(plan.occurrence) : shown(args.occurrence)) : plan?.series ? seriesWhen(plan.series)
       : from ? `this occurrence and every later one, from ${shown(args.fromOccurrence)}`
       : all ? `every occurrence, the first on ${eventWhen(event)}`
       : one ? occurrenceWhen(plan?.occurrence ?? { on: shown(args.occurrence) }) : [eventWhen(event), ends].filter(Boolean).join(', '),

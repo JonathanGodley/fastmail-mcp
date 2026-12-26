@@ -680,13 +680,11 @@ describe('fromOccurrence: what is refused', () => {
     const counted = rule('FREQ=WEEKLY;COUNT=8');
     await refuses(counted, THURSDAYS, '2027-01-07T09:00:00', /^"Planning" is a repeating event, but one occurrence of it and every later one cannot be (changed|deleted) here: that is its first occurrence\. To (change|delete) every occurrence, pass series: true in place of fromOccurrence/);
     await refuses(counted, THURSDAYS, '2027-02-25T09:00:00', /that is its last occurrence\. Pass occurrence in place of fromOccurrence/);
-    // delete's occurrence takes neither an edited one nor a floating series, so it is not pointed at.
     const four = vevent(at('DTSTART', '20270107T090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Planning', 'SEQUENCE:3');
     const lastEdited = record([four, vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T110000'), 'DURATION:PT1H', 'SUMMARY:Own', 'SEQUENCE:3')]);
     const loose = record([swapped(four, { DTSTART: 'DTSTART:20270107T090000' })], []);
     for (const stored of [lastEdited, loose]) {
-      await refuses(stored, THURSDAYS.slice(0, 4), FOURTH, /that is its last occurrence\. This server cannot delete that one by itself: delete it in Fastmail/, 'delete');
-      await refuses(stored, THURSDAYS.slice(0, 4), FOURTH, /that is its last occurrence\. Pass occurrence in place of fromOccurrence/, 'update');
+      await refuses(stored, THURSDAYS.slice(0, 4), FOURTH, /that is its last occurrence\. Pass occurrence in place of fromOccurrence/);
     }
     await refuses(rule('FREQ=WEEKLY;UNTIL=20270225T125959Z'), THURSDAYS, '2027-02-25T09:00:00', /that is its last occurrence/);
     await refuses(counted, THURSDAYS, '2027-01-29T09:00:00', /fromOccurrence "2027-01-29T09:00:00" (is not a current|does not name an) occurrence of/);
