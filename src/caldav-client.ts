@@ -9768,10 +9768,11 @@ export class CalDAVCalendarClient {
       iCalString: ical,
       ...(hasGuests && !notify ? { headers: { ...SUPPRESS_SCHEDULING } } : {}),
     });
-    if (hasGuests && notify) {
-      const created = { calendar: targetCal, object: { url: new URL(filename, new URL(targetCal.url, this.serverUrl())).href, data: ical } };
-      await this.sendMailedWrite(client, created, undefined, ical, send, `another try would make a second event and mail them again: look for event ID "${uid}" with get_calendar_event first.`);
-    } else assertDavOk(await davCall(send), 'create calendar event');
+    const created = { calendar: targetCal, object: { url: new URL(filename, new URL(targetCal.url, this.serverUrl())).href, data: ical } };
+    const lookFirst = `look for event ID "${uid}" with get_calendar_event first.`;
+    await this.sendEventWrite(client, created, undefined, ical, send, hasGuests && notify
+      ? `Its guests may already have been mailed about it, and another try would make a second event and mail them again: ${lookFirst}`
+      : `Another try would make a second event: ${lookFirst}`);
 
     const scheduling: SchedulingOutcome | undefined = !hasGuests ? undefined : {
       notify,
@@ -10108,7 +10109,7 @@ export class CalDAVCalendarClient {
       const split = splitPropertyLine(line);
       return !split || !storedFacts.isSelf(calendarAddressKey(split.value));
     }));
-    if (isMailed) await this.sendMailedWrite(client, matches[0], previousICalendar, data, send, 'another try can mail them again: look for it with list_calendar_events first.');
+    if (isMailed) await this.sendEventWrite(client, matches[0], previousICalendar, data, send, 'Its guests may already have been mailed about it, and another try can mail them again: look for it with list_calendar_events first.');
     else assertDavOk(await davCall(send), 'update calendar event');
 
     return {
@@ -10833,11 +10834,11 @@ export class CalDAVCalendarClient {
    * it was, undefined for a create, and `written` the one sent, undefined for a delete.
    * `readsRefusal` is for a write whose refusal would have another record taken away: a request sent
    * twice on its way can be stored the first time and refused the second. `trustsSuccess` reads
-   * nothing back after a success.
+   * nothing back after a success. `noun` is what the record is called.
    */
   private async judgeWrite(
     client: DAVClient, match: Pick<CalendarObjectMatch, 'calendar' | 'object'>, before: string | undefined, written: string | undefined, send: () => Promise<unknown>,
-    { readsRefusal = false, trustsSuccess = false }: { readsRefusal?: boolean; trustsSuccess?: boolean } = {},
+    { readsRefusal = false, trustsSuccess = false, noun = 'series' }: { readsRefusal?: boolean; trustsSuccess?: boolean; noun?: 'series' | 'event' } = {},
   ): Promise<JudgedWrite> {
     let answer: unknown;
     let sendError: Error | undefined;
@@ -10865,27 +10866,27 @@ export class CalDAVCalendarClient {
       if (typeof told !== 'string') return { state: 'unknown', sendError, why: 'the read that would show it did not return the event' };
       if (written !== undefined && storesSeriesAs(told, written, this.config.username)) return { state: 'done', held };
       if (before !== undefined && recordText(told) === recordText(before)) return asItWas;
-      return { state: 'unknown', sendError, held, why: `what the calendar server now holds is ${before === undefined ? 'not' : 'neither the series as it was nor'} what was asked for` };
+      return { state: 'unknown', sendError, held, why: `what the calendar server now holds is ${before === undefined ? 'not' : `neither the ${noun} as it was nor`} what was asked for` };
     } catch {
       return { state: 'unknown', sendError, why: 'the read that would show it failed' };
     }
   }
 
   /**
-   * Send a write of one event that can mail its guests: a failure that may hide a stored write is
-   * read back, and says that they may have been mailed. One that a read shows stored is no failure.
+   * Send a write of one event that is a create or can send mail: a failure is read back, since it
+   * may hide a write that was done, and one that a read shows done is no failure. `warning` ends
+   * the error where the write may yet have been done.
    */
-  private async sendMailedWrite(
-    client: DAVClient, match: Pick<CalendarObjectMatch, 'calendar' | 'object'>, before: string | undefined, written: string, send: () => Promise<unknown>, retry: string,
+  private async sendEventWrite(
+    client: DAVClient, match: Pick<CalendarObjectMatch, 'calendar' | 'object'>, before: string | undefined, written: string | undefined, send: () => Promise<unknown>, warning: string,
   ): Promise<void> {
-    const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: true, trustsSuccess: true });
+    const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: true, trustsSuccess: true, noun: 'event' });
     if (judged.state === 'done') return;
     if (judged.state === 'refused') throw new Error(judged.message);
     const { message } = judged.sendError!;
     const failure = `${judged.state === 'unchanged'
-      ? `${message}. The event read as ${before === undefined ? 'not stored' : 'unchanged'} just afterwards, but the write may still land`
-      : `${message}, and ${judged.why}, so whether the event is stored as asked is unknown`}. `
-      + `Its guests may already have been mailed about it, and ${retry}`;
+      ? `${message}. The event read as ${before === undefined ? 'not stored' : 'unchanged'} just afterwards, but the ${written === undefined ? 'delete' : 'write'} may still land`
+      : `${message}, and ${judged.why}, so whether the event is ${written === undefined ? 'deleted' : 'stored as asked'} is unknown`}. ${warning}`;
     throw before === undefined ? new Error(failure) : new SeriesWriteError(failure, wholeRecord(before));
   }
 

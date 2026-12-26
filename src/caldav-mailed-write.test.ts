@@ -1,5 +1,5 @@
-// A write of one event that can mail its guests and then fails: what the caller is told of
-// whether it is stored, and of who may have been mailed (#304).
+// A write of one event that is a create or can send mail, and then fails: what the caller is told
+// of whether it was done, and of who may have been mailed (#304).
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,7 +28,7 @@ const failure = async (call: Call, onWrite: OnWrite, { stored = STORED, notify, 
   return { ...made, err: await call(made.client, notify).then(() => undefined, (err: Error) => err) };
 };
 
-describe('a create that can mail and fails', () => {
+describe('a create that fails', () => {
   const again = / Its guests may already have been mailed about it, and another try would make a second event and mail them again: look for event ID "\S+@fastmail-mcp" with get_calendar_event first\.$/;
   it('is a success where the event reads as sent', async () => {
     assert.equal((await failure(create, lost(true))).err, undefined);
@@ -44,9 +44,21 @@ describe('a create that can mail and fails', () => {
       assert.equal(writes.length, 1);
     }
   });
-  it('gives the server\'s own error where it was refused and is not there, or could mail no one', async () => {
+  it('gives the server\'s own error where it was refused and is not there', async () => {
     assert.equal((await failure(create, () => ({ status: 403 }))).err!.message, 'Failed to create calendar event: server returned 403');
-    assert.equal((await failure(create, lost(false), { notify: false })).err!.message, 'CalDAV request failed: "socket hang up"');
+  });
+  it('is read back where it could mail no one too, and then speaks of no guest', async () => {
+    const alone: Call = client => client.createCalendarEvent({ calendarId: CAL_URL, title: 'Once', start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' });
+    for (const call of [alone, (client => create(client, false)) as Call]) {
+      const stored = await failure(call, lost(true));
+      assert.equal(stored.err, undefined);
+      const rest = / Another try would make a second event: look for event ID "\S+@fastmail-mcp" with get_calendar_event first\.$/;
+      for (const [onWrite, options, start] of [[lost(false), {}, /"\. The event read as not stored just afterwards, but the write may still land\. Another/], [lost(true), unread, /so whether the event is stored as asked is unknown\. Another/]] as const) {
+        const { err } = await failure(call, onWrite, options);
+        assert.match(err!.message, start);
+        assert.match(err!.message, rest);
+      }
+    }
   });
 });
 
@@ -68,6 +80,10 @@ describe('an update of an event that does not repeat, which can mail and fails',
       assert.equal((await failure(call, lost(false), { stored, notify: false })).err!.message, 'CalDAV request failed: "socket hang up"');
     });
   }
+  it('is called an event where something else is stored', async () => {
+    const other: OnWrite = (land, sent) => { land(sent.replace('SUMMARY:New', 'SUMMARY:Other')); return { status: 502 }; };
+    assert.match((await failure(updates['a title'].call, other)).err!.message, / now holds is neither the event as it was nor what was asked for, so whether/);
+  });
   it('with no guest is not read back, whatever notify says', async () => {
     for (const stored of [record([SINGLE]), record([inserted(SINGLE, ORGANIZER)])]) {
       const { err, requests } = await failure(updates['a title'].call, lost(false), { stored, notify: true });
