@@ -161,7 +161,10 @@ the problem each time. This list is the sync's real cost, so keep it honest.
   `dependabot.yml` needs its `debug` ignore entry re-added: upstream carries only
   the `@types/node` one. That entry is a security control whose loss no test
   catches; restore it with its comment from the fork's copy
-  (`git show main:.github/dependabot.yml`), which says why.
+  (`git show main:.github/dependabot.yml`), which says why. The `typescript`
+  ignore entry is restored the same way, for as long as the fork is held on
+  TypeScript 6 (#308): upstream is on 7, so keep the fork's `typescript` version
+  in `package.json` too. #309 is the return to 7.
 - **`package.json`, `.gitignore` and `.dxtignore` are never a union.** All three
   look mergeable and all three carry deliberate fork deletions or fork-only
   stanzas — `.gitignore`'s `!.claude/skills/release/SKILL.md` un-ignore, `.dxtignore`'s
