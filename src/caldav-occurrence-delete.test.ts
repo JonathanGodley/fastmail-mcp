@@ -178,9 +178,12 @@ describe('deleting one occurrence: what is stored', () => {
     const { sent } = await deletes(record(definition(SYDNEY), definition('Asia/Tokyo'), SERIES, tokyo), THURSDAYS, FOURTH);
     assert.ok(!sent.includes('TZID:Asia/Tokyo'));
     assert.ok(sent.includes(definition(SYDNEY).join('\r\n')));
-    // One nothing used before is not this call's to take out.
-    const unused = record(definition(SYDNEY), definition('Asia/Tokyo'), SERIES);
-    assert.ok((await deletes(unused, THURSDAYS, FOURTH)).sent.includes('TZID:Asia/Tokyo'));
+    // One nothing used before is not this call's to take out, whether or not a block goes.
+    for (const edited of [[], [FOURTH_EDITED], [tokyo]]) {
+      const { sent: kept } = await deletes(record(definition(SYDNEY), definition('Europe/Paris'), definition('Asia/Tokyo'), SERIES, ...edited), THURSDAYS, FOURTH);
+      assert.ok(kept.includes(definition('Europe/Paris').join('\r\n')));
+      assert.equal(kept.includes('TZID:Asia/Tokyo'), !edited.includes(tokyo));
+    }
   });
 
   it('no block\'s default reminders end', async () => {

@@ -3764,15 +3764,29 @@ export function applyReminders(
 
 /**
  * Remove orphaned VTIMEZONE blocks whose TZID has no remaining references
- * in the file (outside VTIMEZONE blocks themselves).
+ * in the file (outside VTIMEZONE blocks themselves). With `before`, only those it references go.
  */
-export function removeOrphanedVTimezones(icalData: string): string {
+export function removeOrphanedVTimezones(icalData: string, before?: string): string {
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
 
   const tzBlocks = extractVTimezoneBlocks(lines);
   if (tzBlocks.length === 0) return icalData;
 
+  const referenced = referencedZones(lines, tzBlocks);
+  const beforeLines = before?.split(/\r?\n/);
+  const wasReferenced = beforeLines && referencedZones(beforeLines, extractVTimezoneBlocks(beforeLines));
+  const orphaned = tzBlocks.filter(tz => tz.tzid !== '' && !referenced.has(tz.tzid) && (wasReferenced?.has(tz.tzid) ?? true));
+
+  for (let i = orphaned.length - 1; i >= 0; i--) {
+    lines.splice(orphaned[i].start, orphaned[i].end - orphaned[i].start + 1);
+  }
+
+  return lines.join(lineEnding);
+}
+
+/** The TZIDs named outside the time zone definitions. */
+function referencedZones(lines: string[], tzBlocks: ReturnType<typeof extractVTimezoneBlocks>): Set<string> {
   const excludedLines = new Set<number>();
   for (const block of tzBlocks) {
     for (let i = block.start; i <= block.end; i++) excludedLines.add(i);
@@ -3789,14 +3803,7 @@ export function removeOrphanedVTimezones(icalData: string): string {
     const tzid = extractTzidParam(line);
     if (tzid !== undefined) referenced.add(tzid.replace(/^"|"$/g, ''));
   }
-
-  const orphaned = tzBlocks.filter(tz => tz.tzid !== '' && !referenced.has(tz.tzid));
-
-  for (let i = orphaned.length - 1; i >= 0; i--) {
-    lines.splice(orphaned[i].start, orphaned[i].end - orphaned[i].start + 1);
-  }
-
-  return lines.join(lineEnding);
+  return referenced;
 }
 
 /**
@@ -10918,7 +10925,7 @@ export class CalDAVCalendarClient {
     });
     if (isEdited) {
       const targetMs = expandedMs(resolved.target);
-      data = inListedOrder(removeOrphanedVTimezones(withoutVEvents(data, b => hasRecurrenceId(b) && isNamed(b, targetMs))), configuredZone);
+      data = inListedOrder(removeOrphanedVTimezones(withoutVEvents(data, b => hasRecurrenceId(b) && isNamed(b, targetMs)), previousICalendar), configuredZone);
     }
 
     const targetKey = occurrenceMapKey(resolved.target);
