@@ -7369,6 +7369,8 @@ export interface UpdateCalendarEventResult {
     /** The whole stored resource before the write, raw. */
     previousICalendar: string;
   };
+  /** Set when one occurrence was changed (#146): the whole stored resource before the write, raw. */
+  previousICalendar?: string;
   /** Set when this call stopped a series repeating (#146). */
   stoppedRepeating?: {
     /** The start of the one event left, as a read shows it. */
@@ -8382,8 +8384,8 @@ function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
 
 /**
  * update_calendar_event's result content: the confirmation sentence with `brokenNote` appended,
- * and for a reminders removal, a repeat rule taken off, or a change to one occurrence not shown
- * to have worked, a second item carrying the removed alarms or the pre-write resource raw, as data
+ * and for a reminders removal, a repeat rule taken off, a change to one occurrence, or one to more
+ * of a series not shown to have worked, a second item carrying the removed alarms or the pre-write resource raw, as data
  * (docs/conventions.md, "Writing a record the tool can only partly see").
  */
 export function updateCalendarEventContent(
@@ -8392,10 +8394,10 @@ export function updateCalendarEventContent(
 ): Array<{ type: 'text'; text: string }> {
   const text = `${result.unconfirmed?.failure ?? (result.unchanged ? `Nothing was written: ${describeNoChange(result.unchanged)}.` : 'Calendar event updated.')} Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${brokenNote}`;
   const removed = result.reminders?.removed ?? [];
-  const before = result.unconfirmed ?? result.stoppedRepeating;
+  const previousICalendar = result.previousICalendar ?? (result.unconfirmed ?? result.stoppedRepeating)?.previousICalendar;
   const extra = {
     ...(removed.length === 0 ? {} : { removedReminders: removed }),
-    ...(before && { previousICalendar: before.previousICalendar }),
+    ...(previousICalendar !== undefined && { previousICalendar }),
   };
   return Object.keys(extra).length === 0 ? [{ type: 'text', text }] : [{ type: 'text', text }, { type: 'text', text: toolJson(extra) }];
 }
@@ -10346,17 +10348,18 @@ export class CalDAVCalendarClient {
       }
       return { mismatch, isUnchanged: isSameListing(before, after.shown) };
     };
-    const settled = await this.settleOccurrenceWrite(client, match, data, 'change one occurrence', check);
-    if (settled.state === 'unchanged') throw new Error(settled.message);
-    if (settled.state === 'undone') throw new Error(`Nothing was changed: ${occurrenceText} could not be changed as asked, because after the write the calendar server ${settled.mismatch}. The series ${settled.now}.`);
+    const settled = await this.settleOccurrenceWrite(client, match, data, 'change', check);
+    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(previousICalendar));
+    if (settled.state === 'unchanged') throw failed(settled.message);
+    if (settled.state === 'undone') throw failed(`Nothing was changed: ${occurrenceText} could not be changed as asked, because after the write the calendar server ${settled.mismatch}. The series ${settled.now}.`);
     const failure = settled.state === 'done' ? undefined
       : settled.state === 'not-undone'
         ? `Not as asked: ${occurrenceText} was written, but after the write the calendar server ${settled.mismatch}, and the series was not shown to be put back as it was; check it with list_calendar_events.`
         : settled.putError !== undefined
           ? `Not confirmed: the write that changes ${occurrenceText} gave an error (${settled.putError}), and ${settled.why}, so whether the change is stored is unknown; check it with list_calendar_events.`
           : `Not confirmed: the change to ${occurrenceText} was written, but ${settled.why}, so whether the series now reads as asked is unknown; check it with list_calendar_events.`;
-    const unconfirmed = failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) } };
-    if (settled.state === 'not-undone') return { eventId: eventUid, ...unconfirmed, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    const recorded = failure === undefined ? { previousICalendar: wholeRecord(previousICalendar) } : { unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) } };
+    if (settled.state === 'not-undone') return { eventId: eventUid, ...recorded, brokenCollections: asBrokenCollectionsField(brokenCollections) };
 
     return {
       eventId: eventUid,
@@ -10364,7 +10367,7 @@ export class CalDAVCalendarClient {
       ...(sharesStart ? { sharesStart: true as const } : {}),
       end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
-      ...unconfirmed,
+      ...recorded,
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -10372,12 +10375,11 @@ export class CalDAVCalendarClient {
   /**
    * Write a record in which one occurrence is changed or deleted, and judge it by `check`, a reading
    * of the series: a write after which that differs from what was asked for is undone. A write that
-   * gave an error may have been stored all the same, so it is judged by the same reading, and never undone.
-   * `readsRefusal` judges a refusal so too: a request sent twice on its way can be stored the first time and refused the second.
+   * gave an error may have been stored all the same, so it is judged by the same reading, and never undone:
+   * a refusal too, since a request sent twice on its way can be stored the first time and refused the second.
    */
   private async settleOccurrenceWrite(
-    client: DAVClient, match: CalendarObjectMatch, data: string, operation: string, check: () => Promise<OccurrenceCheck>,
-    { readsRefusal = false }: { readsRefusal?: boolean } = {},
+    client: DAVClient, match: CalendarObjectMatch, data: string, verb: 'change' | 'delete', check: () => Promise<OccurrenceCheck>,
   ): Promise<SettledOccurrence> {
     // The series has no guests, so there is no one to mail.
     const put = (calendarObject: DAVCalendarObject) =>
@@ -10387,11 +10389,10 @@ export class CalDAVCalendarClient {
     let isRefusal = false;
     try {
       written = await put({ ...match.object, data });
-      assertDavOk(written, operation);
+      assertDavOk(written, `${verb} one occurrence`);
     } catch (err) {
       const status = (written as { status?: number } | undefined)?.status;
       isRefusal = status !== undefined && status < 500;
-      if (isRefusal && !readsRefusal) throw err;
       putError = (err as Error).message;
     }
 
@@ -10399,7 +10400,7 @@ export class CalDAVCalendarClient {
     if ('unusable' in seen) return { state: 'unknown', putError, why: seen.unusable };
     const { mismatch } = seen;
     if (putError !== undefined && seen.isUnchanged) {
-      if (isRefusal) return { state: 'unchanged', message: `${putError}. Nothing was deleted: the series read as unchanged just afterwards.` };
+      if (isRefusal) return { state: 'unchanged', message: `${putError}. Nothing was ${verb}d: the series read as unchanged just afterwards.` };
       // A gateway can give up on a write the server goes on to store.
       return { state: 'unchanged', message: `${putError}. The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again.` };
     }
@@ -10931,7 +10932,7 @@ export class CalDAVCalendarClient {
         isUnchanged: isSameListing(before.shown, after.shown),
       };
     };
-    const settled = await this.settleOccurrenceWrite(client, match, data, 'delete one occurrence', check, { readsRefusal: true });
+    const settled = await this.settleOccurrenceWrite(client, match, data, 'delete', check);
 
     const named = `occurrence "${echoCallerText(proven.named)}"`;
     const text = `${named} of "${echoCallerText(title)}"`;

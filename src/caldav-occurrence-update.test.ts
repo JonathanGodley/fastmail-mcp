@@ -3,7 +3,7 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CALENDAR_MAX_OCCURRENCES_PER_SERIES, CalDAVCalendarClient, updateCalendarEventContent } from './caldav-client.js';
+import { CALENDAR_MAX_OCCURRENCES_PER_SERIES, CalDAVCalendarClient, SeriesWriteError, updateCalendarEventContent } from './caldav-client.js';
 import type { UpdateEventFields } from './caldav-client.js';
 import { InvalidInputError, resolveCalendarInstantMs } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
@@ -159,7 +159,8 @@ describe('update_calendar_event occurrence: what is stored', () => {
     assert.equal(headers?.['Scheduling-Enabled'], 'F');
     // A definition that does not run out is the web app's own form, and stays.
     assert.ok((calendarObject.data as string).startsWith(record([SERIES]).split('BEGIN:VEVENT')[0]));
-    assert.deepEqual(result, { eventId: UID, start: undefined, end: undefined, brokenCollections: undefined });
+    assert.deepEqual(result, { eventId: UID, previousICalendar: `${record([SERIES])}\r\n`, start: undefined, end: undefined, brokenCollections: undefined });
+    assert.deepEqual(JSON.parse(updateCalendarEventContent(result, '')[1].text), { previousICalendar: result.previousICalendar });
     assert.equal(windows.length, 2, 'one read before the write and one after');
   });
 
@@ -652,9 +653,15 @@ describe('update_calendar_event occurrence: the check after the write', () => {
   const data = record([SERIES]);
   const fields = { occurrence: FOURTH, title: 'New' };
 
+  function carriesRecord(err: unknown, from: string) {
+    assert.ok(err instanceof SeriesWriteError, `expected SeriesWriteError, got ${err}`);
+    assert.equal(err.previousICalendar, `${from}\r\n`);
+  }
+
   async function undone(change: UpdateEventFields, options: ServerOptions, why: RegExp) {
     const { client, dav, stored } = makeServer(data, THURSDAYS, options);
     await assert.rejects(() => client.updateCalendarEvent(UID, change), (err: Error) => {
+      carriesRecord(err, data);
       assert.match(err.message, /^Nothing was changed: occurrence "2027-01-28T09:00:00" of "Planning" could not be changed as asked/);
       assert.match(err.message, why);
       assert.match(err.message, /The series was put back as it was\.$/);
@@ -769,7 +776,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
   it('puts nothing back where the server kept the record as it was', async () => {
     const { client, dav, stored } = makeServer(data, THURSDAYS, { stores: (_, previous) => previous, noPutEtag: true });
     await assert.rejects(() => client.updateCalendarEvent(UID, fields),
-      /^Error: Nothing was changed: occurrence "2027-01-28T09:00:00" of "Planning" could not be changed as asked, because after the write the calendar server does not show the change on it\. The series is stored as it was\.$/);
+      /^SeriesWriteError: Nothing was changed: occurrence "2027-01-28T09:00:00" of "Planning" could not be changed as asked, because after the write the calendar server does not show the change on it\. The series is stored as it was\.$/);
     assert.equal(putCount(dav), 1);
     assert.equal(stored(), data);
   });
@@ -856,6 +863,7 @@ describe('update_calendar_event occurrence: the check after the write', () => {
         for (const change of [fields, beside, { occurrence: FOURTH, reminders: [], replaceReminders: true }]) {
           const { client, dav, windows } = makeServer(data, THURSDAYS, { statuses: [status] });
           await assert.rejects(() => client.updateCalendarEvent(UID, change), (err: Error) => {
+            carriesRecord(err, data);
             assert.match(err.message, status === 'lost' ? /socket hang up/ : /^Failed to change one occurrence: server returned 503/);
             assert.match(err.message, /\. The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again\.$/);
             return true;
@@ -900,11 +908,40 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     }
   });
 
-  it('fails a write the server refused, with one PUT', async () => {
-    const { client, dav, windows } = makeServer(data, THURSDAYS, { statuses: [412] });
-    await assert.rejects(() => client.updateCalendarEvent(UID, fields), /Failed to change one occurrence: server returned 412/);
-    assert.equal(putCount(dav), 1);
-    assert.equal(windows.length, 1, 'and no read after it');
+  // A request sent twice on its way can be stored the first time and refused the second.
+  describe('a write the server refused', () => {
+    const both = record([SERIES, vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T140000`, 'DURATION:PT1H', 'SUMMARY:Dentist', 'DESCRIPTION:only copy', 'SEQUENCE:3')]);
+    for (const status of [400, 403, 404, 409, 412, 429]) {
+      for (const [which, occurrence] of [['an edited one', FOURTH], ['an unedited one', '2027-02-04T09:00:00']]) {
+        const retitled = { occurrence, title: 'New' };
+        it(`a ${status} to ${which}, stored all the same: a success with the record, and a retry has nothing to write`, async () => {
+          const { client, dav } = makeServer(both, THURSDAYS, { statuses: [status], storesFailed: true });
+          const result = await accepted(client.updateCalendarEvent(UID, retitled));
+          assert.equal(result.unconfirmed, undefined);
+          assert.equal(result.previousICalendar, `${both}\r\n`);
+          assert.deepEqual((await client.updateCalendarEvent(UID, retitled)).unchanged, { of: 'occurrence' });
+          assert.equal(putCount(dav), 1);
+        });
+
+        it(`a ${status} to ${which}, not stored: the refusal, with the record`, async () => {
+          const { client, dav } = makeServer(both, THURSDAYS, { statuses: [status] });
+          await assert.rejects(() => client.updateCalendarEvent(UID, retitled), (err: Error) => {
+            carriesRecord(err, both);
+            assert.match(err.message, new RegExp(`^Failed to change one occurrence: server returned ${status}.*\\. Nothing was changed: the series read as unchanged just afterwards\\.$`));
+            return true;
+          });
+          assert.equal(putCount(dav), 1);
+        });
+
+        it(`a ${status} to ${which}, with something else stored: not confirmed, with the record`, async () => {
+          const { client, dav } = makeServer(both, THURSDAYS, { statuses: [status], storesFailed: true, stores: wrongTitle });
+          const { unconfirmed } = await accepted(client.updateCalendarEvent(UID, retitled));
+          assert.match(unconfirmed?.failure ?? '', new RegExp(`^Not confirmed: the write that changes .* gave an error \\(.*${status}.*\\), and after it the calendar server does not show the change on it, so whether the change is stored is unknown; `));
+          assert.equal(unconfirmed?.previousICalendar, `${both}\r\n`);
+          assert.equal(putCount(dav), 1, 'what is stored may not be this call\'s write');
+        });
+      }
+    }
   });
 
   it('plans an edited occurrence under its own title and current start', async () => {
@@ -1541,7 +1578,7 @@ describe('two occurrences at one start', () => {
     const early = record([SERIES, at('20270204', '20270202T150000')]);
     const extra = ['BEGIN:VEVENT', 'DTSTART:20270202T040000Z', 'DTEND:20270202T050000Z', 'RECURRENCE-ID:20270202T040000Z', 'SUMMARY:Planning', 'END:VEVENT'];
     const { client } = makeServer(early, THURSDAYS, { shows: (blocks, puts) => (puts === 1 ? [...blocks, extra] : blocks) });
-    await assert.rejects(() => client.updateCalendarEvent(UID, { occurrence: FIFTH, start: '2027-02-03T15:00:00' }), /^Error: Nothing was changed: .* after the write the calendar server shows another occurrence of the series changed too/);
+    await assert.rejects(() => client.updateCalendarEvent(UID, { occurrence: FIFTH, start: '2027-02-03T15:00:00' }), /^SeriesWriteError: Nothing was changed: .* after the write the calendar server shows another occurrence of the series changed too/);
   });
 
   it('are refused where two edited copies stand for one occurrence', async () => {
