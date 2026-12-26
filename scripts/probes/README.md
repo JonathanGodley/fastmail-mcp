@@ -83,8 +83,10 @@ failure.
   name. `tool` and `app` leave their changes to the series they find there for `cleanup`; `raw` to
   `raw5`, `split`, `delete1`, `guests` and `tool` remove the records they make before they exit.
 - The series probe's `guests` phase **sends real mail on purpose**, to two invented addresses at
-  `.invalid`, up to one message to each guest for each of its 17 calls with scheduling on, or more
-  where the server mails per occurrence. Each comes back to the account as a bounce that nothing
+  `.invalid`. Its 17 calls with scheduling on make 18 writes, since a title changed from one
+  occurrence on (G14) writes the new series and then the shortened original. That is up to 36
+  messages at one per guest and write, and more if the server mails per occurrence or a tool makes a
+  further write. Each comes back to the account as a bounce that nothing
   sweeps. It runs only when given `i-know-this-sends-mail`, and stops before a call if anyone at
   another address could be mailed. If a run is killed, remove what it left with `cleanup`, never in
   the web app, which would mail the guests.
