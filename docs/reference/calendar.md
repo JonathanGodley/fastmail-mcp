@@ -42,7 +42,7 @@ What the calendar server sends for each change, measured on 2026-12-26 for this 
 | One occurrence and every later one changed, whatever changes | each guest of either series: each one they are on; for a change of reminders alone, or a guest added by it, measured in the web app |
 | One occurrence and every later one deleted | each guest: the series with its new end |
 | The whole series deleted | each guest: a cancellation |
-| Nothing but reminders or free/busy changed, of the series or of one occurrence | no one: this server sends such a write with scheduling off, even with `notify: true`. In the web app it mailed no one either; free/busy was measured on a series that already had an edited occurrence |
+| Nothing but reminders or free/busy changed, of the series or of one occurrence | no one: this server sends such a write with scheduling off, even with `notify: true`. In the web app it mailed no one either |
 
 **Guest lists.** `participants` with `occurrence` is that occurrence's own list, and an occurrence left with no guest is not deleted. With `series` the list also goes to each edited occurrence whose guests were the series', and with `fromOccurrence` it is the new series' list. A guest who stays keeps everything stored of them, their answer included, which a list on an event that does not repeat replaces. The first guests of a series with none are invited, with you as its organizer. Every write that can mail puts the organizer on each block that lacks it, because Cyrus schedules a record only where its first block names one (read from its source).
 

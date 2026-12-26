@@ -1002,11 +1002,16 @@ Measured on 2026-12-26 in the same way, on a series this account organises with 
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
-| Only the reminder of one occurrence | a block for it | 0 to 1 | no message seen |
-| Only "show as free", on one occurrence, on a series that already had an edited one | not noted | not raised | no message seen |
-| Only "show as free", on all occurrences, on a series that already had an edited one | not noted | not raised | no message seen |
-| "This and all future occurrences", only the reminder | two records | not noted | to each guest: each of the two series |
+| Only the reminder of one occurrence, as the first change | a block for it; new stamps | 0 to 1, on both blocks | no message seen |
+| Only "show as free", on one occurrence, as the first change | a block for it; new stamps | 0 to 1, on both blocks | no message seen |
+| Only "show as free", on all occurrences, as the first change | stamps kept | not raised | no message seen |
+| Only "show as free", on one occurrence, on a series that already had an edited one | a block for it; stamps kept | not raised | no message seen |
+| Only "show as free", on all occurrences, on a series that already had an edited one | every block free; stamps kept | not raised | no message seen |
+| "This and all future occurrences", only the reminder | two records | 1 on the original, 0 on the new | to each guest: each of the two series |
 | "This and all future occurrences", one guest added | two records; only the new one names the new guest | not noted | to the two guests of the original: that series; to all three: the new one |
+
+Each was seen once. For the two "show as free" saves made as the first change, the mail was read one to two
+minutes later.
 
 So the app mails the guests of both series for a split whatever it changes, where the same reminder
 change made to one occurrence or to all mails nobody.
@@ -1646,8 +1651,18 @@ Measured again on 2026-12-26, for deleting one occurrence ("Delete, this event o
   for it alone. That held for a series not answered and one accepted, and for a plain occurrence and
   one the organiser had moved. So the second pair's silence in the table above is not the rule for a
   series not answered.
-- **On a series already declined it mailed nothing.**
-- **Showing as free, alone,** raised no number, changed no stamp and mailed nothing.
+- **On a series already declined it mailed nothing**, for either occurrence.
+- **It raised no number, and moved no stamp** on a series the app had saved before. The decline was
+  mailed all the same, so new stamps are not what makes the server send one.
+- **Going, or Not going, on all** mailed one `REPLY` holding the series and the block of the occurrence
+  the organiser had moved.
+- **A series answered Not going** is hidden in the app and still stored.
+- **Showing as free, alone,** on a series the app had saved before, raised no number, changed no stamp
+  and mailed nothing.
+- **The app asked nothing about notifying** at any of these saves. †
+
+`delete_calendar_event` asks for mail by default when the whole of a repeating invitation answered Maybe
+or Not going is deleted. That is *derived* from the accepted one in the table above.
 
 ## Authoring: adding a guest to an event that has ended
 
