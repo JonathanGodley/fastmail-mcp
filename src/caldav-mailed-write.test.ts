@@ -5,7 +5,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { SeriesWriteError, type CalDAVCalendarClient } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
-import { CAL_URL, SYDNEY, UID, inserted, lands, makeSeriesServer, record, type OnWrite, type SeriesServerOptions } from './testing/caldav-series-server.js';
+import { CAL_URL, SYDNEY, UID, LOGIN, inserted, lands, makeSeriesServer, record, type OnWrite, type SeriesServerOptions } from './testing/caldav-series-server.js';
 import { ANN, ORGANIZER, SINGLE, THURSDAYS } from './testing/series-calls.js';
 
 let zoneBefore: string | undefined;
@@ -93,5 +93,41 @@ describe('an update of an event that does not repeat, which can mail and fails',
   });
   it('nothing is read after a success', async () => {
     for (const call of [create, updates['a title'].call]) assert.equal(typeof (await failure(call, lands)).requests.at(-1), 'object');
+  });
+});
+
+describe('a delete of an event that does not repeat, which can mail and fails', () => {
+  const RECEIVED = record([inserted(SINGLE, 'ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`)]);
+  const remove: Call = (client, notify) => client.deleteCalendarEvent(UID, undefined, notify);
+  const cases: Array<[name: string, stored: string, mailed: string]> = [
+    ['one it organises', STORED, 'Its guests may already have been mailed a cancellation'],
+    ['an invitation it received', RECEIVED, 'Its organizer may already have been mailed a decline'],
+  ];
+  for (const [name, stored, mailed] of cases) {
+    it(`${name}: is told by what is read back`, async () => {
+      const gone = await failure(remove, lost(true), { stored });
+      assert.equal(gone.err, undefined);
+      assert.equal(gone.held.size, 0);
+      const [unchanged, unknown] = [await failure(remove, lost(false), { stored }), await failure(remove, lost(true), { stored, ...unread })];
+      const rest = ` ${mailed}: look for it with list_calendar_events before trying again.`;
+      assert.equal(unchanged.err!.message, `CalDAV request failed: "socket hang up". The event read as unchanged just afterwards, but the delete may still land.${rest}`);
+      assert.equal(unknown.err!.message, `CalDAV request failed: "socket hang up", and the read that would show it failed, so whether the event is deleted is unknown.${rest}`);
+      for (const { err, writes } of [unchanged, unknown]) {
+        assert.ok(err instanceof SeriesWriteError);
+        assert.equal(err.previousICalendar.trim(), stored);
+        assert.equal(writes.length, 1);
+      }
+      assert.equal((await failure(remove, () => ({ status: 403 }), { stored })).err!.message, 'Failed to delete calendar event: server returned 403');
+      assert.equal(typeof (await failure(remove, lands, { stored })).requests.at(-1), 'object');
+    });
+  }
+  it('is not read back where no one is mailed', async () => {
+    const silent = record([inserted(SINGLE, ORGANIZER, ANN.replace('ATTENDEE', 'ATTENDEE;SCHEDULE-AGENT=NONE'))]);
+    const elsewhere = RECEIVED.replace('ORGANIZER', 'ORGANIZER;SCHEDULE-AGENT=CLIENT');
+    for (const [stored, notify] of [[STORED, false], [RECEIVED, false], [silent, true], [elsewhere, true], [record([SINGLE]), true]] as const) {
+      const { err, requests } = await failure(remove, lost(false), { stored, notify });
+      assert.equal(err!.message, 'CalDAV request failed: "socket hang up"');
+      assert.equal(typeof requests.at(-1), 'object');
+    }
   });
 });

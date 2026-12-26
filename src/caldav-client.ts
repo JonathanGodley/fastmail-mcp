@@ -11263,11 +11263,15 @@ export class CalDAVCalendarClient {
           },
         };
       }
-      const deleteResp = await davCall(() => client.deleteCalendarObject({
+      const send = () => client.deleteCalendarObject({
         calendarObject: obj,
         ...(effective ? {} : { headers: { ...SUPPRESS_SCHEDULING_DELETE } }),
-      }));
-      assertDavOk(deleteResp, 'delete calendar event');
+      });
+      const told = !effective ? undefined
+        : facts.role === 'organised' && (facts.mailed.length > 0 || facts.hasOtherGuests) ? 'Its guests may already have been mailed a cancellation'
+          : facts.role === 'received' && !facts.organizerSilent ? 'Its organizer may already have been mailed a decline' : undefined;
+      if (told) await this.sendEventWrite(client, match, obj.data ?? '', undefined, send, `${told}: look for it with list_calendar_events before trying again.`);
+      else assertDavOk(await davCall(send), 'delete calendar event');
       const uid = ownUid(obj) || eventId;
       return {
         eventId: uid,
