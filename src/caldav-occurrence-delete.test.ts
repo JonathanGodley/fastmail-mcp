@@ -514,3 +514,47 @@ describe('one never edited is never said to have moved', () => {
     });
   }
 });
+
+describe('fromOccurrence on the last one, and how far off another may be', () => {
+  async function asked(stored: string, starts: string[], last: string) {
+    const refusal = async (call: Promise<unknown>) => call.then(() => 'taken', (err: Error) => err.message);
+    const { client } = makeServer(stored, starts);
+    return {
+      from: await refusal(client.planCalendarDelete(UID, undefined, undefined, undefined, last)),
+      change: await refusal(client.planCalendarUpdate(UID, { fromOccurrence: last, title: 'x' })),
+      one: await refusal(client.planCalendarDelete(UID, undefined, undefined, last)),
+    };
+  }
+  const every = (interval: number, count: number, ...lines: string[]) =>
+    record(vevent(at('DTSTART', '20270401T090000'), 'DURATION:PT1H', `RRULE:FREQ=DAILY;INTERVAL=${interval};COUNT=${count}`, ...lines, 'SUMMARY:Planning', 'SEQUENCE:0'));
+  const TAKES = /Pass occurrence in place of fromOccurrence/;
+  const CANNOT = /This server cannot delete that one by itself, because no other occurrence is near enough for it to find: delete it in Fastmail/;
+
+  it('both go by one bound, the hours at each end of it included', async () => {
+    // 2,928 days on the clock, and an hour more in fact: daylight saving ended between them.
+    const inside = await asked(every(2928, 2), ['20270401T090000', '20350407T090000'], '2035-04-07T09:00:00');
+    assert.match(inside.from, TAKES);
+    assert.equal(inside.one, 'taken');
+    const outside = await asked(every(2929, 2), ['20270401T090000', '20350408T090000'], '2035-04-08T09:00:00');
+    assert.match(outside.from, CANNOT);
+    assert.match(outside.one, /no other occurrence was found/);
+    // A change needs no other one near it.
+    assert.match(outside.change, TAKES);
+  });
+
+  it('one that started before the bound is not near, though it was still on at it', async () => {
+    const { from, one } = await asked(every(2929, 2).replace('DURATION:PT1H', 'DURATION:P3D'), ['20270401T090000', '20350408T090000'], '2035-04-08T09:00:00');
+    assert.match(from, CANNOT);
+    assert.match(one, /no other occurrence was found/);
+  });
+
+  it('a deleted one is not another, and an exclusion by date alone deletes none from a timed series', async () => {
+    // At 11:00 in Sydney, midnight UTC, which is where that date alone would be placed.
+    const starts = ['20270401T110000', '20341130T110000', '20420731T110000'];
+    for (const [line, from, one] of [[at('EXDATE', '20341130T110000'), CANNOT, /no other occurrence was found/], ['EXDATE;VALUE=DATE:20341130', TAKES, /^taken$/]] as const) {
+      const said = await asked(every(2800, 3, line).replace('20270401T090000', '20270401T110000'), starts, '2042-07-31T11:00:00');
+      assert.match(said.from, from);
+      assert.match(said.one, one);
+    }
+  });
+});

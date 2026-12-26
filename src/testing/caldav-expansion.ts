@@ -48,7 +48,8 @@ export function expand(data: string, starts: string[], from: number, to: number)
 
   const at = new Map<number, { source: string[]; names: number } | undefined>();
   for (const value of starts) at.set(instant(`X${params}:${value}`), { source: series, names: instant(`X${params}:${value}`) });
-  for (const line of series.filter(l => l.startsWith('EXDATE'))) at.set(instant(line), undefined);
+  // A date alone excludes nothing from a timed series (measured).
+  for (const line of series.filter(l => l.startsWith('EXDATE') && (day || !isDate(valueOf(l))))) at.set(instant(line), undefined);
   for (const source of blocks.filter(b => property(b, 'RECURRENCE-ID'))) {
     const names = instant(property(source, 'RECURRENCE-ID')!);
     const start = instant(property(source, 'DTSTART')!);

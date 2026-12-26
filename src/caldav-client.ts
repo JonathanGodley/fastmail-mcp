@@ -2604,6 +2604,9 @@ function searchReachMs(master: string): number {
   return 8 * Math.max(interval, 1) * 366 * DAY_MS;
 }
 
+/** Whether that search, of `reach` to each side of `from`, takes a start: its windows go on for the widest zone offset past each end. */
+const isInReach = (ms: number, from: number, reach: number) => Math.abs(ms - from) < reach + MAX_UTC_OFFSET_MS;
+
 /**
  * The instants no occurrence of a stored series starts before or after, read from the record; undefined
  * where it does not say, as for a rule with no end or a count of a rule this server cannot step.
@@ -2625,7 +2628,7 @@ function seriesExtent(blocks: string[], configuredZone: string): { from?: number
 /** Whether a series this server can step holds another occurrence where a delete of the one at `targetMs` looks for it (`searchReachMs`). */
 function hasOtherInReach(blocks: string[], { master, rule, at }: SteppableSeries, targetMs: number): boolean {
   const reach = searchReachMs(master);
-  const isNear = (ms: number) => Math.abs(ms - targetMs) <= reach;
+  const isNear = (ms: number) => isInReach(ms, targetMs, reach);
   const edited = blocks.filter(hasRecurrenceId);
   const isEditedNear = edited.some((block) => {
     const start = expandedStart(block, true);
@@ -2641,7 +2644,7 @@ function hasOtherInReach(blocks: string[], { master, rule, at }: SteppableSeries
   walk(rule, at, (wallMs) => {
     const ms = at.zone === undefined ? wallMs : resolveCalendarInstantMs(formatWallClockIso(wallMs), at.zone);
     isFound = ms !== targetMs && isNear(ms) && !gone.has(ms);
-    return isFound || ms > targetMs + reach;
+    return isFound || (ms > targetMs && !isNear(ms));
   });
   return isFound;
 }
@@ -10997,7 +11000,7 @@ export class CalDAVCalendarClient {
       window.end = occurrenceWindow({ kind: 'instant', ms: last }).end;
       const found = await this.expandWindows(client, match, [window], series.start, configuredZone, record, targetKey);
       if ('unusable' in found) throw unusableExpansion('delete', title, named, found.unusable);
-      const others = [...found.shown].flatMap(([key, block]) => { const start = key === targetKey ? undefined : startOf(block); return start ? [start] : []; })
+      const others = [...found.shown].flatMap(([key, block]) => { const start = key === targetKey ? undefined : startOf(block); return start && isInReach(expandedMs(start), at, reach) ? [start] : []; })
         .sort((a, b) => Math.abs(expandedMs(a) - at) - Math.abs(expandedMs(b) - at));
       if (others.length > 0) {
         const windows = occurrenceWindows([...around, others[0]]);
