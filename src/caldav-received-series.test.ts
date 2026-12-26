@@ -45,6 +45,16 @@ const firstStoredAs = (as: (sent: string) => string): OnWrite => {
   let n = 0;
   return (land, sent) => { n++; land(n === 1 ? as(sent) : undefined); return { status: 204, headers: new Headers({ etag: `"v${n}"` }) }; };
 };
+/** Stores the write, and leaves the edited occurrence on 4 February out. */
+const dropsBlock: OnWrite = (land, sent) => {
+  const [head, ...blocks] = sent.replace(/\r\n[ \t]/g, '').split('BEGIN:VEVENT');
+  land([head, ...blocks.filter(block => !/RECURRENCE-ID[^:]*:20270204T090000/.test(block)).map((block, i, all) => (i === all.length - 1 && !block.includes('END:VCALENDAR') ? `${block}END:VCALENDAR\r\n` : block))].join('BEGIN:VEVENT'));
+  return { status: 204 };
+};
+const answering = (block: string[], answer: string) => block.map(line => (line.startsWith('ATTENDEE') ? line.replace(/PARTSTAT=[A-Z-]+/, `PARTSTAT=${answer}`) : line));
+/** The definition of Sydney's zone, giving an offset a day out: the same clock on another date. */
+const CONTRADICTED = ['BEGIN:VTIMEZONE', `TZID:${SYDNEY}`, 'BEGIN:STANDARD', 'DTSTART:19700101T000000', 'TZOFFSETFROM:-1300', 'TZOFFSETTO:-1300', 'END:STANDARD', 'END:VTIMEZONE'];
+const unreadable: SeriesServerOptions['onRead'] = writes => (writes.length === 0 ? undefined : { status: 500 } as any);
 /** Stores the write as another client leaves it: other parameters, and the lines in another order. */
 const rewrites: OnWrite = (land, sent) => {
   land(sent.replace(/\r\n[ \t]/g, '').replace(/;RSVP=FALSE/g, '').replace(/;X-(SEQUENCE|DTSTAMP)=[^;:]+/g, '').replace(/(SUMMARY:[^\r]*)\r\n(SEQUENCE:\d+)/g, '$2\r\n$1'));
@@ -160,6 +170,60 @@ describe('deleting one occurrence of a repeating invitation', () => {
   });
 });
 
+describe('one occurrence of a repeating invitation: the listing after the write', () => {
+  const DAILY = ['20270107T090000', '20270108T090000', '20270109T090000', '20270110T090000', '20270111T090000'];
+  const daily = invited('ACCEPTED').map(line => line.replace('FREQ=WEEKLY', 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU')).filter(line => !line.startsWith('EXDATE'));
+
+  it('a decline the server puts on another occurrence is undone with mail off', async () => {
+    let n = 0;
+    const it = makeSeriesServer(record([daily], CONTRADICTED), {
+      starts: DAILY,
+      onWrite: (land) => { land(); return { status: 204, headers: new Headers({ etag: `"v${++n}"` }) }; },
+      shows: (blocks, writes) => (writes === 1 ? blocks.map(block => answering(block, property(block, 'DTSTART')!.includes('20270108T22') ? 'ACCEPTED' : 'DECLINED')) : blocks),
+    });
+    await assert.rejects(it.client.deleteCalendarEvent(UID, '2027-01-09T09:00:00', false), /^SeriesWriteError: Nothing was changed: occurrence "2027-01-09T09:00:00" of "Planning" could not be declined, because after the write the calendar server does not list it as declined\. The series was put back as it was\.$/);
+    assert.equal(it.writes.length, 2);
+  });
+
+  it('with mail on it is left, and told', async () => {
+    const shows = (blocks: string[][], writes: number) => (writes === 0 ? blocks : blocks.map(block => answering(block, 'NEEDS-ACTION')));
+    const it = server([invited()], { shows });
+    assert.match((await it.client.deleteCalendarEvent(UID, FOURTH)).occurrence!.failure!, /^Not as asked: after the write that declines .* does not list it as declined\. What was written was left in place/);
+    const answered = server([invited()], { shows });
+    assert.match((await answered.client.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH })).unconfirmed!.failure, /^Not as asked: after the write that answers .* does not list that answer on it\. What was written was left in place/);
+    assert.deepEqual([it.writes.length, answered.writes.length], [1, 1]);
+  });
+
+  it('an answer shown on another occurrence too is told; one that had it before is not', async () => {
+    const starts = [...THURSDAYS, '20270128T150000'];
+    const other = (from: number) => (blocks: string[][], writes: number) => blocks.map(block => (writes >= from && property(block, 'DTSTART')!.includes('20270128T04') ? answering(block, 'DECLINED') : block));
+    const told = server([invited()], { starts, shows: other(1) });
+    assert.match((await told.client.deleteCalendarEvent(UID, FOURTH)).occurrence!.failure!, /^Not as asked: .* lists another occurrence as declined too\./);
+    const had = server([invited()], { starts, shows: other(0) });
+    assert.equal((await had.client.deleteCalendarEvent(UID, FOURTH)).occurrence!.failure, undefined);
+  });
+
+  it('is not written with mail on where the stored zone definition contradicts its name', async () => {
+    const it = makeSeriesServer(record([invited()], CONTRADICTED), { starts: THURSDAYS });
+    const refusal = /could take the change for another occurrence and mail its organizer about that/;
+    await assert.rejects(it.client.deleteCalendarEvent(UID, FOURTH), refusal);
+    await assert.rejects(it.client.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH }), refusal);
+    assert.equal(it.writes.length, 0);
+  });
+
+  it('what the listing leaves out and the call did not change is no failure', async () => {
+    const it = server([invited('ACCEPTED', 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE')], { shows: blocks => blocks.map(block => block.filter(line => !line.startsWith('X-JMAP'))) });
+    const result = await it.client.updateCalendarEvent(UID, { occurrence: FOURTH, transparency: 'free' } as any).catch((err: Error) => ({ unconfirmed: err.message }));
+    assert.equal(result.unconfirmed, undefined);
+  });
+
+  it('one that cannot be read back may have mailed the organizer', async () => {
+    const it = server([invited()], { onRead: unreadable });
+    const { unconfirmed } = await it.client.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH });
+    assert.match(unconfirmed!.failure, /^Not confirmed: the write that answers .* was sent, and .* check it with get_calendar_event and occurrence\. The organizer may already have been mailed about it, and another try can mail them again\.$/);
+  });
+});
+
 describe('deleting a whole repeating invitation', () => {
   const mailsBy = async (blocks: string[][], notify?: boolean, now?: number) => {
     const it = server(blocks, now === undefined ? {} : { now });
@@ -178,6 +242,47 @@ describe('deleting a whole repeating invitation', () => {
     assert.deepEqual(await mailsBy(silent, true).then(r => [r.mails, r.reason]), [false, 'no-reply']);
     const ended = [invited('ACCEPTED').map(line => line.replace('RRULE:FREQ=WEEKLY', 'RRULE:FREQ=WEEKLY;COUNT=2'))];
     assert.deepEqual(await mailsBy(ended, undefined, Date.parse('2027-03-01T00:00:00Z')).then(r => [r.mails, r.reason]), [false, 'series-ended']);
+  });
+
+  const REFUSED = [invited('ACCEPTED').map(line => line.replace('ATTENDEE;', 'ATTENDEE;SCHEDULE-AGENT=NONE;')), moved('ACCEPTED')];
+  it('is mailed where any part of it can be answered', async () => {
+    assert.equal((await mailsBy(REFUSED, true)).mails, true);
+  });
+
+  it('goes by the answer to the series, or to its occurrences where the series does not list this account', async () => {
+    const whole = await mailsBy([invited(), moved('ACCEPTED')]);
+    assert.match(textOf(deleteCalendarEventContent(whole.result, '')), /because you have not answered this invitation as a whole/);
+    assert.deepEqual(await mailsBy([SERIES, moved('ACCEPTED')]).then(r => [r.mails, r.reason]), [true, 'answered']);
+    assert.deepEqual(await mailsBy([SERIES, moved()]).then(r => [r.mails, r.reason]), [false, 'unanswered']);
+  });
+
+  it('one the organizer cancelled is not mailed about by default, nor is a cancelled occurrence', async () => {
+    const cancelled = invited('ACCEPTED', 'STATUS:CANCELLED');
+    assert.deepEqual(await mailsBy([cancelled]).then(r => [r.mails, r.reason]), [false, 'cancelled']);
+    assert.equal((await mailsBy([cancelled], true)).mails, true);
+    for (const [blocks, clock] of [[[cancelled], FOURTH], [[invited('ACCEPTED'), moved('ACCEPTED', 'STATUS:CANCELLED')], FIFTH]] as Array<[string[][], string]>) {
+      const it = server(blocks);
+      const result = await it.client.deleteCalendarEvent(UID, clock);
+      assert.deepEqual([isMailing(it), result.scheduling!.reason], [false, 'cancelled']);
+      const asked = server(blocks);
+      await asked.client.deleteCalendarEvent(UID, clock, true);
+      assert.ok(isMailing(asked));
+    }
+  });
+
+  it('a rule this server cannot step has ended once its end date is past, and otherwise its end cannot be told', async () => {
+    const ruled = (rule: string, ...more: string[]) => [invited('ACCEPTED', ...more).map(line => line.replace('RRULE:FREQ=WEEKLY', `RRULE:${rule}`).replace('20270107', '20260930')).filter(line => !line.startsWith('EXDATE'))];
+    const past = ruled('FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20261115T000000Z');
+    assert.deepEqual(await mailsBy(past).then(r => [r.mails, r.reason]), [false, 'series-ended']);
+    await assert.rejects(server(past).client.respondToCalendarEvent(UID, 'declined', { series: true }), /has already ended/);
+    for (const rule of ['FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=2', 'FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20270115T000000Z']) {
+      const unknown = await mailsBy(ruled(rule));
+      assert.deepEqual([unknown.mails, unknown.reason], [true, 'answered-end-unknown'], rule);
+      assert.doesNotMatch(textOf(deleteCalendarEventContent(unknown.result, '')), /has not ended/);
+    }
+    assert.equal((await mailsBy(ruled('FREQ=MONTHLY;BYMONTHDAY=-1'))).reason, 'answered');
+    // An extra date can lie past the rule's end, and here nothing tells whether one does.
+    assert.equal((await mailsBy(ruled('FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20261115T000000Z', at('RDATE', '20270301T090000')))).reason, 'answered-end-unknown');
   });
 
   it('notify decides either way, and the result says what went', async () => {
@@ -207,10 +312,10 @@ describe('changing this account\'s own copy of a repeating invitation', () => {
     return { it, result, blocks: it.writes.length > 0 ? written(it) : [] };
   };
 
-  it('free/busy on one occurrence: a new block, stamped only where it is the record\'s first', async () => {
+  it('free/busy on one occurrence: a new block, with the series\' own stamp', async () => {
     const first = await change([invited('ACCEPTED')], { occurrence: FOURTH, transparency: 'free' });
     assert.equal(property(first.blocks[1], 'TRANSP'), 'TRANSP:TRANSPARENT');
-    assert.deepEqual(first.blocks.map(stampOf), [STORED_STAMP, 'DTSTAMP:now']);
+    assert.deepEqual(first.blocks.map(stampOf), [STORED_STAMP, STORED_STAMP]);
     assert.deepEqual(first.blocks.map(answerOf), ['ACCEPTED', 'ACCEPTED']);
     assert.deepEqual(first.blocks.map(b => property(b, 'SEQUENCE')), ['SEQUENCE:3', 'SEQUENCE:3']);
     assert.deepEqual(first.result.scheduling, { notify: false, source: 'default', reason: 'own-copy', role: 'received' });
@@ -245,6 +350,17 @@ describe('changing this account\'s own copy of a repeating invitation', () => {
     assert.equal(ids[0], ids[1]);
     assert.equal(ids[2], 'UID:theirs');
     assert.deepEqual(written(it).map(stampOf), Array(3).fill(STORED_STAMP));
+  });
+
+  it('hands back each reminder removed, an edited occurrence\'s own copy included', async () => {
+    const { result } = await change([invited('ACCEPTED', ...alarm(10, 'a')), moved('ACCEPTED', ...alarm(10, 'b'))], { series: true, reminders: [], replaceReminders: true });
+    assert.deepEqual(result.reminders!.removed.map(raw => /UID:(\w+)/.exec(raw)![1]), ['a', 'b']);
+  });
+
+  it('a block the server drops is no failure only where it said what the series does', async () => {
+    const same = moved().map(line => line.replace('T100000', 'T090000'));
+    assert.equal((await change([invited(), same], { series: true, transparency: 'free' }, { onWrite: dropsBlock })).result.unconfirmed, undefined);
+    assert.match((await change([invited(), moved()], { series: true, transparency: 'free' }, { onWrite: dropsBlock })).result.unconfirmed?.failure ?? 'taken as done', /^Not confirmed: the update of every occurrence/);
   });
 
   it('writes nothing where the values are already there', async () => {
@@ -343,6 +459,26 @@ describe('answering a repeating invitation', () => {
     assert.match(handler, /respondToCalendarEvent\(eventId, response, \{ occurrence, series \}\)/);
   });
 
+  it('a record of edited occurrences alone is refused, and none is read as the series', async () => {
+    const second = moved().map(line => line.replace(/20270204/g, '20270211'));
+    for (const blocks of [[moved()], [moved(), second]]) {
+      const it = server(blocks);
+      for (const scope of [{ occurrence: FIFTH }, { series: true }]) await assert.rejects(it.client.respondToCalendarEvent(UID, 'accepted', scope), /^InvalidInputError: "Planning" is a repeating event, but .* cannot be answered here[^:]*: it is not one series with a single repeat rule on one main event/);
+      assert.equal(it.writes.length, 0);
+    }
+  });
+
+  it('a failed one is worded as an answer, and points to the tool that shows it', async () => {
+    for (const [scope, look] of [[{ occurrence: FOURTH }, 'get_calendar_event and occurrence'], [{ series: true }, 'get_calendar_event']] as Array<[object, string]>) {
+      for (const options of [{ onWrite: (() => ({ status: 502 })) as OnWrite }, { onWrite: ignores }, { onRead: unreadable }]) {
+        const { result } = await answers([invited()], scope, 'accepted', options).catch((err: Error) => ({ result: { unconfirmed: { failure: err.message } } }));
+        const { failure } = result.unconfirmed!;
+        assert.ok(failure.includes(look), failure);
+        assert.doesNotMatch(failure, /list_calendar_events|the update|update calendar event|change one/);
+      }
+    }
+  });
+
   it('one not shown to be stored is told with the record from before, and nothing is written back', async () => {
     for (const scope of [{ occurrence: FOURTH }, { series: true }]) {
       const { it, result } = await answers([invited()], scope, 'accepted', { onWrite: (land, sent) => { land(sent.replace(/PARTSTAT=ACCEPTED/g, 'PARTSTAT=DECLINED')); return { status: 204 }; } });
@@ -417,7 +553,7 @@ describe('the approval prompt for a repeating invitation', () => {
     assert.equal(all.asks, true);
     assert.deepEqual([all.shown['2_when'], all.shown['4_may_email']], ['every occurrence, the first on 2027-01-07T09:00:00', `${ORGANIZER}, the organizer`]);
     const quiet = await prompt('delete_calendar_event', { series: true }, [invited()]);
-    assert.deepEqual([quiet.shown['3_email'], quiet.shown['4_may_email']], ['no by default: you have not answered this invitation', undefined]);
+    assert.deepEqual([quiet.shown['3_email'], quiet.shown['4_may_email']], ['no by default: you have not answered this invitation as a whole', undefined]);
   });
 
   it('of an answer names the scope, who is mailed and the occurrences that keep their own', async () => {
@@ -429,6 +565,7 @@ describe('the approval prompt for a repeating invitation', () => {
     assert.deepEqual([all.shown['2_when'], all.shown['5_keep_their_answer']], ['every occurrence, the first on 2027-01-07T09:00:00', '1 occurrence you answered separately']);
     const same = await prompt('respond_to_calendar_event', { series: true, response: 'accepted' });
     assert.equal(same.shown['3_no_change'], 'nothing will be written: that answer is already given');
+    assert.equal(same.shown['4_would_email'], undefined);
   });
 
   it('of a change to this account\'s own copy says no one is mailed', async () => {
@@ -438,5 +575,22 @@ describe('the approval prompt for a repeating invitation', () => {
       assert.equal(shown['4_may_email'], undefined);
     }
     assert.match((await prompt('update_calendar_event', { series: true, title: 'x' })).shown['3_refused'], /only its transparency and reminders can be changed/);
+  });
+});
+
+describe('a repeating invitation no part of which can be written to', () => {
+  it('is refused with no word of a part to pass', async () => {
+    const it = server([invited('ACCEPTED', 'EXRULE:FREQ=MONTHLY')]);
+    const mixed = server([invited(), moved().map(line => line.replace('boss@', 'other@'))]);
+    for (const { client } of [it, mixed]) {
+      for (const call of [client.updateCalendarEvent(UID, { title: 'x' } as any), client.deleteCalendarEvent(UID), client.respondToCalendarEvent(UID, 'accepted')]) {
+        const { message } = await call.then(() => assert.fail('taken'), (err: Error) => err);
+        assert.match(message, /whole or in part, and no other parameter allows it/);
+        assert.doesNotMatch(message, /use occurrence|only its transparency/);
+      }
+    }
+    for (const call of [mixed.client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, transparency: 'free' } as any), mixed.client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: FOURTH })]) {
+      await assert.rejects(call, /its parts do not all name the same organizer\. Nothing was (changed|deleted)\.$/);
+    }
   });
 });

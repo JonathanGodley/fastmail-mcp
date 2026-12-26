@@ -149,8 +149,11 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'was-running': 'a guest is one the server mails and the event had not ended before this change',
   'quiet-fields': 'nothing but reminders or free/busy changes',
   'answered': 'you have answered this invitation and its last occurrence has not ended',
-  'unanswered': 'you have not answered this invitation',
+  'answered-end-unknown': 'you have answered this invitation, and whether its last occurrence has ended cannot be told',
+  'unanswered': 'you have not answered this invitation as a whole',
   'occurrence-received': 'that occurrence is of an invitation you received and has not ended',
+  'occurrence-end-unknown': 'that occurrence is of an invitation you received, and whether it has ended cannot be told',
+  'cancelled': 'its organizer has cancelled it',
   'no-reply': 'the calendar server sends no reply about it',
 };
 
@@ -373,7 +376,7 @@ async function respondFields(args: any, sources: PreviewSources): Promise<Record
       : one ? occurrenceWhen(plan?.occurrence ?? { on: shown(args.occurrence) }) : eventWhen(event),
     '3_no_change': plan?.unchanged && 'nothing will be written: that answer is already given',
     '3_sending': shown(String(args.response ?? '').toLowerCase()),
-    '4_would_email': event.organizer && person(event.organizer),
+    '4_would_email': plan?.unchanged ? undefined : event.organizer && person(event.organizer),
     '5_keep_their_answer': kept === undefined ? undefined : `${kept} ${kept === 1 ? 'occurrence' : 'occurrences'} you answered separately`,
   };
 }
