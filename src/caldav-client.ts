@@ -8233,8 +8233,9 @@ function changeSeriesPeople(
       });
     }
     if (after.join('\n') === lines.join('\n')) return block;
-    const out = removeAllICalProperties(block, 'ATTENDEE');
-    return after.length > 0 ? insertBeforeEndVEvent(out, after.map(line => foldICalLine(line, lineEnding)).join(lineEnding)) : out;
+    let out = removeAllICalProperties(block, 'ATTENDEE');
+    if (after.length > 0) out = insertBeforeEndVEvent(out, after.map(line => foldICalLine(line, lineEnding)).join(lineEnding));
+    return hasICalProperty(out, 'ORGANIZER') ? out : replaceICalProperty(out, 'ORGANIZER', foldICalLine(organizer, lineEnding));
   });
 
   // A split is mailed to every guest of both series whatever it changes (measured).

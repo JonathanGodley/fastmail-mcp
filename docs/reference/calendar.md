@@ -39,7 +39,7 @@ What the calendar server sends for each change, measured on 2026-12-26 for this 
 | A guest added to one occurrence, or to the series | that guest alone: the occurrence, or the series |
 | A guest taken off one occurrence | that guest alone: the series with that date excluded |
 | A guest taken off the series | that guest alone: a cancellation |
-| One occurrence and every later one changed, whatever changes | each guest: both series; for a change of reminders alone, measured in the web app |
+| One occurrence and every later one changed, whatever changes | each guest of either series: each one they are on; for a change of reminders alone, or a guest added by it, measured in the web app |
 | One occurrence and every later one deleted | each guest: the series with its new end |
 | The whole series deleted | each guest: a cancellation |
 | Nothing but reminders or free/busy changed, of the series or of one occurrence | no one: this server sends such a write with scheduling off, even with `notify: true`. In the web app it mailed no one either; free/busy was measured on a series that already had an edited occurrence |
@@ -311,7 +311,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 
 **Changing the reminders of an event that follows its calendar's defaults ends that.** The server stops supplying the defaults to that event, its reminders become the ones stored on it, and the response says so. Nothing here puts an event back on its calendar's defaults except [making a whole series all-day or timed](#making-a-series-all-day-or-timed); otherwise do that in Fastmail. On a repeating event this is judged for each event block by itself: a change to one occurrence ends the defaults for that occurrence alone, and one with `series: true` for the series and for each edited occurrence that takes the new reminders. A list equal to the reminders already there changes nothing, and neither does a change to other fields.
 
-A reminder change leaves `SEQUENCE` alone on an event that does not repeat; on a repeating one see [The number and the stamps](#the-number-and-the-stamps). On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests when this server changes reminders alone is not measured, and `notify: false` rules it out. On a repeating event such a change, of the whole series or one occurrence, is always sent with scheduling off, since the web app's own [mailed no one that was seen](../fastmail-action-availability.md#a-series-with-guests); one made with `fromOccurrence` splits the series, which mails every guest.
+A reminder change leaves `SEQUENCE` alone on an event that does not repeat; on a repeating one see [The number and the stamps](#the-number-and-the-stamps). On an event with guests it is still an update, so `notify` applies as for any other; whether Fastmail mails guests when this server changes reminders alone is not measured, and `notify: false` rules it out. On a repeating event such a change, of the whole series or one occurrence, is always sent with scheduling off, since the web app's own [mailed no one that was seen](../fastmail-action-availability.md#a-series-with-guests); one made with `fromOccurrence` splits the series, which mails the guests of both.
 
 ## One `eventId` can name more than one record
 

@@ -1005,7 +1005,7 @@ Measured on 2026-12-26 in the same way, on a series this account organises with 
 | Only the reminder of one occurrence | a block for it | 0 to 1 | no message seen |
 | Only "show as free", on one occurrence, on a series that already had an edited one | not noted | not raised | no message seen |
 | Only "show as free", on all occurrences, on a series that already had an edited one | not noted | not raised | no message seen |
-| "This and all future occurrences", only the reminder | two records | not noted | to each guest: `REQUEST` for each of the two series |
+| "This and all future occurrences", only the reminder | two records | not noted | to each guest: each of the two series |
 | "This and all future occurrences", one guest added | two records; only the new one names the new guest | not noted | to the two guests of the original: that series; to all three: the new one |
 
 So the app mails the guests of both series for a split whatever it changes, where the same reminder

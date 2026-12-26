@@ -380,6 +380,9 @@ describe('changing who is on a repeating event', () => {
       await call(quiet.client, false);
       assert.deepEqual(people(quiet.writes.at(-1)!)[0], [], `call ${i}, no mail`);
     }
+    // A block given a list gets the organizer with it, mail or none.
+    const listed = await update([bare, own], { series: true, participants: [bob], notify: false });
+    assert.deepEqual(people(listed.writes[0])[0], sorted(ORGANIZER, silent(BOB)));
   });
 
   it('a new guest is refused where the login is not an address of this account, or theirs is not an address', async () => {
@@ -417,6 +420,7 @@ describe('changing who is on a repeating event', () => {
     assert.deepEqual(whole.result.scheduling, { notify: true, source: 'caller', role: 'organised', unsilenced: 1 });
     const one = await update(quiet, { occurrence: SIXTH, notify: true });
     assert.deepEqual(people(one.writes[0]), [sorted(ORGANIZER, silent(BOB)), sorted(ORGANIZER, BOB)]);
+    assert.deepEqual([whole, one].map(({ writes }) => isMailing(writes[0])), [true, true]);
     // Left out, a series whose guests are all silent mails no one.
     const left = await update(quiet, { series: true, title });
     assert.deepEqual(left.result.scheduling, { notify: false, source: 'default', reason: 'no-mailed-guests', role: 'organised' });
@@ -535,6 +539,14 @@ describe('when notify is left out, what the call names decides', () => {
     const { client, writes } = server([WITH_ANN], { shows: (blocks, n) => (n === 1 ? blocks.map(b => b.map(l => l.replace('SUMMARY:', 'SUMMARY:x'))) : blocks) });
     await assert.rejects(() => client.updateCalendarEvent(UID, { occurrence: FOURTH, reminders }), /The series was put back as it was\.$/);
     assert.equal(writes.length, 2);
+  });
+
+  it('a title or a start is mailed even where it raises no number, on a series with another occurrence edited', async () => {
+    for (const fields of [{ title }, { start: '2027-01-28T10:00:00', end: '2027-01-28T11:00:00' }]) {
+      const { writes, result } = await update([WITH_ANN, inserted(OWN, ...PEOPLE)], { occurrence: FOURTH, ...fields });
+      assert.deepEqual(writes[0].body!.filter(line => line.startsWith('SEQUENCE')), Array(3).fill('SEQUENCE:3'));
+      assert.deepEqual([isMailing(writes[0]), result.scheduling?.reason], [true, 'mailed-guests']);
+    }
   });
 
   it('a split is mailed for both series, even for reminders or free/busy alone', async () => {
