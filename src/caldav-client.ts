@@ -3019,10 +3019,14 @@ export class SeriesWriteError extends Error {
 type JudgedWrite =
   | { state: 'done'; held?: DAVCalendarObject }
   /** The server said no; with `readsRefusal`, a read has also shown the record as it was, or not there where it was to be created. */
-  | { state: 'refused'; message: string }
+  | { state: 'refused'; message: string; isChanged?: true }
   /** The record is as it was, or not there where it was to be created, but the write may still land. */
-  | { state: 'unchanged'; sendError?: Error }
+  | { state: 'unchanged'; sendError?: Error; isChanged?: true }
+  /** `isChanged`, above: of a delete, the record is still there but not as it was. */
   | { state: 'unknown'; why: string; sendError?: Error; held?: DAVCalendarObject };
+
+const readAs = (isChanged?: true) => `read as ${isChanged ? 'still stored (changed since it was first read)' : 'unchanged'} just afterwards`;
+const changedNotDeleted = (noun: 'event' | 'series') => `The ${noun} has changed since it was first read, and nothing was deleted.`;
 
 /** One occurrence the server's own expansion has shown to exist, for a change or a read. */
 interface ProvenOccurrence {
@@ -10865,6 +10869,7 @@ export class CalDAVCalendarClient {
       if (typeof told !== 'string') return { state: 'unknown', sendError, why: 'the read that would show it did not return the event' };
       if (written !== undefined && storesSeriesAs(told, written, this.config.username)) return { state: 'done', held };
       if (before !== undefined && recordText(told) === recordText(before)) return asItWas;
+      if (written === undefined) return { ...asItWas, isChanged: true };
       return { state: 'unknown', sendError, held, why: `what the calendar server now holds is ${before === undefined ? 'not' : `neither the ${noun} as it was nor`} what was asked for` };
     } catch {
       return { state: 'unknown', sendError, why: 'the read that would show it failed' };
@@ -10881,10 +10886,10 @@ export class CalDAVCalendarClient {
   ): Promise<void> {
     const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: true, trustsSuccess: true, noun: 'event' });
     if (judged.state === 'done') return;
-    if (judged.state === 'refused') throw new Error(judged.message);
+    if (judged.state === 'refused') throw new Error(judged.isChanged ? `${judged.message}. ${changedNotDeleted('event')}` : judged.message);
     const { message } = judged.sendError!;
     const failure = `${judged.state === 'unchanged'
-      ? `${message}. The event read as ${before === undefined ? 'not stored' : 'unchanged'} just afterwards, but the ${written === undefined ? 'delete' : 'write'} may still land`
+      ? `${message}. The event ${before === undefined ? 'read as not stored just afterwards' : readAs(judged.isChanged)}, but the ${written === undefined ? 'delete' : 'write'} may still land`
       : `${message}, and ${judged.why}, so whether the event is ${written === undefined ? 'deleted' : 'stored as asked'} is unknown`}. ${warning}`;
     throw before === undefined ? new Error(failure) : new SeriesWriteError(failure, wholeRecord(before));
   }
@@ -10902,12 +10907,12 @@ export class CalDAVCalendarClient {
     const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: mail.isOn });
     const failed = (message: string) => new SeriesWriteError(message, wholeRecord(before));
     if (judged.state === 'done') return undefined;
-    if (judged.state === 'refused') throw failed(judged.message);
+    if (judged.state === 'refused') throw failed(judged.isChanged ? `${judged.message}. ${changedNotDeleted('series')}` : judged.message);
     const { sendError } = judged;
     if (judged.state === 'unchanged') {
       throw failed((sendError
-        ? `${sendError.message}. The series read as unchanged just afterwards, but the write`
-        : `The calendar server answered the ${verb} as a success, but "${echoCallerText(title)}" read as unchanged just afterwards. The write`)
+        ? `${sendError.message}. The series ${readAs(judged.isChanged)}, but the write`
+        : `The calendar server answered the ${verb} as a success, but "${echoCallerText(title)}" ${readAs(judged.isChanged)}. The write`)
         + ` may still land: check it with list_calendar_events before trying again.${mayHaveMailed(mail)}`);
     }
     return `Not confirmed: the ${verb} of ${reach} of "${echoCallerText(title)}" ${sendError ? `gave an error (${sendError.message})` : 'was sent'}, `

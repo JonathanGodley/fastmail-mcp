@@ -5,8 +5,8 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { SeriesWriteError, type CalDAVCalendarClient } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
-import { CAL_URL, SYDNEY, UID, LOGIN, inserted, lands, makeSeriesServer, record, type OnWrite, type SeriesServerOptions } from './testing/caldav-series-server.js';
-import { ANN, ORGANIZER, SINGLE, THURSDAYS } from './testing/series-calls.js';
+import { CAL_URL, EVENT_URL, SYDNEY, UID, LOGIN, inserted, lands, makeSeriesServer, record, type OnWrite, type SeriesServerOptions } from './testing/caldav-series-server.js';
+import { ANN, ORGANIZER, SERIES, SINGLE, THURSDAYS } from './testing/series-calls.js';
 
 let zoneBefore: string | undefined;
 before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
@@ -121,6 +121,31 @@ describe('a delete of an event that does not repeat, which can mail and fails', 
       assert.equal(typeof (await failure(remove, lands, { stored })).requests.at(-1), 'object');
     });
   }
+  /** The delete's error where another client had changed the record, which the server then still holds. */
+  const overChanged = async (stored: string, answer: () => unknown, scope?: { series: true }) => {
+    const { client, held } = makeSeriesServer(stored, { starts: THURSDAYS, onWrite: () => {
+      held.set(EVENT_URL, { data: stored.replace(/SUMMARY:.*/, 'SUMMARY:Edited'), etag: '"v9"' });
+      return answer();
+    } });
+    return client.deleteCalendarEvent(UID, undefined, undefined, scope).then(({ series }) => `returned: ${series?.failure}`, (err: Error) => err.message);
+  };
+  const drops = () => { throw new Error('socket hang up'); };
+  it('was not done where the event is still there, changed since it was read', async () => {
+    for (const [name, stored, mailed] of cases) {
+      assert.equal(await overChanged(stored, () => ({ status: 412 })), 'Failed to delete calendar event: server returned 412. The event has changed since it was first read, and nothing was deleted.', name);
+      for (const [answer, error] of [[drops, 'CalDAV request failed: "socket hang up"'], [() => ({ status: 502 }), 'Failed to delete calendar event: server returned 502']] as const) {
+        assert.equal(await overChanged(stored, answer), `${error}. The event read as still stored (changed since it was first read) just afterwards, but the delete may still land. ${mailed}: look for it with list_calendar_events before trying again.`, name);
+      }
+    }
+  });
+  it('and so for a whole series', async () => {
+    const [stored, series] = [record([inserted(SERIES, ORGANIZER, ANN)]), { series: true } as const];
+    const rest = ' read as still stored (changed since it was first read) just afterwards';
+    const land = 'may still land: check it with list_calendar_events before trying again. The guests may already have been mailed about it, and another try can mail them again.';
+    assert.equal(await overChanged(stored, () => ({ status: 412 }), series), 'Failed to delete calendar event: server returned 412. The series has changed since it was first read, and nothing was deleted.');
+    assert.equal(await overChanged(stored, drops, series), `CalDAV request failed: "socket hang up". The series${rest}, but the write ${land}`);
+    assert.equal(await overChanged(stored, () => ({ status: 204 }), series), `The calendar server answered the delete as a success, but "Planning"${rest}. The write ${land}`);
+  });
   it('is not read back where no one is mailed', async () => {
     const silent = record([inserted(SINGLE, ORGANIZER, ANN.replace('ATTENDEE', 'ATTENDEE;SCHEDULE-AGENT=NONE'))]);
     const elsewhere = RECEIVED.replace('ORGANIZER', 'ORGANIZER;SCHEDULE-AGENT=CLIENT');

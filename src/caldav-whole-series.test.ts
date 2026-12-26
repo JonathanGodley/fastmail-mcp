@@ -2282,19 +2282,23 @@ describe('a whole-series write judged by what the server then stores', () => {
       [(land) => { land(other); throw new Error('socket hang up'); }, /gave an error \(.*socket hang up.*\), and what the calendar server now holds/],
     ];
     for (const [onWrite, why] of cases) {
-      const removed = await accepted(remove(onWrite));
-      assert.match(removed.series!.failure!, /^Not confirmed: the delete of every occurrence of "Planning" /);
-      assert.match(removed.series!.failure!, why);
-      const content = deleteCalendarEventContent(removed, '');
-      assert.ok(content[0].text.startsWith('Not confirmed: ') && !content[0].text.includes('deleted, every'), content[0].text);
-      assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: KEPT });
+      // A delete is settled by it: the record is still there.
+      await assert.rejects(() => remove(onWrite), failsWithRecord(/ read as still stored \(changed since it was first read\) just afterwards[.,] (but the|The) write may still land/));
       const changedTo = await accepted(update({ clearFields: ['recurrenceRule'] }, onWrite));
       assert.match(changedTo.unconfirmed!.failure, why);
       assert.match(updateCalendarEventContent(changedTo, '')[0].text, /^Not confirmed: the update of every occurrence of "Planning" (?![\s\S]*One event is left)/);
       assert.equal(changedTo.unconfirmed!.previousICalendar, KEPT);
     }
-    const { client } = makeServer(EDITED, undefined, (land) => { (client as any).client.fetchCalendarObjects = async () => { throw new Error('offline'); }; land(); return { status: 204 }; });
-    assert.match((await accepted(client.updateCalendarEvent(UID, { series: true, title }))).unconfirmed!.failure, /was sent, and the read that would show it failed, so whether it was done is unknown; check it with list_calendar_events\.$/);
+    const unread = () => {
+      const { client } = makeServer(EDITED, undefined, (land) => { (client as any).client.fetchCalendarObjects = async () => { throw new Error('offline'); }; land(); return { status: 204 }; });
+      return client;
+    };
+    const removed = await accepted(unread().deleteCalendarEvent(UID, undefined, undefined, { series: true }));
+    assert.match(removed.series!.failure!, /^Not confirmed: the delete of every occurrence of "Planning" was sent, and the read that would show it failed, so whether it was done is unknown;/);
+    const content = deleteCalendarEventContent(removed, '');
+    assert.ok(content[0].text.startsWith('Not confirmed: ') && !content[0].text.includes('deleted, every'), content[0].text);
+    assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: KEPT });
+    assert.match((await accepted(unread().updateCalendarEvent(UID, { series: true, title }))).unconfirmed!.failure, /was sent, and the read that would show it failed, so whether it was done is unknown; check it with list_calendar_events\.$/);
     assert.match((await accepted(update({ title }, (land) => { land(null as unknown as string); return { status: 500 }; }))).unconfirmed?.failure ?? '', /, and the calendar server no longer holds the event, so whether/);
   });
 
