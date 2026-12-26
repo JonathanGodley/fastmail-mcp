@@ -274,11 +274,13 @@ export interface DeleteCalendarEventResult {
     writtenAs?: string;
     /** Set when it had been edited on its own, so that its own content went with it. */
     wasEdited?: true;
+    /** Set for an invitation: the occurrence is stored as declined, and nothing was excluded. */
+    isDeclined?: true;
     /** The whole stored resource before the write, raw. */
     previousICalendar: string;
     /**
      * Set when the write was sent but not shown to have done what was asked: the sentence that leads
-     * the result, starting `Not removed:` or `Not confirmed:`.
+     * the result, starting `Not removed:`, `Not declined:`, `Not as asked:` or `Not confirmed:`.
      */
     failure?: string;
   };
@@ -558,21 +560,21 @@ export type EventWriteAction = 'update' | 'delete' | 'respond';
 
 const actionVerb = (action: EventWriteAction) => (action === 'respond' ? 'answer' : action);
 
-/** The part of a repeating event an update or delete is for, by the parameter that says so (#146). */
+/** The part of a repeating event a write is for, by the parameter that says so (#146); an answer takes no `fromOccurrence`. */
 type SeriesScope = 'series' | 'occurrence' | 'fromOccurrence';
 
 /** Each part a call can name, and how: the one list every refusal about the scope reads. */
-const scopeChoices = (action: 'update' | 'delete'): Array<{ scope: SeriesScope; pass: string }> => [
+const scopeChoices = (action: EventWriteAction): Array<{ scope: SeriesScope; pass: string }> => [
   { scope: 'series', pass: 'series: true for every occurrence' },
   {
     scope: 'occurrence',
     pass: `occurrence for one: the recurrenceId of that occurrence's list_calendar_events row${rowHint(action)}`,
   },
-  { scope: 'fromOccurrence', pass: 'fromOccurrence, with that recurrenceId, for one other than the first and every later one' },
+  ...(action === 'respond' ? [] : [{ scope: 'fromOccurrence' as const, pass: 'fromOccurrence, with that recurrenceId, for one other than the first and every later one' }]),
 ];
 
 /** The part of a repeating event the call names, undefined for none; two are refused whatever the event is. */
-function writeScope(action: 'update' | 'delete', args: { series?: unknown; occurrence?: unknown; fromOccurrence?: unknown }): SeriesScope | undefined {
+function writeScope(action: EventWriteAction, args: { series?: unknown; occurrence?: unknown; fromOccurrence?: unknown }): SeriesScope | undefined {
   const named: SeriesScope[] = [
     ...(coerceBool(args.series, 'series') ? ['series' as const] : []),
     // `null` reads as absent (docs/conventions.md, lenient input coercion).
@@ -580,7 +582,7 @@ function writeScope(action: 'update' | 'delete', args: { series?: unknown; occur
   ];
   if (named.length > 1) {
     throw new InvalidInputError(
-      `${named.join(' and ')} were ${named.length === 2 ? 'both' : 'all'} passed, and a call ${action === 'delete' ? 'deletes' : 'changes'} one part of a repeating event. `
+      `${named.join(' and ')} were ${named.length === 2 ? 'both' : 'all'} passed, and a call ${ACTION_DOES[action]} one part of a repeating event. `
       + `Pass only one: ${scopeChoices(action).map(c => c.pass).join('; or ')}.${nothingDone(action)}`,
     );
   }
@@ -588,50 +590,42 @@ function writeScope(action: 'update' | 'delete', args: { series?: unknown; occur
 }
 
 /**
- * The refusal update and delete raise on a repeating event when the call does not say which part
- * of it is meant, and respond on any repeating event (#146). `refused` holds why a scope would be
- * refused for this series, so a caller is never sent to a parameter the next call refuses.
+ * The refusal a write raises on a repeating event when the call does not say which part of it is
+ * meant (#146). `refused` holds why a scope would be refused for this series, so a caller is never
+ * sent to a parameter the next call refuses. `note` is said only where some scope is open.
  */
 export function recurringSeriesRefusal(
   action: EventWriteAction,
   title: string,
   refused: Partial<Record<SeriesScope, string>> = {},
+  note = '',
 ): InvalidInputError {
   // The unescaped title is attacker-choosable text (docs/conventions.md, untrusted values in
   // prose), so it goes through the shared echo inside its double quotes.
   const name = `"${echoCallerText(title)}"`;
-  if (action === 'respond') {
-    return new InvalidInputError(
-      `${name} is a repeating event, and this server will not answer it. `
-      + 'Answering it here would answer every occurrence at once, and this server cannot answer one occurrence on its own. '
-      + 'There is no parameter, flag or confirmation that overrides this, so do not look for one. '
-      + 'Answer a repeating invitation, or one occurrence of it, in the Fastmail web interface. '
-      + 'get_calendar_event still works on this id and is read-only.',
-    );
-  }
   const choices = scopeChoices(action);
   const open = choices.filter(c => refused[c.scope] === undefined);
-  const closed = choices.filter(c => refused[c.scope] !== undefined).map(c => `${c.scope} would be refused: ${refused[c.scope]}. `).join('');
+  const closed = choices.filter(c => refused[c.scope] !== undefined).map(c => `${c.scope} would be refused: ${refused[c.scope]!.replace(FROM_ADVICE, '')}. `).join('');
   const done = OCCURRENCE_DONE[action];
   return new InvalidInputError(
     (open.length > 0
       ? `${name} is a repeating event, so the call must say which part of it is ${done}. Pass ${open.map(c => c.pass).join('; or ')}. ${closed}`
       : `${name} is a repeating event that cannot be ${done} here, whole or in part, and no other parameter allows it. ${closed}`)
-    + `Nothing was ${done}. get_calendar_event still works on this id and is read-only.`,
+    + `${open.length > 0 ? note : ''}Nothing was ${done}. get_calendar_event still works on this id and is read-only.`,
   );
 }
 
 /** The refusal of a `series` write this server will not make on this series; `reason` is a clause of its own words. */
-function wholeSeriesRefusal(action: 'update' | 'delete', title: string, reason: string): InvalidInputError {
+function wholeSeriesRefusal(action: EventWriteAction, title: string, reason: string): InvalidInputError {
   return new InvalidInputError(
     `"${echoCallerText(title)}" is a repeating event, but all of it cannot be ${OCCURRENCE_DONE[action]} here in one call: ${reason}.${nothingDone(action)}`,
   );
 }
 
 /** `series: true` on an event that does not repeat. */
-function notASeries(action: 'update' | 'delete', title: string): InvalidInputError {
+function notASeries(action: EventWriteAction, title: string): InvalidInputError {
   return new InvalidInputError(
-    `series was passed, but "${echoCallerText(title)}" is not a repeating event.${nothingDone(action)} To ${action === 'delete' ? 'delete' : 'change'} this event, call again without series`
+    `series was passed, but "${echoCallerText(title)}" is not a repeating event.${nothingDone(action)} To ${action === 'update' ? 'change' : actionVerb(action)} this event, call again without series`
     + `${action === 'update' ? '; to make it repeat, pass recurrenceRule without series' : ''}.`,
   );
 }
@@ -867,9 +861,10 @@ function assessOccurrenceSeries(icalData: string): { series: OccurrenceSeries } 
 }
 
 /** What a call does with the occurrence it names: `-from` is that one and every later one, named as `fromOccurrence`. */
-type OccurrenceAction = 'delete' | 'update' | 'read' | 'delete-from' | 'update-from';
+type OccurrenceAction = 'delete' | 'update' | 'respond' | 'read' | 'delete-from' | 'update-from';
 
-const OCCURRENCE_DONE: Record<OccurrenceAction, string> = { 'delete': 'deleted', 'update': 'changed', 'read': 'read', 'delete-from': 'deleted', 'update-from': 'changed' };
+const OCCURRENCE_DONE: Record<OccurrenceAction, string> = { 'delete': 'deleted', 'update': 'changed', 'respond': 'answered', 'read': 'read', 'delete-from': 'deleted', 'update-from': 'changed' };
+const ACTION_DOES: Record<EventWriteAction, string> = { update: 'changes', delete: 'deletes', respond: 'answers' };
 const reachesLater = (action: OccurrenceAction) => action.endsWith('-from');
 const occurrenceParam = (action: OccurrenceAction) => (reachesLater(action) ? 'fromOccurrence' : 'occurrence');
 /** What a refusal ends its first sentence with; a read leaves nothing to reassure about. */
@@ -970,7 +965,7 @@ function resolveOccurrence(
   // A rule (BYHOUR) or a clock change can put a real occurrence at another time of day; what is
   // written names it by the start's time, so a write accepts only those occurrences.
   if (action !== 'read' && wall.slice(9, 15) !== series.value.slice(9, 15)) {
-    throw decline(`is not at the series' own start time of day, and this server only ${OCCURRENCE_DONE[action] === 'deleted' ? 'removes' : 'changes'} occurrences at that time`);
+    throw decline(`is not at the series' own start time of day, and this server only ${{ deleted: 'removes', answered: 'answers' }[OCCURRENCE_DONE[action]] ?? 'changes'} occurrences at that time`);
   }
   if (series.frame === 'utc') {
     return { target: { kind: 'instant', ms }, params: '', value: `${wall}Z`, display, written: { kind: 'utc' }, writtenAs: formatICalDate(`${wall}Z`)! };
@@ -1208,13 +1203,13 @@ function editVEvents(data: string, edit: (block: string, index: number) => strin
 /**
  * The whole event block an unedited occurrence stands for (#146), as the web app stores an edited
  * one (docs/fastmail-action-availability.md, "Editing one occurrence of a series"): the series
- * block without its rule and exclusions, naming and starting at the occurrence. Its end is the one
+ * block without its rule, exclusions and extra dates, naming and starting at the occurrence. Its end is the one
  * the server's own expansion gives it, written as the series writes its own; a length is kept.
  */
 function occurrenceBlock(master: string, resolved: ResolvedOccurrence, expandedBlock: string, configuredZone: string): string {
   const lineEnding = detectLineEnding(master);
   const fold = (line: string) => foldICalLine(line, lineEnding);
-  let block = removeAllICalProperties(removeAllICalProperties(master, 'RRULE'), 'EXDATE');
+  let block = ['RRULE', 'EXDATE', 'RDATE'].reduce(removeAllICalProperties, master);
   const named = `${resolved.params}:${resolved.value}`;
   block = replaceICalProperty(block, 'DTSTART', [`RECURRENCE-ID${named}`, `DTSTART${named}`].map(fold).join(lineEnding));
   const endLine = parseAllICalProperties(master, 'DTEND')[0];
@@ -1249,16 +1244,20 @@ function timedEndLine(endLine: string, startMs: number, endMs: number): string {
 /** A write to a series, or one that makes an event into one, as its people gate names it. */
 type SeriesWrite = 'occurrence' | 'delete-occurrence' | 'series' | 'end-repeat' | 'repeat' | 'delete' | 'update-from' | 'delete-from';
 
-/** Why each write is refused on a series someone else organises. */
-const SERIES_PEOPLE_REFUSALS: Record<SeriesWrite, string> = {
-  'occurrence': 'someone else organises it, and this server does not change one occurrence of an invitation',
-  'series': 'someone else organises it, and this server does not change a repeating invitation',
-  'delete-occurrence': 'someone else organises it, and this server does not yet delete one occurrence of an invitation',
+/** The writes this server makes to an invitation (#146). */
+const RECEIVED_WRITES: ReadonlySet<SeriesWrite> = new Set(['occurrence', 'series', 'delete-occurrence', 'delete']);
+
+const NOT_ONE_ORGANIZER = 'someone else organises it, or part of it, and its parts do not all name the same organizer';
+const IN_PART_OR_WHOLE = 'someone else organises it, and one occurrence and every later one of an invitation cannot be';
+/** Left out where a refusal lists every part, open or not. */
+const FROM_ADVICE = ': use occurrence for one or series for all';
+
+/** Why each other write is refused on a series someone else organises. */
+const SERIES_PEOPLE_REFUSALS = {
   'end-repeat': 'someone else organises it, and this server does not stop an invitation repeating',
   'repeat': 'someone else organises it, and this server does not make an invitation repeat',
-  'delete': 'someone else organises it, and this server does not yet delete a repeating invitation',
-  'update-from': 'someone else organises it, and this server does not change a repeating invitation',
-  'delete-from': 'someone else organises it, and this server does not yet delete part of a repeating invitation',
+  'update-from': `${IN_PART_OR_WHOLE} changed${FROM_ADVICE}`,
+  'delete-from': `${IN_PART_OR_WHOLE} deleted${FROM_ADVICE}`,
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -1351,10 +1350,30 @@ function shiftedLine(line: string, series: DatePropertyFrame, byMs: number, newS
 }
 
 /** Each of a series' exclusions as one line, a list of them split. */
-const exclusionLines = (master: string): string[] => parseAllICalProperties(master, 'EXDATE').flatMap((line) => {
+const exclusionLines = (master: string): string[] => valueLines(master, 'EXDATE');
+
+const valueLines = (block: string, name: string): string[] => parseAllICalProperties(block, name).flatMap((line) => {
   const boundary = findValueBoundary(line);
   return line.slice(boundary + 1).split(',').map(value => `${line.slice(0, boundary)}:${value.trim()}`);
 });
+
+/**
+ * A series whose extra dates the rule gives anyway, without them: what the server can leave on an
+ * invitation after an edit (measured, docs/fastmail-action-availability.md, "A repeating
+ * invitation"). `isKnown` is false where the rule is not one this server can step, so that nothing
+ * says whether they repeat it. Undefined for a series with none, or with one the rule does not give.
+ */
+function withoutRepeatedDates(icalData: string, configuredZone: string): { data: string; isKnown: boolean } | undefined {
+  const blocks = extractVEventBlocks(icalData);
+  const master = blocks.find(block => !hasRecurrenceId(block));
+  if (master === undefined || !blocks.some(block => hasICalProperty(block, 'RDATE')) || blocks.some(block => block !== master && hasICalProperty(block, 'RDATE'))) return undefined;
+  const dates = valueLines(master, 'RDATE').map((line) => { const key = placedKey(line); return key && expandedMs(key); });
+  const data = editVEvents(icalData, block => removeAllICalProperties(block, 'RDATE'));
+  const { steppable } = seriesSteps([removeAllICalProperties(master, 'RDATE')], configuredZone);
+  if (!steppable) return { data, isKnown: false };
+  const given = occurrencesAt(steppable.rule, steppable.at, dates.filter(ms => ms !== undefined));
+  return dates.every(ms => ms !== undefined && given(ms) === 'occurrence') ? { data, isKnown: true } : undefined;
+}
 
 /** Each property of the first VEVENT named `key` replaced in place by what `edit` returns, unfolded. */
 function mapICalProperties(icalData: string, key: string, edit: (line: string) => string): string {
@@ -2049,7 +2068,9 @@ interface RecoveredOccurrence {
  * rule's own is missing where the rule is not one this server can step, and so are two edited
  * copies of one occurrence.
  */
-function hiddenOccurrences(icalData: string, configuredZone: string): RecoveredOccurrence[] {
+function hiddenOccurrences(stored: string, configuredZone: string): RecoveredOccurrence[] {
+  const repeated = withoutRepeatedDates(stored, configuredZone);
+  const icalData = repeated?.isKnown ? repeated.data : stored;
   const blocks = extractVEventBlocks(icalData);
   if (!blocks.some(hasRecurrenceId) || 'reason' in wholeSeries(icalData)) return [];
   const expansion = expansionOf(blocks, configuredZone);
@@ -3551,12 +3572,14 @@ const carriesPartstat = (line: OwnAttendeeLine, partstat: string) =>
  * Cyrus reads: when that line already carries the answer, none of its lines is touched, since
  * rewriting a later one would mail nobody. Only the rewritten lines' spans are replaced, each
  * refolded with its own line ending, so every other byte is as stored: an attendee may change
- * only its own PARTSTAT. `answered` holds each address rewritten.
+ * only its own PARTSTAT. `answered` holds each address rewritten. `beside` holds parameters set on
+ * the line with the answer, as the web app does on a repeating invitation.
  */
 export function setAttendeePartstat(
   icalData: string,
   isOwn: (address: string) => boolean,
   partstat: string,
+  beside: Record<string, string> = {},
 ): { data: string; answered: string[] } {
   const lines = ownAttendeeLines(icalData, isOwn);
   const settled = new Set(lines.filter((line, i) =>
@@ -3566,11 +3589,10 @@ export function setAttendeePartstat(
   let at = 0;
   for (const line of lines) {
     if (settled.has(line.address) || carriesPartstat(line, partstat)) continue;
-    const params = line.head.slice(1);
-    const stored = params.filter(p => paramName(p) === 'PARTSTAT');
-    const head = stored.length > 0
-      ? [line.head[0], ...params.map(p => (paramName(p) === 'PARTSTAT' ? `${p.split('=', 1)[0]}=${partstat}` : p))]
-      : [...line.head, `PARTSTAT=${partstat}`];
+    const head = Object.entries({ PARTSTAT: partstat, ...beside }).reduce(([property, ...params], [name, value]) => (
+      params.some(p => paramName(p) === name)
+        ? [property, ...params.map(p => (paramName(p) === name ? `${p.split('=', 1)[0]}=${value}` : p))]
+        : [property, ...params, `${name}=${value}`]), line.head);
     data += icalData.slice(at, line.start) + foldICalLine(`${head.join(';')}:${line.value}`, line.ending);
     at = line.end;
     if (!answered.includes(line.address)) answered.push(line.address);
@@ -3731,7 +3753,7 @@ export interface ReminderOutcome {
  */
 export function applyReminders(
   data: string, wanted: ReturnType<typeof coerceReminders> & object, replace: boolean, login: string,
-  lineEnding: string, newUid: () => string = randomUUID,
+  lineEnding: string, newUid: (spec: WritableReminderSpec) => string = () => randomUUID(),
 ): { data: string; outcome?: ReminderOutcome; changes: ReminderChanges } {
   const lines = data.split(/\r?\n/);
   refuseFoldedComponentMarkers(lines);
@@ -3750,7 +3772,7 @@ export function applyReminders(
     lines.splice(blocks[at].start, count);
     insertAt -= count;
   }
-  const added = plan.add.flatMap(spec => reminderLines(spec, login, newUid(), startsAt))
+  const added = plan.add.flatMap(spec => reminderLines(spec, login, newUid(spec), startsAt))
     .flatMap(line => foldICalLine(line, lineEnding).split(/\r?\n/));
   lines.splice(insertAt, 0, ...added);
   return {
@@ -7423,7 +7445,9 @@ export interface SchedulingFacts {
 
 export type SchedulingReason = 'create' | 'mailed-guests' | 'no-mailed-guests' | 'ended' | 'received' | 'organizer-silent' | 'own-copy'
   /** Of a repeating event (#146): what the call names has ended, had not before the call, or changes in reminders and free/busy alone. */
-  | 'series-ended' | 'occurrence-ended' | 'was-running' | 'quiet-fields';
+  | 'series-ended' | 'occurrence-ended' | 'was-running' | 'quiet-fields'
+  /** Of a delete of a repeating invitation, whole or of one occurrence. */
+  | 'answered' | 'answered-end-unknown' | 'unanswered' | 'occurrence-answered' | 'no-occurrence-answered' | 'occurrence-received' | 'occurrence-end-unknown' | 'cancelled' | 'no-reply';
 
 /** What a write asked of the server's scheduling, as its result reports it. Never that mail went. */
 export interface SchedulingOutcome {
@@ -7589,7 +7613,7 @@ export function seriesEndMs(icalData: string, configuredZone: string): number | 
 }
 
 /** `wasRunning`: a series over once the call is done, and not before it, so that its guests still hold an occurrence to come. */
-type ScopeEnd = { endMs?: number; ended: boolean; wasRunning?: true };
+type ScopeEnd = { endMs?: number; ended: boolean; wasRunning?: true; /** Neither that it is over nor that it is not can be told. */ isUnknown?: true };
 
 /** Whether every one of the records a call leaves of the one it is `stored` as is over by `nowMs`, by `seriesEndMs`. */
 function seriesOver(stored: string, left: string[], configuredZone: string, nowMs: number): ScopeEnd {
@@ -7598,6 +7622,27 @@ function seriesOver(stored: string, left: string[], configuredZone: string, nowM
   const endMs = Math.max(...ends as number[]);
   const ended = endMs < nowMs;
   return { endMs, ended, ...(ended && !(before !== undefined && before < nowMs) ? { wasRunning: true as const } : {}) };
+}
+
+/**
+ * When a repeating invitation is over. Where its last occurrence cannot be worked out, an end date
+ * long enough past still shows that it is (`seriesExtent`). `reading` is `stored` without extra
+ * dates that repeat the rule's, or that nothing here can tell from those.
+ */
+function invitationOver(stored: string, reading: string, configuredZone: string, nowMs: number): ScopeEnd {
+  const over = seriesOver(reading, [reading], configuredZone, nowMs);
+  if (over.endMs !== undefined) return over;
+  const blocks = extractVEventBlocks(reading);
+  const master = blocks.find(block => !hasRecurrenceId(block))!;
+  const ends = blocks.map(block => veventEnd(withItsDates(block), configuredZone, nowMs).endMs);
+  const hasEnd = /(?:^|;)(?:COUNT|UNTIL)=/i.test(parseICalValue(master, 'RRULE') ?? '');
+  if (!hasEnd || ends.some(end => end !== undefined && end >= nowMs)) return { ended: false };
+  const msOf = (key: OccurrenceKey | undefined) => (key === undefined ? NaN : expandedMs(key));
+  const lengths = blocks.map((block, i) => (ends[i] ?? NaN) - msOf(expandedStart(block, true)));
+  const extra = extractVEventBlocks(stored).flatMap(block => valueLines(block, 'RDATE')).map(line => msOf(placedKey(line)));
+  // The widest offset covers a clock or date with no zone, read in UTC here.
+  const endMs = Math.max(seriesExtent(blocks, configuredZone).to ?? NaN, ...extra) + Math.max(...lengths) + MAX_ZONE_OFFSET_MS;
+  return endMs < nowMs ? { endMs, ended: true } : { ended: false, isUnknown: true };
 }
 
 /** The `timeZone` that asks for times with no zone; no zone has this name. */
@@ -7843,8 +7888,24 @@ function attendeesByAddress(vevent: string): Map<string, { line: string; guest: 
   return byAddress;
 }
 
+const ONLY_OWN_COPY = 'only its transparency and reminders can be changed, in a call that passes nothing else';
+
 /** The update parameters that change only this account's copy of an invitation someone else organised (#287). */
 const OWN_COPY_FIELDS = new Set(['transparency', 'reminders', 'replaceReminders', 'clearFields']);
+
+/**
+ * Whether an update passes only what changes this account's copy of an invitation. Judged on the
+ * keys passed, so a field added to the tool later is refused there until it is allowed here.
+ */
+function changesOwnCopyOnly(fields: UpdateEventFields): boolean {
+  const { clearFields = [], transparency, reminders } = fields;
+  return Object.entries(fields).every(([key, value]) => value === undefined || OWN_COPY_FIELDS.has(key))
+    && clearFields.every(field => field === 'transparency')
+    && (transparency !== undefined || reminders !== undefined || clearFields.length > 0);
+}
+
+/** `changesOwnCopyOnly`, for a call that names a part of a repeating invitation. */
+const changesOwnCopyOfPart = (fields: UpdateEventFields) => changesOwnCopyOnly({ ...fields, occurrence: undefined, series: undefined });
 
 /**
  * A calendar write refused because this account cannot be shown to organise the event (#278);
@@ -7878,9 +7939,14 @@ function refuseUpdateNotOrganised(data: string, eventId: string, role: Schedulin
     throw new UpdateNotOrganisedError(`${name}: ${why}`, why);
   }
   if (ownCopyOnly) return true;
-  const why = 'is organised by someone else, so only its transparency and reminders can be changed, in a call that passes nothing else. '
+  throw notYoursToChange(name);
+}
+
+/** The refusal of a change to anything but this account's copy of an invitation, `name` as it is quoted. */
+function notYoursToChange(name: string): UpdateNotOrganisedError {
+  const why = `is organised by someone else, so ${ONLY_OWN_COPY}. `
     + 'Answer it with respond_to_calendar_event or remove it with delete_calendar_event.';
-  throw new UpdateNotOrganisedError(`${name} ${why}`, why);
+  return new UpdateNotOrganisedError(`${name} ${why}`, why);
 }
 
 const LOGIN_NOT_ORGANIZER =
@@ -7950,7 +8016,9 @@ export interface WritePlan {
    * The one occurrence the write is for: the start the series gives it, its own title, and its
    * current start where a change has moved it, times as a read shows them.
    */
-  occurrence?: { on: string; title: string; now?: string; /** Another occurrence starts at the new start too. */ sharesStart?: true };
+  occurrence?: { on: string; title: string; now?: string; /** Another occurrence starts at the new start too. */ sharesStart?: true; /** It is stored as declined, not removed. */ isDeclined?: true };
+  /** Occurrences that keep the answer given to them alone, where the write answers the whole invitation. */
+  keptAnswers?: number;
   /** Set when the write is for every occurrence of a series (#146); the times are as a read shows them. */
   series?: {
     firstStart: { before: string; after: string };
@@ -8051,6 +8119,15 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'occurrence-ended': ', by default, because that occurrence has ended',
   'was-running': ', by default, because the event has a guest the server mails and had not ended before this change',
   'quiet-fields': ', as always for a change to nothing but the reminders or free/busy of a repeating event, or of one occurrence',
+  'answered': ', by default, because you have answered this invitation and its last occurrence has not ended',
+  'answered-end-unknown': ', by default, because you have answered this invitation, and whether its last occurrence has ended cannot be told',
+  'unanswered': ', by default, because you have not answered this invitation as a whole',
+  'occurrence-answered': ', by default, because you have answered an occurrence of this invitation that is neither cancelled nor known to have ended',
+  'no-occurrence-answered': ', by default, because you have answered no occurrence of this invitation that is neither cancelled nor ended',
+  'occurrence-received': ', by default, because that occurrence is of an invitation you received and has not ended',
+  'occurrence-end-unknown': ', by default, because that occurrence is of an invitation you received, and whether it has ended cannot be told',
+  'cancelled': ', by default, because its organizer has cancelled it',
+  'no-reply': ', as always where an invitation does not list you, or leaves your replies to another client',
 };
 
 /** The sentence a calendar write's result carries about scheduling; '' when it has nothing to say. */
@@ -8101,6 +8178,8 @@ interface SeriesMail {
   /** The ORGANIZER line for each block without one: the server mails for a record only if its first block has it (derived from the Cyrus source, `add_attendees`). */
   organizer?: string;
   plan: Omit<WritePlan, 'reminders'>;
+  /** The series is an invitation, so that its organizer is the one who can be mailed. */
+  isReceived?: true;
 }
 
 const NO_MAIL: SeriesMail = { isOn: false, plan: NO_ONE_MAILED };
@@ -8132,8 +8211,8 @@ const organisedBlocks = (data: string, { organizer }: SeriesMail) => (organizer 
 const seriesHeaders = (mail: SeriesMail) => (mail.isOn ? {} : SUPPRESS_SCHEDULING);
 const seriesDeleteHeaders = (mail: SeriesMail) => (mail.isOn ? {} : SUPPRESS_SCHEDULING_DELETE);
 
-/** What a failure says of a call whose requests may have mailed the guests; nothing is written back after one. */
-const mayHaveMailed = (mail: SeriesMail) => (mail.isOn ? ' The guests may already have been mailed about it, and another try can mail them again.' : '');
+/** What a failure says of a call whose requests may have mailed someone; nothing is written back after one. */
+const mayHaveMailed = (mail: SeriesMail) => (mail.isOn ? ` The ${mail.isReceived ? 'organizer' : 'guests'} may already have been mailed about it, and another try can mail them again.` : '');
 
 /** The guests' fates over a call that leaves `next` of `stored`, of which `others` stay as they are; `named` is the block whose list the call names. */
 function seriesGuests(request: SeriesPeopleRequest, notify: boolean, { stored, others = [] }: MailScope, next: string[], named?: { was: string; is: string }): Pick<WritePlan, 'guests' | 'unreadableGuests'> {
@@ -8255,6 +8334,147 @@ function changeSeriesPeople(
   };
 }
 
+// ---- a repeating invitation (#146) ----
+
+const OWN_COPY_OUTCOME: SchedulingOutcome = { notify: false, source: 'default', reason: 'own-copy', role: 'received' };
+
+/** Whether every block of a record names the one organizer, whose keys all its ORGANIZER lines gave are `organizers`. */
+function isWhollyOrganisedBy(data: string, organizers: string[]): boolean {
+  const blocks = extractVEventBlocks(data);
+  return new Set(organizers).size === 1 && organizers.length === blocks.length && blocks.every(block => parseAllICalProperties(block, 'ORGANIZER').length === 1);
+}
+
+type IsOwn = (key: string) => boolean;
+
+const calendarTitleOf = (block: string) => unescapeICalText(parseICalValue(block, 'SUMMARY') ?? '');
+
+/** The record with `block` in place of the occurrence's own, or after the last where it had none, and every other block as `other` leaves it. */
+function withBlock(icalData: string, { editedAt }: ProvenOccurrence, block: string, other: (block: string) => string = b => b): string {
+  const last = extractVEventBlocks(icalData).length - 1;
+  return editVEvents(icalData, (b, at) => (at === editedAt ? block : editedAt === undefined && at === last ? `${other(b)}${detectLineEnding(icalData)}${block}` : other(b)));
+}
+
+/** This account's answer on a block, by address, as `carriesPartstat` reads one; an address has the answer of its first line. */
+function answersOn(block: string, isOwn: IsOwn): Map<string, string> {
+  const answers = new Map<string, string>();
+  for (const { address, head } of ownAttendeeLines(block, isOwn)) {
+    const answer = head.slice(1).find(p => paramName(p) === 'PARTSTAT');
+    if (!answers.has(address)) answers.set(address, answer === undefined ? 'needs-action' : asciiLower(paramValue(answer)));
+  }
+  return answers;
+}
+
+/** A block with this account's answer on it, its line carrying what the web app writes with one (docs/fastmail-action-availability.md, "A repeating invitation"). */
+const answeredBlock = (block: string, isOwn: IsOwn, partstat: string, at: string) =>
+  setAttendeePartstat(block, isOwn, partstat, { 'RSVP': 'FALSE', 'X-SEQUENCE': parseICalValue(block, 'SEQUENCE')?.trim().match(/^\d+$/)?.[0] ?? '0', 'X-DTSTAMP': at });
+
+/** A block with no reminder, the calendar's defaults included. */
+function withoutReminders(block: string): string {
+  const lines = block.split(/\r?\n/);
+  refuseFoldedComponentMarkers(lines);
+  for (const { start, end } of scanAlarmBlocks(lines).blocks.reverse()) lines.splice(start, end - start + 1);
+  const data = lines.join(detectLineEnding(block));
+  return followsDefaultReminders(block) ? replaceICalProperty(data, 'X-JMAP-USEDEFAULTALERTS', OWN_REMINDERS_FLAG) : data;
+}
+
+const isCancelled = (block: string) => asciiLower(parseICalValue(block, 'STATUS')?.trim() ?? '') === 'cancelled';
+
+/** Whether the calendar server could mail the organizer a reply from this account about a block (derived from the Cyrus source). */
+const canReply = (block: string, isOwn: IsOwn) => parseAllICalProperties(block, 'ORGANIZER').every((line) => {
+  const split = splitPropertyLine(line);
+  return split !== undefined && !agentSilences(firstScheduleAgent(split.head));
+}) && ownAttendeeLines(block, isOwn).some(({ head }) => nonServerAgent(head.slice(1)) === undefined);
+
+/** The part of a plan that says who is on an invitation; its organizer is the only one a write to it can mail. */
+const receivedPlan = (blocks: string[], isOwn: IsOwn, outcome: SchedulingOutcome, { ended, endMs }: ScopeEnd): Omit<WritePlan, 'reminders'> => {
+  const organizer = writtenOrganizerKey(blocks[0]);
+  return {
+    notify: outcome.notify, outcome, role: 'received', ended, endKnown: endMs !== undefined,
+    ...planGuests(peopleAsOne(blocks), undefined, 'received', 'received', false, { isSelf: key => key === organizer || isOwn(key) }),
+  };
+};
+
+/**
+ * What a delete of an invitation, whole or of one occurrence, asks of the server's scheduling:
+ * the organizer may be mailed a decline of `blocks`. By default a whole one mails no one where the
+ * series itself is not answered, as in the web app, which was measured; the default for one
+ * answered tentative or declined is derived. A series that does not list this account goes by the
+ * occurrences that do and are neither cancelled nor over.
+ */
+function receivedDeleteMail(
+  of: 'occurrence' | 'series', blocks: string[], master: string, isOwn: IsOwn, notifyArg: boolean | undefined, end: ScopeEnd, hasEnded: (block: string) => boolean,
+): SeriesMail {
+  const reaches = blocks.some(block => canReply(block, isOwn));
+  const listing = blocks.filter(block => answersOn(block, isOwn).size > 0);
+  const isByOccurrence = of === 'series' && !listing.includes(master);
+  const judged = isByOccurrence ? listing.filter(block => !isCancelled(block) && !hasEnded(block)) : of === 'series' ? [master] : blocks;
+  const isAnswered = judged.some(block => [...answersOn(block, isOwn).values()].some(answer => answer !== 'needs-action'));
+  const received: SchedulingReason = of === 'occurrence' ? (end.endMs === undefined ? 'occurrence-end-unknown' : 'occurrence-received')
+    : isByOccurrence ? (isAnswered ? 'occurrence-answered' : 'no-occurrence-answered')
+    : !isAnswered ? 'unanswered' : end.isUnknown ? 'answered-end-unknown' : 'answered';
+  const reason: SchedulingReason = !reaches ? 'no-reply' : end.ended ? `${of}-ended` : isCancelled(master) || (of === 'occurrence' && blocks.every(isCancelled)) ? 'cancelled' : received;
+  const outcome: SchedulingOutcome = reaches && notifyArg !== undefined ? { notify: notifyArg, source: 'caller', role: 'received' }
+    : { notify: reason === received && (of === 'occurrence' || isAnswered), source: 'default', reason, role: 'received' };
+  return { isOn: outcome.notify, outcome, isReceived: true, plan: receivedPlan(blocks, isOwn, outcome, end) };
+}
+
+/**
+ * Whether a record read back holds what a write to an invitation changed, and the rest of the
+ * event. Judged by this account's answer and not by the whole of its line: the server and the web
+ * app keep other parameters there, and have dropped them again. A block that says what the series
+ * does may be gone, which the web app's saves have done too (both measured,
+ * docs/fastmail-action-availability.md, "A repeating invitation"; that this server's own writes
+ * can meet either is derived).
+ */
+const holdsInvitation = (isOwn: IsOwn) => (held: string, written: string, login: string): boolean => {
+  const texts = (block: string) => ['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(block, name));
+  const ownPart = (block: string) => [...texts(block), ...[...answersOn(block, isOwn)].map(answer => answer.join('=')).sort(), quietState(block, login)].join('\n');
+  const state = (block: string) => [timesState(block), ownPart(block), ...linesState(block, 'RRULE', ruleState(block)), ...[...new Set(exclusionLines(block).map(occurrenceNameKey))].sort()].join('\n');
+  const nameOf = (block: string) => { const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0]; return line === undefined ? undefined : occurrenceNameKey(line); };
+  const byName = new Map(extractVEventBlocks(held).map(block => [nameOf(block), block]));
+  const series = byName.get(undefined);
+  return series !== undefined && extractVEventBlocks(written).every((block) => {
+    const is = byName.get(nameOf(block));
+    if (is !== undefined) return state(is) === state(block);
+    const [start, name] = ['DTSTART', 'RECURRENCE-ID'].map(property => parseAllICalProperties(block, property)[0]);
+    return isWrittenAlike(start, name) && sameLength(block, series) && ownPart(block) === ownPart(series);
+  });
+};
+
+/** What a change to this account's own copy leaves of the blocks of a repeating invitation. */
+interface OwnCopyChange { next: string[]; outcome?: ReminderOutcome; changes?: ReminderChanges }
+
+/**
+ * Free/busy and reminders set on every occurrence of an invitation, as the web app leaves them
+ * (docs/fastmail-action-availability.md, "A repeating invitation"): free/busy reaches each edited
+ * occurrence that had the series', and a changed list of reminders each that had the series' or
+ * none of its own, one reminder under one id throughout.
+ */
+function changeOwnCopy(blocks: string[], fields: UpdateEventFields, asked: Pick<WholeSeriesRequest, 'reminders' | 'replaceReminders'>, login: string, configuredZone: string): OwnCopyChange {
+  const master = blocks.find(block => !hasRecurrenceId(block))!;
+  const { data, lineEnding } = patchEventFields(master, fields, configuredZone, 'series');
+  const { reminders, replaceReminders } = asked;
+  const ids = new Map<WritableReminderSpec, string>();
+  const idOf = (spec: WritableReminderSpec) => { if (!ids.has(spec)) ids.set(spec, randomUUID()); return ids.get(spec)!; };
+  const withList = (stored: string, block: string) => patchBlockReminders(stored, block, reminders!, replaceReminders, login, lineEnding, idOf);
+  const patched = reminders && withList(master, data);
+  const outcome = patched?.outcome;
+  if (outcome) outcome.of = 'series';
+  const [was, is] = [master, data].map(readTransparency);
+  const hasNone = (block: string) => storedReminders(block, login).stored.length === 0 && !followsDefaultReminders(block);
+  const line = parseAllICalProperties(data, 'TRANSP')[0];
+  const next = blocks.map((block) => {
+    if (block === master) return patched?.data ?? data;
+    const edited = was !== is && readTransparency(block) === was ? replaceICalProperty(block, 'TRANSP', line ?? null) : block;
+    const follows = startsOnADate(block) === startsOnADate(master) && (hasNone(block) || reminderState(block, login) === reminderState(master, login));
+    if (!outcome || !follows) return edited;
+    const given = withList(block, edited);
+    if (given.outcome) outcome.removed = [...new Set([...outcome.removed, ...given.outcome.removed])];
+    return given.data;
+  });
+  return { next, outcome, changes: patched?.changes };
+}
+
 function withCommonName(line: string, name: string): string {
   const split = splitPropertyLine(line)!;
   return `${[split.head[0], `CN=${quoteParamValue(name)}`, ...split.head.slice(1).filter(p => paramName(p) !== 'CN')].join(';')}:${split.value}`;
@@ -8268,9 +8488,11 @@ const NOTIFY_ALONE = 'notify by itself is a change only when it is true and a gu
 
 /** Ends a sentence on a write that is stored otherwise than asked and is not undone. */
 const LEFT_AS_WRITTEN = 'What was written was left in place, since putting the series back could mail its guests as well; check it with list_calendar_events.';
+const LEFT_AS_ANSWERED = 'What was written was left in place, since putting the series back could mail its organizer as well; check it with get_calendar_event and occurrence.';
+const CHECK_OCCURRENCE = 'check it with get_calendar_event and occurrence';
 
 /** Why a write may not be made, or this account's addresses where the record names an organizer. */
-type PeopleGate = { reason: string } | { own?: Map<string, string> };
+type PeopleGate = { reason: string } | { own?: Map<string, string>; /** One other person organises the whole of it. */ isReceived?: true };
 
 /** What a call asks of a series, before its record is read. */
 type AskedOfSeries = Pick<WholeSeriesRequest, 'rule' | 'endsRepeat' | 'moveSeriesTo' | 'reminders' | 'replaceReminders'> & { notify: boolean | undefined };
@@ -8280,10 +8502,10 @@ type AskedOfSeries = Pick<WholeSeriesRequest, 'rule' | 'endsRepeat' | 'moveSerie
  * zone does not have the offset the write goes by: the server could then change another occurrence,
  * which a write that mails no one finds out afterwards and undoes.
  */
-function refuseContradictedZone(icalData: string, { series, resolved }: ProvenOccurrence, action: 'update' | 'delete', title: string): void {
+function refuseContradictedZone(icalData: string, { series, resolved }: ProvenOccurrence, action: EventWriteAction, title: string, whom = 'its guests'): void {
   if (series.zone === undefined || resolved.target.kind !== 'instant' || definitionHasOffset(icalData, series.zone, resolved.target.ms)) return;
-  throw occurrenceSeriesRefusal(action, title, `the time zone definition stored on it does not agree with "${describeUntrustedAt(series.zone, ZONE_ECHO_LIMIT)}", so the calendar server could take the change for another occurrence and mail its guests about that. `
-    + 'With notify: false it is made, checked, and undone if it went wrong');
+  throw occurrenceSeriesRefusal(action, title, `the time zone definition stored on it does not agree with "${describeUntrustedAt(series.zone, ZONE_ECHO_LIMIT)}", so the calendar server could take the change for another occurrence and mail ${whom} about that`
+    + (action === 'respond' ? '' : '. With notify: false it is made, checked, and undone if it went wrong'));
 }
 
 /** Whether every stored definition of the series' time zone gives, at `ms`, the offset this server reads it at; true where none is stored. */
@@ -8367,6 +8589,12 @@ export interface RespondToCalendarEventResult {
   answered?: string[];
   /** Every own line already carried the answer, so nothing was written and no mail went. */
   unchanged?: true;
+  /** How many occurrences of a repeating invitation keep another answer, given to them alone (#146). */
+  keptAnswers?: number;
+  /** Set when an answer to a repeating invitation was sent but not shown to be stored as asked (#146). */
+  unconfirmed?: NonNullable<UpdateCalendarEventResult['unconfirmed']>;
+  /** Set, and nothing written, on a dry run of an answer to a repeating invitation. */
+  plan?: WritePlan;
   /** Collections that failed to list, so were not searched for another copy (#136). */
   brokenCollections?: BrokenCollections;
 }
@@ -8434,6 +8662,9 @@ function eventEndMs(event: Pick<ParsedCalendarEvent, 'start' | 'end' | 'timeZone
 }
 
 const RESPONSE_PARTSTATS: Record<string, string> ={ accepted: 'ACCEPTED', declined: 'DECLINED', tentative: 'TENTATIVE' };
+
+const CANCELLED_UNANSWERED = 'has been cancelled by its organizer, and the calendar server sends no reply to a cancelled event, so an answer written here would email nobody.';
+const ENDED_UNANSWERED = 'has already ended, and this server does not answer an event that has ended.';
 
 function respondPartstat(response: unknown): string {
   const key = typeof response === 'string' ? response.trim().toLowerCase() : undefined;
@@ -8712,6 +8943,8 @@ export function updateCalendarEventContent(
   return Object.keys(extra).length === 0 ? [{ type: 'text', text }] : [{ type: 'text', text }, { type: 'text', text: toolJson(extra) }];
 }
 
+const toldOrganizer = (scheduling: SchedulingOutcome | undefined) => (scheduling?.notify ? ' Its organizer may be mailed that you declined.' : '');
+
 /**
  * delete_calendar_event's result content (#146): the confirmation sentence, with `brokenNote`
  * appended, and for an excluded occurrence or a whole series a second item carrying the pre-write
@@ -8727,8 +8960,9 @@ export function deleteCalendarEventContent(
   const mail = scheduling && ` ${scheduling}`;
   if (result.series) {
     const { previousICalendar, remakeable, failure } = result.series;
-    const lost = remakeable ? '' : ' create_calendar_event cannot make a series with this one\'s times and repeat rule, so it cannot be made again in full from previousICalendar.';
-    return [{ type: 'text', text: `${failure ?? 'Repeating event deleted, every occurrence of it.'} ${ids}.${lost}${mail}${brokenNote}` }, { type: 'text', text: toolJson({ previousICalendar }) }];
+    const isReceived = result.scheduling?.role === 'received';
+    const lost = isReceived ? ' It was an invitation, which only its organizer can send again.' : remakeable ? '' : ' create_calendar_event cannot make a series with this one\'s times and repeat rule, so it cannot be made again in full from previousICalendar.';
+    return [{ type: 'text', text: `${failure ?? 'Repeating event deleted, every occurrence of it.'} ${ids}.${lost}${isReceived && failure === undefined ? toldOrganizer(result.scheduling) : ''}${mail}${brokenNote}` }, { type: 'text', text: toolJson({ previousICalendar }) }];
   }
   if (result.from) {
     const { at, ends, parts, previousICalendar, failure } = result.from;
@@ -8740,7 +8974,12 @@ export function deleteCalendarEventContent(
   if (!result.occurrence) {
     return [{ type: 'text', text: `Calendar event deleted. ${ids}${scheduling ? `. ${scheduling}` : ''}${brokenNote}` }];
   }
-  const { excluded, written, writtenAs, wasEdited, previousICalendar, failure } = result.occurrence;
+  const { excluded, written, writtenAs, wasEdited, isDeclined, previousICalendar, failure } = result.occurrence;
+  if (isDeclined) {
+    const done = `One occurrence of a repeating invitation declined; the other occurrences and your answer to the series are unchanged. ${ids}. `
+      + `Declined occurrence: ${excluded}. It is still stored, so list_calendar_events goes on listing it; the Fastmail app hides it.${toldOrganizer(result.scheduling)}`;
+    return [{ type: 'text', text: `${failure === undefined ? done : `${failure} ${ids}.`}${mail}${brokenNote}` }, { type: 'text', text: toolJson({ previousICalendar }) }];
+  }
   const lost = wasEdited ? ' It had been edited on its own, and what it had of its own is only in previousICalendar.' : '';
   const text = failure !== undefined
     ? `${failure} ${ids}.${lost}${mail}${brokenNote}`
@@ -9005,13 +9244,13 @@ function patchOccurrence(block: string, fields: UpdateEventFields, configuredZon
 
 /** Apply an update's `reminders` to the first VEVENT of `data`, whose times before the update are `stored`'s. */
 function patchReminders(
-  stored: string, data: string, reminders: ReturnType<typeof coerceReminders> & object, replace: boolean, login: string, lineEnding: string,
+  stored: string, data: string, reminders: ReturnType<typeof coerceReminders> & object, replace: boolean, login: string, lineEnding: string, newUid?: Parameters<typeof applyReminders>[5],
 ): ReturnType<typeof applyReminders> {
   // The caller read the reminders in the frame the event is leaving, and what is writable differs between the two.
   if (startsOnADate(extractVEvent(stored) ?? '') !== startsOnADate(extractVEvent(data) ?? '')) {
     throw new InvalidInputError('This call changes the event between all-day and timed, and reminders are written differently on each. Make that change without reminders, read the event again, then pass reminders in a second call.');
   }
-  return applyReminders(data, reminders, replace, login, lineEnding);
+  return applyReminders(data, reminders, replace, login, lineEnding, newUid);
 }
 
 /**
@@ -9862,14 +10101,16 @@ export class CalDAVCalendarClient {
       if (scope === 'series') {
         return this.updateWholeSeries(client, matches[0], eventId, fields, request, options.dryRun ?? false, brokenCollections);
       }
-      const assessed = assessOccurrenceSeries(data);
+      const assessed = assessOccurrenceSeries(await this.datesReading(client, url, data));
       // Refused whatever the answers, so a failed address lookup only leaves a reason out.
+      const gate = await this.seriesPeopleGate(client, url, data, 'series').catch(() => undefined);
+      const isReceived = gate !== undefined && 'isReceived' in gate;
       throw recurringSeriesRefusal('update', calendarObjectTitle(data, eventId), {
-        occurrence: rule || endsRepeat ? 'a repeat rule is the whole series\', not one occurrence\'s'
+        occurrence: !isReceived && (rule || endsRepeat) ? 'a repeat rule is the whole series\', not one occurrence\'s'
           : 'reason' in assessed ? assessed.reason : await this.seriesPeopleRefusal(client, url, data, 'occurrence').catch(() => undefined),
-        series: await this.wholeSeriesFault(client, url, data, endsRepeat ? 'end-repeat' : 'series').catch(() => undefined),
+        series: await this.wholeSeriesFault(client, url, data, endsRepeat && !isReceived ? 'end-repeat' : 'series').catch(() => undefined),
         fromOccurrence: endsRepeat ? 'it does not take the repeat rule off' : await this.cutFault(client, url, data, 'update-from').catch(() => undefined),
-      });
+      }, isReceived ? `Someone else organises it, so ${ONLY_OWN_COPY} but which part of it is meant. ` : '');
     }
     if (scope === 'series') throw notASeries('update', calendarObjectTitle(obj.data, eventId));
     if (scope !== undefined) {
@@ -9888,13 +10129,8 @@ export class CalDAVCalendarClient {
     const storedFacts = eventSchedulingFacts(obj.data, isOwn, configuredZoneForFacts, nowMs);
     // Reminders and free/busy are this account's own on an invitation someone else organised:
     // the Fastmail web app edits those there and nothing else this tool can set (#287).
-    // `notify` is not among them, since such a write is sent with scheduling off. Judged on the
-    // keys passed, so a field added to this tool later is refused there until it is allowed here.
-    const passed = Object.entries(fields).filter(([, value]) => value !== undefined).map(([key]) => key);
-    const ownCopyOnly = passed.every(key => OWN_COPY_FIELDS.has(key))
-      && (fields.clearFields ?? []).every(field => field === 'transparency')
-      && (fields.transparency !== undefined || reminders !== undefined || (fields.clearFields?.length ?? 0) > 0);
-    const ownCopyEdit = refuseUpdateNotOrganised(obj.data, eventId, storedFacts.role, ownCopyOnly);
+    // `notify` is not among them, since such a write is sent with scheduling off.
+    const ownCopyEdit = refuseUpdateNotOrganised(obj.data, eventId, storedFacts.role, changesOwnCopyOnly(fields));
     if (rule) {
       const refused = beyondRuleReason(name => resourcePropertyNames(obj.data!)!.filter(n => n === name).length, 'make')
         ?? await this.seriesPeopleRefusal(client, matches[0].calendar.url, obj.data, 'repeat');
@@ -9968,8 +10204,7 @@ export class CalDAVCalendarClient {
       ended: endAfter.ended && !endAfter.wasRunning,
     };
     // An edit to this account's copy of someone else's event always goes with scheduling off.
-    const ownCopyOutcome: SchedulingOutcome = { notify: false, source: 'default', reason: 'own-copy', role: 'received' };
-    const { notify, outcome: decided } = ownCopyEdit ? { notify: false, outcome: ownCopyOutcome } : firstGuests
+    const { notify, outcome: decided } = ownCopyEdit ? { notify: false, outcome: OWN_COPY_OUTCOME } : firstGuests
       ? {
         notify: notifyArg ?? true,
         outcome: notifyArg === undefined
@@ -10142,6 +10377,7 @@ export class CalDAVCalendarClient {
     const { endsRepeat } = asked;
     const gate = await this.wholeSeriesGate(client, match.calendar.url, previousICalendar, endsRepeat ? 'end-repeat' : 'series');
     if ('reason' in gate) throw refuse(gate.reason);
+    if (gate.isReceived) return this.updateReceivedSeries(client, match, eventId, fields, asked, gate.own!, dryRun, brokenCollections);
     const people = await this.seriesPeopleRequest(client, match, eventId, gate.own, asked.notify, fields.participants);
     const changes = [fields.title, fields.description, fields.location, fields.start, fields.end, fields.timeZone, fields.transparency, fields.participants, asked.reminders, asked.rule];
     if (changes.every(value => value === undefined) && !fields.clearFields?.length && !invitesSilent(people, extractVEventBlocks(previousICalendar))) {
@@ -10195,11 +10431,13 @@ export class CalDAVCalendarClient {
     const previousICalendar = obj.data!;
     const gate = await this.wholeSeriesGate(client, match.calendar.url, previousICalendar, 'delete');
     if ('reason' in gate) throw wholeSeriesRefusal('delete', calendarObjectTitle(previousICalendar, eventId), gate.reason);
-    const series = wholeSeries(previousICalendar) as RuledSeries;
+    const series = ruledSeries(previousICalendar) as RuledSeries;
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
-    const mail = seriesDeleteMail(await this.seriesPeopleRequest(client, match, eventId, gate.own, notify), {
-      of: 'series', stored: extractVEventBlocks(previousICalendar), end: () => seriesOver(previousICalendar, [previousICalendar], configuredZone, this.nowMs()),
-    });
+    const stored = extractVEventBlocks(previousICalendar);
+    const end = () => seriesOver(previousICalendar, [previousICalendar], configuredZone, this.nowMs());
+    const hasEnded = (block: string) => veventEnd(withItsDates(block), configuredZone, this.nowMs()).ended;
+    const mail = gate.isReceived ? receivedDeleteMail('series', stored, series.master, key => gate.own!.has(key), notify, invitationOver(previousICalendar, await this.datesReading(client, match.calendar.url, previousICalendar), configuredZone, this.nowMs()), hasEnded)
+      : seriesDeleteMail(await this.seriesPeopleRequest(client, match, eventId, gate.own, notify), { of: 'series', stored, end });
     const ids = { eventId: ownUid(obj) || eventId, url: obj.url };
     const remakeable = isRemakeable(series.master, configuredZone);
     if (dryRun) {
@@ -10425,7 +10663,7 @@ export class CalDAVCalendarClient {
         `occurrence was passed, but "${echoCallerText(title)}" is not a repeating event, so it has no occurrences to read. Call again without occurrence.`,
       );
     }
-    const assessed = assessOccurrenceSeries(data);
+    const assessed = assessOccurrenceSeries(await this.datesReading(client, match.calendar.url, data));
     if ('reason' in assessed) throw occurrenceSeriesRefusal(action, title, assessed.reason);
     const { series } = assessed;
     const isFloating = series.frame === 'floating';
@@ -10532,8 +10770,8 @@ export class CalDAVCalendarClient {
 
   /**
    * Why `write` may not be made to this record because of the people on it, or undefined (#146):
-   * only to a series this account organises, or one with no organizer. This is each write's only
-   * gate on people, and its case is one entry of `SERIES_PEOPLE_REFUSALS`.
+   * only to a series this account organises, one with no organizer, or, for `RECEIVED_WRITES`, an
+   * invitation. This is each write's only gate on people, and its case is one entry of `SERIES_PEOPLE_REFUSALS`.
    */
   private async seriesPeopleRefusal(...args: Parameters<CalDAVCalendarClient['seriesPeopleGate']>): Promise<string | undefined> {
     const gate = await this.seriesPeopleGate(...args);
@@ -10541,12 +10779,30 @@ export class CalDAVCalendarClient {
   }
 
   /** `seriesPeopleRefusal`, with this account's addresses for a series that names an organizer. */
-  private async seriesPeopleGate(client: DAVClient, collectionUrl: string, data: string, write: SeriesWrite): Promise<PeopleGate> {
-    const people = seriesPeople(data, write !== 'delete');
+  private async seriesPeopleGate(client: DAVClient, collectionUrl: string, data: string, write: SeriesWrite, action?: string): Promise<PeopleGate> {
+    const people = seriesPeople(data, false);
     if ('reason' in people) return people;
-    if (people.organizers.length === 0) return {};
-    const own = await this.schedulingAddresses(client, collectionUrl, write === 'delete' ? 'delete' : 'update');
-    return people.organizers.some(address => !own.has(address)) ? { reason: SERIES_PEOPLE_REFUSALS[write] } : { own };
+    const { organizers } = people;
+    const own = organizers.length === 0 ? undefined : await this.schedulingAddresses(client, collectionUrl, action ?? (write === 'delete' ? 'delete' : 'update'));
+    if (organizers.some(address => !own!.has(address))) {
+      if (!isWhollyOrganisedBy(data, organizers)) return { reason: NOT_ONE_ORGANIZER };
+      return RECEIVED_WRITES.has(write) ? { own, isReceived: true } : { reason: SERIES_PEOPLE_REFUSALS[write as keyof typeof SERIES_PEOPLE_REFUSALS] };
+    }
+    // An invitation's number is its organizer's, and no write here raises it.
+    const numbered = seriesPeople(data, write !== 'delete');
+    return 'reason' in numbered ? numbered : own ? { own } : {};
+  }
+
+  /**
+   * The record as what judges its dates reads it: an invitation without the extra dates that only
+   * repeat the rule's, or that nothing here can tell from those (`withoutRepeatedDates`). Every
+   * write keeps them as stored.
+   */
+  private async datesReading(client: DAVClient, collectionUrl: string, data: string): Promise<string> {
+    const without = withoutRepeatedDates(data, resolveUsableTimezone(getDefaultTimezone()));
+    if (!without) return data;
+    const gate = await this.seriesPeopleGate(client, collectionUrl, data, 'delete').catch(() => undefined);
+    return gate && 'isReceived' in gate ? without.data : data;
   }
 
   /** Why this server will not make `write` to the whole of this stored series, or undefined. */
@@ -10556,9 +10812,9 @@ export class CalDAVCalendarClient {
   }
 
   /** `wholeSeriesFault`, with this account's addresses for a series that names an organizer. */
-  private async wholeSeriesGate(client: DAVClient, collectionUrl: string, data: string, write: SeriesWrite): Promise<PeopleGate> {
-    const series = wholeSeries(data);
-    return 'reason' in series ? series : this.seriesPeopleGate(client, collectionUrl, data, write);
+  private async wholeSeriesGate(client: DAVClient, collectionUrl: string, data: string, write: SeriesWrite, action?: string): Promise<PeopleGate> {
+    const series = wholeSeries(await this.datesReading(client, collectionUrl, data));
+    return 'reason' in series ? series : this.seriesPeopleGate(client, collectionUrl, data, write, action);
   }
 
   private nowMs(): number {
@@ -10602,6 +10858,7 @@ export class CalDAVCalendarClient {
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const gate = await this.seriesPeopleGate(client, match.calendar.url, previousICalendar, 'occurrence');
     if ('reason' in gate) throw occurrenceSeriesRefusal('update', title, gate.reason);
+    if (gate.isReceived) return this.updateReceivedOccurrence(client, match, eventId, fields, parsed, gate.own!, dryRun, brokenCollections);
     if (parsed.rule || parsed.endsRepeat) {
       throw new InvalidInputError('recurrenceRule cannot be passed with occurrence: a repeat rule belongs to the whole series, not to one occurrence. Nothing was changed.');
     }
@@ -10776,7 +11033,8 @@ export class CalDAVCalendarClient {
    * Nor is one that may have mailed the guests, since putting the record back would mail them again.
    */
   private async settleOccurrenceWrite(
-    client: DAVClient, match: CalendarObjectMatch, data: string, verb: 'change' | 'delete', mail: SeriesMail, check: () => Promise<OccurrenceCheck>,
+    client: DAVClient, match: CalendarObjectMatch, data: string, verb: 'change' | 'delete' | 'answer', mail: SeriesMail, check: () => Promise<OccurrenceCheck>,
+    look = 'check it with list_calendar_events',
   ): Promise<SettledOccurrence> {
     const put = (calendarObject: DAVCalendarObject) =>
       davCall(() => client.updateCalendarObject({ calendarObject, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS } }));
@@ -10796,15 +11054,273 @@ export class CalDAVCalendarClient {
     if ('unusable' in seen) return { state: 'unknown', putError, why: seen.unusable };
     const { mismatch } = seen;
     if (putError !== undefined && seen.isUnchanged) {
-      if (isRefusal) return { state: 'unchanged', message: `${putError}. Nothing was ${verb}d: the series read as unchanged just afterwards.` };
+      if (isRefusal) return { state: 'unchanged', message: `${putError}. Nothing was ${verb === 'answer' ? 'answered' : `${verb}d`}: the series read as unchanged just afterwards.` };
       // A gateway can give up on a write the server goes on to store.
-      return { state: 'unchanged', message: `${putError}. The series read as unchanged just afterwards, but the write may still land: check it with list_calendar_events before trying again.${mayHaveMailed(mail)}` };
+      return { state: 'unchanged', message: `${putError}. The series read as unchanged just afterwards, but the write may still land: ${look} before trying again.${mayHaveMailed(mail)}` };
     }
     if (mismatch === undefined) return { state: 'done' };
     if (putError !== undefined) return { state: 'unknown', putError, why: `after it the calendar server ${mismatch}` };
     if (mail.isOn) return { state: 'not-undone', mismatch, isMailed: true };
     const now = await this.restoreRecord(client, match, put, { before: match.object.data!, written: data }, written);
     return now === undefined ? { state: 'not-undone', mismatch } : { state: 'undone', mismatch, now };
+  }
+
+  /** Change this account's own copy of one occurrence of an invitation (#146), which mails no one and moves no stamp: a new block has the series'. */
+  private async updateReceivedOccurrence(
+    client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields, asked: Pick<AskedOfSeries, 'reminders'> & { replaceReminders: boolean | undefined },
+    own: Map<string, string>, dryRun: boolean, brokenCollections: BrokenCollections,
+  ): Promise<UpdateCalendarEventResult> {
+    const stored = match.object.data!;
+    const title = calendarObjectTitle(stored, eventId);
+    if (!changesOwnCopyOfPart(fields)) throw notYoursToChange(`"${echoCallerText(title)}"`);
+    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+    const { username } = this.config;
+    const isOwn = (key: string) => own.has(key);
+    const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone);
+    const { data: patched, lineEnding } = patchOccurrence(proven.block, fields, configuredZone);
+    const withReminders = asked.reminders && patchBlockReminders(proven.block, patched, asked.reminders, asked.replaceReminders ?? false, username, lineEnding);
+    const outcome = withReminders?.outcome;
+    if (outcome) outcome.of = 'occurrence';
+    const block = withReminders?.data ?? patched;
+    const ids = { eventId: ownUid(match.object) || eventId };
+    const isNoChange = quietState(proven.block, username) === quietState(block, username);
+    const end = veventEnd(withItsDates(block), configuredZone, this.nowMs());
+    const mail: SeriesMail = { isOn: false, outcome: OWN_COPY_OUTCOME, isReceived: true, plan: receivedPlan([block], isOwn, OWN_COPY_OUTCOME, end) };
+    if (dryRun) {
+      return { ...ids, plan: {
+        ...mail.plan, ...(isNoChange ? { unchanged: { of: 'occurrence' as const } } : {}), ...(withReminders?.changes ? { reminders: withReminders.changes } : {}),
+        occurrence: { on: proven.resolved.display, title: calendarTitleOf(block), ...movedTo(proven, configuredZone) },
+      } };
+    }
+    if (isNoChange) return { ...ids, unchanged: { of: 'occurrence' }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+
+    const failure = await this.settleReceivedOccurrence(client, match, title, proven, block, withBlock(stored, proven, block), mail, isOwn, 'update', configuredZone);
+    return {
+      ...ids,
+      ...(outcome && failure === undefined ? { reminders: outcome } : {}),
+      scheduling: OWN_COPY_OUTCOME,
+      ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(stored) } }),
+      brokenCollections: asBrokenCollectionsField(brokenCollections),
+    };
+  }
+
+  /** Change this account's own copy of every occurrence of an invitation (#146), which mails no one. */
+  private async updateReceivedSeries(
+    client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields, asked: Pick<WholeSeriesRequest, 'reminders' | 'replaceReminders'>,
+    own: Map<string, string>, dryRun: boolean, brokenCollections: BrokenCollections,
+  ): Promise<UpdateCalendarEventResult> {
+    const obj = match.object;
+    const before = obj.data!;
+    const title = calendarObjectTitle(before, eventId);
+    if (!changesOwnCopyOfPart(fields)) throw notYoursToChange(`"${echoCallerText(title)}"`);
+    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+    const { username } = this.config;
+    const isOwn = (key: string) => own.has(key);
+    const stored = extractVEventBlocks(before);
+    const { next, outcome, changes } = changeOwnCopy(stored, fields, asked, username, configuredZone);
+    const isNoChange = stored.every((block, i) => quietState(block, username) === quietState(next[i], username));
+    const ids = { eventId: ownUid(obj) || eventId };
+    const mail: SeriesMail = { isOn: false, outcome: OWN_COPY_OUTCOME, isReceived: true, plan: receivedPlan(stored, isOwn, OWN_COPY_OUTCOME, invitationOver(before, await this.datesReading(client, match.calendar.url, before), configuredZone, this.nowMs())) };
+    if (dryRun) {
+      const start = shownStart(stored.find(block => !hasRecurrenceId(block))!, configuredZone);
+      return { ...ids, plan: { ...mail.plan, ...(isNoChange ? { unchanged: { of: 'series' as const } } : {}), series: { firstStart: { before: start, after: start } }, ...(changes ? { reminders: changes } : {}) } };
+    }
+    if (isNoChange) return { ...ids, unchanged: { of: 'series' }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    const data = editVEvents(before, (block, i) => (next[i] === stored[i] ? block : next[i]));
+    const failure = await this.settleReceivedSeries(client, match, title, data, mail, isOwn, 'update');
+    return {
+      ...ids,
+      ...(outcome && failure === undefined ? { reminders: outcome } : {}),
+      scheduling: OWN_COPY_OUTCOME,
+      ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(before) } }),
+      brokenCollections: asBrokenCollectionsField(brokenCollections),
+    };
+  }
+
+  /**
+   * Delete one occurrence of an invitation as the web app does (#146): it is stored as declined, in
+   * a block of its own with no reminder, and nothing is excluded (measured,
+   * docs/fastmail-action-availability.md, "A repeating invitation").
+   */
+  private async declineOccurrence(
+    client: DAVClient, match: CalendarObjectMatch, eventId: string, occurrence: unknown, notify: boolean | undefined, own: Map<string, string>, dryRun: boolean, brokenCollections: BrokenCollections,
+  ): Promise<DeleteCalendarEventResult> {
+    const obj = match.object;
+    const stored = obj.data!;
+    const title = calendarObjectTitle(stored, eventId);
+    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+    const isOwn = (key: string) => own.has(key);
+    const proven = await this.proveOccurrence(client, match, occurrence, 'delete', eventId, configuredZone);
+    const { resolved, editedAt, master } = proven;
+    const was = editedAt === undefined ? occurrenceBlock(master, resolved, proven.shown.get(occurrenceMapKey(resolved.target))!, configuredZone) : proven.block;
+    if (answersOn(was, isOwn).size === 0) throw occurrenceSeriesRefusal('delete', title, 'this account is not among the attendees of that occurrence, so there is no answer to decline it with');
+    const block = withoutReminders(answeredBlock(was, isOwn, 'DECLINED', icalNow()).data);
+    if (editedAt !== undefined && block === was) {
+      throw new InvalidInputError(
+        `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}" is already declined, which is how one occurrence of an invitation is deleted. Nothing was deleted. It stays listed by list_calendar_events.`,
+      );
+    }
+    const end = veventEnd(withItsDates(was), configuredZone, this.nowMs());
+    const mail = receivedDeleteMail('occurrence', [was], master, isOwn, notify, end, () => end.ended);
+    const data = withBlock(stored, proven, block);
+    if (mail.isOn) refuseContradictedZone(data, proven, 'delete', title, 'its organizer');
+    const ids = { eventId: ownUid(obj) || eventId, url: obj.url };
+    if (dryRun) {
+      return { ...ids, plan: { ...mail.plan, occurrence: { on: resolved.display, title: calendarTitleOf(was), ...movedTo(proven, configuredZone), isDeclined: true } } };
+    }
+    const failure = await this.settleReceivedOccurrence(client, match, title, { ...proven, block: was }, block, data, mail, isOwn, 'delete', configuredZone);
+    return {
+      ...ids,
+      scheduling: mail.outcome,
+      occurrence: { excluded: resolved.display, written: resolved.written, isDeclined: true, previousICalendar: wholeRecord(stored), ...(failure === undefined ? {} : { failure }) },
+      brokenCollections: asBrokenCollectionsField(brokenCollections),
+    };
+  }
+
+  /** Refuse an answer that does not say which part of a repeating invitation it is for. */
+  private async refuseUnscopedAnswer(client: DAVClient, match: CalendarObjectMatch, title: string): Promise<never> {
+    const data = match.object.data!;
+    const assessed = assessOccurrenceSeries(await this.datesReading(client, match.calendar.url, data));
+    const fault = async (gate: Promise<PeopleGate>) => { const found = await gate.catch(() => ({})); return 'reason' in found ? found.reason as string : undefined; };
+    throw recurringSeriesRefusal('respond', title, {
+      occurrence: 'reason' in assessed ? assessed.reason : await fault(this.seriesPeopleGate(client, match.calendar.url, data, 'occurrence', 'answer')),
+      series: await fault(this.wholeSeriesGate(client, match.calendar.url, data, 'series', 'answer')),
+    });
+  }
+
+  /**
+   * Answer one occurrence of an invitation, or all of it, as the web app does (#146; measured,
+   * docs/fastmail-action-availability.md, "A repeating invitation"): an answer to all leaves an
+   * occurrence answered by itself as it was, and either stamps every block and raises no number.
+   */
+  private async answerSeries(
+    client: DAVClient, match: CalendarObjectMatch, eventId: string, title: string, partstat: string, of: 'series' | { occurrence: unknown }, own: Map<string, string>, dryRun: boolean,
+  ): Promise<Omit<RespondToCalendarEventResult, 'brokenCollections'>> {
+    const stored = match.object.data!;
+    const { url } = match.calendar;
+    const configuredZone = resolveUsableTimezone(getDefaultTimezone());
+    const isOwn = (key: string) => own.has(key);
+    const reading = await this.datesReading(client, url, stored);
+    const assessed = of === 'series' ? wholeSeries(reading) : assessOccurrenceSeries(reading);
+    const gate = 'reason' in assessed ? assessed : await this.seriesPeopleGate(client, url, stored, of === 'series' ? 'series' : 'occurrence', 'answer');
+    if ('reason' in gate) throw (of === 'series' ? wholeSeriesRefusal : occurrenceSeriesRefusal)('respond', title, gate.reason);
+    const refuse = (why: string, what = '') => new InvalidInputError(`${what}"${echoCallerText(title)}" ${why} Nothing was changed.`);
+    const blocks = extractVEventBlocks(stored);
+    const master = blocks.find(block => !hasRecurrenceId(block))!;
+    if (isCancelled(master)) throw refuse(CANCELLED_UNANSWERED);
+    const now = icalNow();
+    const answer = (block: string) => answeredBlock(block, isOwn, partstat, now);
+    const outcome: SchedulingOutcome = { notify: true, source: 'caller', role: 'received' };
+    const mailOf = (reached: string[], end: ScopeEnd): SeriesMail => ({ isOn: true, outcome, isReceived: true, plan: receivedPlan(reached, isOwn, outcome, end) });
+    const result = (failure: string | undefined, answered: string[], keptAnswers = 0) => ({
+      ...(failure === undefined ? { answered } : { unconfirmed: { failure, previousICalendar: wholeRecord(stored) } }), ...(keptAnswers > 0 ? { keptAnswers } : {}),
+    });
+
+    if (of !== 'series') {
+      const proven = await this.proveOccurrence(client, match, of.occurrence, 'respond', eventId, configuredZone);
+      const what = `occurrence "${echoCallerText(proven.named)}" of `;
+      if (answersOn(proven.block, isOwn).size === 0) throw refuse('does not list this account among its attendees, so there is nothing to answer.', what);
+      if (isCancelled(proven.block)) throw refuse(CANCELLED_UNANSWERED, what);
+      const end = veventEnd(withItsDates(proven.block), configuredZone, this.nowMs());
+      if (end.ended) throw refuse(ENDED_UNANSWERED, what);
+      const { data: block, answered } = answer(proven.block);
+      const mail = mailOf([proven.block], end);
+      const data = withBlock(stored, proven, stamped(block, now), other => stamped(other, now));
+      if (answered.length > 0) refuseContradictedZone(data, proven, 'respond', title, 'its organizer');
+      if (dryRun) {
+        return { plan: { ...mail.plan, ...(answered.length === 0 ? { unchanged: { of: 'occurrence' as const } } : {}), occurrence: { on: proven.resolved.display, title: calendarTitleOf(proven.block), ...movedTo(proven, configuredZone) } } };
+      }
+      if (answered.length === 0) return { unchanged: true };
+      return result(await this.settleReceivedOccurrence(client, match, title, proven, block, data, mail, isOwn, 'respond', configuredZone), answered);
+    }
+
+    const series = answersOn(master, isOwn);
+    if (series.size === 0) {
+      throw refuse('lists this account among the attendees of some of its occurrences only, so it has no answer for all of them. Answer those with occurrence.');
+    }
+    const end = invitationOver(stored, reading, configuredZone, this.nowMs());
+    if (end.ended) throw refuse(ENDED_UNANSWERED);
+    const isAnsweredAlone = (block: string) => [...answersOn(block, isOwn)].some(([address, is]) => is !== 'needs-action' && is !== series.get(address));
+    const answered = new Set<string>();
+    let keptAnswers = 0;
+    const next = blocks.map((block) => {
+      if (block !== master && isCancelled(block)) return block;
+      if (block !== master && isAnsweredAlone(block)) {
+        if ([...answersOn(block, isOwn).values()].some(is => is !== asciiLower(partstat))) keptAnswers++;
+        return block;
+      }
+      const given = answer(block);
+      given.answered.forEach(address => answered.add(address));
+      return given.data;
+    });
+    const mail = mailOf(blocks, end);
+    if (dryRun) {
+      const start = shownStart(master, configuredZone);
+      return { plan: { ...mail.plan, ...(answered.size === 0 ? { unchanged: { of: 'series' as const } } : {}), ...(keptAnswers > 0 ? { keptAnswers } : {}), series: { firstStart: { before: start, after: start } } } };
+    }
+    if (answered.size === 0) return { unchanged: true, ...(keptAnswers > 0 ? { keptAnswers } : {}) };
+    const data = editVEvents(stored, (_, i) => stamped(next[i], now));
+    return result(await this.settleReceivedSeries(client, match, title, data, mail, isOwn, 'answer'), [...answered], keptAnswers);
+  }
+
+  /** `settleSeriesWrite` for a write that changes every occurrence of an invitation. */
+  private settleReceivedSeries(client: DAVClient, match: CalendarObjectMatch, title: string, data: string, mail: SeriesMail, isOwn: IsOwn, verb: 'update' | 'answer'): Promise<string | undefined> {
+    const { object } = match;
+    return this.settleSeriesWrite(client, match, title, object.data!, data,
+      () => client.updateCalendarObject({ calendarObject: { ...object, data }, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS } }), mail,
+      { verb, reach: 'every occurrence', holds: holdsInvitation(isOwn), look: 'check it with get_calendar_event' });
+  }
+
+  /**
+   * Write one occurrence of an invitation, whose block goes from `proven.block` to `block`, and
+   * judge it by both the stored record and the expansion. The record can hold an answer that the
+   * server puts on another occurrence, where the stored zone definition is not the one read here,
+   * so the expansion must show the answer on this one and newly on no other. Undefined when it is as asked, else the sentence that
+   * leads the result; throws where nothing was changed.
+   */
+  private async settleReceivedOccurrence(
+    client: DAVClient, match: CalendarObjectMatch, title: string, proven: ProvenOccurrence, block: string, data: string, mail: SeriesMail, isOwn: IsOwn, action: EventWriteAction, configuredZone: string,
+  ): Promise<string | undefined> {
+    const stored = match.object.data!;
+    const { username } = this.config;
+    const isFloating = proven.series.frame === 'floating';
+    const contentOf = (shown: string) => occurrenceContent(shown, configuredZone, username, isFloating);
+    const targetKey = occurrenceMapKey(proven.resolved.target);
+    const [was, given, asked] = [proven.shown.get(targetKey)!, proven.block, block].map(contentOf);
+    // Only what this call changed: an expansion need not say the rest as the record does.
+    const wanted = { ...was, transparency: asked.transparency, ...(asked.reminders === given.reminders ? {} : { reminders: asked.reminders }) };
+    const words = {
+      delete: { done: 'declined', does: 'declines', lead: 'Not declined', missing: 'does not hold it as declined', unlisted: 'does not list it as declined', elsewhere: 'lists another occurrence as declined too' },
+      update: { done: 'changed', does: 'changes', lead: 'Not as asked', missing: 'does not hold the change', unlisted: '', elsewhere: '' },
+      respond: { done: 'answered', does: 'answers', lead: 'Not as asked', missing: 'does not hold the answer', unlisted: 'does not list that answer on it', elsewhere: 'lists that answer on another occurrence too' },
+    }[action];
+    const check = async (): Promise<OccurrenceCheck> => {
+      const held = (await this.readRecord(client, match)).held?.data;
+      if (typeof held !== 'string') return { unusable: 'the read that would show it did not return the event' };
+      const isUnchanged = textAsStored(held) === textAsStored(stored);
+      if (!holdsInvitation(isOwn)(held, data, username)) return { mismatch: words.missing, isUnchanged };
+      const after = await this.expandAround(client, match, [proven.resolved.target, proven.currentStart], proven.series.start, configuredZone, held, targetKey);
+      if ('unusable' in after) return after;
+      return { mismatch: (action === 'update' ? undefined : answerMismatch(after.shown)) ?? occurrenceMismatch(proven.shown, after.shown, targetKey, undefined, wanted, contentOf), isUnchanged };
+    };
+    const answerOf = (shown: string | undefined) => shown && [...answersOn(shown, isOwn)].map(answer => answer.join('=')).sort().join();
+    const answerMismatch = (shown: Map<string, string>) => {
+      const given = answerOf(block);
+      if (answerOf(shown.get(targetKey)) !== given) return words.unlisted;
+      return [...shown].some(([key, other]) => key !== targetKey && answerOf(other) === given && answerOf(proven.shown.get(key)) !== given) ? words.elsewhere : undefined;
+    };
+    const settled = await this.settleOccurrenceWrite(client, match, data, ({ delete: 'delete', update: 'change', respond: 'answer' } as const)[action], mail, check, CHECK_OCCURRENCE);
+    const text = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
+    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(stored));
+    switch (settled.state) {
+      case 'done': return undefined;
+      case 'unchanged': throw failed(settled.message);
+      case 'undone': throw failed(`Nothing was changed: ${text} could not be ${words.done}, because after the write the calendar server ${settled.mismatch}. The series ${settled.now}.`);
+      case 'not-undone': return `${settled.mismatch === words.missing ? words.lead : 'Not as asked'}: after the write that ${words.does} ${text} the calendar server ${settled.mismatch}`
+        + (settled.isMailed ? `. ${LEFT_AS_ANSWERED}${mayHaveMailed(mail)}` : `, and the series was not shown to be put back as it was; ${CHECK_OCCURRENCE}.`);
+      case 'unknown': return `Not confirmed: the write that ${words.does} ${text} ${settled.putError === undefined ? 'was sent' : `gave an error (${settled.putError})`}, `
+        + `and ${settled.why}, so whether it was done is unknown; ${CHECK_OCCURRENCE}.${mayHaveMailed(mail)}`;
+    }
   }
 
   /**
@@ -10837,18 +11353,19 @@ export class CalDAVCalendarClient {
    * it was, undefined for a create, and `written` the one sent, undefined for a delete.
    * `readsRefusal` is for a write whose refusal would have another record taken away: a request sent
    * twice on its way can be stored the first time and refused the second. `trustsSuccess` reads
-   * nothing back after a success. `noun` is what the record is called.
+   * nothing back after a success. `noun` is what the record is called, `op` the verb of an error, and `holds` says whether a
+   * record read back is the one written.
    */
   private async judgeWrite(
     client: DAVClient, match: Pick<CalendarObjectMatch, 'calendar' | 'object'>, before: string | undefined, written: string | undefined, send: () => Promise<unknown>,
-    { readsRefusal = false, trustsSuccess = false, noun = 'series' }: { readsRefusal?: boolean; trustsSuccess?: boolean; noun?: 'series' | 'event' } = {},
+    { readsRefusal = false, trustsSuccess = false, noun = 'series', holds = storesSeriesAs, op }: { readsRefusal?: boolean; trustsSuccess?: boolean; noun?: 'series' | 'event'; holds?: typeof storesSeriesAs; op?: string } = {},
   ): Promise<JudgedWrite> {
     let answer: unknown;
     let sendError: Error | undefined;
     let refusal: string | undefined;
     try {
       answer = await davCall(send);
-      assertDavOk(answer, `${before === undefined ? 'create' : written === undefined ? 'delete' : 'update'} calendar event`);
+      assertDavOk(answer, `${op ?? (before === undefined ? 'create' : written === undefined ? 'delete' : 'update')} calendar event`);
     } catch (err) {
       const status = (answer as { status?: number } | undefined)?.status;
       if (status && status < 500) refusal = (err as Error).message;
@@ -10867,7 +11384,7 @@ export class CalDAVCalendarClient {
         return before === undefined ? asItWas : { state: 'unknown', sendError, why: 'the calendar server no longer holds the event' };
       }
       if (typeof told !== 'string') return { state: 'unknown', sendError, why: 'the read that would show it did not return the event' };
-      if (written !== undefined && storesSeriesAs(told, written, this.config.username)) return { state: 'done', held };
+      if (written !== undefined && holds(told, written, this.config.username)) return { state: 'done', held };
       if (before !== undefined && recordText(told) === recordText(before)) return asItWas;
       if (written === undefined) return { ...asItWas, isChanged: true };
       return { state: 'unknown', sendError, held, why: `what the calendar server now holds is ${before === undefined ? 'not' : `neither the ${noun} as it was nor`} what was asked for` };
@@ -10902,9 +11419,9 @@ export class CalDAVCalendarClient {
    */
   private async settleSeriesWrite(
     client: DAVClient, match: CalendarObjectMatch, title: string, before: string, written: string | undefined, send: () => Promise<unknown>, mail: SeriesMail,
-    { verb, reach }: { verb: 'update' | 'delete'; reach: string } = { verb: written === undefined ? 'delete' : 'update', reach: 'every occurrence' },
+    { verb, reach, holds, look = 'check it with list_calendar_events' }: { verb: 'update' | 'delete' | 'answer'; reach: string; holds?: typeof storesSeriesAs; look?: string } = { verb: written === undefined ? 'delete' : 'update', reach: 'every occurrence' },
   ): Promise<string | undefined> {
-    const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: mail.isOn });
+    const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: mail.isOn, holds, ...(verb === 'answer' ? { op: verb } : {}) });
     const failed = (message: string) => new SeriesWriteError(message, wholeRecord(before));
     if (judged.state === 'done') return undefined;
     if (judged.state === 'refused') throw failed(judged.isChanged ? `${judged.message}. ${changedNotDeleted('series')}` : judged.message);
@@ -10912,11 +11429,11 @@ export class CalDAVCalendarClient {
     if (judged.state === 'unchanged') {
       throw failed((sendError
         ? `${sendError.message}. The series ${readAs(judged.isChanged)}, but the write`
-        : `The calendar server answered the ${verb} as a success, but "${echoCallerText(title)}" ${readAs(judged.isChanged)}. The write`)
-        + ` may still land: check it with list_calendar_events before trying again.${mayHaveMailed(mail)}`);
+        : `The calendar server ${verb === 'answer' ? 'took' : 'answered'} the ${verb} as a success, but "${echoCallerText(title)}" ${readAs(judged.isChanged)}. The write`)
+        + ` may still land: ${look} before trying again.${mayHaveMailed(mail)}`);
     }
-    return `Not confirmed: the ${verb} of ${reach} of "${echoCallerText(title)}" ${sendError ? `gave an error (${sendError.message})` : 'was sent'}, `
-      + `and ${judged.why}, so whether it was done is unknown; check it with list_calendar_events.${mayHaveMailed(mail)}`;
+    return `Not confirmed: the ${verb} ${verb === 'answer' ? 'to' : 'of'} ${reach} of "${echoCallerText(title)}" ${sendError ? `gave an error (${sendError.message})` : 'was sent'}, `
+      + `and ${judged.why}, so whether it was done is unknown; ${look}.${mayHaveMailed(mail)}`;
   }
 
   /**
@@ -10955,7 +11472,8 @@ export class CalDAVCalendarClient {
    * Answer an invitation (#198): set PARTSTAT on this account's own ATTENDEE lines and PUT the
    * resource back otherwise as stored, which makes Fastmail's calendar server mail the organiser
    * an iTIP REPLY (measured, docs/fastmail-action-availability.md). An attendee may change only
-   * its own PARTSTAT, so nothing else is touched: no SEQUENCE, DTSTAMP or LAST-MODIFIED.
+   * its own PARTSTAT, so nothing else is touched: no SEQUENCE, DTSTAMP or LAST-MODIFIED. A repeating
+   * one is answered by the part `options` names (`answerSeries`).
    *
    * An answer always sends mail (JG's ruling), so every case in which the server would mail
    * nobody is refused (derived from upstream Cyrus): an address outside the scheduling address
@@ -10963,8 +11481,11 @@ export class CalDAVCalendarClient {
    * and a cancelled event. An event that has ended, or cannot be placed in time, is refused too,
    * by JG's ruling; that is stricter than Cyrus, which by default replies until 7 days after the end.
    */
-  async respondToCalendarEvent(eventId: string, response: unknown): Promise<RespondToCalendarEventResult> {
+  async respondToCalendarEvent(
+    eventId: string, response: unknown, options: { occurrence?: unknown; series?: unknown; dryRun?: boolean } = {},
+  ): Promise<RespondToCalendarEventResult> {
     const partstat = respondPartstat(response);
+    const scope = writeScope('respond', options);
     const client = await this.getClient();
     const lookup = await this.findCalendarObjectByUID(eventId);
     // First: it is what guarantees the PUT carries If-Match, since tsdav drops a falsy etag.
@@ -10990,8 +11511,12 @@ export class CalDAVCalendarClient {
     if (!walkICalComponents(obj.data)) {
       throw hiddenLayoutRefusal('respond', title);
     }
-    if (isRecurringSeriesResource(obj.data)) {
-      throw recurringSeriesRefusal('respond', title);
+    const isSeries = isRecurringSeriesResource(obj.data);
+    if (scope === 'series' && !isSeries) throw notASeries('respond', title);
+    if (scope !== undefined && !isSeries) {
+      throw new InvalidInputError(
+        `${scope} was passed, but "${echoCallerText(title)}" is not a repeating event, so it has no occurrences to answer. Nothing was answered. To answer this event, call again without ${scope}.`,
+      );
     }
 
     const addresses = await this.schedulingAddresses(client, match.calendar.url);
@@ -11031,9 +11556,13 @@ export class CalDAVCalendarClient {
           + 'to the organizer to another client, so an answer written here would email nobody.');
       }
     }
+    if (isSeries) {
+      const { answered, ...answer } = scope === undefined ? await this.refuseUnscopedAnswer(client, match, title)
+        : await this.answerSeries(client, match, eventId, title, partstat, scope === 'occurrence' ? { occurrence: options.occurrence } : 'series', addresses, options.dryRun ?? false);
+      return { ...(answered && { answered: answered.map(address => addresses.get(address)!) }), ...answer, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    }
     if (veventProperties(obj.data, 'STATUS').some(p => asciiLower((splitPropertyLine(p.text)?.value ?? '').trim()) === 'cancelled')) {
-      throw refuse('has been cancelled by its organizer, and the calendar server sends no reply to a cancelled event, '
-        + 'so an answer written here would email nobody.');
+      throw refuse(CANCELLED_UNANSWERED);
     }
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const endMs = eventEndMs(parseCalendarObject(obj, { configuredZone }), configuredZone);
@@ -11041,7 +11570,7 @@ export class CalDAVCalendarClient {
       throw refuse('cannot be placed in time: its start or its end cannot be read, so this server cannot tell whether it has ended.');
     }
     if (endMs <= Date.now()) {
-      throw refuse('has already ended, and this server does not answer an event that has ended.');
+      throw refuse(ENDED_UNANSWERED);
     }
 
     const { data, answered } = setAttendeePartstat(obj.data, isOwn, partstat);
@@ -11125,6 +11654,11 @@ export class CalDAVCalendarClient {
   /** What a `deleteCalendarEvent` would do, with nothing deleted. */
   async planCalendarDelete(eventId: string, notify: unknown, series?: unknown, occurrence?: unknown, fromOccurrence?: unknown): Promise<WritePlan> {
     return (await this.deleteCalendarEvent(eventId, occurrence, notify, { series, fromOccurrence, dryRun: true })).plan!;
+  }
+
+  /** What an answer to a part of a repeating invitation would do, with nothing written; undefined for one to an event that does not repeat. */
+  async planCalendarResponse(eventId: string, response: unknown, scope: { occurrence?: unknown; series?: unknown }): Promise<WritePlan | undefined> {
+    return (await this.respondToCalendarEvent(eventId, response, { ...scope, dryRun: true })).plan;
   }
 
   /**
@@ -11239,7 +11773,7 @@ export class CalDAVCalendarClient {
       if (isSeries && scope === 'series') return this.deleteWholeSeries(client, match, eventId, notifyArg, options.dryRun ?? false, brokenCollections);
       if (isSeries && scope === 'fromOccurrence') return this.deleteFromOccurrence(client, match, eventId, options.fromOccurrence, notifyArg, options.dryRun ?? false, brokenCollections);
       if (isSeries) {
-        const assessed = assessOccurrenceSeries(obj.data!);
+        const assessed = assessOccurrenceSeries(await this.datesReading(client, match.calendar.url, obj.data!));
         throw recurringSeriesRefusal('delete', title, {
           occurrence: 'reason' in assessed ? assessed.reason : await this.seriesPeopleRefusal(client, match.calendar.url, obj.data!, 'delete-occurrence').catch(() => undefined),
           series: await this.wholeSeriesFault(client, match.calendar.url, obj.data!, 'delete').catch(() => undefined),
@@ -11311,9 +11845,10 @@ export class CalDAVCalendarClient {
     const title = calendarObjectTitle(previousICalendar, eventId);
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     // Before the value is read: no value of occurrence could fix these.
-    const assessed = assessOccurrenceSeries(previousICalendar);
+    const assessed = assessOccurrenceSeries(await this.datesReading(client, match.calendar.url, previousICalendar));
     const gate = 'reason' in assessed ? assessed : await this.seriesPeopleGate(client, match.calendar.url, previousICalendar, 'delete-occurrence');
     if ('reason' in gate) throw occurrenceSeriesRefusal('delete', title, gate.reason);
+    if (gate.isReceived) return this.declineOccurrence(client, match, eventId, occurrence, notify, gate.own!, dryRun, brokenCollections);
     const proven = await this.proveOccurrence(client, match, occurrence, 'delete', eventId, configuredZone);
     const { resolved, series, editedAt, currentStart, block, master } = proven;
     const people = await this.seriesPeopleRequest(client, match, eventId, gate.own, notify);

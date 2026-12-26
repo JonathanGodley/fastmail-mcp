@@ -5755,7 +5755,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       ['a master with two DTSTARTs', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000',
         'DTSTART;TZID=Australia/Sydney:20260822T090000\r\nDTSTART;TZID=Australia/Sydney:20260823T090000'), /: its start cannot be read/],
       ['an ATTENDEE on the master', mutate('SUMMARY:Planning sync\r\nSEQUENCE:1\r\nBEGIN:VALARM', 'SUMMARY:Planning sync\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1\r\nBEGIN:VALARM'), /it lists attendees but no organizer/],
-      ['an ORGANIZER on an override', mutate('DTSTART;TZID=Australia/Sydney:20260829T093000', 'DTSTART;TZID=Australia/Sydney:20260829T093000\r\nORGANIZER:mailto:host@example.com'), /someone else organises it, and this server does not yet delete one occurrence of an invitation/],
+      ['an ORGANIZER on an override', mutate('DTSTART;TZID=Australia/Sydney:20260829T093000', 'DTSTART;TZID=Australia/Sydney:20260829T093000\r\nORGANIZER:mailto:host@example.com'), /someone else organises it, or part of it, and its parts do not all name the same organizer/],
       ['an RDATE', mutate('DURATION:PT1H\r\nRRULE', 'DURATION:PT1H\r\nRDATE;TZID=Australia/Sydney:20261003T090000\r\nRRULE'), /: it lists extra occurrence dates, which this server cannot verify/],
       ['an EXRULE', mutate('DURATION:PT1H\r\nRRULE', 'DURATION:PT1H\r\nEXRULE:FREQ=MONTHLY\r\nRRULE'), /: it excludes occurrences by a rule, which this server cannot verify/],
       ['a start in a zone ICU cannot resolve', mutate('DTSTART;TZID=Australia/Sydney:20260822T090000', 'DTSTART;TZID=Mars/Olympus_Mons:20260822T090000'), /time zone "Mars\/Olympus_Mons" is not one this server can resolve/],

@@ -495,7 +495,7 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     await refuses(record([SERIES]), THURSDAYS, { title }, /so the call must say which part of it is changed\.[\s\S]*occurrence for one: the recurrenceId/);
     await refuses(record([SERIES]), THURSDAYS, { occurrence: null, title }, /or occurrence for one: /);
     const received = inserted('ORGANIZER:mailto:boss@example.com', 'ATTENDEE:mailto:guest@example.com');
-    await refuses(record([received]), THURSDAYS, { title }, /occurrence would be refused: someone else organises it/);
+    await refuses(record([received]), THURSDAYS, { title }, /or occurrence for one: [^;]*\. fromOccurrence would be refused: someone else organises it/);
     await refuses(record([inserted(`RDATE;TZID=${SYDNEY}:20270301T090000`)]), THURSDAYS, { title }, /occurrence would be refused: it lists extra occurrence dates/);
   });
 
@@ -507,7 +507,7 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
     const other = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270204T090000`, `DTSTART;TZID=${SYDNEY}:20270204T090000`, 'DURATION:PT1H', `ORGANIZER:mailto:${LOGIN}`, GUEST);
 
     const invited = inserted('ORGANIZER:mailto:boss@example.com', `ATTENDEE:mailto:${LOGIN}`);
-    await refuses(record([invited]), THURSDAYS, { occurrence: FOURTH, transparency: 'free' }, /cannot be changed here: someone else organises it, and this server does not change one occurrence of an invitation\. Nothing/);
+    await refuses(record([invited]), THURSDAYS, { occurrence: FOURTH, title }, /^"Planning" is organised by someone else, so only its transparency and reminders can be changed/);
     await refuses(record([inserted('ORGANIZER:urn:uuid:x')]), THURSDAYS, { occurrence: FOURTH, title }, /cannot be changed here: its organizer cannot be read\./);
     await refuses(record([SERIES, [...other.slice(0, 5), ';X=1:mailto:boss@example.com', 'END:VEVENT']]), THURSDAYS, { occurrence: FOURTH, title }, /cannot be changed here: it is stored in a malformed form\./);
   });

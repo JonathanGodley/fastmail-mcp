@@ -2593,9 +2593,12 @@ far more expensive than parsing a few thousand extra blocks.
 
 **The residual of the refusal, stated plainly: a hostile series DOES fail every listing whose
 window covers it**, until the caller narrows the window past it or scopes the call to a calendar
-that does not hold it (`calendarId`). `delete_calendar_event` refuses a series someone else
-organises (#146), so removing a hostile invitation is not something a caller can do from here. Leaving the series out with a note would keep the listing answering; the refusal gives
-that up, so nothing here promises that one hostile invitation cannot blank a listing - it can,
+that does not hold it (`calendarId`). `delete_calendar_event` with `series: true` removes such an
+invitation (#146), and by default mails its organizer nothing unless this account has answered it.
+It still refuses a record that is not a single series with one repeat rule, one that excludes dates
+by a rule, one that adds dates its rule does not give (where that rule can be stepped), and one whose
+parts do not all name the same organizer. Leaving the series out with a note would keep the listing
+answering; the refusal gives that up, so nothing here promises that one hostile invitation cannot blank a listing - it can,
 and that is the accepted price of the caller being told rather than left to notice.
 
 **The residual: this bounds what is PARSED, never what is generated or transferred.** Cyrus's

@@ -31,6 +31,7 @@ export interface PreviewSources {
     getCalendarEventById(id: string): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
     planCalendarUpdate(id: string, fields: UpdateEventFields): Promise<WritePlan>;
     planCalendarDelete(id: string, notify: unknown, series?: unknown, occurrence?: unknown, fromOccurrence?: unknown): Promise<WritePlan>;
+    planCalendarResponse(id: string, response: unknown, scope: { occurrence?: unknown; series?: unknown }): Promise<WritePlan | undefined>;
     planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
@@ -147,6 +148,15 @@ const REASON_TEXT: Record<SchedulingReason, string> = {
   'occurrence-ended': 'that occurrence has ended',
   'was-running': 'a guest is one the server mails and the event had not ended before this change',
   'quiet-fields': 'nothing but reminders or free/busy changes',
+  'answered': 'you have answered this invitation and its last occurrence has not ended',
+  'answered-end-unknown': 'you have answered this invitation, and whether its last occurrence has ended cannot be told',
+  'unanswered': 'you have not answered this invitation as a whole',
+  'occurrence-answered': 'you have answered an occurrence of this invitation that is neither cancelled nor known to have ended',
+  'no-occurrence-answered': 'you have answered no occurrence of this invitation that is neither cancelled nor ended',
+  'occurrence-received': 'that occurrence is of an invitation you received and has not ended',
+  'occurrence-end-unknown': 'that occurrence is of an invitation you received, and whether it has ended cannot be told',
+  'cancelled': 'its organizer has cancelled it',
+  'no-reply': 'the calendar server sends no reply about it',
 };
 
 const FATE_TEXT: Record<GuestFate, string> = {
@@ -344,6 +354,8 @@ async function eventFields(
       : refused !== undefined ? { '3_refused': refused } : { '3_email': planned ? undefined : cannotTell }),
     '4_unreadable_guests': plan?.unreadableGuests
       ? `${plan.unreadableGuests} this server cannot read, so cannot tell whether the calendar server mails them` : undefined,
+    '3_deletes_by': plan?.occurrence?.isDeclined && 'declining it: it stays stored, and list_calendar_events still lists it',
+    '4_may_email': (one || all) && plan?.role === 'received' && plan.notify && event.organizer ? `${person(event.organizer)}, the organizer` : undefined,
     // Deleting someone else's event can send them a decline.
     '6_organizer': event.organizer && `${person(event.organizer)}${whose}`,
     // A write to a whole series, or to an occurrence and every later one, reaches many, so it asks whoever is mailed.
@@ -353,12 +365,21 @@ async function eventFields(
 
 /** An answer mails the organizer alone, and only if it is written: a refusal or a no-op mails nobody. */
 async function respondFields(args: any, sources: PreviewSources): Promise<Record<string, string | undefined>> {
-  const { event } = await sources.calendar().getCalendarEventById(args.eventId);
+  const calendar = sources.calendar();
+  const { event } = await calendar.getCalendarEventById(args.eventId);
+  const one = args.occurrence != null;
+  const all = coerceBool(args.series, 'series');
+  // One that fails is refused by the write too, whose own message says why.
+  const plan = one || all ? await calendar.planCalendarResponse(args.eventId, args.response, { occurrence: args.occurrence, series: args.series }).catch(() => undefined) : undefined;
+  const kept = plan?.keptAnswers;
   return {
-    '1_answer': eventTitle(event),
-    '2_when': eventWhen(event),
+    '1_answer': eventTitle(plan?.occurrence ?? event),
+    '2_when': all ? (plan?.series ? seriesWhen(plan.series) : `every occurrence, the first on ${eventWhen(event)}`)
+      : one ? occurrenceWhen(plan?.occurrence ?? { on: shown(args.occurrence) }) : eventWhen(event),
+    '3_no_change': plan?.unchanged && 'nothing will be written: that answer is already given',
     '3_sending': shown(String(args.response ?? '').toLowerCase()),
-    '4_would_email': event.organizer && person(event.organizer),
+    '4_would_email': plan?.unchanged ? undefined : event.organizer && person(event.organizer),
+    '5_keep_their_answer': kept === undefined ? undefined : `${kept} ${kept === 1 ? 'occurrence' : 'occurrences'} you answered separately`,
   };
 }
 

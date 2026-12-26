@@ -155,8 +155,9 @@ describe('the scope of a write to a repeating event', () => {
 
   it('a series no choice would work on gets the reasons, and is offered neither', async () => {
     const received = record([inserted(SERIES, 'ORGANIZER:mailto:boss@example.com', `ATTENDEE:mailto:${LOGIN}`)]);
-    await refuses(received, { title }, /cannot be changed here, whole or in part, and no other parameter allows it\. series would be refused: someone else organises it, and this server does not change a repeating invitation\. occurrence would be refused: someone else organises it, [\s\S]*fromOccurrence would be refused: someone else organises it, and this server does not change a repeating invitation\. Nothing/);
-    await refusesDelete(received, {}, /series would be refused: someone else organises it, and this server does not yet delete a repeating invitation\. occurrence would be refused: someone else organises it, and this server does not yet delete one occurrence of an invitation\. fromOccurrence would be refused: /);
+    await refuses(received, { title }, /Pass series: true for every occurrence; or occurrence for one: [^;]*\. fromOccurrence would be refused: someone else organises it, and one occurrence and every later one of an invitation cannot be changed\. Someone else organises it, so only its transparency and reminders can be changed, in a call that passes nothing else but which part of it is meant\. Nothing/);
+    await refusesDelete(received, {}, /Pass series: true for every occurrence; or occurrence for one: [^;]*\. fromOccurrence would be refused: someone else organises it, and one occurrence and every later one of an invitation cannot be deleted\. Nothing/);
+    await refuses(record([inserted(SERIES, 'EXRULE:FREQ=MONTHLY')]), { title }, /cannot be changed here, whole or in part, and no other parameter allows it\. series would be refused: it excludes occurrences by a rule/);
     await refuses(record([inserted(SERIES, OURS, GUEST)]), { title }, /so the call must say which part of it is changed\. Pass series: true for every occurrence; or occurrence for one: .*; or fromOccurrence, with that recurrenceId/);
     await refusesDelete(record([inserted(SERIES, OURS)]), {}, /Pass series: true for every occurrence; or occurrence for one: .*; or fromOccurrence, with that recurrenceId, for one other than the first and every later one\. Nothing/);
   });
@@ -2117,9 +2118,10 @@ describe('a whole series this server will not change or delete', () => {
   it('one that someone else organises, each write with its own words', async () => {
     const received = record([inserted(SERIES, 'ORGANIZER:mailto:boss@example.com', `ATTENDEE:mailto:${LOGIN}`)]);
     const clearFields = ['recurrenceRule'];
-    await refusesAll(received, { title }, /: someone else organises it, and this server does not change a repeating invitation\. /);
+    await refusesAll(received, { title }, /^"Planning" is organised by someone else, so only its transparency and reminders can be changed, in a call that passes nothing else\. /);
     await refusesAll(received, { clearFields }, /: someone else organises it, and this server does not stop an invitation repeating\. /);
-    await refusesDelete(received, { series: true }, /: someone else organises it, and this server does not yet delete a repeating invitation\. /);
+    const mixed = record([inserted(SERIES, 'ORGANIZER:mailto:boss@example.com'), inserted(OWN, 'ORGANIZER:mailto:other@example.com')]);
+    await refusesDelete(mixed, { series: true }, /: someone else organises it, or part of it, and its parts do not all name the same organizer\. /);
     await refusesAll(record([inserted(SERIES, GUEST)]), { title }, /it lists attendees but no organizer/);
   });
 
