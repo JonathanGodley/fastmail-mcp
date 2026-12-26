@@ -132,7 +132,6 @@ function readUntil(until: string, first: Clock, at: SeriesStart): Until | undefi
   return { wallMs: instantMs + zoneOffsetMsAt(instantMs, zone), instantMs };
 }
 
-/** Whether the occurrence at `wallMs` is after `until`. */
 function isPast(wallMs: number, until: Until, at: SeriesStart): boolean {
   // Clocks order as instants do except beside an offset change, so the zone is asked only there.
   if (until.instantMs === undefined || Math.abs(wallMs - until.wallMs) > DAY_MS) return wallMs > until.wallMs;

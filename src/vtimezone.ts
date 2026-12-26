@@ -258,9 +258,8 @@ const RULE_WALK_YEARS = 100;
 /**
  * The first onset of each change in the run that reaches `spanStartUtcMs` with no other change by
  * the runtime in between, so the two parts together hold from the earlier of them on. The web app
- * dates each part by its own history: its London summer part starts in 1981 and its winter one in
- * 1996, which gives the winters between an hour too much. Null where the run does not reach back
- * to a change before the span.
+ * dates each part by its own history, which puts London's winters from 1981 to 1996 an hour out.
+ * Null where the run does not reach back to a change before the span.
  */
 function firstOnsets(zone: string, changes: YearlyChange[], spanStartUtcMs: number): [YearlyOnset, YearlyOnset] | null {
   const startYear = new Date(spanStartUtcMs).getUTCFullYear();
@@ -351,7 +350,6 @@ const ABBREVIATION_LOCALES = ['en-US', 'en-AU', 'en-GB', 'en-HK', 'en-IN', 'en-I
 
 const abbreviationFormatterCache = new Map<string, Intl.DateTimeFormat[]>();
 
-/** How many zones have formatters cached. */
 export function abbreviationFormatterCacheSize(): number {
   return abbreviationFormatterCache.size;
 }

@@ -46,7 +46,7 @@ What the calendar server sends for each change, measured on 2026-12-26 for this 
 
 **Guest lists.** `participants` with `occurrence` is that occurrence's own list, and an occurrence left with no guest is not deleted. With `series` the list also goes to each edited occurrence whose guests were the series', and with `fromOccurrence` it is the new series' list. A guest who stays keeps everything stored of them, their answer included, which a list on an event that does not repeat replaces. The first guests of a series with none are invited, with you as its organizer. Every write that can mail puts the organizer on each block that lacks it, because Cyrus schedules a record only where its first block names one (read from its source).
 
-**Nothing is undone once mail may have gone.** The checks after a write put the earlier record back where it went wrong, and a second write would mail the guests again. So with mail on the record is left as written, and the result says what is stored, carries the record from before as `previousICalendar`, and says that another try can mail the guests again. A change with `fromOccurrence` whose first half landed leaves both series stored and names both. Two things are therefore checked before such a write: that the series is still what the call read, before a change with `fromOccurrence`; and, for `occurrence`, that the time zone definition stored in the record gives, on that day, the offset this server goes by, since the change could otherwise reach another one. With `notify: false`, and where no guest is reached, everything is undone as described below.
+**Nothing is undone once mail may have gone.** The checks after a write put the earlier record back where it went wrong, and a second write would mail the guests again. So with mail on the record is left as written, and the result says what is stored, carries the record from before as `previousICalendar`, and says that another try can mail the guests again. What becomes of a change with `fromOccurrence` that lands only in part is [below](#changing-or-deleting-one-occurrence-and-every-later-one). Two things are therefore checked before such a write: that the series is still what the call read, before a change with `fromOccurrence`; and, for `occurrence`, that the time zone definition stored in the record gives, on that day, the offset this server goes by, since the change could otherwise reach another one. With `notify: false`, and where no guest is reached, everything is undone as described below.
 
 ### Repeating invitations
 
@@ -360,7 +360,7 @@ The read tools still list and return such an event, read block by block, so its 
 
 **A record whose event data this server could not read is listed, marked `unreadable: true`** ([#239](https://github.com/JonathanGodley/fastmail-mcp/issues/239)). `list_calendar_events` gives it the `"Untitled"` row carrying only its `id` and `url`, and adds one trailing `Note:`: its title, times, free/busy and whether it repeats are unknown. The calendar server returns such a record when its `calendar-data` failed, came back empty, or came back as something other than text, and a retry may then read it. Three layouts give the same row on every read, so a retry does not help them: `calendar-data` split across two CDATA sections, which a server can send for an event whose own text contains `]]>` (so such an invitation lists as `unreadable`, and update and delete refuse it), `calendar-data` mixing plain text with a CDATA section, and a record whose only `BEGIN:VEVENT` line is legally folded, which the block reader above does not unfold.
 
-`create_calendar_event` can make a repeating event (see [Making a repeating event](#making-a-repeating-event)). `update_calendar_event` can also make a stored event repeat (see [Changing or deleting a whole series](#changing-or-deleting-a-whole-series)). Answering one is done in Fastmail itself.
+`create_calendar_event` can make a repeating event (see [Making a repeating event](#making-a-repeating-event)). `update_calendar_event` can also make a stored event repeat (see [Changing or deleting a whole series](#changing-or-deleting-a-whole-series)). For answering one, see [Answering an invitation](#answering-an-invitation).
 
 ### Changing or reading one occurrence
 
@@ -380,7 +380,7 @@ Two results are neither a success nor an error. Either of them, or an error rais
 Refused, with nothing written:
 
 - `occurrence` on an event that does not repeat, a value that is not an occurrence the calendar server lists for the series, which includes a deleted one, and an occurrence away from the series' own start time of day, or in the second pass through an hour the clocks repeat. An occurrence the clocks skip is at the series' time: name it by the later time the listing shows, and what is stored for it uses the series' own clock.
-- A series with another person's organizer line anywhere in the record, more than one organizer on a block, or attendees but no organizer (even if the only one is you).
+- A series with another person's organizer line anywhere in the record, except for what [Repeating invitations](#repeating-invitations) allows, more than one organizer on a block, or attendees but no organizer (even if the only one is you).
 - A series whose stored `SEQUENCE` is not a whole number that can go up by one within the format's range (2147483647), even where the change would not raise it.
 - A new start another occurrence of the series already has, and a change to an occurrence hidden behind another, only where the hidden one is unedited and the repeat rule is one create could not make (see [Two occurrences at one start](#two-occurrences-at-one-start)).
 - A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE` or an `EXRULE`, a time zone this server cannot resolve, or an edited occurrence whose `RECURRENCE-ID` cannot be read, carries `RANGE` or is stored twice.
@@ -436,7 +436,7 @@ Refused, with nothing deleted:
 - A date-only value against a timed series, or a timed one against an all-day series; and against a floating series, one with `Z` or an offset.
 - An occurrence away from the series' own start time of day, which a `BYHOUR` rule can produce: this server only removes occurrences at that time. One the clocks skip is at the series' time: name it by the later time the listing shows. Also one in the second pass through an hour the clocks repeat, which an exclusion in the series' zone cannot name.
 - An occurrence the server's expansion lists twice, as where a `BYHOUR` rule puts two at the moment a skipped hour ends, or one stored in two edited copies.
-- A series with another person's organizer line anywhere in the record, more than one organizer on a block, or attendees but no organizer.
+- A series with another person's organizer line anywhere in the record, except for what [Repeating invitations](#repeating-invitations) allows, more than one organizer on a block, or attendees but no organizer.
 - A series whose stored `SEQUENCE` is not a whole number that can go up by one within the format's range (2147483647), even where the delete would not raise it.
 - A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE` or an `EXRULE`, a time zone this server cannot resolve, or an edited occurrence whose `RECURRENCE-ID` cannot be read or carries `RANGE`. These are read over the whole record, except a time zone definition's own daylight rules.
 - A record stored in a malformed form.
@@ -559,7 +559,7 @@ Everything else in the same call applies to that one event, by the rules of an e
 
 Refused, with nothing written:
 
-- A series with another person's organizer line anywhere in the record, more than one organizer on a block, or attendees but no organizer.
+- A series with another person's organizer line anywhere in the record, except for what [Repeating invitations](#repeating-invitations) allows, more than one organizer on a block, or attendees but no organizer.
 - A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE`, an `EXRULE` or an edited occurrence stored with `RANGE=THISANDFUTURE`.
 - A new time with `Z` or an offset on a floating series.
 - A new start where the rule sets its own times of day (`BYHOUR` and the like, or a rule finer than daily) or cannot be read, or where an exclusion or an edited occurrence's original start cannot be moved with it.
@@ -631,6 +631,6 @@ A write the server refused that a read shows stored all the same counts as store
 ## Calendar known limitations
 
 - **Recurring events, on read**: `list_calendar_events` always expands recurrences, while `get_calendar_event` returns the series master at its original date. How rows are windowed, and the cases that put a row outside the window or keep one out of it, are in the `list_calendar_events` and `get_calendar_event` entries in [tools.md](tools.md#calendar-tools).
-- **Recurring events, on write**: a series someone else organises can be deleted, or have its free/busy and reminders changed, for one occurrence or all of them, and nothing else (see [Repeating invitations](#repeating-invitations)). For other limits see [Making a repeating event](#making-a-repeating-event) and [Repeating events: one occurrence at a time](#repeating-events-one-occurrence-at-a-time) above.
+- **Recurring events, on write**: a series someone else organises can be answered or deleted, or have its free/busy and reminders changed, for one occurrence or all of them, and nothing else (see [Repeating invitations](#repeating-invitations)). For other limits see [Making a repeating event](#making-a-repeating-event) and [Repeating events: one occurrence at a time](#repeating-events-one-occurrence-at-a-time) above.
 - **Reminders**: not shown on `list_calendar_events` rows, and settable on a repeating event only when it is created, or through `update_calendar_event` with `occurrence`, `fromOccurrence` or `series` — see [Reminders](#reminders).
 - **Attendee parameters**: RSVP, ROLE, CUTYPE and other attendee parameters are parsed on read but not settable on create/update — only `email` and `name` are accepted.

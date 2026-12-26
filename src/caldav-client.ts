@@ -295,7 +295,6 @@ export interface DeleteCalendarEventResult {
   };
   /** Set when one occurrence and every later one were deleted (#146). */
   from?: FromOccurrence & {
-    /** The whole stored resource before the write, raw. */
     previousICalendar: string;
     /** As `series.failure`. */
     failure?: string;
@@ -622,7 +621,6 @@ function wholeSeriesRefusal(action: EventWriteAction, title: string, reason: str
   );
 }
 
-/** `series: true` on an event that does not repeat. */
 function notASeries(action: EventWriteAction, title: string): InvalidInputError {
   return new InvalidInputError(
     `series was passed, but "${echoCallerText(title)}" is not a repeating event.${nothingDone(action)} To ${action === 'update' ? 'change' : actionVerb(action)} this event, call again without series`
@@ -1018,7 +1016,6 @@ function placedKey(line: string): OccurrenceKey | undefined {
   return storedParamFault(line) === undefined && /^\d{8}T\d{6}$/.test(value) ? { kind: 'instant', ms: msFromICalDateTime(value) } : undefined;
 }
 
-/** Why an expansion that repeats an occurrence cannot be used. */
 const OCCURRENCE_TWICE = 'the answer holds one occurrence more than once';
 
 /** What `CalDAVCalendarClient.expandSeries` read of one series. */
@@ -1053,7 +1050,6 @@ function occurrenceWindows(keys: OccurrenceKey[]): Array<{ start: string; end: s
   return joined;
 }
 
-/** An occurrence's start as a read shows it. */
 const displayOccurrence = (key: OccurrenceKey, zone: string) => (key.kind === 'date' ? formatICalDate(key.date)! : displayInstant(key.ms, zone));
 
 const occurrenceMapKey = (key: OccurrenceKey) => (key.kind === 'date' ? `date:${key.date}` : `ms:${key.ms}`);
@@ -1102,7 +1098,6 @@ function changesUnseen(before: string, after: string): boolean {
   });
 }
 
-/** The largest value an iCalendar INTEGER holds. */
 const MAX_ICAL_INTEGER = 2_147_483_647;
 
 /**
@@ -1145,7 +1140,6 @@ function numberedBlock(block: string, sequence: number, raisedAt: string | undef
 
 const icalNow = () => new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
 
-/** `block` stamped as changed at `now`. */
 const stamped = (block: string, now: string) =>
   replaceICalProperty(replaceICalProperty(block, 'DTSTAMP', `DTSTAMP:${now}`), 'LAST-MODIFIED', `LAST-MODIFIED:${now}`);
 
@@ -1386,7 +1380,6 @@ function mapICalProperties(icalData: string, key: string, edit: (line: string) =
   return lines.join(lineEnding);
 }
 
-/** `icalData` without the VEVENT blocks `drop` accepts. */
 function withoutVEvents(icalData: string, drop: (block: string) => boolean): string {
   const lines = icalData.split(/\r?\n/);
   for (const { start, end } of veventSpans(lines).reverse()) {
@@ -1549,7 +1542,6 @@ function sameRule(a: CalendarRecurrenceRule, b: CalendarRecurrenceRule): boolean
   return parts(a) === parts(b);
 }
 
-/** A series block's rule as a read shows it. */
 const shownRule = (master: string, configuredZone: string) =>
   parseRecurrenceRule(parseICalValue(master, 'RRULE')?.trim() ?? '', configuredZone, describeDateProperty(parseAllICalProperties(master, 'DTSTART')[0] ?? 'DTSTART:').frame);
 
@@ -1596,11 +1588,8 @@ interface SeriesShift {
   length?: { before: string; after: string; keepOwn?: number };
   /** The `until` a move rewrote, as a read shows it. */
   ruleEnd?: { before: string; after: string };
-  /** Set where the series goes to another date. */
   move?: DateMove;
-  /** Set where the series goes to another zone. */
   zone?: ZoneChange;
-  /** Set where the series goes between all-day and timed. */
   switched?: KindSwitch;
   /** `DateMove`'s counts, where the series stays on its date and a rule end partway through its day went to the end of it. */
   recount?: Pick<DateMove, 'fewer' | 'more'>;
@@ -2052,7 +2041,7 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
   });
 }
 
-/** An occurrence of a stored series in the form the server's expansion gives one: every time in UTC, a clock with no zone as that clock. */
+/** An occurrence of a stored series in the form the server's expansion gives one. */
 interface RecoveredOccurrence {
   block: string;
   key: string;
@@ -2164,7 +2153,6 @@ function unlistedInAnyOrder(blocks: string[], configuredZone: string): number[] 
   return atLeftStarts(expansionOf(order.map(at => blocks[at]), configuredZone)).map(at => order[at]);
 }
 
-/** The record with its blocks in `listedOrder`. */
 function inListedOrder(icalData: string, configuredZone: string): string {
   const blocks = extractVEventBlocks(icalData);
   if (!blocks.some(hasRecurrenceId) || 'reason' in wholeSeries(icalData)) return icalData;
@@ -3141,7 +3129,6 @@ function storedParamFault(line: string): 'quote' | 'no-value' | 'name-space' | u
   return 'no-value';
 }
 
-/** The caller's name for a stored start or end property. */
 const sideOf = (prop: 'DTSTART' | 'DTEND') => (prop === 'DTSTART' ? 'start' : 'end');
 
 /**
@@ -5692,14 +5679,9 @@ function definitionStartMs(definition: string): number | undefined {
  * every zone, covering every VEVENT of the record. Must run after every other patch, so it reads
  * the FINAL values, and before `removeOrphanedVTimezones`.
  *
- * On a record that repeats (#146), a definition with no TZUNTIL is left as it is unless it starts
- * after the record's earliest instant: that is how the web app and this server write one for a
- * series with no end, and it is assumed not to run out; whether its own rules end is not checked.
- * One that is generated reaches the last occurrence, or the rule's UNTIL plus the length of an
- * occurrence, as the web app bounds one. When there is no end to reach (a rule with none, or one
- * the stepper cannot take), it repeats yearly and has no TZUNTIL; a zone with no yearly rule gets
- * its changes listed as far as the generator can write, its longest span or the year 9999, and an
- * edited occurrence past that is not covered.
+ * On a record that repeats (#146), a stored definition with no TZUNTIL is left as it is unless it
+ * starts after the record's earliest instant. How far a generated one reaches, and what is assumed
+ * of a stored one, is in docs/conventions.md, "The VTIMEZONE residual".
  *
  * `overlongRule` says what to do with a menu rule whose end lies past that span. `refuse` throws
  * `SeriesTooLongError`, for a rule the caller passed; `as-forever` treats it as having no end, for
@@ -7398,15 +7380,12 @@ export interface UpdateCalendarEventResult {
   unconfirmed?: {
     /** The sentence that leads the result, starting `Not confirmed:` or `Not as asked:`. */
     failure: string;
-    /** The whole stored resource before the write, raw. */
     previousICalendar: string;
   };
-  /** Set when this call stopped a series repeating (#146). */
   stoppedRepeating?: {
     /** The start of the one event left, as a read shows it. */
     start: string;
     dropped: DroppedParts;
-    /** The whole stored resource before the write, raw. */
     previousICalendar: string;
   };
   /** Set when one occurrence and every later one became a series of their own (#146); `start`, `end` and `series` are then that one's. */
@@ -8024,7 +8003,6 @@ export interface WritePlan {
     firstStart: { before: string; after: string };
     /** The call takes the repeat rule off, leaving one event. */
     stopsRepeating?: true;
-    /** The deleted and edited occurrences the write does away with. */
     dropped?: DroppedParts;
     /** The write is a delete of a series create_calendar_event would not make again. */
     notRemakeable?: true;
@@ -8785,13 +8763,11 @@ export function describeUpdateCalendarEventResult(result: UpdateCalendarEventRes
 
 const counted = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 
-/** How many deleted and edited occurrences a write does away with, undefined for none. */
 export function describeDropped({ exclusions, edited }: DroppedParts): string | undefined {
   const parts = [...(edited ? [counted(edited, 'edited occurrence')] : []), ...(exclusions ? [`${counted(exclusions, 'exclusion')} for deleted occurrences`] : [])];
   return parts.length ? parts.join(' and ') : undefined;
 }
 
-/** Where the earlier part of a series that was cut now ends. */
 export const describeEnds = (ends: SeriesEnd) => ('count' in ends ? `after ${counted(ends.count, 'occurrence')}, deleted ones counted` : `on ${ends.until}`);
 
 /** What an occurrence edited on its own has after a change to it and every later one that did not all reach it. */
@@ -8804,7 +8780,6 @@ export function describeKeeps({ what, now = {} }: NonNullable<FromOccurrence['ke
   ].filter(Boolean).join(', and ')}`;
 }
 
-/** The dates on which both series have an occurrence. */
 export const describeBothOn = ({ count, first }: NonNullable<FromOccurrence['bothOn']>) => `${first.join(', ')}${count > first.length ? `, …and ${count - first.length} more` : ''}`;
 
 function describeSplit({ at, newEventId, ends, parts, remaining, keeps, bothOn }: NonNullable<UpdateCalendarEventResult['split']>): string {
@@ -8838,7 +8813,6 @@ export function describeEventLeft({ firstWas }: DroppedParts, is: 'is' | 'was'):
 export const describeNoChange = ({ of, keptZone }: NoChange) => `${of === 'series' ? 'the series' : 'this occurrence'} already has every value passed`
   + (keptZone === undefined ? '' : `. It is still stored in time zone "${describeUntrustedAt(keptZone, ZONE_ECHO_LIMIT)}"; to store it in another, pass both start and end with timeZone`);
 
-/** How many edited occurrences a new series length does not reach. */
 export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrence')} ${n === 1 ? 'keeps its' : 'keep their'} own length`;
 
 /**
@@ -8870,7 +8844,6 @@ export function describeMoveEffects({ move, recount, ruleEnd, zone, switched, pa
   };
 }
 
-/** How many starts a series has more than one occurrence at. */
 export const describeSharedStarts = (count: number) => (count === 1 ? '1 start now has' : `${count} starts now have`) + ' more than one occurrence';
 
 /** Edited occurrences, each by the one it stood for, with where it now starts. */
@@ -9020,7 +8993,6 @@ function rejectTimezoneConflict(value: string, label: 'start' | 'end'): void {
   }
 }
 
-/** What `updateCalendarEvent` takes beside the id. */
 export interface UpdateEventFields {
   title?: string;
   description?: string;
@@ -10291,7 +10263,7 @@ export class CalDAVCalendarClient {
       fields.participants !== undefined || fields.location !== undefined;
 
     if (rule) {
-      // As every write to a series does (D8 on #146).
+      // Making an event repeat raises it, as in the web app (#146).
       data = withSequence(data, raisedSequence([originalVevent])!, lineEnding);
     } else if (hasAttendees && schedulingSignificant) {
       const existingSeq = parseInt(parseICalValue(originalVevent, 'SEQUENCE') || '0', 10) || 0;
@@ -10423,7 +10395,6 @@ export class CalDAVCalendarClient {
     };
   }
 
-  /** Delete a whole repeating event (#146), handing back the record. */
   private async deleteWholeSeries(
     client: DAVClient, match: CalendarObjectMatch, eventId: string, notify: boolean | undefined, dryRun: boolean, brokenCollections: BrokenCollections,
   ): Promise<DeleteCalendarEventResult> {
@@ -10494,11 +10465,9 @@ export class CalDAVCalendarClient {
    * change, and the original ends before them, as in the web app.
    *
    * THE NEW SERIES IS WRITTEN FIRST, and the original is cut only once a read has shown it stored, so
-   * that no failure leaves the later occurrences nowhere. It is taken away again where the read
-   * after it did not show it stored as sent, the original being untouched then, or where the server
-   * refused the cut and a read then shows the original as it was. After a lost answer the cut may still land, so
-   * taking the new series away could then remove them for good. Where the guests may have been mailed it
-   * is never taken away, since that would mail them once more: the result names both series.
+   * that no failure leaves the later occurrences nowhere. After a lost answer the cut may still land,
+   * and taking the new series away could then remove them for good; docs/conventions.md ("A change
+   * from one occurrence on") says when it is taken back.
    */
   private async updateFromOccurrence(
     client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields, asked: AskedOfSeries,
@@ -11028,9 +10997,9 @@ export class CalDAVCalendarClient {
   /**
    * Write a record in which one occurrence is changed or deleted, and judge it by `check`, a reading
    * of the series: a write after which that differs from what was asked for is undone. A write that
-   * gave an error may have been stored all the same, so it is judged by the same reading, and never undone:
-   * a refusal too, since a request sent twice on its way can be stored the first time and refused the second.
-   * Nor is one that may have mailed the guests, since putting the record back would mail them again.
+   * gave an error, a refusal included, may have been stored all the same (see `judgeWrite`), so it is
+   * judged by the same reading, and never undone. Nor is one that may have mailed the guests, since
+   * putting the record back would mail them again.
    */
   private async settleOccurrenceWrite(
     client: DAVClient, match: CalendarObjectMatch, data: string, verb: 'change' | 'delete' | 'answer', mail: SeriesMail, check: () => Promise<OccurrenceCheck>,
@@ -11414,8 +11383,8 @@ export class CalDAVCalendarClient {
   /**
    * `judgeWrite` for a write that is the whole of a call: undefined when it was done; the sentence
    * that leads the result when that cannot be told; a `SeriesWriteError` when it was not. `reach` is
-   * what of the series the call was for. A refusal of a write that could mail is read too: a request
-   * sent twice on its way can be stored, and mailed, the first time.
+   * what of the series the call was for. A refusal of a write that could mail is read too, for the
+   * reason `judgeWrite` gives.
    */
   private async settleSeriesWrite(
     client: DAVClient, match: CalendarObjectMatch, title: string, before: string, written: string | undefined, send: () => Promise<unknown>, mail: SeriesMail,

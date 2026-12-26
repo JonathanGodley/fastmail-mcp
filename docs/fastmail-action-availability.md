@@ -1061,12 +1061,10 @@ further step.
 | `DTSTART;VALUE=DATE:20260827` + `DTEND;VALUE=DATE:20260828` | `Thursday, August 27, 2026` |
 | `DTSTART;VALUE=DATE:20260828` + `DTEND;VALUE=DATE:20260831` (an **exclusive** end) | `Friday, August 28, 2026 – Sunday, August 30, 2026 (3 days)` |
 
-Note that all four end with `DTEND`, the only form `create_calendar_event` writes. The client writes
-`DURATION` on some resources, and this server's parser reads both — see "Storage serialisation varies
-by path" above. `update_calendar_event` with `occurrence` can write `DURATION` too (read from this
-server's code and tests, not measured): the block it adds for one occurrence keeps the length of a
-series stored with one, and gets a length in place of an end that no clock in its zone names, such as
-one in the second pass of an hour that daylight saving repeats.
+Note that all four end with `DTEND`, the form `create_calendar_event` writes for an event that does
+not repeat. The client writes `DURATION` on some resources, and this server's parser reads both — see
+"Storage serialisation varies by path" above. What this server stores for a repeating event is in
+[How a repeating event's length is stored](reference/calendar.md#how-a-repeating-events-length-is-stored).
 
 **A bare `TZID` with no `VTIMEZONE` renders exactly as one of the client's own events does.** The
 client's own timed events are stored with a `VTIMEZONE` that Cyrus's JMAP→iCalendar converter adds
@@ -1387,9 +1385,8 @@ client, `raw` by the probe's own CalDAV requests, on invented series of four occ
   change made. No other stored block and no other listed occurrence differed in anything but
   `SEQUENCE`, except where a reminders change ended the default reminders (below).
 - **The expansion carries the block's `SEQUENCE` and `DTSTAMP`**: the changed occurrence was listed
-  with the raised number and the write's own stamp in all nine changes. The build measured raised
-  the number on every block at every change; the web client leaves it as it was at some of them (see
-  ["Sequence numbers on a series"](#sequence-numbers-on-a-series)).
+  with the raised number and the write's own stamp in all nine changes. The build measured raised the
+  number at every change, which the web client [does not](#sequence-numbers-on-a-series).
 - **`get_calendar_event` with `occurrence`** gave the right title, times and location for an
   unedited, an edited and a moved occurrence (`tool`).
 

@@ -24,8 +24,6 @@ let zoneBefore: string | undefined;
 before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
 after(() => setDefaultTimezone(zoneBefore));
 
-// ---- records ----
-
 const vevent = (...lines: string[]) => ['BEGIN:VEVENT', `UID:${UID}`, 'DTSTAMP:20261225T000000Z', ...lines, 'END:VEVENT'];
 const DEFINITION = [
   'BEGIN:VTIMEZONE', `TZID:${SYDNEY}`,
@@ -43,8 +41,6 @@ const SERIES = vevent(
   'SUMMARY:Planning', 'TRANSP:OPAQUE', 'SEQUENCE:3', ...ALARM,
 );
 const THURSDAYS = ['20270107', '20270114', '20270121', '20270128', '20270204', '20270211', '20270218'].map(d => `${d}T090000`);
-
-// ---- a server that expands what is stored ----
 
 interface ServerOptions {
   /** Alters what the first PUT stores, as a server that did something else would. */
@@ -1631,7 +1627,7 @@ describe('one occurrence at a time daylight saving skips', () => {
     assert.ok((putObject(dav).calendarObject.data as string).includes(`EXDATE;TZID=${SYDNEY}:20271003T023000`));
     assert.equal(occurrence?.failure, undefined);
     assert.deepEqual([occurrence?.excluded, occurrence?.writtenAs], [FALLS, '2027-10-03T02:30:00']);
-    // Any other occurrence reads as it always has.
+    // Said of no other occurrence.
     assert.equal((await makeServer(record([NIGHTLY]), SUNDAYS).client.deleteCalendarEvent(UID, '2027-10-10T02:30:00')).occurrence?.writtenAs, undefined);
   });
 

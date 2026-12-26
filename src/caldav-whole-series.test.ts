@@ -2702,7 +2702,7 @@ describe('a series that starts at a time daylight saving skips', () => {
     assert.match(said(kept.result), startText);
     assert.deepEqual(await planned(held, { recurrenceRule }), TOLD);
     assert.equal(await planned(record([SINGLE]), { recurrenceRule }), undefined);
-    // Without a rule the start is moved forward, as it always was.
+    // Without a rule the start is moved forward.
     const single = await change(record([SINGLE]), { start: SKIPPED, end: '2027-10-03T04:30:00' });
     assert.ok(single.blocks[0].includes(at('DTSTART', '20271003T033000')));
   });
