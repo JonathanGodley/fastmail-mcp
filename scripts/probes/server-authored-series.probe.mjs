@@ -11,7 +11,7 @@
 // end: one on the calendar's default reminders, for one occurrence's own reminder, and five for
 // changes to a whole series. It checks each write's SEQUENCE and stamps against the table under
 // "The number and the stamps" in docs/reference/calendar.md, so it needs a build whose
-// update_calendar_event takes `series`, and stops before any write without one. Six more need
+// update_calendar_event takes `series`, and stops before any write without one. Seven more need
 // only the calendar `create` minted:
 //
 //   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
@@ -43,6 +43,13 @@
 //           those the tool compares, would make the tool undo every such change. Prints the class of
 //           the tool's answer, then what is stored of both records and listed across them. Needs a
 //           build whose two tools take `fromOccurrence`; calls no tool without one. Removes all it makes.
+//   delete1 Whether Fastmail stores and honours what `delete_calendar_event` writes to delete one
+//           occurrence, in cases never run against it before: an edited one, the first, one of a
+//           floating, an all-day and a UTC series, either of two at one start, the last, and one whose
+//           only other occurrence is nearly 8 years away. The floating case settles whether the server
+//           applies an exclusion with no zone. Prints the class of the tool's answer, then the rule,
+//           exclusions, blocks and numbers stored and the occurrences listed, before and after. Needs
+//           the built server. Removes all it makes.
 //   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
 //           to look at in the web app and for later phases. Refuses to add a second of either.
 //
@@ -70,6 +77,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw4    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw5    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs split   [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs delete1 [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
@@ -122,7 +130,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'split', 'invite', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'split', 'delete1', 'invite', 'cleanup', 'mail'];
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
@@ -614,7 +622,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw to raw5, split, invite: what a write to a stored series does -------------
+// --- tool, app, raw to raw5, split, delete1, invite: what a write to a stored series does ----
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -1361,7 +1369,7 @@ async function withRawRecords(calendarUrl, run) {
 /** The records this run made to remove: by UID, or by the title of any block when this server made them. */
 const rawRecordsLeft = async calendarUrl => (await fetchResources(calendarUrl)).filter(({ data }) => recordBlocks(data).some((block) => {
   const [uid, title] = ['UID', 'SUMMARY'].map(name => prop(block, name) ?? '');
-  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (/^SUMMARY:MCP-146 (raw2|tool|split) /.test(title) && title.endsWith(RUN));
+  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (/^SUMMARY:MCP-146 (raw2|tool|split|delete1) /.test(title) && title.endsWith(RUN));
 })).map(({ href }) => abs(href));
 
 /** Two texts of a record compared: byte for byte, else the property names that differ. */
@@ -2084,12 +2092,12 @@ async function runRaw5(calendarUrl) {
 // --- split: one occurrence and every later one, changed or deleted through this server's tools
 
 /** The class of the tool's answer, by its leading words after what a thrown error is wrapped in. A
- *  refused argument only ends with "Nothing was changed." */
+ *  refused argument only ends with "Nothing was changed." or "Nothing was deleted." */
 function splitOutcome({ failed, message, noAnswer }) {
   if (noAnswer) return 'no answer';
   const said = message.replace(/^(MCP error -?\d+: )?(Tool execution failed: )?/, '');
-  return /^(Not confirmed|Not as asked|Nothing was changed|Nothing was written)/.exec(said)?.[0] ?? (failed ? 'refused'
-    : /^(Calendar event updated\.|Deleted the occurrence of)/.test(said) ? 'done' : 'unrecognised');
+  return /^(Not confirmed|Not as asked|Not removed|Nothing was (changed|written|deleted))/.exec(said)?.[0] ?? (failed ? 'refused'
+    : /^(Calendar event updated\.|Deleted the occurrence of|One occurrence deleted from)/.test(said) ? 'done' : 'unrecognised');
 }
 
 /** One block's reminders: those the probe invented by action, trigger and whether the id line is the
@@ -2162,6 +2170,32 @@ async function newSeriesOf({ calendarUrl }, answer, known) {
   return url && { url };
 }
 
+/** Say whether a delete's answer gives the record as it was before. */
+function sayPrevious({ data }) {
+  let previous;
+  try {
+    previous = JSON.parse(data ?? '{}').previousICalendar;
+  } catch { /* Said below as a field that is not there. */ }
+  measured('the answer has a previousICalendar', typeof previous === 'string' ? `yes, with ${recordBlocks(previous).length} event block(s)` : 'no');
+}
+
+/** Run a phase's cases, and check that the phase leaves nothing. `runCases` is given the store and a
+ *  function that runs one case on a record made for it, if any, then removes everything this run left. */
+async function withCases(calendarUrl, runCases) {
+  const there = new Set((await fetchResources(calendarUrl)).map(({ href }) => pathOf(href)));
+  await withRawRecords(calendarUrl, raw => runCases(raw, (what, name, definition, blocks, run, headers) => section(what, async () => {
+    try {
+      const record = blocks && await raw.store(name, definition, blocks, headers);
+      if (record || !blocks) await run(record);
+    } finally {
+      // The end of the phase tries again, and reports what is still there.
+      for (const url of await rawRecordsLeft(calendarUrl).catch(() => [])) await writeRaw('DELETE', url).catch(() => undefined);
+    }
+  })));
+  const added = (await fetchResources(calendarUrl)).filter(({ href }) => !there.has(pathOf(href))).length;
+  check('the calendar holds no record that was not there before this phase', added === 0, `${added} found${added ? ', left for `cleanup`' : ''}`);
+}
+
 const SPLIT_ID_LINE = `UID:mcp-146-split-alarm-${RUN}`;
 const splitAlarm = (...idLine) => ['BEGIN:VALARM', ...idLine, 'TRIGGER;RELATED=START:-PT37M', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
 const splitTitle = (name, word) => `MCP-146 split ${name}${word ? ` ${word}` : ''} ${RUN}`;
@@ -2169,21 +2203,11 @@ const SPLIT_WINDOW = ['2027-01-31', '2027-03-28'];
 
 async function runSplit(client, calendarUrl) {
   const context = { client, calendarUrl };
-  const there = new Set((await fetchResources(calendarUrl)).map(({ href }) => pathOf(href)));
   const weekly = (date, ...rule) => [onDay('DTSTART', date), 'DURATION:PT1H', ['RRULE:FREQ=WEEKLY', ...rule].join(';')];
   const editedOn = (name, date, ...more) => [onDay('DTSTART', date), 'DURATION:PT1H', onDay('RECURRENCE-ID', date), `SUMMARY:${splitTitle(name, 'edited')}`, ...more];
 
-  await withRawRecords(calendarUrl, async (raw) => {
-    /** One case: a record made for it, and everything this run left in the calendar removed after it. */
-    const splitCase = (what, name, blocks, run, headers) => section(what, async () => {
-      try {
-        const record = await raw.store(`split-${name}`, RAW_ZONE_DEFINITION, blocks, headers);
-        if (record) await run(record);
-      } finally {
-        // The end of the phase tries again, and reports what is still there.
-        for (const url of await rawRecordsLeft(calendarUrl).catch(() => [])) await writeRaw('DELETE', url).catch(() => undefined);
-      }
-    });
+  await withCases(calendarUrl, async (raw, runCase) => {
+    const splitCase = (what, name, blocks, run, headers) => runCase(what, `split-${name}`, RAW_ZONE_DEFINITION, blocks, run, headers);
     /** An update from `from`, and what it leaves; `known` holds the records there before it. */
     const updateFrom = async (record, from, args, known = [record], options = {}) => {
       const answer = await callFrom(client, 'update_calendar_event', record, from, args);
@@ -2235,21 +2259,110 @@ async function runSplit(client, calendarUrl) {
     await splitCase('S6. delete_calendar_event from the 3rd of a series with an edited occurrence after the cut', 's6', [
       [...weekly('2027-02-03', 'COUNT=6'), `SUMMARY:${splitTitle('S6')}`], editedOn('S6', '2027-02-24'),
     ], async (record) => {
-      const { data, noAnswer } = await callFrom(client, 'delete_calendar_event', record, onDay('DTSTART', '2027-02-17'));
-      let previous;
-      try {
-        previous = JSON.parse(data ?? '{}').previousICalendar;
-      } catch { /* Said below as a field that is not there. */ }
-      if (!noAnswer) measured('the answer has a previousICalendar', typeof previous === 'string' ? `yes, with ${recordBlocks(previous).length} event block(s)` : 'no');
+      const answer = await callFrom(client, 'delete_calendar_event', record, onDay('DTSTART', '2027-02-17'));
+      if (!answer.noAnswer) sayPrevious(answer);
       await printSplit(raw, { original: record }, { window: SPLIT_WINDOW });
     });
   });
-
-  const added = (await fetchResources(calendarUrl)).filter(({ href }) => !there.has(pathOf(href))).length;
-  check('the calendar holds no record that was not there before this phase', added === 0, `${added} found${added ? ', left for `cleanup`' : ''}`);
 }
 
-/** `tool`, `app`, `raw2` to `raw4` and `split` need the built server; `raw`, `raw5` and `invite` do not. */
+// --- delete1: one occurrence deleted through this server's tool
+
+const deleteTitle = (name, word) => `MCP-146 delete1 ${name}${word ? ` ${word}` : ''} ${RUN}`;
+const DELETE_WINDOW = ['2027-01-31', '2027-03-28'];
+const FORM_WORDS = { TZID: 'a clock in a zone', 'VALUE=DATE': 'a date', UTC: 'UTC', floating: 'a clock with no zone' };
+/** The value the tools take for the occurrence a line names: one with no zone is given as its own clock. */
+const occurrenceNamed = line => (formOf(line) === 'floating' ? isoOf(valueOf(line)).replace(/Z$/, '') : isoOf(keyOf(line)));
+const titleLine = block => shownLine(prop(block, 'SUMMARY') ?? 'SUMMARY:(none)');
+
+/** Print what a GET holds of a record and what the expansion lists, and return both. */
+async function printDeleteState(raw, record, when, window) {
+  const blocks = recordBlocks((await raw.read(record)).text);
+  const inSeries = name => linesNamed(seriesBlock(blocks)?.lines ?? [], name);
+  measured(`${when}, event blocks`, blocks.length);
+  for (const block of blocks) console.log(`  ${timesOf(block)}  ${titleLine(block)}`);
+  const rule = inSeries('RRULE').map(line => shownLine(line)).join(' and ') || 'none';
+  measured(`${when}, rule`, rule);
+  measured(`${when}, exclusions`, inSeries('EXDATE').map(line => `${shownLine(line)} (${FORM_WORDS[formOf(line)]})`).join(', ') || 'none');
+  measured(`${when}, SEQUENCE per block`, blocks.map(numberIn).join(' | '));
+  const { answer, blocks: found } = await raw.expand(record, daysFrom(...window));
+  const listed = inOrder(found);
+  measured(`${when}, occurrences listed, ${window.join(' to ')}`, listed.length || `none, ${answer}`);
+  for (const block of listed) console.log(`  ${timesOf(block)}  ${titleLine(block)}`);
+  return { blocks, rule, listed };
+}
+
+async function runDelete1(client, calendarUrl) {
+  /** What a line names, without the `Z` an expansion can add to a clock stored with no zone. */
+  const nameless = line => (keyOf(line) ?? 'none').replace(/Z$/, '');
+  const startsOf = ({ listed }) => listed.map(block => nameless(prop(block, 'DTSTART')));
+  const words = starts => starts.join(', ') || 'none';
+
+  await withCases(calendarUrl, async (raw, runCase) => {
+    /** One case. `target` is the occurrence's original start; `leaves`, the start the listing should
+     *  lose: null where another occurrence stands there too, at `shared`. */
+    const deleteCase = (what, name, { definition = RAW_ZONE_DEFINITION, blocks, target, leaves = target, shared, window = DELETE_WINDOW }) =>
+      runCase(`${name}. ${what}`, `delete1-${name}`, definition, blocks, async (record) => {
+        const before = await printDeleteState(raw, record, 'before', window);
+        if (!isMinted(new URL('.', record.url).href)) throw new Error('refusing a write outside a collection this probe minted');
+        const answer = await callTool(client, 'delete_calendar_event', { eventId: record.url, occurrence: occurrenceNamed(target) });
+        const outcome = splitOutcome(answer);
+        measured('the tool\'s answer', ['done', 'no answer'].includes(outcome) ? outcome : `${outcome}: ${firstSentence(answer.message)}`);
+        if (!answer.noAnswer) sayPrevious(answer);
+        const after = await printDeleteState(raw, record, 'after', window);
+
+        const [was, is] = [startsOf(before), startsOf(after)];
+        const [lost, gained] = [was.filter(start => !is.includes(start)), is.filter(start => !was.includes(start))];
+        measured('starts no longer listed', words(lost));
+        if (gained.length) measured('starts newly listed', words(gained));
+        if (shared) {
+          const at = ({ listed }) => listed.filter(block => nameless(prop(block, 'DTSTART')) === nameless(shared)).map(titleLine).join(' and ') || 'nothing';
+          measured('listed at the shared start', `before, ${at(before)}; after, ${at(after)}`);
+        }
+        if (outcome === 'done') {
+          const exclusions = linesNamed(seriesBlock(after.blocks)?.lines ?? [], 'EXDATE').filter(line => keyOf(line) === keyOf(target));
+          check(`${name}: one exclusion at the original start, in the series' own form`, exclusions.length === 1 && formOf(exclusions[0]) === formOf(target));
+          check(`${name}: no block is left for the occurrence`, !after.blocks.some(block => editedKey(block) === keyOf(target)));
+          check(`${name}: the rule and its count are kept`, after.rule === before.rule);
+          check(`${name}: the listing loses ${leaves === null ? 'no start' : 'that start alone'}`,
+            was.length > 0 && gained.length === 0 && words(lost) === (leaves === null ? 'none' : nameless(leaves)));
+        } else if (['refused', 'Nothing was deleted'].includes(outcome)) {
+          check(`${name}: the listing is as it was, as the answer says`, was.length > 0 && words(was) === words(is));
+        }
+      });
+
+    const on = date => onDay('DTSTART', date);
+    const rule = (...parts) => ['RRULE:FREQ=WEEKLY', ...parts].join(';');
+    const series = (name, ...parts) => [on('2027-02-03'), 'DURATION:PT1H', rule(...parts), `SUMMARY:${deleteTitle(name)}`];
+    const edited = (name, date, start) => [start, 'DURATION:PT1H', onDay('RECURRENCE-ID', date), `SUMMARY:${deleteTitle(name, 'edited')}`];
+
+    const moved = onDay('DTSTART', '2027-02-17', '11:00');
+    await deleteCase('An occurrence edited on its own: moved two hours, with its own title', 'D1',
+      { blocks: [series('D1', 'COUNT=6'), edited('D1', '2027-02-17', moved)], target: on('2027-02-17'), leaves: moved });
+    await deleteCase('The first occurrence of a counted series', 'D2', { blocks: [series('D2', 'COUNT=6')], target: on('2027-02-03') });
+    for (const [name, frame, length, start, target] of [
+      ['D3', 'a floating', 'PT1H', 'DTSTART:20270203T090000', 'DTSTART:20270217T090000'],
+      ['D4', 'an all-day', 'P1D', wholeDay('DTSTART', '2027-02-03'), wholeDay('DTSTART', '2027-02-17')],
+      ['D5', 'a UTC', 'PT1H', 'DTSTART:20270203T090000Z', 'DTSTART:20270217T090000Z'],
+    ]) {
+      await deleteCase(`A middle occurrence of ${frame} series`, name,
+        { definition: [], blocks: [[start, `DURATION:${length}`, rule('COUNT=6'), `SUMMARY:${deleteTitle(name)}`]], target });
+    }
+    // The 3rd occurrence, edited, stands at the start of the unedited 4th.
+    const shared = on('2027-02-24');
+    for (const [name, which, target] of [['D6a', 'the hidden one, unedited', shared], ['D6b', 'the covering one, edited', on('2027-02-17')]]) {
+      await deleteCase(`Of two occurrences at one start, ${which}`, name,
+        { blocks: [series(name, 'COUNT=6'), edited(name, '2027-02-17', shared)], target, leaves: null, shared });
+    }
+    await deleteCase('The last occurrence, edited', 'D7',
+      { blocks: [series('D7', 'COUNT=4'), edited('D7', '2027-02-24', on('2027-02-24'))], target: on('2027-02-24') });
+    // Just under the 8 years the tool looks, and before 2038, where a clock of 32 bits ends.
+    await deleteCase('The only other occurrence is 417 weeks away', 'D8',
+      { blocks: [series('D8', 'INTERVAL=417', 'COUNT=2')], target: on('2027-02-03'), window: ['2027-01-31', '2035-03-01'] });
+  });
+}
+
+/** `tool`, `app`, `raw2` to `raw4`, `split` and `delete1` need the built server; `raw`, `raw5` and `invite` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -2269,6 +2382,11 @@ async function runWrites() {
       check('the built server\'s update_calendar_event and delete_calendar_event take fromOccurrence', false, 'no call was made: build a version that has it first');
       return;
     }
+    // Without it a delete would take the whole series.
+    if (MODE === 'delete1' && !('occurrence' in (remove?.inputSchema?.properties ?? {}))) {
+      check('the built server\'s delete_calendar_event takes occurrence', false, 'no call was made: build a version that has it first');
+      return;
+    }
     // A build without `occurrence` would drop it and act on the whole series, and one without
     // `series` numbers and stamps a record by other rules than those `tool` checks.
     const needed = ['occurrence', ...(MODE === 'tool' ? ['series'] : [])];
@@ -2280,7 +2398,7 @@ async function runWrites() {
       console.error('\nStopping: nothing was written.');
       return;
     }
-    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3, raw4: runRaw4, split: runSplit }[MODE](client, calendarUrl, zone);
+    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3, raw4: runRaw4, split: runSplit, delete1: runDelete1 }[MODE](client, calendarUrl, zone);
   } finally {
     client.close();
   }
