@@ -10875,8 +10875,9 @@ export class CalDAVCalendarClient {
    * Delete one occurrence (#146): an exclusion at the start the series gave it, and without its own
    * block where it was edited, as the web app does (measured, docs/fastmail-action-availability.md,
    * "Editing one occurrence of a series"). Another occurrence must be found first, so that no series
-   * is left empty, and is read again after the write, so that an answer without the series is never
-   * taken for one that shows the occurrence gone. A stored time zone definition the server reads
+   * is left empty, and is read again after the write, so that an answer without the series is not
+   * taken for one that shows the occurrence gone; one known only from the stored record cannot show
+   * that, so the record must then hold the exclusion. A stored time zone definition the server reads
    * otherwise than this server can put the exclusion on another occurrence; the reading after the
    * write then differs, and the write is undone.
    */
@@ -10927,9 +10928,13 @@ export class CalDAVCalendarClient {
       if (typeof record !== 'string') return { unusable: 'the read that would show every occurrence at a shared start did not return the event' };
       const after = await this.expandWindows(client, match, before.windows, series.start, configuredZone, record, targetKey);
       if ('unusable' in after) return after;
+      // An occurrence `expandWindows` adds from `record` is not in the server's answer, so the record must say this one is gone.
+      const held = assessOccurrenceSeries(record);
+      const holds = (keys: OccurrenceKey[]) => keys.some(key => sameOccurrence(key, resolved.target));
+      const isHeldDeleted = 'series' in held && holds(held.series.exclusions) && !holds(held.series.overrides);
       return {
-        mismatch: occurrenceMismatch(before.shown, after.shown, targetKey, mayUncover, undefined, contentOf),
-        isUnchanged: isSameListing(before.shown, after.shown),
+        mismatch: occurrenceMismatch(before.shown, after.shown, targetKey, mayUncover, undefined, contentOf) ?? (isHeldDeleted ? undefined : 'does not hold it as deleted'),
+        isUnchanged: isSameListing(before.shown, after.shown) || textAsStored(record) === textAsStored(previousICalendar),
       };
     };
     const settled = await this.settleOccurrenceWrite(client, match, data, 'delete', check);

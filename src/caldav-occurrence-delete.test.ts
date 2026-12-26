@@ -255,6 +255,20 @@ describe('deleting one of two occurrences at one start', () => {
     await assert.rejects(() => client.deleteCalendarEvent(UID, SECOND), /^SeriesWriteError: Nothing was deleted: .* still lists that occurrence\. The series is stored as it was\.$/);
     assert.equal(puts.length, 1);
   });
+
+  it('is no success where the server then lists nothing and holds the record as it was: the other one is known only from that record', async () => {
+    const weekly = swapped(SERIES, ';COUNT=4', '');
+    const joined = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270114T090000'), 'DURATION:PT1H', 'SUMMARY:Joined', 'SEQUENCE:1');
+    const silent = (blocks: string[][], puts: number) => (puts === 0 ? blocks : []);
+    // The second already excludes it, and only its own block brought it back.
+    for (const series of [weekly, inserted(weekly, at('EXDATE', '20270128T090000'))]) {
+      const fails = (onPut: OnPut, message: RegExp) => assert.rejects(() => makeServer(record(series, joined), THURSDAYS, { onPut, shows: silent }).client.deleteCalendarEvent(UID, FOURTH), message);
+      await fails(() => ({ status: 204 }), /^SeriesWriteError: Nothing was deleted: .* because after the write the calendar server does not hold it as deleted\. The series is stored as it was\.$/);
+      await fails(() => ({ status: 412 }), /^SeriesWriteError: .* server returned 412.*\. Nothing was deleted: the series read as unchanged just afterwards\.$/);
+      // Stored, the other one is the server's to list, and it lists nothing.
+      await fails(lands, /^SeriesWriteError: Nothing was deleted: .* shows another occurrence of the series changed too\. The series was put back as it was\.$/);
+    }
+  });
 });
 
 describe('deleting one occurrence: another must be found first', () => {
