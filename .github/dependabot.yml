@@ -29,6 +29,11 @@ updates:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
 
+      # typescript stays on 6 until the linting and analysis tools support 7
+      # (#309 lists them); returning to 7 removes this entry.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+
       # debug is pinned to an exact version on purpose, and the pin is a
       # security control rather than a stability one. The CalDAV library tsdav
       # logs its HTTP Basic credential as bare base64 whenever DEBUG is set, and
