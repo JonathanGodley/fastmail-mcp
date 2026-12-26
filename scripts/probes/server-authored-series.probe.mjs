@@ -2514,6 +2514,7 @@ async function runGuests(client, calendarUrl) {
 
   let stopped = false;
   let isGated = false;
+  const startedAt = Date.now();
   const called = [];
   await withCases(calendarUrl, async (raw, runCase) => {
     for (const [name, what, count, tool, args] of cases) {
@@ -2542,7 +2543,8 @@ async function runGuests(client, calendarUrl) {
   });
   if (stopped && !isGated) check('every case was run', false, `the phase stopped after ${called.length} of ${cases.length} calls`);
   if (!called.length) return;
-  console.log(`\nRun stamp ${RUN}. The titles to look for in the mail; a bounce can lag:`);
+  console.log(`\nRun stamp ${RUN}. The titles to look for in the mail; a bounce can lag. To read it, with this prefix as spelled:`);
+  console.log(`  ${SCRIPT} mail ${new Date(startedAt).toISOString()} "MCP-146 guests "`);
   for (const [name, scheduling, outcome, ...titles] of called) console.log(`  ${name}  ${[...new Set(titles)].filter(Boolean).join('  then  ')}  (${scheduling}, ${outcome})`);
 }
 
