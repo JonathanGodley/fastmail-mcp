@@ -115,6 +115,7 @@ function sources(stub: Stub = {}): PreviewSources {
       }),
       planCalendarUpdate: async () => planned(stub, 'kept'),
       planCalendarDelete: async () => planned(stub, 'removed'),
+      planCalendarResponse: async () => undefined,
       planCalendarCreate: async <T>(_id: string, participants: T[]) => {
         if (stub.createGuests instanceof Error) throw stub.createGuests;
         return (stub.createGuests as T[] | undefined) ?? participants;

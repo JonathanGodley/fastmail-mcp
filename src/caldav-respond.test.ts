@@ -294,9 +294,9 @@ describe('CalDAVCalendarClient.respondToCalendarEvent', () => {
     await refused({ objects: [{ data, url: URL, etag: ETAG }] }, /has already ended/);
   });
 
-  it('refuses a repeating series, and says one occurrence cannot be answered here', async () => {
+  it('refuses a repeating series when the call names no part of it', async () => {
     const data = invite({ extra: ['RRULE:FREQ=WEEKLY;COUNT=4'] });
-    await refused({ objects: [{ data, url: URL, etag: ETAG }] }, /is a repeating event, and this server will not answer it\..*one occurrence/s);
+    await refused({ objects: [{ data, url: URL, etag: ETAG }] }, /is a repeating event, so the call must say which part of it is answered\./);
   });
 
   it('refuses an ambiguous id with the answer verb', async () => {
@@ -585,11 +585,9 @@ describe('respondToCalendarEvent, pinned exactly', () => {
 
   it('words each refusal in full', async () => {
     assert.equal(await message(one(invite({ extra: ['RRULE:FREQ=WEEKLY;COUNT=4'] }))),
-      '"Planning" is a repeating event, and this server will not answer it. '
-      + 'Answering it here would answer every occurrence at once, and this server cannot answer one occurrence on its own. '
-      + 'There is no parameter, flag or confirmation that overrides this, so do not look for one. '
-      + 'Answer a repeating invitation, or one occurrence of it, in the Fastmail web interface. '
-      + 'get_calendar_event still works on this id and is read-only.');
+      '"Planning" is a repeating event, so the call must say which part of it is answered. Pass series: true for every occurrence; '
+      + 'or occurrence for one: the recurrenceId of that occurrence\'s list_calendar_events row, or its start for the first occurrence, whose row has no recurrenceId. '
+      + 'Nothing was answered. get_calendar_event still works on this id and is read-only.');
     assert.equal(await message(one(invite({ attendees: [] }))),
       'This account is not invited on this copy of "Planning": none of its attendees is one of this account\'s calendar addresses, '
       + 'so there is nothing to answer. Nothing was changed.');

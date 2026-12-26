@@ -1,0 +1,434 @@
+// Repeating invitations someone else organises: answering, changing this account's own copy and
+// deleting, for one occurrence or for all of them (#146).
+
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
+import { approvalPreview } from './approval-preview.js';
+import { deleteCalendarEventContent, type SeriesWriteError } from './caldav-client.js';
+import { eventBlocks, property } from './testing/caldav-expansion.js';
+import { LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent, type OnWrite, type SeriesServerOptions } from './testing/caldav-series-server.js';
+import { FOURTH, THURSDAYS } from './testing/series-calls.js';
+
+let zoneBefore: string | undefined;
+before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
+after(() => setDefaultTimezone(zoneBefore));
+
+const BOSS = 'ORGANIZER;CN=Boss:mailto:boss@example.invalid';
+const own = (answer: string) => `ATTENDEE;CN=Me;PARTSTAT=${answer};RSVP=TRUE:mailto:${LOGIN}`;
+const alarm = (minutes: number, uid = 'a') => ['BEGIN:VALARM', `UID:${uid}`, `TRIGGER;RELATED=START:-PT${minutes}M`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+const SERIES = vevent(at('DTSTART', '20270107T090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', at('EXDATE', '20270121T090000'), 'SUMMARY:Planning', 'SEQUENCE:3', BOSS);
+const invited = (answer = 'NEEDS-ACTION', ...more: string[]) => inserted(SERIES, own(answer), ...more);
+/** An occurrence the organizer moved an hour later, on 4 February. */
+const moved = (answer = 'NEEDS-ACTION', ...more: string[]) => vevent(at('RECURRENCE-ID', '20270204T090000'), at('DTSTART', '20270204T100000'), 'DURATION:PT1H', 'SUMMARY:Planning', 'SEQUENCE:3', BOSS, own(answer), ...more);
+const FIFTH = '2027-02-04T09:00:00';
+
+const server = (blocks: string[][], options: Partial<SeriesServerOptions> = {}) => makeSeriesServer(record(blocks), { starts: THURSDAYS, ...options });
+type Server = ReturnType<typeof server>;
+const written = ({ writes }: Server, n = 0) => eventBlocks(writes[n].body!.join('\r\n'));
+const isMailing = ({ writes }: Server, n = 0) => writes[n].headers['Scheduling-Enabled'] === undefined;
+const answerOf = (block: string[]) => /PARTSTAT=([A-Z-]+)/.exec(block.find(line => line.startsWith('ATTENDEE') && line.includes(LOGIN)) ?? '')?.[1];
+const stampOf = (block: string[]) => property(block, 'DTSTAMP');
+const STORED_STAMP = 'DTSTAMP:20261225T000000Z';
+/** A record as a failure hands it back. */
+const asRead = (blocks: string[][]) => `${record(blocks)}\r\n`;
+const textOf = (content: Array<{ text: string }>) => content[0].text;
+
+const ignores: OnWrite = () => ({ status: 204 });
+const refuses412: OnWrite = () => ({ status: 412 });
+const landsThenFails: OnWrite = (land) => { land(); throw new Error('socket hang up'); };
+/** Stores the write with this account's answers put back as they were. */
+const dropsAnswers: OnWrite = (land, sent) => { land(sent.replace(/PARTSTAT=[A-Z-]+/g, 'PARTSTAT=NEEDS-ACTION')); return { status: 204 }; };
+/** Stores the first write as `as` makes it, giving its etag, and any later one as sent. */
+const firstStoredAs = (as: (sent: string) => string): OnWrite => {
+  let n = 0;
+  return (land, sent) => { n++; land(n === 1 ? as(sent) : undefined); return { status: 204, headers: new Headers({ etag: `"v${n}"` }) }; };
+};
+/** Stores the write as another client leaves it: other parameters, and the lines in another order. */
+const rewrites: OnWrite = (land, sent) => {
+  land(sent.replace(/\r\n[ \t]/g, '').replace(/;RSVP=FALSE/g, '').replace(/;X-(SEQUENCE|DTSTAMP)=[^;:]+/g, '').replace(/(SUMMARY:[^\r]*)\r\n(SEQUENCE:\d+)/g, '$2\r\n$1'));
+  return { status: 204 };
+};
+
+describe('deleting one occurrence of a repeating invitation', () => {
+  it('declines it: a block of its own with the answer, no reminder and no exclusion', async () => {
+    const it = server([invited('NEEDS-ACTION', ...alarm(10))]);
+    const result = await it.client.deleteCalendarEvent(UID, FOURTH);
+    const [series, occurrence, ...more] = written(it);
+    assert.deepEqual(more, []);
+    assert.deepEqual(series, invited('NEEDS-ACTION', ...alarm(10)));
+    assert.equal(property(occurrence, 'RECURRENCE-ID'), at('RECURRENCE-ID', '20270128T090000'));
+    assert.equal(property(occurrence, 'DTSTART'), at('DTSTART', '20270128T090000'));
+    for (const name of ['RRULE', 'EXDATE', 'BEGIN:VALARM']) assert.ok(!occurrence.some(line => line.startsWith(name)), name);
+    assert.equal(property(occurrence, 'SEQUENCE'), 'SEQUENCE:3');
+    assert.equal(stampOf(occurrence), STORED_STAMP);
+    assert.match(property(occurrence, 'ATTENDEE')!, /;PARTSTAT=DECLINED;RSVP=FALSE;X-SEQUENCE=3;X-DTSTAMP=\d{8}T\d{6}Z:mailto:/);
+    assert.deepEqual(result.occurrence!.isDeclined, true);
+    const text = textOf(deleteCalendarEventContent(result, ''));
+    assert.match(text, /^One occurrence of a repeating invitation declined; the other occurrences and your answer to the series are unchanged\./);
+    assert.match(text, /still stored, so list_calendar_events goes on listing it; the Fastmail app hides it\. Its organizer may be mailed that you declined\. Scheduling was left on/);
+  });
+
+  it('keeps the block of one the organizer moved', async () => {
+    const it = server([invited('ACCEPTED'), moved('ACCEPTED', ...alarm(5))]);
+    await it.client.deleteCalendarEvent(UID, FIFTH);
+    const [series, occurrence, ...more] = written(it);
+    assert.deepEqual([answerOf(series), answerOf(occurrence), more.length], ['ACCEPTED', 'DECLINED', 0]);
+    assert.equal(property(occurrence, 'DTSTART'), at('DTSTART', '20270204T100000'));
+    assert.ok(!occurrence.includes('BEGIN:VALARM'));
+  });
+
+  it('does not follow the calendar\'s default reminders, where the series does', async () => {
+    const it = server([invited('ACCEPTED', 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE')]);
+    await it.client.deleteCalendarEvent(UID, FOURTH);
+    assert.match(property(written(it)[1], 'X-JMAP-USEDEFAULTALERTS')!, /:FALSE$/);
+  });
+
+  it('is written with mail on by default, whatever the answer to the series, and off for one that has ended', async () => {
+    for (const answer of ['NEEDS-ACTION', 'ACCEPTED', 'DECLINED']) {
+      const it = server([invited(answer)]);
+      await it.client.deleteCalendarEvent(UID, FOURTH);
+      assert.ok(isMailing(it), answer);
+    }
+    const past = server([invited('ACCEPTED')], { now: Date.parse('2027-01-29T00:00:00Z') });
+    const result = await past.client.deleteCalendarEvent(UID, FOURTH);
+    assert.ok(!isMailing(past));
+    assert.equal(result.scheduling!.reason, 'occurrence-ended');
+  });
+
+  it('stores the same with notify off, and mails no one', async () => {
+    const [on, off] = [server([invited()]), server([invited()])];
+    await on.client.deleteCalendarEvent(UID, FOURTH, true);
+    await off.client.deleteCalendarEvent(UID, FOURTH, false);
+    const bodies = [on, off].map(it => it.writes[0].body!.join('\n').replace(/X-DTSTAMP=\w+/g, ''));
+    assert.equal(bodies[0], bodies[1]);
+    assert.ok(isMailing(on) && !isMailing(off));
+  });
+
+  it('mails no one, even asked to, where the server sends the organizer no reply', async () => {
+    for (const block of [invited().map(line => line.replace('ORGANIZER;', 'ORGANIZER;SCHEDULE-AGENT=CLIENT;')), invited().map(line => line.replace('ATTENDEE;', 'ATTENDEE;SCHEDULE-AGENT=NONE;'))]) {
+      const it = server([block]);
+      const result = await it.client.deleteCalendarEvent(UID, FOURTH, true);
+      assert.ok(!isMailing(it));
+      assert.equal(result.scheduling!.reason, 'no-reply');
+    }
+  });
+
+  it('is refused, with nothing written, for one already declined or already excluded', async () => {
+    const it = server([invited(), moved('DECLINED')]);
+    await assert.rejects(it.client.deleteCalendarEvent(UID, FIFTH), /is already declined, which is how one occurrence of an invitation is deleted\. Nothing was deleted\./);
+    await assert.rejects(it.client.deleteCalendarEvent(UID, '2027-01-21T09:00:00'), /is already deleted: the series excludes it/);
+    assert.equal(it.writes.length, 0);
+  });
+
+  it('takes a record the server stored with other parameters as done', async () => {
+    const it = server([invited()], { onWrite: rewrites });
+    assert.equal((await it.client.deleteCalendarEvent(UID, FOURTH)).occurrence!.failure, undefined);
+  });
+
+  it('with mail on: one not stored as declined is left, and may have been mailed', async () => {
+    const it = server([invited()], { onWrite: dropsAnswers });
+    const { occurrence } = await it.client.deleteCalendarEvent(UID, FOURTH);
+    assert.match(occurrence!.failure!, /^Not declined: after the write that declines occurrence "2027-01-28T09:00:00" of "Planning" the calendar server does not hold it as declined\. What was written was left in place, since putting the series back could mail its organizer as well; [\s\S]*The organizer may already have been mailed about it, and another try can mail them again\.$/);
+    assert.equal(it.writes.length, 1);
+    assert.equal(occurrence!.previousICalendar, asRead([invited()]));
+  });
+
+  it('with mail off: one not stored as declined is put back', async () => {
+    const it = server([invited()], { onWrite: firstStoredAs(sent => sent.replace('PARTSTAT=DECLINED', 'PARTSTAT=ACCEPTED')) });
+    await assert.rejects(it.client.deleteCalendarEvent(UID, FOURTH, false), (err: SeriesWriteError) => {
+      assert.equal(err.name, 'SeriesWriteError');
+      assert.match(err.message, /^Nothing was changed: occurrence .* could not be declined, because after the write the calendar server does not hold it as declined\. The series was put back as it was\.$/);
+      assert.doesNotMatch(err.message, /mailed/);
+      return true;
+    });
+    assert.deepEqual([it.writes.length, isMailing(it, 1)], [2, false]);
+  });
+
+  it('a write that gave an error is judged by what is stored', async () => {
+    const landed = server([invited()], { onWrite: landsThenFails });
+    assert.equal((await landed.client.deleteCalendarEvent(UID, FOURTH)).occurrence!.failure, undefined);
+    const refused = server([invited()], { onWrite: refuses412 });
+    await assert.rejects(refused.client.deleteCalendarEvent(UID, FOURTH), /Nothing was deleted: the series read as unchanged just afterwards\./);
+  });
+
+  it('another occurrence changed by the write is told', async () => {
+    const it = server([invited()], { starts: [...THURSDAYS, '20270128T150000'], shows: (blocks, writes) => (writes === 0 ? blocks : blocks.map(b => (property(b, 'RECURRENCE-ID')?.includes('20270127T22') ? b : b.map(l => l.replace('SUMMARY:Planning', 'SUMMARY:Other'))))) });
+    const { occurrence } = await it.client.deleteCalendarEvent(UID, FOURTH);
+    assert.match(occurrence!.failure!, /shows another occurrence of the series changed too/);
+  });
+});
+
+describe('deleting a whole repeating invitation', () => {
+  const mailsBy = async (blocks: string[][], notify?: boolean, now?: number) => {
+    const it = server(blocks, now === undefined ? {} : { now });
+    const result = await it.client.deleteCalendarEvent(UID, undefined, notify, { series: true });
+    const { method, headers } = it.writes[0];
+    assert.equal(method, 'delete');
+    assert.equal(headers['Schedule-Reply'] === undefined, headers['Scheduling-Enabled'] === undefined);
+    return { mails: headers['Schedule-Reply'] === undefined, reason: result.scheduling!.reason, result };
+  };
+
+  it('mails by default unless the series is not answered, has ended, or gets no reply', async () => {
+    for (const answer of ['ACCEPTED', 'TENTATIVE', 'DECLINED']) assert.deepEqual(await mailsBy([invited(answer)]).then(r => [r.mails, r.reason]), [true, 'answered'], answer);
+    // The answer to one occurrence is not the answer to the series.
+    assert.deepEqual(await mailsBy([invited(), moved('DECLINED')]).then(r => [r.mails, r.reason]), [false, 'unanswered']);
+    const silent = [invited('ACCEPTED').map(line => line.replace('ORGANIZER;', 'ORGANIZER;SCHEDULE-AGENT=CLIENT;'))];
+    assert.deepEqual(await mailsBy(silent, true).then(r => [r.mails, r.reason]), [false, 'no-reply']);
+    const ended = [invited('ACCEPTED').map(line => line.replace('RRULE:FREQ=WEEKLY', 'RRULE:FREQ=WEEKLY;COUNT=2'))];
+    assert.deepEqual(await mailsBy(ended, undefined, Date.parse('2027-03-01T00:00:00Z')).then(r => [r.mails, r.reason]), [false, 'series-ended']);
+  });
+
+  it('notify decides either way, and the result says what went', async () => {
+    assert.equal((await mailsBy([invited()], true)).mails, true);
+    const off = await mailsBy([invited('ACCEPTED')], false);
+    assert.equal(off.mails, false);
+    assert.doesNotMatch(textOf(deleteCalendarEventContent(off.result, '')), /may be mailed/);
+    const on = await mailsBy([invited('ACCEPTED')]);
+    assert.match(textOf(deleteCalendarEventContent(on.result, '')), /^Repeating event deleted, every occurrence of it\. .* It was an invitation, which only its organizer can send again\. Its organizer may be mailed that you declined\. Scheduling was left on, by default, because you have answered this invitation/);
+  });
+
+  it('a delete whose record is still there was not done, and may have mailed the organizer', async () => {
+    const it = server([invited('ACCEPTED')], { onWrite: ignores });
+    await assert.rejects(it.client.deleteCalendarEvent(UID, undefined, undefined, { series: true }), (err: SeriesWriteError) => {
+      assert.match(err.message, /answered the delete as a success, but "Planning" read as unchanged just afterwards\..*The organizer may already have been mailed about it/);
+      assert.equal(err.previousICalendar, asRead([invited('ACCEPTED')]));
+      return true;
+    });
+  });
+});
+
+describe('changing this account\'s own copy of a repeating invitation', () => {
+  const change = async (blocks: string[][], fields: Record<string, unknown>, options: Partial<SeriesServerOptions> = {}) => {
+    const it = server(blocks, options);
+    const result = await it.client.updateCalendarEvent(UID, fields as any);
+    if (it.writes.length > 0) assert.ok(!isMailing(it), 'no request may mail anyone');
+    return { it, result, blocks: it.writes.length > 0 ? written(it) : [] };
+  };
+
+  it('free/busy on one occurrence: a new block, stamped only where it is the record\'s first', async () => {
+    const first = await change([invited('ACCEPTED')], { occurrence: FOURTH, transparency: 'free' });
+    assert.equal(property(first.blocks[1], 'TRANSP'), 'TRANSP:TRANSPARENT');
+    assert.deepEqual(first.blocks.map(stampOf), [STORED_STAMP, 'DTSTAMP:now']);
+    assert.deepEqual(first.blocks.map(answerOf), ['ACCEPTED', 'ACCEPTED']);
+    assert.deepEqual(first.blocks.map(b => property(b, 'SEQUENCE')), ['SEQUENCE:3', 'SEQUENCE:3']);
+    assert.deepEqual(first.result.scheduling, { notify: false, source: 'default', reason: 'own-copy', role: 'received' });
+    const later = await change([invited('ACCEPTED'), moved()], { occurrence: FOURTH, transparency: 'free' });
+    assert.deepEqual(later.blocks.map(stampOf), [STORED_STAMP, STORED_STAMP, STORED_STAMP]);
+  });
+
+  it('free/busy on every occurrence reaches the edited ones that had the series\' value', async () => {
+    const { blocks } = await change([invited(), moved(), moved('NEEDS-ACTION', 'TRANSP:TRANSPARENT').map(l => l.replace(/20270204/g, '20270211'))], { series: true, transparency: 'free' });
+    assert.deepEqual(blocks.map(b => property(b, 'TRANSP')), Array(3).fill('TRANSP:TRANSPARENT'));
+    assert.deepEqual(blocks.map(stampOf), Array(3).fill(STORED_STAMP));
+    const back = await change([invited('ACCEPTED', 'TRANSP:TRANSPARENT'), moved('ACCEPTED', 'TRANSP:OPAQUE')], { series: true, clearFields: ['transparency'] });
+    assert.deepEqual(back.blocks.map(b => property(b, 'TRANSP')), [undefined, 'TRANSP:OPAQUE']);
+  });
+
+  it('a reminder on one occurrence: a new block with it, and no stamp moved', async () => {
+    const { blocks, result } = await change([invited()], { occurrence: FOURTH, reminders: [{ amount: 30, unit: 'minutes', when: 'before' }] });
+    assert.deepEqual(blocks.map(b => b.includes('BEGIN:VALARM')), [false, true]);
+    assert.deepEqual(blocks.map(stampOf), [STORED_STAMP, STORED_STAMP]);
+    assert.equal(result.reminders!.of, 'occurrence');
+  });
+
+  it('a reminder on every occurrence reaches the edited ones with none of their own, under one id', async () => {
+    const it = server([invited(), moved(), moved('NEEDS-ACTION', ...alarm(5, 'theirs')).map(l => l.replace(/20270204/g, '20270211'))]);
+    let sent = '';
+    const { client } = it;
+    const inner = (client as any).client;
+    const update = inner.updateCalendarObject;
+    inner.updateCalendarObject = (p: any) => { sent = p.calendarObject.data; return update(p); };
+    await client.updateCalendarEvent(UID, { series: true, reminders: [{ amount: 30, unit: 'minutes', when: 'before' }] } as any);
+    const ids = eventBlocks(sent.replace(/\r\n[ \t]/g, '')).map(b => b.slice(b.indexOf('BEGIN:VALARM')).find(l => l.startsWith('UID:')));
+    assert.equal(ids[0], ids[1]);
+    assert.equal(ids[2], 'UID:theirs');
+    assert.deepEqual(written(it).map(stampOf), Array(3).fill(STORED_STAMP));
+  });
+
+  it('writes nothing where the values are already there', async () => {
+    for (const scope of [{ occurrence: FOURTH }, { series: true }]) {
+      const { it, result } = await change([invited()], { ...scope, transparency: 'busy' });
+      assert.equal(it.writes.length, 0);
+      assert.equal(result.unchanged!.of, 'series' in scope ? 'series' : 'occurrence');
+    }
+  });
+
+  it('refuses anything else, notify included, and the part the app does not offer', async () => {
+    const it = server([invited()]);
+    for (const scope of [{ occurrence: FOURTH }, { series: true }]) {
+      for (const more of [{ title: 'x' }, { notify: false }, { start: '2027-01-28T10:00:00' }, { participants: [] }, { recurrenceRule: { frequency: 'daily' } }]) {
+        await assert.rejects(it.client.updateCalendarEvent(UID, { ...scope, transparency: 'free', ...more } as any), /is organised by someone else, so only its transparency and reminders can be changed/);
+      }
+    }
+    await assert.rejects(it.client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, transparency: 'free' } as any), /one occurrence and every later one of an invitation cannot be changed: use occurrence for one or series for all/);
+    await assert.rejects(it.client.updateCalendarEvent(UID, { transparency: 'free' } as any), /Pass series: true for every occurrence; or occurrence for one: /);
+    assert.equal(it.writes.length, 0);
+  });
+
+  it('one the server did not keep is put back, and a lost answer is told without a word of mail', async () => {
+    const undone = server([invited()], { onWrite: firstStoredAs(sent => sent.replace('TRANSP:TRANSPARENT', 'TRANSP:OPAQUE')) });
+    await assert.rejects(undone.client.updateCalendarEvent(UID, { occurrence: FOURTH, transparency: 'free' } as any), /could not be changed, because after the write the calendar server does not hold the change\. The series was put back as it was\.$/);
+    const partly = server([invited()], { onWrite: (land, sent) => { land(sent.replace('SUMMARY:Planning', 'SUMMARY:Other')); return { status: 204 }; } });
+    const { unconfirmed } = await partly.client.updateCalendarEvent(UID, { series: true, transparency: 'free' } as any);
+    assert.match(unconfirmed!.failure, /^Not confirmed: the update of every occurrence of "Planning" was sent/);
+    assert.doesNotMatch(unconfirmed!.failure, /mailed/);
+  });
+});
+
+describe('answering a repeating invitation', () => {
+  const answers = async (blocks: string[][], scope: { occurrence?: string; series?: boolean }, response = 'accepted', options: Partial<SeriesServerOptions> = {}) => {
+    const it = server(blocks, options);
+    const result = await it.client.respondToCalendarEvent(UID, response, scope);
+    return { it, result, blocks: it.writes.length > 0 ? written(it) : [] };
+  };
+
+  it('one occurrence: a block of its own with the answer, every block stamped, no number raised', async () => {
+    const { it, result, blocks } = await answers([invited('NEEDS-ACTION', ...alarm(10)), moved()], { occurrence: FOURTH }, 'tentative');
+    assert.deepEqual(blocks.map(answerOf), ['NEEDS-ACTION', 'NEEDS-ACTION', 'TENTATIVE']);
+    assert.deepEqual(blocks.map(stampOf), Array(3).fill('DTSTAMP:now'));
+    assert.deepEqual(blocks.map(b => property(b, 'SEQUENCE')), Array(3).fill('SEQUENCE:3'));
+    assert.ok(blocks[2].includes('BEGIN:VALARM'), 'an answer keeps the reminder');
+    assert.match(property(blocks[2], 'ATTENDEE')!, /;PARTSTAT=TENTATIVE;RSVP=FALSE;X-SEQUENCE=3;X-DTSTAMP=\w+:/);
+    assert.ok(isMailing(it));
+    assert.deepEqual(result, { answered: [LOGIN], brokenCollections: undefined });
+  });
+
+  it('all of it: the series and each edited occurrence not answered by itself', async () => {
+    const alone = moved('TENTATIVE').map(l => l.replace(/20270204/g, '20270211'));
+    const { blocks, result } = await answers([invited(), moved(), alone], { series: true });
+    assert.deepEqual(blocks.map(answerOf), ['ACCEPTED', 'ACCEPTED', 'TENTATIVE']);
+    assert.deepEqual(blocks.map(stampOf), Array(3).fill('DTSTAMP:now'));
+    assert.equal(result.keptAnswers, 1);
+    // One that has the series' own earlier answer was not answered by itself.
+    assert.deepEqual((await answers([invited('ACCEPTED'), moved('ACCEPTED')], { series: true }, 'declined')).blocks.map(answerOf), ['DECLINED', 'DECLINED']);
+  });
+
+  it('the answer already given writes nothing', async () => {
+    for (const scope of [{ occurrence: FOURTH }, { series: true }]) {
+      const { it, result } = await answers([invited('ACCEPTED')], scope);
+      assert.deepEqual([it.writes.length, result.unchanged], [0, true]);
+    }
+  });
+
+  it('a cancelled series is not answered; a cancelled occurrence stops only an answer to itself', async () => {
+    const cancelled = moved('NEEDS-ACTION', 'STATUS:CANCELLED');
+    for (const scope of [{ occurrence: FOURTH }, { series: true }]) await assert.rejects(answers([invited('NEEDS-ACTION', 'STATUS:CANCELLED')], scope), /has been cancelled by its organizer/);
+    await assert.rejects(answers([invited(), cancelled], { occurrence: FIFTH }), /^InvalidInputError: occurrence "2027-02-04T09:00:00" of "Planning" has been cancelled by its organizer/);
+    assert.deepEqual((await answers([invited(), cancelled], { series: true })).blocks.map(answerOf), ['ACCEPTED', 'NEEDS-ACTION']);
+    assert.equal(answerOf((await answers([invited(), cancelled], { occurrence: FOURTH })).blocks[2]), 'ACCEPTED');
+  });
+
+  it('one that has ended, or lists this account nowhere it could answer, is refused', async () => {
+    const now = Date.parse('2027-01-29T00:00:00Z');
+    await assert.rejects(answers([invited()], { occurrence: FOURTH }, 'accepted', { now }), /has already ended/);
+    assert.equal((await answers([invited()], { occurrence: FIFTH }, 'accepted', { now })).blocks.length, 2);
+    await assert.rejects(answers([SERIES, moved()], { series: true }), /some of its occurrences only, so it has no answer for all of them\. Answer those with occurrence\./);
+    await assert.rejects(answers([SERIES, moved()], { occurrence: FOURTH }), /does not list this account among its attendees/);
+  });
+
+  it('a scope is needed on a repeating event, and refused on any other', async () => {
+    await assert.rejects(answers([invited()], {}), /so the call must say which part of it is answered\. Pass series: true for every occurrence; or occurrence for one: [^;]*\. Nothing was answered\./);
+    await assert.rejects(answers([invited()], { series: true, occurrence: FOURTH }), /^InvalidInputError: series and occurrence were both passed, and a call answers one part of a repeating event\./);
+    const single = invited().filter(l => !/^(RRULE|EXDATE)/.test(l));
+    await assert.rejects(answers([single], { series: true }), /series was passed, but "Planning" is not a repeating event\. Nothing was answered\. To answer this event, call again without series\./);
+    await assert.rejects(answers([single], { occurrence: FOURTH }), /occurrence was passed, but "Planning" is not a repeating event/);
+  });
+
+  it('one not shown to be stored is told with the record from before, and nothing is written back', async () => {
+    for (const scope of [{ occurrence: FOURTH }, { series: true }]) {
+      const { it, result } = await answers([invited()], scope, 'accepted', { onWrite: (land, sent) => { land(sent.replace(/PARTSTAT=ACCEPTED/g, 'PARTSTAT=DECLINED')); return { status: 204 }; } });
+      assert.match(result.unconfirmed!.failure, /^Not (as asked|confirmed): [\s\S]*The organizer may already have been mailed about it/);
+      assert.equal(result.unconfirmed!.previousICalendar, asRead([invited()]));
+      assert.deepEqual([it.writes.length, result.answered], [1, undefined]);
+    }
+    const { result } = await answers([invited()], { series: true }, 'accepted', { onWrite: rewrites });
+    assert.equal(result.unconfirmed, undefined);
+  });
+});
+
+describe('a repeating invitation with extra dates', () => {
+  const dated = (date: string) => invited('ACCEPTED', at('RDATE', `${date}T090000`));
+
+  it('one the rule gives anyway is kept as stored by a write', async () => {
+    const it = server([dated('20270211')]);
+    await it.client.deleteCalendarEvent(UID, FOURTH);
+    const [series, occurrence] = written(it);
+    assert.equal(property(series, 'RDATE'), at('RDATE', '20270211T090000'));
+    assert.equal(property(occurrence, 'RDATE'), undefined);
+    const whole = server([dated('20270211')]);
+    await whole.client.respondToCalendarEvent(UID, 'tentative', { series: true });
+    assert.equal(property(written(whole)[0], 'RDATE'), at('RDATE', '20270211T090000'));
+  });
+
+  it('one the server hides behind another moved to its start is still found, and answered', async () => {
+    const onto = moved('TENTATIVE').map(line => line.replace('20270204T100000', '20270211T090000'));
+    const it = server([dated('20270218'), onto]);
+    const result = await it.client.respondToCalendarEvent(UID, 'declined', { occurrence: '2027-02-11T09:00:00' }).catch((err: Error) => err.message);
+    assert.deepEqual(result, { answered: [LOGIN], brokenCollections: undefined });
+    assert.deepEqual(written(it).map(answerOf), ['ACCEPTED', 'TENTATIVE', 'DECLINED']);
+  });
+
+  it('one that adds a date is refused as before', async () => {
+    const it = server([dated('20270212')]);
+    for (const call of [it.client.deleteCalendarEvent(UID, FOURTH), it.client.deleteCalendarEvent(UID, undefined, undefined, { series: true }), it.client.respondToCalendarEvent(UID, 'tentative', { series: true })]) {
+      await assert.rejects(call, /it lists extra occurrence dates/);
+    }
+    assert.equal(it.writes.length, 0);
+  });
+});
+
+describe('a repeating event whose parts name different organizers', () => {
+  it('is not written to', async () => {
+    const it = server([invited(), moved().map(line => line.replace('boss@', 'other@'))]);
+    for (const call of [it.client.deleteCalendarEvent(UID, FOURTH), it.client.updateCalendarEvent(UID, { series: true, transparency: 'free' } as any), it.client.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH })]) {
+      await assert.rejects(call, /someone else organises it, or part of it, and its parts do not all name the same organizer/);
+    }
+    assert.equal(it.writes.length, 0);
+  });
+});
+
+describe('the approval prompt for a repeating invitation', () => {
+  const prompt = async (tool: string, input: object, blocks = [invited('ACCEPTED')], now?: number) => {
+    const { client, writes } = server(blocks, now === undefined ? {} : { now });
+    const unused = () => { throw new Error('not used'); };
+    const [{ text }] = await approvalPreview({ tool, input: JSON.stringify({ eventId: UID, ...input }) }, { mail: unused, contacts: unused, calendar: () => client } as any);
+    assert.deepEqual(writes, []);
+    const { permissionDecision, updatedInput } = JSON.parse(text).hookSpecificOutput;
+    return { asks: permissionDecision === 'ask', shown: updatedInput as Record<string, string> };
+  };
+  const ORGANIZER = 'Boss <boss@example.invalid>';
+
+  it('of a delete asks, naming the scope and that the organizer may be mailed', async () => {
+    const one = await prompt('delete_calendar_event', { occurrence: FOURTH });
+    assert.equal(one.asks, true);
+    assert.deepEqual([one.shown['1_delete'], one.shown['2_when'], one.shown['4_may_email']], ['one occurrence of Planning', '2027-01-28T09:00:00', `${ORGANIZER}, the organizer`]);
+    assert.equal(one.shown['3_deletes_by'], 'declining it: it stays stored, and list_calendar_events still lists it');
+    assert.equal(one.shown['3_email'], 'yes by default: that occurrence is of an invitation you received and has not ended');
+    const all = await prompt('delete_calendar_event', { series: true });
+    assert.equal(all.asks, true);
+    assert.deepEqual([all.shown['2_when'], all.shown['4_may_email']], ['every occurrence, the first on 2027-01-07T09:00:00', `${ORGANIZER}, the organizer`]);
+    const quiet = await prompt('delete_calendar_event', { series: true }, [invited()]);
+    assert.deepEqual([quiet.shown['3_email'], quiet.shown['4_may_email']], ['no by default: you have not answered this invitation', undefined]);
+  });
+
+  it('of an answer names the scope, who is mailed and the occurrences that keep their own', async () => {
+    const one = await prompt('respond_to_calendar_event', { occurrence: FOURTH, response: 'declined' });
+    assert.equal(one.asks, true);
+    assert.deepEqual([one.shown['2_when'], one.shown['4_would_email']], ['one occurrence, on 2027-01-28T09:00:00', ORGANIZER]);
+    const all = await prompt('respond_to_calendar_event', { series: true, response: 'declined' }, [invited(), moved('TENTATIVE')]);
+    assert.equal(all.asks, true);
+    assert.deepEqual([all.shown['2_when'], all.shown['5_keep_their_answer']], ['every occurrence, the first on 2027-01-07T09:00:00', '1 occurrence you answered separately']);
+    const same = await prompt('respond_to_calendar_event', { series: true, response: 'accepted' });
+    assert.equal(same.shown['3_no_change'], 'nothing will be written: that answer is already given');
+  });
+
+  it('of a change to this account\'s own copy says no one is mailed', async () => {
+    for (const input of [{ occurrence: FOURTH }, { series: true }]) {
+      const { shown } = await prompt('update_calendar_event', { ...input, transparency: 'free' });
+      assert.equal(shown['3_email'], 'no by default: this changes only your copy of an invitation you received');
+      assert.equal(shown['4_may_email'], undefined);
+    }
+    assert.match((await prompt('update_calendar_event', { series: true, title: 'x' })).shown['3_refused'], /only its transparency and reminders can be changed/);
+  });
+});

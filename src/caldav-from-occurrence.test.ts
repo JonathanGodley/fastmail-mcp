@@ -721,7 +721,7 @@ describe('fromOccurrence: what is refused', () => {
 
   it('someone else\'s series', async () => {
     const theirs = record([inserted(SERIES, 'ORGANIZER:mailto:boss@example.com', `ATTENDEE:mailto:${LOGIN}`)]);
-    await refuses(theirs, THURSDAYS, FOURTH, /someone else organises it, and this server does not (change a|yet delete part of a) repeating invitation/);
+    await refuses(theirs, THURSDAYS, FOURTH, /someone else organises it, and one occurrence and every later one of an invitation cannot be (changed|deleted): use occurrence for one or series for all/);
     const alone = await split(record([inserted(SERIES, `ORGANIZER:mailto:${LOGIN}`)]), THURSDAYS, { fromOccurrence: FOURTH, title });
     assert.ok(alone.later[0].includes(`ORGANIZER:mailto:${LOGIN}`), 'an organizer with no guests is no bar');
   });
