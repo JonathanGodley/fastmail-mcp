@@ -473,3 +473,30 @@ it('fromOccurrence on the last one points at occurrence exactly where occurrence
   }
   assert.deepEqual(Object.keys(tally).sort(), ['Fastmail', 'occurrence', 'series'], JSON.stringify(tally));
 });
+
+describe('one never edited is never said to have moved', () => {
+  const days = ['05', '06', '07', '08', '09', '10', '11', '12'].map(d => `202701${d}`);
+  const timed = days.map(d => `${d}T090000`);
+  const frames: Array<[of: string, start: string, starts: string[], on: string, told: string]> = [
+    ['a floating', 'DTSTART:20270105T090000', timed, '2027-01-08T09:00:00', '2027-01-08T09:00:00 (floating, no time zone)'],
+    ['a zoned', at('DTSTART', '20270105T090000'), timed, '2027-01-08T09:00:00', '2027-01-08T09:00:00 (written in zone "Australia/Sydney")'],
+    // 09:00 UTC is 20:00 in Sydney.
+    ['a UTC', 'DTSTART:20270105T090000Z', timed.map(t => `${t}Z`), '2027-01-08T20:00:00', '2027-01-08T20:00:00 (written in UTC as 2027-01-08T09:00:00Z)'],
+    ['an all-day', 'DTSTART;VALUE=DATE:20270105', days, '2027-01-08', '2027-01-08 (all-day, no time component)'],
+  ];
+  for (const [of, start, starts, on, told] of frames) {
+    const stored = record(vevent(start, of === 'an all-day' ? 'DURATION:P1D' : 'DURATION:PT30M', 'RRULE:FREQ=DAILY;COUNT=8', 'SUMMARY:Standup', 'SEQUENCE:0'));
+
+    it(`${of} series: the prompt shows the date named`, async () => {
+      const { client } = makeServer(stored, starts);
+      assert.deepEqual((await client.planCalendarDelete(UID, undefined, undefined, on)).occurrence, { on, title: 'Standup' });
+      assert.deepEqual((await client.planCalendarUpdate(UID, { occurrence: on, title: 'x' })).occurrence, { on, title: 'Standup' });
+      assert.equal((await client.planCalendarUpdate(UID, { fromOccurrence: on, title: 'x' })).series?.from?.now, undefined);
+    });
+
+    it(`${of} series: the result names the date deleted`, async () => {
+      const { text } = await deletes(stored, starts, on);
+      assert.ok(text.endsWith(`Excluded occurrence: ${told}.`), text);
+    });
+  }
+});

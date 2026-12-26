@@ -1724,13 +1724,15 @@ const shownStart = (block: string, configuredZone: string): string => {
 };
 
 /**
- * Where an occurrence now is, as a listing shows it, where that is not `on`, the start the series gave
- * it as a listing shows that. A clock with no zone and the same digits in UTC are one `OccurrenceKey`
- * and two shown times.
+ * Where an occurrence edited on its own now is, as a listing shows it, where that is not the start
+ * the series gave it. An unedited one has not moved, and its `block` can be the series' own, which
+ * starts at the first occurrence. Compared as shown: a clock with no zone and the same digits in UTC
+ * are one `OccurrenceKey` and two shown times.
  */
-function movedTo(on: string, block: string, currentStart: OccurrenceKey, isFloating: boolean, configuredZone: string): { now?: string } {
-  const now = isFloating && !startsOnADate(block) ? shownStart(block, configuredZone) : displayOccurrence(currentStart, configuredZone);
-  return now === on ? {} : { now };
+function movedTo({ resolved, block, editedAt, currentStart, series }: ProvenOccurrence, configuredZone: string): { now?: string } {
+  if (editedAt === undefined) return {};
+  const now = series.frame === 'floating' && !startsOnADate(block) ? shownStart(block, configuredZone) : displayOccurrence(currentStart, configuredZone);
+  return now === resolved.display ? {} : { now };
 }
 
 /** The occurrence an edited block stands for, as a read shows it. */
@@ -9906,7 +9908,7 @@ export class CalDAVCalendarClient {
     return {
       cut, series, refuse,
       told: { at: resolved.display, ends, parts, ...(remaining === undefined ? {} : { remaining }) } satisfies FromOccurrence,
-      now: movedTo(resolved.display, block, currentStart, proven.series.frame === 'floating', configuredZone),
+      now: movedTo(proven, configuredZone),
     };
   }
 
@@ -10251,7 +10253,7 @@ export class CalDAVCalendarClient {
       occurrence: {
         on: resolved.display,
         title: unescapeICalText(parseICalValue(proven.block, 'SUMMARY') ?? ''),
-        ...movedTo(resolved.display, proven.block, currentStart, isFloating, configuredZone),
+        ...movedTo(proven, configuredZone),
       },
     };
     const isMainChange = raisesNumber(proven.block, block);
@@ -10895,7 +10897,7 @@ export class CalDAVCalendarClient {
 
     const ids = { eventId: ownUid(obj) || eventId, url: obj.url };
     if (dryRun) {
-      const now = movedTo(resolved.display, block, currentStart, series.frame === 'floating', configuredZone);
+      const now = movedTo(proven, configuredZone);
       return { ...ids, plan: { ...NO_ONE_MAILED, occurrence: { on: resolved.display, title: unescapeICalText(parseICalValue(block, 'SUMMARY') ?? ''), ...now } } };
     }
 
