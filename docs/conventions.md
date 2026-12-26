@@ -1001,17 +1001,17 @@ argument can fix, so it is re-thrown in the plain class with its own wording.
 pointing a different id at it, passing one of those, or doing the edit in the web client, all
 caller-side changes. `InternalError` would say a bare retry might work, and it never will: the
 event repeats, and it will still repeat next time. The delete-occurrence refusals that come before
-the write are `InvalidInputError` for the same reason. Once the write is sent, every
-outcome of a change to one occurrence or a delete of one carries `previousICalendar`: what the
-occurrence held may be nowhere else. A write that was undone, or refused with the series read as it
-was, is a `SeriesWriteError` (below). One stored wrongly and not shown to be undone, or one the
-read could not judge, is returned as a result that leads with `Not as asked:` (`Not removed:` for a
-delete) or `Not confirmed:`. A PUT that gets an error or no answer may have been stored, a refusal
-included, since a request sent twice on its way can be stored the first time and refused the second.
-So the same read decides: a success where the series reads as asked, the PUT's own error where it
-reads as before (saying the write may still land, unless it was refused, since a gateway can give up
-on one the server goes on to store), and otherwise `Not confirmed:`. Nothing is undone there, since
-what is stored may not be this call's write.
+the write are `InvalidInputError` for the same reason. Once the write is sent, every outcome of a
+delete of one occurrence carries `previousICalendar`, and so does every outcome of a change to one
+but a success, whose caller got what it asked for. A write that was undone, or refused with the
+series read as it was, is a `SeriesWriteError` (below). One stored wrongly and not shown to be
+undone, or one the read could not judge, is returned as a result that leads with `Not as asked:`
+(`Not removed:` for a delete) or `Not confirmed:`. A PUT that gets an error or no answer may have
+been stored, a refusal included, since a request sent twice on its way can be stored the first
+time and refused the second. So the same read decides: a success where the series reads as asked,
+the PUT's own error where it reads as before (saying the write may still land, unless it was
+refused, since a gateway can give up on one the server goes on to store), and otherwise `Not
+confirmed:`. Nothing is undone there, since what is stored may not be this call's write.
 
 A write to a whole series is always read back, a success answer included, and is judged the same
 way. Its error is a `SeriesWriteError`, returned as an `isError` result rather than thrown, so that

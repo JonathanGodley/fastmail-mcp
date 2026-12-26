@@ -7369,8 +7369,6 @@ export interface UpdateCalendarEventResult {
     /** The whole stored resource before the write, raw. */
     previousICalendar: string;
   };
-  /** Set when one occurrence was changed (#146): the whole stored resource before the write, raw. */
-  previousICalendar?: string;
   /** Set when this call stopped a series repeating (#146). */
   stoppedRepeating?: {
     /** The start of the one event left, as a read shows it. */
@@ -8384,8 +8382,8 @@ function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
 
 /**
  * update_calendar_event's result content: the confirmation sentence with `brokenNote` appended,
- * and for a reminders removal, a repeat rule taken off, a change to one occurrence, or one to more
- * of a series not shown to have worked, a second item carrying the removed alarms or the pre-write resource raw, as data
+ * and for a reminders removal, a repeat rule taken off, or a change to a series, in whole or in part,
+ * not shown to have worked, a second item carrying the removed alarms or the pre-write resource raw, as data
  * (docs/conventions.md, "Writing a record the tool can only partly see").
  */
 export function updateCalendarEventContent(
@@ -8394,10 +8392,10 @@ export function updateCalendarEventContent(
 ): Array<{ type: 'text'; text: string }> {
   const text = `${result.unconfirmed?.failure ?? (result.unchanged ? `Nothing was written: ${describeNoChange(result.unchanged)}.` : 'Calendar event updated.')} Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${brokenNote}`;
   const removed = result.reminders?.removed ?? [];
-  const previousICalendar = result.previousICalendar ?? (result.unconfirmed ?? result.stoppedRepeating)?.previousICalendar;
+  const before = result.unconfirmed ?? result.stoppedRepeating;
   const extra = {
     ...(removed.length === 0 ? {} : { removedReminders: removed }),
-    ...(previousICalendar !== undefined && { previousICalendar }),
+    ...(before && { previousICalendar: before.previousICalendar }),
   };
   return Object.keys(extra).length === 0 ? [{ type: 'text', text }] : [{ type: 'text', text }, { type: 'text', text: toolJson(extra) }];
 }
@@ -10358,8 +10356,8 @@ export class CalDAVCalendarClient {
         : settled.putError !== undefined
           ? `Not confirmed: the write that changes ${occurrenceText} gave an error (${settled.putError}), and ${settled.why}, so whether the change is stored is unknown; check it with list_calendar_events.`
           : `Not confirmed: the change to ${occurrenceText} was written, but ${settled.why}, so whether the series now reads as asked is unknown; check it with list_calendar_events.`;
-    const recorded = failure === undefined ? { previousICalendar: wholeRecord(previousICalendar) } : { unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) } };
-    if (settled.state === 'not-undone') return { eventId: eventUid, ...recorded, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    const unconfirmed = failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) } };
+    if (settled.state === 'not-undone') return { eventId: eventUid, ...unconfirmed, brokenCollections: asBrokenCollectionsField(brokenCollections) };
 
     return {
       eventId: eventUid,
@@ -10367,7 +10365,7 @@ export class CalDAVCalendarClient {
       ...(sharesStart ? { sharesStart: true as const } : {}),
       end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
-      ...recorded,
+      ...unconfirmed,
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }

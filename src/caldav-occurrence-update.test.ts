@@ -159,8 +159,8 @@ describe('update_calendar_event occurrence: what is stored', () => {
     assert.equal(headers?.['Scheduling-Enabled'], 'F');
     // A definition that does not run out is the web app's own form, and stays.
     assert.ok((calendarObject.data as string).startsWith(record([SERIES]).split('BEGIN:VEVENT')[0]));
-    assert.deepEqual(result, { eventId: UID, previousICalendar: `${record([SERIES])}\r\n`, start: undefined, end: undefined, brokenCollections: undefined });
-    assert.deepEqual(JSON.parse(updateCalendarEventContent(result, '')[1].text), { previousICalendar: result.previousICalendar });
+    assert.deepEqual(result, { eventId: UID, start: undefined, end: undefined, brokenCollections: undefined });
+    assert.equal(updateCalendarEventContent(result, '').length, 1, 'a success carries no record');
     assert.equal(windows.length, 2, 'one read before the write and one after');
   });
 
@@ -914,11 +914,11 @@ describe('update_calendar_event occurrence: the check after the write', () => {
     for (const status of [400, 403, 404, 409, 412, 429]) {
       for (const [which, occurrence] of [['an edited one', FOURTH], ['an unedited one', '2027-02-04T09:00:00']]) {
         const retitled = { occurrence, title: 'New' };
-        it(`a ${status} to ${which}, stored all the same: a success with the record, and a retry has nothing to write`, async () => {
+        it(`a ${status} to ${which}, stored all the same: a success without the record, and a retry has nothing to write`, async () => {
           const { client, dav } = makeServer(both, THURSDAYS, { statuses: [status], storesFailed: true });
           const result = await accepted(client.updateCalendarEvent(UID, retitled));
           assert.equal(result.unconfirmed, undefined);
-          assert.equal(result.previousICalendar, `${both}\r\n`);
+          assert.equal(updateCalendarEventContent(result, '').length, 1, 'a success carries no record');
           assert.deepEqual((await client.updateCalendarEvent(UID, retitled)).unchanged, { of: 'occurrence' });
           assert.equal(putCount(dav), 1);
         });
