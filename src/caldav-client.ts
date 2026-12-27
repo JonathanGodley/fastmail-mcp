@@ -1102,16 +1102,34 @@ const sameContent = (a: OccurrenceContent, b: OccurrenceContent) =>
   (Object.keys({ ...a, ...b }) as Array<keyof OccurrenceContent>).every(key => a[key] === b[key]);
 
 /**
- * What the server's expansion may give for `block`, whose content is `wanted`: that, or, where it
- * ends in the second pass of a repeated hour, the same with its end in the first. An hour from the
- * first pass was listed so, with no length (docs/fastmail-action-availability.md, "Stored times
- * that do not exist").
+ * Whether `endMs` is in the second pass of an hour repeated in the zone `block` starts in. The
+ * server's expansion can give such an end in the first pass, and so with no length, as it does an
+ * end that is stored there (docs/fastmail-action-availability.md, "Stored times that do not
+ * exist"), so only the stored record shows which it is.
  */
-function listingsOf(wanted: OccurrenceContent, block: string): OccurrenceContent[] {
+function endsInSecondPass(block: string, endMs: number | undefined): boolean {
   const { frame, tzid } = describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0]);
-  if (wanted.endMs === undefined || frame !== 'zoned' || !isUsableTimezone(tzid!)) return [wanted];
-  const firstPass = resolveCalendarInstantMs(formatWallClockIso(wanted.endMs + zoneOffsetMsAt(wanted.endMs, tzid!)), tzid!);
-  return firstPass === wanted.endMs ? [wanted] : [wanted, { ...wanted, endMs: firstPass }];
+  return endMs !== undefined && frame === 'zoned' && isUsableTimezone(tzid!) && plainClockIn(endMs, tzid!) === 'second-pass';
+}
+
+/**
+ * How the end of a change to the occurrence `target` is judged: by the stored record where its new
+ * `block` ends in the second pass of a repeated hour, and otherwise by the listing, as the rest of
+ * `wanted` always is. `before` is the record as it was.
+ */
+function endJudge(block: string, wanted: OccurrenceContent, target: OccurrenceKey, before: string, contentOf: (block: string) => OccurrenceContent) {
+  if (!endsInSecondPass(block, wanted.endMs)) return { asked: () => wanted, mismatch: () => undefined, isKept: () => true };
+  const isTarget = (held: string) => {
+    const name = parseAllICalProperties(held, 'RECURRENCE-ID')[0];
+    return name !== undefined && sameOccurrence(placedKey(name), target);
+  };
+  return {
+    readsFor: 'the end as it is stored',
+    asked: (listed: string | undefined) => (listed === undefined ? wanted : { ...wanted, endMs: contentOf(listed).endMs }),
+    mismatch: (record: string) => (extractVEventBlocks(record).some(held => isTarget(held) && contentOf(held).endMs === wanted.endMs)
+      ? undefined : 'does not show the change on it'),
+    isKept: (record: string) => textAsStored(record) === textAsStored(before),
+  };
 }
 
 /**
@@ -11085,11 +11103,12 @@ export class CalDAVCalendarClient {
     // Where the rule cannot be stepped, one behind this one's old start is not known before it shows.
     const mayUncover = editedAt !== undefined && !steppableSeries(stored, configuredZone) ? occurrenceMapKey(currentStart) : undefined;
     const hides = [previousICalendar, data].some(record => hiddenOccurrences(record, configuredZone).length > 0);
-    const listings = listingsOf(wanted, block);
-    const isShown = !listings.some(listed => sameContent(was, listed)) && !changesUnseen(proven.block, block);
+    const isShown = !sameContent(was, wanted) && !changesUnseen(proven.block, block);
+    const end = endJudge(block, wanted, resolved.target, previousICalendar, contentOf);
+    const readsFor = hides ? 'every occurrence at a shared start' : end.readsFor;
     const check = async (): Promise<OccurrenceCheck> => {
-      const record = hides ? (await this.readRecord(client, match)).held?.data : data;
-      if (typeof record !== 'string') return { unusable: 'the read that would show every occurrence at a shared start did not return the event' };
+      const record = readsFor ? (await this.readRecord(client, match)).held?.data : data;
+      if (typeof record !== 'string') return { unusable: `the read that would show ${readsFor} did not return the event` };
       const after = await this.expandAround(client, match, checked, proven.series.start, configuredZone, record);
       if ('unusable' in after) return after;
       // Only what the answer is judged by: `isUnchanged` compares it as it was given.
@@ -11098,16 +11117,14 @@ export class CalDAVCalendarClient {
       if (leavesClock && shown !== undefined && !hasICalProperty(shown, 'X-JMAP-USEDEFAULTALERTS')) {
         judged.set(targetKey, withLinesOf(shown, block, 'X-JMAP-USEDEFAULTALERTS'));
       }
-      const given = judged.get(targetKey);
-      const asked = listings.find(listed => given !== undefined && sameContent(contentOf(given), listed)) ?? wanted;
-      const mismatch = occurrenceMismatch(before, judged, targetKey, mayUncover, asked, contentOf);
+      const mismatch = occurrenceMismatch(before, judged, targetKey, mayUncover, end.asked(judged.get(targetKey)), contentOf) ?? end.mismatch(record);
       if (!isShown && mismatch === undefined) {
         const held = (await this.readRecord(client, match)).held?.data;
         if (typeof held === 'string' && storesSeriesAs(held, data, username)) return { isUnchanged: false };
         if (textAsStored(held) === textAsStored(previousICalendar)) return { mismatch: 'does not show the change on it', isUnchanged: true };
         return { unusable: 'what the calendar server now holds is neither the series as it was nor what was asked for' };
       }
-      return { mismatch, isUnchanged: isSameListing(before, after.shown) };
+      return { mismatch, isUnchanged: isSameListing(before, after.shown) && end.isKept(record) };
     };
     const settled = await this.settleOccurrenceWrite(client, match, data, 'change', mail, check);
     const failed = (message: string) => new SeriesWriteError(message, wholeRecord(previousICalendar));
