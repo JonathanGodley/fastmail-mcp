@@ -1045,7 +1045,6 @@ function placedKey(line: string): OccurrenceKey | undefined {
 
 const OCCURRENCE_TWICE = 'the answer holds one occurrence more than once';
 
-/** A read of the stored record of one series. */
 type HeldRecord = { record: string } | { unusable: string };
 
 /** The record an expansion is read beside, and, where it may not be what the server now holds, a read of that. */
@@ -10910,8 +10909,7 @@ export class CalDAVCalendarClient {
   /**
    * `expandAround` for windows already worked out. Two occurrences of one name make the answer
    * unusable, or, for a delete, which passes its `target`, only where they have that name: any
-   * other two are both kept, the second under a key of its own. The record is read again
-   * only where one shown ends in an hour that comes twice, by `record` or the one before the write.
+   * other two are both kept, the second under a key of its own.
    */
   private async expandWindows(
     client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, { record, reread }: RecordBeside, target?: string,

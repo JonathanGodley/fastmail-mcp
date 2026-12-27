@@ -64,13 +64,13 @@ export function expand(data: string, starts: string[], from: number, to: number)
     if (start >= to || start + length(source) <= from) return [];
     const ownDay = isDate(valueOf(property(source, 'DTSTART')!));
     const rest = without(source, 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID').slice(1);
-    // Measured for this block alone, whose clock with no zone comes back written as UTC (probe of 25 December 2026).
     const zone = /TZID=([^:;]+)/.exec(property(source, 'DTSTART')!)?.[1];
     const endMs = start + length(source);
     const clock = stamp(endMs + (zone === undefined || ownDay ? 0 : zoneOffsetMsAt(endMs, zone))).slice(0, -1);
     const given = zone === undefined || ownDay ? endMs : instant(`X;TZID=${zone}:${clock}`);
     const seconds = (given - start) / 1000;
     const sign = seconds < 0 ? '-' : '';
+    // Measured for this block alone, whose clock with no zone comes back written as UTC (probe of 25 December 2026).
     const isLength = property(source, 'SHOW-WITHOUT-TIME') !== undefined || (given !== endMs && property(source, 'DURATION') !== undefined);
     const end = isLength ? `DURATION:${sign}PT${Math.abs(seconds)}S` : show('DTEND', given, ownDay);
     return [['BEGIN:VEVENT', show('DTSTART', start, ownDay), end,
