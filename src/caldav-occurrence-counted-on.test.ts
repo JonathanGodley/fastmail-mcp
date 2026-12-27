@@ -258,6 +258,35 @@ describe('an edited occurrence whose own start the calendar server does not coun
     }
   });
 
+  it('is told by how it is stored, and not by the kind of series alone', async () => {
+    const timed = (start: string) => [SERIES, own(NAME, start)];
+    const allDay = (start: string) => [CAMP, onDay(start)];
+    const DATED: UpdateEventFields = { start: '2027-01-08', moveSeriesTo: true };
+    const daily: UpdateEventFields = { recurrenceRule: { frequency: 'daily' } };
+    for (const [blocks, start, occurrence, isRead, stops] of [
+      [allDay(at('DTSTART', '20270230T090000')), at('DTSTART', '20270230T090000'), '2027-01-28', true, false],
+      [allDay('DTSTART:20270230T090000Z'), 'DTSTART:20270230T090000Z', '2027-01-28', true, false],
+      [timed('DTSTART;VALUE=DATE:20270230'), 'DTSTART;VALUE=DATE:20270230', FOURTH, false, true],
+      [allDay('DTSTART:20270130T100000'), 'DTSTART:20270130T100000', '2027-01-28', false, false],
+      [allDay('DTSTART:20270230T100000'), 'DTSTART:20270230T100000', '2027-01-28', false, false],
+      [allDay('DTSTART:20270128T250000'), 'DTSTART:20270128T250000', '2027-01-28', false, false],
+    ] as Array<[string[][], string, string, boolean, boolean]>) {
+      const server = () => (isRead ? serve(blocks, starts(occurrence)) : listing(blocks, start, occurrence.length === 10 ? 'DTSTART;VALUE=DATE:20270129' : at('DTSTART', '20270128T093000'), occurrence));
+      const calls: Call[] = [async client => JSON.stringify(await client.getCalendarEventById(UID, occurrence)), update({ occurrence, title: 'New' }), remove(occurrence)];
+      for (const call of calls) {
+        if (isRead) await call(server().client);
+        else assert.match(await messageOf(call(server().client)), /: that occurrence has been edited, and its own start cannot be read\./, start);
+      }
+      for (const fields of [occurrence.length === 10 ? DATED : { start: '2027-01-07T10:30:00' }, daily]) {
+        const { client, writes } = server();
+        const call = update({ series: true, ...fields })(client);
+        if (stops) assert.match(await messageOf(call), /: the start of the edited occurrence of 2027-01-28T09:00:00 cannot be placed among the series' occurrences, /);
+        else await call;
+        assert.equal(writes.length, stops ? 0 : 1, start);
+      }
+    }
+  });
+
   it('stops a new start or rule of the series, and a new length where it has the series\' length', async () => {
     const PLACED = /: the start of the edited occurrence of 2027-01-28(T09:00:00)? cannot be placed among the series' occurrences, so whether the (move|new rule) would leave it and another occurrence on one start cannot be checked\./;
     for (const [blocks, start, listed, occurrence] of UNREAD) {
