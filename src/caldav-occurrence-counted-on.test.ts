@@ -102,6 +102,38 @@ describe('an edited occurrence stored at a time that does not exist', () => {
     }
   });
 
+  it('is refused an end that is not after the time it is listed at, in a dry run too', async () => {
+    const floating = weekly('DTSTART:20270107T090000', 'FREQ=WEEKLY', ...GUEST);
+    const name = 'RECURRENCE-ID:20270128T090000';
+    const cases: Array<[master: string[], own: string[], ends: string[], says: string]> = [
+      [NINE, own(NAME, 'DTSTART:20270127T350000Z'), ['2027-01-28T13:00:00', '2027-01-28T22:00:00'], '"2027-01-28T22:00:00" (stored as 2027-01-27T35:00:00Z)'],
+      [NINE, own(NAME, 'DTSTART:20270128T250000Z'), ['2027-01-29T11:30:00'], '"2027-01-29T12:00:00" (stored as 2027-01-28T25:00:00Z)'],
+      [floating, own(name, 'DTSTART:20261414T090000'), ['2027-01-28T13:00:00', '2027-02-14T09:00:00'], '"2027-02-14T09:00:00" (stored as 2026-14-14T09:00:00)'],
+      [floating, own(name, 'DTSTART:20270128T250000'), ['2027-01-29T00:30:00'], '"2027-01-29T01:00:00" (stored as 2027-01-28T25:00:00)'],
+      [floating, own(name, 'DTSTART:20270230T090000'), ['2027-03-01T09:00:00'], '"2027-03-02T09:00:00" (stored as 2027-02-30T09:00:00)'],
+      [NINE, own(NAME, at('DTSTART', '20270230T090000')), ['2027-03-01T09:00:00'], '"2027-03-02T09:00:00" (stored as 2027-02-30T09:00:00 in time zone "Australia/Sydney")'],
+    ];
+    for (const [master, block, ends, says] of cases) {
+      for (const end of ends) {
+        for (const dryRun of [false, true]) {
+          const { client, writes } = serve([master, block]);
+          const message = await messageOf(client.updateCalendarEvent(UID, { occurrence: FOURTH, end }, { dryRun }));
+          assert.ok(message.startsWith(`end must be later than start \u2014 the stored start ${says} is not before end "${end}"`), message);
+          assert.equal(writes.length, 0);
+        }
+      }
+    }
+  });
+
+  it('is refused a new start alone where its stored end is before the time daylight saving moves it to', async () => {
+    // Sydney skips 02:00 to 03:00 on 3 October 2027.
+    const skipped = vevent(NAME, at('DTSTART', '20271002T263000'), at('DTEND', '20271003T031500'), 'SUMMARY:Offsite', 'SEQUENCE:3');
+    const { client, writes } = serve([NINE, skipped]);
+    assert.match(await messageOf(client.updateCalendarEvent(UID, { occurrence: FOURTH, start: '2027-10-04T09:00:00' })),
+      /^The stored end "2027-10-03T03:15:00" cannot be kept: .* so the event really starts at 2027-10-03T03:30:00 there, and that end is not after it\. Pass end too\. Nothing was changed\.$/);
+    assert.equal(writes.length, 0);
+  });
+
   it('takes the time it is listed at as a new start, which is then stored as that time', async () => {
     for (const [stored, start, end, written] of [
       ['20270128T106000', '2027-01-28T11:00:00', '2027-01-28T13:30:00', '20270128T110000'],

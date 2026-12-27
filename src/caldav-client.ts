@@ -5362,7 +5362,7 @@ function writeSeriesTimes(
   vevent: string, start: string | undefined, end: string | undefined, callerZone: string | undefined, configuredZone: string, lineEnding: string, ofSeries: SeriesTimes,
 ): { sides: WrittenSides; startLine?: string; lengthMs?: number } {
   const storedStart = parseAllICalProperties(vevent, 'DTSTART')[0];
-  const storedEnd = parseAllICalProperties(vevent, 'DTEND')[0];
+  const [listedStart, storedEnd] = [startLineOf(vevent), parseAllICalProperties(vevent, 'DTEND')[0]];
   const storedLength = blockTimes(vevent)?.lengthMs;
   const givesNone = start === undefined && end === undefined;
   // The old length says nothing about the other kind of event, so none of its form is asked for.
@@ -5374,7 +5374,7 @@ function writeSeriesTimes(
     refuseMixedForms(vevent, 'This event');
     refuseTwoZones(vevent, 'This event');
   }
-  if (end === undefined && ofSeries === 'new-series') refuseEndBeforeSkippedStart(storedStart, storedEnd);
+  if (end === undefined && ofSeries === 'new-series') refuseEndBeforeSkippedStart(listedStart, storedEnd);
   const keepsLine = storedEnd === undefined && !hasSpareLengths(vevent);
   const asItWas = ofSeries === 'new-series' && !keepsLine ? { sides: [], lengthMs: storedLength } : { sides: [] };
   if (givesNone) return asItWas;
@@ -5396,7 +5396,7 @@ function writeSeriesTimes(
   let lengthMs = storedLength;
   if (endSide) {
     const startFrame = startSide && !startSide.rewritten ? describeWrittenSide(startSide.formatted)
-      : describeStoredSide(parseAllICalProperties(moved, 'DTSTART')[0] ?? 'DTSTART:', configuredZone);
+      : describeStoredSide(startLineOf(moved) ?? 'DTSTART:', configuredZone, parseAllICalProperties(moved, 'DTSTART')[0]);
     const endFrame = describeWrittenEnd(endSide.formatted, endSide.zone);
     const startMs = blockTimes(moved)?.startMs;
     const endMs = endSide.formatted.ms;
@@ -5418,7 +5418,7 @@ function writeSeriesTimes(
   const hasInstants = (block: string) => ['zoned', 'utc'].includes(describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:').frame);
   if (ofSeries !== 'new-series' && !(ofSeries === 'series' && startSide?.formatted.asGiven) && !(callerZone && start !== undefined && end !== undefined) && keepsLength && hasInstants(moved) && hasInstants(vevent)
     && blockTimes(moved)?.startMs === blockTimes(vevent)?.startMs) return asItWas;
-  if (end === undefined && !switches) refuseEndBeforeSkippedStart(storedStart, storedEnd);
+  if (end === undefined && !switches) refuseEndBeforeSkippedStart(listedStart, storedEnd);
   return {
     sides, ...(startSide && startSide.formatted.line !== storedStart ? { startLine: startSide.formatted.line } : {}),
     ...(keepsLength && keepsLine ? {} : { lengthMs }),
@@ -5474,15 +5474,16 @@ function describeWrittenEnd(formatted: FormattedDateProperty, zone: string | und
   return formatted.secondPass ? { ...end, frame: 'zoned', tzid: zone, tzidSource: formatted.tzidSource } : end;
 }
 
-/** A stored side left alone, as a refusal shows it (#257): by the display rule. */
-function describeStoredSide(line: string, configuredZone: string): DatePropertyFrame {
+/** A stored side left alone, as a refusal shows it (#257): by the display rule. `stored` is the line as stored, where `line` is the time it is listed at (`startLineOf`). */
+function describeStoredSide(line: string, configuredZone: string, stored = line): DatePropertyFrame {
+  const isoOf = ({ value }: DatePropertyFrame) => formatICalDate(value) ?? value;
   const d = describeDateProperty(line);
-  const iso = formatICalDate(d.value) ?? d.value;
+  const [iso, storedIso] = [isoOf(d), isoOf(describeDateProperty(stored))];
   const storedZone = d.frame === 'zoned' ? d.tzid : d.frame === 'floating' ? null : undefined;
   const display = displaySide(iso, displayFrame(iso, storedZone, configuredZone, false), configuredZone).shown;
-  if (display === iso) return { ...d, display };
+  if (display === storedIso) return { ...d, display };
   // The frame named beside it is the stored line's, so the clock it was read from goes with it.
-  const storedAs = d.frame === 'zoned' ? `${iso} in time zone "${describeUntrustedAt(d.tzid!, ZONE_ECHO_LIMIT)}"` : iso;
+  const storedAs = d.frame === 'zoned' ? `${storedIso} in time zone "${describeUntrustedAt(d.tzid!, ZONE_ECHO_LIMIT)}"` : storedIso;
   return { ...d, display, storedAs };
 }
 
