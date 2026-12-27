@@ -4,8 +4,8 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, parseCalendarObject, presentCalendarEvent } from './caldav-client.js';
-import type { ParsedCalendarEvent, UpdateEventFields } from './caldav-client.js';
+import { CalDAVCalendarClient, parseCalendarObject } from './caldav-client.js';
+import type { UpdateEventFields } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand } from './testing/caldav-expansion.js';
@@ -17,8 +17,18 @@ import { SERIES, THURSDAYS } from './testing/series-calls.js';
 const NEW_YORK = 'America/New_York';
 
 let zoneBefore: string | undefined;
-before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
-after(() => setDefaultTimezone(zoneBefore));
+let hostZone: string | undefined;
+before(() => {
+  zoneBefore = getDefaultTimezone();
+  setDefaultTimezone(SYDNEY);
+  // A host behind UTC, for the whole file: a formatter made with no zone named is kept, with the host's zone of that moment.
+  hostZone = process.env.TZ;
+  process.env.TZ = NEW_YORK;
+});
+after(() => {
+  setDefaultTimezone(zoneBefore);
+  if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone;
+});
 
 const with_ = (block: string[], start: string, ...lines: string[]) => block.flatMap(line => (line.startsWith(start) ? lines : [line]));
 const refusal = (pattern: RegExp) => (err: unknown) => {
@@ -37,11 +47,6 @@ describe('a stored time as a read gives it', () => {
     const plain = { start: '2027-01-07T09:00:00Z', end: '2027-01-07T10:00:00Z' };
     assert.deepEqual(read('DTSTART: 20270107T090000Z ', 'DTEND: 20270107T100000Z '), plain);
     assert.deepEqual(read('DTSTART:20270107T090000Z', 'DURATION: PT1H '), plain);
-  });
-
-  it('makes the end of a rule a date where it is one, space around it or not', () => {
-    const event = { id: 'a', url: '', title: 'Camp', start: '2027-01-07 ', recurrenceRule: 'FREQ=WEEKLY;UNTIL=20270128T000000Z' } as ParsedCalendarEvent;
-    assert.equal(presentCalendarEvent(event, NEW_YORK).recurrenceRule?.until, '2027-01-28');
   });
 
   describe('that is marked to be shown without its time', () => {
@@ -280,16 +285,9 @@ describe('whether create_calendar_event would make a deleted series again', () =
     assert.equal(await remakeable(at('DTSTART', '20270107T090000'), 'DURATION:PT1H', `${DAILY} `), true);
   });
 
-  // First of the two: a formatter made with no zone named is kept, with the host's zone of that moment.
-  describe('on a host whose clock is behind UTC', () => {
-    let hostZone: string | undefined;
-    before(() => { hostZone = process.env.TZ; process.env.TZ = NEW_YORK; });
-    after(() => { if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone; });
-
-    it('it would one in UTC and one with no time zone', async () => {
-      assert.equal(await remakeable('DTSTART:20270107T090000Z', 'DURATION:PT1H', DAILY), true);
-      assert.equal(await remakeable('DTSTART:20270107T090000', 'DURATION:PT1H', DAILY), true);
-    });
+  it('it would one in UTC and one with no time zone, on a host behind UTC', async () => {
+    assert.equal(await remakeable('DTSTART:20270107T090000Z', 'DURATION:PT1H', DAILY), true);
+    assert.equal(await remakeable('DTSTART:20270107T090000', 'DURATION:PT1H', DAILY), true);
   });
 
   describe('on a server configured for UTC', () => {

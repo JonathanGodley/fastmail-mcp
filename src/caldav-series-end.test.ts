@@ -100,10 +100,11 @@ describe('the time zone definitions a changed record gets', () => {
 
   it('are refused for one event longer than any can reach, and capped for a series', () => {
     const FAR = '21400107T090000';
+    const tooLong = /^InvalidInputError: Event spans \d+ days; a time zone definition can cover at most 36600 days\./;
     const single = calendar(...vevent(`DTSTART;TZID=${BRISBANE}:20270107T090000`, `DTEND;TZID=${BRISBANE}:${FAR}`));
-    assert.throws(() => regenerateVTimezones(single, '\r\n', FOREVER), InvalidInputError);
+    assert.throws(() => regenerateVTimezones(single, '\r\n', FOREVER), tooLong);
     const series = calendar(...daily(BRISBANE, 3), ...moved(BRISBANE, FAR));
-    assert.throws(() => regenerateVTimezones(series, '\r\n', 'refuse'), InvalidInputError);
+    assert.throws(() => regenerateVTimezones(series, '\r\n', 'refuse'), tooLong);
     assert.match(regenerateVTimezones(series, '\r\n', FOREVER), /TZUNTIL:2127/);
   });
 

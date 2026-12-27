@@ -74,6 +74,8 @@ describe('a change to a whole series is not confirmed', () => {
     'where the end of a rule had a stray character before it': [[rule(UTC, 'FREQ=WEEKLY;UNTIL=\r20270225T090000')], replacing('UNTIL=\r', 'UNTIL=')],
     'where a day of a rule that cannot be read is one that can': [[rule(SERIES, 'FREQ=MONTHLY;BYDAY=1+TH')], replacing('1+TH', '1TH')],
     'where one name that cannot be read is two': [[SERIES, with_(OWN, 'RECURRENCE-ID', 'RECURRENCE-ID:aRECURRENCE-ID RECURRENCE-ID:b')], replacing('RECURRENCE-ID:aRECURRENCE-ID RECURRENCE-ID:b', 'RECURRENCE-ID:a\r\nRECURRENCE-ID:b')],
+    'where the series is gone, and an edited occurrence repeats and has the times and title of the series in its description': [[SERIES, OWN], () => record([inserted(OWN,
+      `DESCRIPTION:${['', '', 'busy', 'false', 'falsefalse', `zoned:${SYDNEY}:20270107T090000`, `zoned:${SYDNEY}`, '3600000', 'New', ''].join('\\n')}`, 'RRULE:FREQ=WEEKLY', at('EXDATE', '20270121T090000'))])],
   };
   for (const [name, [blocks, respell, fields]] of Object.entries(differs)) {
     it(name, async () => assert.match(await unconfirmed(blocks, respell, fields) ?? 'confirmed', /neither the series as it was nor what was asked for/));
