@@ -265,12 +265,15 @@ describe('the reading after a change to one occurrence', () => {
 
 describe('a change to one occurrence with guests', () => {
   it('that is left as written, though not as asked, does not say what times were written', async () => {
-    const { client, writes } = server(record([inserted(SERIES, ORGANIZER, ANN)]), afterWrite(renamed(NAME4)));
-    const result = await client.updateCalendarEvent(UID, { occurrence: FOURTH, start: '2027-01-28T11:00:00' });
+    const stored = record([inserted(SERIES, ORGANIZER, ANN)]);
+    const { client, writes } = server(stored, afterWrite(renamed(NAME4)));
+    const [said, data, ...more] = updateCalendarEventContent(await client.updateCalendarEvent(UID, { occurrence: FOURTH, start: '2027-01-28T11:00:00' }), '');
     assert.equal(writes.length, 1);
-    assert.match(result.unconfirmed!.failure, /^Not as asked: /);
-    assert.deepEqual(Object.keys(result).sort(), ['brokenCollections', 'eventId', 'scheduling', 'unconfirmed']);
-    assert.doesNotMatch(updateCalendarEventContent(result, '')[0].text, /Start 2027/);
+    assert.equal(said.text, `Not as asked: occurrence "${FOURTH}" of "Planning" was written, but after the write the calendar server does not show the change on it. `
+      + 'What was written was left in place, since putting the series back could mail its guests as well; check it with list_calendar_events. '
+      + `The guests may already have been mailed about it, and another try can mail them again. Event ID: "${UID}". `
+      + 'Scheduling was left on, by default, because the event has a guest the server mails and has not ended: the calendar server decides what to mail.');
+    assert.deepEqual([JSON.parse(data.text), more], [{ previousICalendar: `${stored}\r\n` }, []]);
   });
 
   it('cancels one who was on it alone', async () => {
