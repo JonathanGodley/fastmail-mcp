@@ -38,6 +38,13 @@
 //           the server does. C: when the rule ends before the series starts and an edited occurrence
 //           was moved to before that start, which settles which edited occurrences survive a start
 //           moved past the rule's end. Each has a control; removes all it makes.
+//   raw6    Needs the built server. 1: whether an occurrence of an all-day series stored as a clock with
+//           no zone is listed when the window ends 15 seconds, 45 seconds or 11 hours into its day,
+//           by the server's expansion and by this server in two zones. 2: whether one stored at
+//           00:00:30 is listed beside another on the same day. 3a: whether an edited occurrence named
+//           at a skipped time, or an hour later, replaces the series' own. Removes all it makes.
+//           With `watch` it does 3b alone: holds a series for a person to edit in the web app, for up
+//           to 25 minutes, and prints what the app stored at each change. Then removes it.
 //   split   Whether Fastmail stores as sent the two records this server writes to change or delete one
 //           occurrence and every later one (`fromOccurrence`). A property the server rewrote, among
 //           those the tool compares, would make the tool undo every such change. Prints the class of
@@ -96,6 +103,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw3    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw4    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw5    [calendarName]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw6    [calendarName], or raw6 <calendarName> watch
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs split   [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs delete1 [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs guests i-know-this-sends-mail [calendarName]
@@ -162,7 +170,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'split', 'delete1', 'guests', 'invite', 'invite3', 'received', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'split', 'delete1', 'guests', 'invite', 'invite3', 'received', 'cleanup', 'mail'];
 const MAILING_MODES = ['guests', 'received'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 
@@ -671,7 +679,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw to raw5, split, delete1, guests, invite, invite3, received: what a write to a stored series does
+// --- tool, app, raw to raw6, split, delete1, guests, invite, invite3, received: what a write to a stored series does
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -2187,6 +2195,152 @@ async function runRaw5(calendarUrl) {
   });
 }
 
+// --- raw6: a windowed listing that ends early in a day, and an edited occurrence named after a skipped hour
+
+const RAW6 = 'MCP-146 raw6';
+const RAW6_ZONES = ['Pacific/Kiritimati', 'Australia/Sydney'];
+const SECOND = 1000;
+/** An all-day weekly series of four from 2027-02-03, each of `edits` a word for its title, the date it stands for and its start. */
+const untimedSeries = (name, edits) => [
+  [wholeDay('DTSTART', '2027-02-03'), 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=4', 'TRANSP:TRANSPARENT', `SUMMARY:${RAW6} ${name}`],
+  ...edits.map(([word, date, start]) => [start, wholeDay('RECURRENCE-ID', date), 'DURATION:P1D',
+    ...(formOf(start) === 'floating' ? ['SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE'] : []), 'TRANSP:TRANSPARENT', `SUMMARY:${RAW6} ${name} ${word}`]),
+];
+const titledLines = blocks => blocks.map(block => `  ${timesOf(block)}  ${shownLine(prop(block, 'SUMMARY') ?? 'SUMMARY:(none)')}`).join('\n');
+
+/** This server's rows of one record between two instants, or undefined when the read cannot say what it lists. */
+async function rowsBetween(client, calendarUrl, name, { startMs, endMs }) {
+  const [startDate, endDate] = [startMs, endMs].map(ms => new Date(ms).toISOString());
+  const answer = await callTool(client, 'list_calendar_events', { calendarId: calendarUrl, startDate, endDate, limit: 100 });
+  const page = answer.failed ? [] : /"title"/.test(answer.message) ? [jsonOf(answer.message)].flat() : [];
+  const complete = !answer.failed && page.length < 100;
+  if (!complete) check(`list_calendar_events gave every row from ${startDate} to ${endDate}`, false, answer.failed ? publishable(answer.message) : 'a full page');
+  return complete ? page.filter(({ title }) => title === `${RAW6} ${name}` || String(title).startsWith(`${RAW6} ${name} `)) : undefined;
+}
+
+async function measureEarlyEnd(raw, calendarUrl, clients) {
+  const DATE = '2027-02-10';
+  const records = [];
+  for (const clock of ['000030', '100000']) {
+    const name = `end-${clock}`;
+    const record = await raw.store(name, [], untimedSeries(name, [['edited', DATE, `DTSTART:${DATE.replaceAll('-', '')}T${clock}`]]));
+    if (record) records.push({ name, record, day: DATE, title: `${RAW6} ${name} edited`, what: `edited, stored at T${clock}` });
+  }
+  if (records[0]) records.push({ ...records[0], day: '2027-02-17', title: `${RAW6} ${records[0].name}`, what: 'the series\' own, a date' });
+  for (const { what, name, record, day, title } of records) {
+    console.log(`\n${what}, on ${day}; each window starts a day before that day does`);
+    for (const zone of ['UTC', ...RAW6_ZONES]) {
+      const dayMs = instantOf(`${day}T00:00:00`, zone);
+      for (const [end, ms] of [['15 seconds', 15 * SECOND], ['45 seconds', 45 * SECOND], ['11 hours', 11 * HOUR], ['3 days (the control)', 3 * DAY]]) {
+        const window = { startMs: dayMs - DAY, endMs: dayMs + ms };
+        const { blocks } = await raw.expand(record, window);
+        const cells = [`REPORT ${yesNo(blocks.some(block => prop(block, 'SUMMARY') === `SUMMARY:${title}`))}`];
+        for (const { client, zone: configured } of clients) {
+          const rows = await rowsBetween(client, calendarUrl, name, window);
+          cells.push(`built server in ${configured} ${rows === undefined ? 'not measured' : yesNo(rows.some(row => row.title === title))}`);
+        }
+        measured(`listed, ${what}, window ends ${end} into the day in ${zone}, ${utcStamp(window.endMs)}`, cells.join('; '));
+      }
+    }
+  }
+}
+
+async function measureSameDay(raw, calendarUrl, { client, zone }) {
+  const plain = date => wholeDay('DTSTART', date);
+  for (const [name, what, edits] of [
+    ['alone', 'one edited occurrence, stored at T000030 on its own date', [['X', '2027-02-10', 'DTSTART:20270210T000030']]],
+    ['x-first', 'that one (X), and the next one moved to the same day as a date (Y); X stored first',
+      [['X', '2027-02-10', 'DTSTART:20270210T000030'], ['Y', '2027-02-17', plain('2027-02-10')]]],
+    ['y-first', 'the same, Y stored first', [['Y', '2027-02-17', plain('2027-02-10')], ['X', '2027-02-10', 'DTSTART:20270210T000030']]],
+    ['off-000030', 'both moved to 2027-02-12, no date of the series: X at T000030, Y a date',
+      [['X', '2027-02-10', 'DTSTART:20270212T000030'], ['Y', '2027-02-17', plain('2027-02-12')]]],
+    ['off-000000', 'the same, X at T000000', [['X', '2027-02-10', 'DTSTART:20270212T000000'], ['Y', '2027-02-17', plain('2027-02-12')]]],
+    ['off-date', 'the same, X a date (the control)', [['X', '2027-02-10', plain('2027-02-12')], ['Y', '2027-02-17', plain('2027-02-12')]]],
+  ]) {
+    console.log(`\n${what}`);
+    const record = await raw.store(name, [], untimedSeries(name, edits));
+    if (!record) continue;
+    measured('stored', `\n${titledLines(recordBlocks((await raw.read(record)).text))}`);
+    const window = daysFrom('2027-01-31', '2027-03-03');
+    const { answer, blocks } = await raw.expand(record, window);
+    measured('the server\'s expansion', `${answer}\n${titledLines(inOrder(blocks))}`);
+    const rows = await rowsBetween(client, calendarUrl, name, window);
+    measured(`list_calendar_events in ${zone}`, rows === undefined ? 'not measured' : `${rows.length} row(s)`);
+    for (const row of rows ?? []) console.log(`  ${readFields(row)}`);
+  }
+}
+
+/** A weekly Sydney series at 02:30 whose third date, 2027-10-03, skips that time. */
+const skippedSeries = title => [onDay('DTSTART', '2027-09-19', '02:30'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=5', `SUMMARY:${title}`];
+
+async function measureNamedAfterSkipped(raw) {
+  // The edited occurrence starts at 15:00: at the series' own start, the one-per-start rule would hide whether it replaced that one.
+  for (const [name, what, date, clock] of [
+    ['named-0230', 'named T023000 on the skipped day', '2027-10-03', '02:30'],
+    ['named-0330', 'named T033000 on the skipped day', '2027-10-03', '03:30'],
+    ['named-other', 'named T043000 on the skipped day, a start the series never has (the control for two)', '2027-10-03', '04:30'],
+    ['named-ordinary', 'named T023000 a week later (the control for one)', '2027-10-10', '02:30'],
+  ]) {
+    console.log(`\n${what}, moved to 15:00 that day`);
+    const title = `${RAW6} ${name}`;
+    const record = await raw.store(name, RAW_ZONE_DEFINITION, [skippedSeries(title),
+      [onDay('DTSTART', date, '15:00'), 'DURATION:PT1H', onDay('RECURRENCE-ID', date, clock), `SUMMARY:${title} edited`]]);
+    if (!record) continue;
+    measured('stored', `\n${titledLines(recordBlocks((await raw.read(record)).text))}`);
+    const { answer, blocks } = await raw.expand(record, daysFrom('2027-09-15', '2027-10-25'));
+    measured('the server\'s expansion', `${answer}\n${titledLines(inOrder(blocks))}`);
+    const that = blocks.filter(block => clockIn(wallMs(keyOf(prop(block, 'DTSTART'))), RAW_ZONE).startsWith(date));
+    measured(`occurrences listed on ${date}`, that.length);
+  }
+}
+
+/** Hold a fresh copy of that series while a person edits it in the web app, printing the record at each change. */
+async function watchAppEdits(raw) {
+  const title = `${RAW6} watched ${RUN}`;
+  const record = await raw.store('watched', RAW_ZONE_DEFINITION, [skippedSeries(title)]);
+  if (!record) return;
+  const show = text => titledLines(recordBlocks(text));
+  let { text: last } = await raw.read(record);
+  const started = prop(seriesBlock(recordBlocks(last)), 'DTSTART');
+  measured('stored', `\n${show(last)}`);
+  console.log(`In the web app, in ${JSON.stringify(CAL_NAME)}, open "${title}" on Sunday 3 October 2027 and change the title of that`);
+  console.log('occurrence only; then move all occurrences an hour later. This ends once the series has moved, or after 25 minutes.');
+  for (const until = Date.now() + 25 * 60 * SECOND; Date.now() < until;) {
+    await new Promise(resolve => setTimeout(resolve, 5 * SECOND));
+    const { text: now } = await raw.read(record);
+    if (now === last) continue;
+    last = now;
+    measured(`changed at ${new Date().toISOString()}, now stored`, `\n${show(now)}`);
+    if (prop(seriesBlock(recordBlocks(now)), 'DTSTART') !== started) return;
+  }
+  measured('the series was moved in the web app', 'no, not before the wait ended');
+}
+
+async function runRaw6(calendarUrl) {
+  if (process.argv[4] === 'watch') {
+    await withRawRecords(calendarUrl, raw => section('3b. The skipped occurrence edited in the web app, then the series moved', () => watchAppEdits(raw)));
+    return;
+  }
+  const clients = [];
+  try {
+    for (const zone of RAW6_ZONES) {
+      const client = createClient({ env: { ...process.env, FASTMAIL_TIMEZONE: zone } });
+      clients.push({ client, zone });
+      await client.init();
+      const configured = await configuredZoneOf(client);
+      check(`a server started in ${zone} is configured for it`, configured === zone, configured);
+      if (configured !== zone) return;
+    }
+    await withRawRecords(calendarUrl, async (raw) => {
+      await section('1. An untimed occurrence of an all-day series, in windows that end early in its day', () => measureEarlyEnd(raw, calendarUrl, clients));
+      await section('2. An untimed occurrence stored just after midnight, and another on the same day', () => measureSameDay(raw, calendarUrl, clients[1]));
+      await section('3a. An edited occurrence named at a skipped time, and at the hour after it', () => measureNamedAfterSkipped(raw));
+    });
+  } finally {
+    for (const { client } of clients) client.close();
+  }
+}
+
 // --- split: one occurrence and every later one, changed or deleted through this server's tools
 
 /** The class of the tool's answer, by its leading words after what a thrown error is wrapped in. A
@@ -2779,7 +2933,7 @@ async function runReceived(client, calendarUrl) {
   printCleanupCommand();
 }
 
-/** `tool`, `app`, `raw2` to `raw4`, `split`, `delete1`, `guests` and `received` need the built server; `raw`, `raw5`, `invite` and `invite3` do not. */
+/** `tool`, `app`, `raw2` to `raw4`, `raw6`, `split`, `delete1`, `guests` and `received` need the built server; `raw`, `raw5`, `invite` and `invite3` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -2788,6 +2942,7 @@ async function runWrites() {
   }
   if (MODE === 'raw') return runRaw(calendarUrl);
   if (MODE === 'raw5') return runRaw5(calendarUrl);
+  if (MODE === 'raw6') return runRaw6(calendarUrl);
   if (MODE === 'invite') return runInvite(calendarUrl);
   if (MODE === 'invite3') return runInvite3(calendarUrl);
   const client = createClient({ env: process.env });
