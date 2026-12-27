@@ -1366,10 +1366,10 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 
 **Measured on 2026-12-25** by `scripts/probes/server-authored-series.probe.mjs`
 ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Only `invite`
-wrote events with guests. `raw4` and `raw5` ran on 2026-12-26. Its phases are named below: `create` and `tool`
+wrote events with guests. `raw4` and `raw5` ran on 2026-12-26, `raw6` on 2026-12-27. Its phases are named below: `create` and `tool`
 wrote through this server's own tools, `app` through them on two series made by hand in the web
 client, `raw` by the probe's own CalDAV requests, on invented series of four occurrences, and
-`raw2` to `raw5` and `invite` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
+`raw2` to `raw6` and `invite` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
 
 ### Through this server's tools
 
@@ -1498,6 +1498,54 @@ So an edited occurrence leaves its old start free only to one stored after it in
   edited occurrence stored as `DTSTART:20270208T123000`, `DURATION:P1D` and `SHOW-WITHOUT-TIME` came
   back from the expansion with `DTSTART:20270208T123000Z`, `DURATION:PT86400S`,
   `RECURRENCE-ID;VALUE=DATE:20270208` and `SHOW-WITHOUT-TIME`.
+- **An edited occurrence can name a skipped time by either clock** (`raw6`). In a series
+  weekly at 02:30 in Sydney, the occurrence of 3 October 2027, when 2:00 to 3:00 is skipped, was moved
+  to 15:00. Named `20271003T023000` or `20271003T033000`, it was stored as sent and replaced the
+  series' own: one listed that day, with `RECURRENCE-ID:20271002T163000Z`. Named `T043000`, the
+  control, it was listed beside the series' own.
+- **The web app names it by the skipped time** (`raw6`). A new title for that occurrence
+  alone stored `DTSTART` and `RECURRENCE-ID` both at `20271003T023000`. All occurrences then moved to
+  3:30 stored the series' start and both of those lines at `T033000`.
+
+### An untimed occurrence stored as a clock
+
+Measured by probe on 2026-12-27 (`raw6`), on all-day weekly series whose occurrence of 10 February
+2027 was stored as `DTSTART:20270210T000030` or `T100000`, with no zone, `DURATION:P1D` and
+`SHOW-WITHOUT-TIME`. Each window began a day before that day did.
+
+**The expansion lists it only when the window ends after its clock read as UTC.** An unedited
+occurrence, a date, is listed when the window ends after midnight UTC of its day. So
+`list_calendar_events`, which asks for 14 hours more at each end, could still miss it:
+
+| Window ends, after the day starts | `T000030`: expansion | tool, Kiritimati | tool, Sydney | `T100000`: expansion | tool, Kiritimati | tool, Sydney |
+| --- | --- | --- | --- | --- | --- | --- |
+| in UTC, 15 seconds | no | yes | yes | no | yes | yes |
+| in UTC, 45 seconds | yes | yes | yes | no | yes | yes |
+| in UTC, 11 hours | yes | yes | yes | yes | yes | yes |
+| in Kiritimati (UTC+14), 15 seconds | no | **no** | no, not yet that day | no | **no** | no, not yet that day |
+| in Kiritimati, 45 seconds | no | yes | no, not yet that day | no | **no** | no, not yet that day |
+| in Kiritimati, 11 hours | no | yes | yes | no | yes | yes |
+| in Sydney (UTC+11), 15 or 45 seconds | no | yes | yes | no | **no** | **no** |
+| in Sydney, 11 hours | no | yes | yes | no | yes | yes |
+
+Bold marks a miss: the day had begun in the tool's zone. The tool listed an unedited occurrence in
+every such window. Each occurrence was listed everywhere when the window ended 3 days in.
+
+**00:00:30 is not the start midnight is.** The one stored at `T000030` came back as
+`DTSTART:20270210T000030Z` with `RECURRENCE-ID;VALUE=DATE:20270210`, and the series' own of the next
+week as `DTSTART;VALUE=DATE:20270217` with a `RECURRENCE-ID` of the same form. With the occurrence of
+17 February (Y) edited too, to a plain date on the same day as the first (X):
+
+| X, and the day both are on | Listed by the expansion |
+| --- | --- |
+| `T000030`, 10 February, X's own date; X sent first | X and Y, two occurrences |
+| The same, Y sent first | X only |
+| `T000030`, 12 February, not a date of the series; X sent first | X and Y, two occurrences |
+| `T000000`, 12 February; X sent first | Y only |
+| A date, 12 February; X sent first (the control) | Y only |
+
+`list_calendar_events` gave a row for both in all five, each all-day on that date, so nothing in its
+rows tells 00:00:30 from midnight.
 
 ### A rule that ends before the series starts
 
