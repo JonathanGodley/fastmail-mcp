@@ -27,8 +27,10 @@ export const USAGE = 'Usage: node scripts/mutation-test.mjs <commit> | --base <r
 // the last build instead of the mutant. payload-sizes is excluded for cost instead: it never
 // compares sizes, so it kills only a mutant that throws, yet with per-test coverage it would run
 // for every mutant on the five read paths it measures. vtimezone-every-zone is excluded for cost
-// too: it takes many seconds, and vtimezone.test.ts holds the same code on named zones.
-export const EXCLUDED_TESTS = ['index-env', 'readme-inventory', 'tool-schema', 'config-surface', 'built-server', 'server-lifecycle', 'payload-sizes', 'vtimezone-every-zone']
+// too: it takes many seconds, and vtimezone.test.ts holds the same code on named zones. A test
+// file that reads src/ as text and still passes on instrumented text stays in: its other tests
+// kill mutants.
+export const EXCLUDED_TESTS = ['index-env', 'readme-inventory', 'tool-schema', 'config-surface', 'built-server', 'server-lifecycle', 'payload-sizes', 'vtimezone-every-zone', 'no-rfc-citation']
   .map((name) => `src/${name}.test.ts`);
 
 // A mutant that grows the JavaScript heap without bound would otherwise take the whole machine
@@ -53,8 +55,8 @@ export function parseArgs(argv) {
   return { error: argv.length === 0 ? 'A commit, --base <ref> or --all is required.' : `Unexpected arguments: ${argv.join(' ')}` };
 }
 
-// Instrumenting src/index.ts at all breaks jmap-client.test.ts's version-sync check, and every
-// other test pinning its content is one of the EXCLUDED_TESTS, so it is never mutated.
+// src/index.ts is never mutated: tests that run under Stryker read it as text and fail on an
+// instrumented copy, which would stop the run at its initial test run.
 export const isMutable = (file) => file.startsWith('src/') && file.endsWith('.ts') && file !== 'src/index.ts'
   && !file.endsWith('.test.ts') && !file.startsWith('src/testing/');
 
@@ -201,6 +203,9 @@ function main() {
       nodeArgs: [`--max-old-space-size=${TEST_HEAP_MB}`, '--test-reporter=tap', '--import', 'tsx', '-r', '{{hookFile}}', '{{testFile}}'],
     },
     mutate,
+    // The whole suite can outlast Stryker's default of 5 on a CI runner; by how much is not
+    // measured. 30 is six times that, and under a tenth of the workflow's 330-minute job cap.
+    dryRunTimeoutMinutes: 30,
     ignorePatterns: ['/dist', '/.claude', '/coverage'],
     tempDirName: path.join(depsRoot, '.stryker-tmp'),
     symlinkNodeModules: false,
