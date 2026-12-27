@@ -1013,9 +1013,6 @@ Measured on 2026-12-26 in the same way, on a series this account organises with 
 Each was seen once. For the two "show as free" saves made as the first change, the mail was read one to two
 minutes later.
 
-So the app mails the guests of both series for a split whatever it changes, where the same reminder
-change made to one occurrence or to all mails nobody.
-
 ### Unmeasured for repeating events
 
 - The end written by "This and all future occurrences" on a series that already ends on a date, where the
@@ -1778,9 +1775,6 @@ Measured again on 2026-12-26, for deleting one occurrence ("Delete, this event o
 This server's own answers and one-occurrence deletes, sent on 2026-12-26, mailed the same as the app's.
 Its whole delete of an accepted series mailed one decline, where the app's, measured on 2026-12-25,
 mailed two: [Repeating invitations](reference/calendar.md#repeating-invitations).
-
-`delete_calendar_event` asks for mail by default when the whole of a repeating invitation answered Maybe
-or Not going is deleted. That is *derived* from the accepted one in the table above.
 
 ## Authoring: adding a guest to an event that has ended
 

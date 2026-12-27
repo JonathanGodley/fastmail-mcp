@@ -149,7 +149,6 @@ async function cut(stored: string, starts: string[], fromOccurrence: string, opt
   const id = /RELTYPE=NEXT:(\S+)/.exec(data.replace(/\r\n[ \t]/g, ''))![1];
   return { ...server, result, data, blocks: eventBlocks(data, id), content: deleteCalendarEventContent(result, '') };
 }
-/** The record a result hands back. */
 const recordIn = (text: string) => (JSON.parse(text).previousICalendar as string).replace(/\r?\n/g, '\n').trim();
 const ruleOf = (block: string[]) => block.find(l => l.startsWith('RRULE:'))!.slice(6);
 
@@ -166,7 +165,6 @@ async function refuses(stored: string, starts: string[], fromOccurrence: unknown
     assert.deepEqual(log, []);
   }
 }
-/** The update refuses these fields, with nothing written. */
 async function refusesFields(stored: string, starts: string[], fields: UpdateEventFields, pattern: RegExp) {
   const { client, log } = makeServer(stored, starts);
   await assert.rejects(() => client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, ...fields }), (err: unknown) => {

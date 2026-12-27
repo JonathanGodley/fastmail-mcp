@@ -2,132 +2,44 @@
 // -----------------------
 // Whether a repeating event THIS server's create_calendar_event writes (#146) is stored by
 // Fastmail as sent, expanded by Fastmail's server to the occurrences asked for, and shown by the
-// Fastmail web app as its own series would be. The first two are checked here; the third is a
-// person looking at a screen, so `create` and `cleanup` are two phases with that person in
-// between, as in `server-authored-events.probe.mjs`. TWO PHASES SEND MAIL ON PURPOSE: `guests` and
-// `received`. Three phases between them measure what a later write to a stored series does: `tool`
-// changes single occurrences of the series `create` made through update_calendar_event, `app` does
-// so on two series made by hand in the web app, and `raw` writes the probe's own records. `tool` also makes six series of its own, removed at its
-// end: one on the calendar's default reminders, for one occurrence's own reminder, and five for
-// changes to a whole series. It checks each write's SEQUENCE and stamps against the table under
-// "The number and the stamps" in docs/reference/calendar.md, so it needs a build whose
-// update_calendar_event takes `series`, and stops before any write without one. Ten more need
-// only the calendar `create` minted:
+// Fastmail web app as its own series would be; and what a later write to a stored series does and
+// mails. How the web app shows one is a person looking at a screen, so `create` and `cleanup` are
+// two phases with that person in between, as in `server-authored-events.probe.mjs`.
 //
-//   raw2    Whether the server adds a time zone definition to an event PUT with none, and keeps one
-//           this server generated; and whether the request header `X-Cyrus-rewrite-usedefaultalerts: F`
-//           keeps a series on its calendar's default reminders when a PUT gives one occurrence its
-//           own. Needs the built server, which makes three of its events. Removes all it makes.
-//   raw3    Where the server's expansion puts an occurrence whose clock time daylight saving skips
-//           (02:30 on 2027-03-14 in New York), as a series' first start and as a later one, checked
-//           against how this server reads such a time; and what the expansion and this server's own
-//           reads (needs the built server) give for an occurrence of an all-day series stored as a
-//           time with no zone, as the web app stores one. Removes all it makes.
-//   raw4    A: whether a PUT with that header can put a series with its own reminder back on the
-//           calendar's defaults, which settles whether a switch between all-day and timed can return
-//           a series to them. B: whether a new record can hold a series on the defaults and one
-//           occurrence with its own reminder, which settles whether "this and all future" can carry
-//           such an occurrence into the new series. C: what a rule that ends before its series
-//           starts gives in the server's expansion and in this server's own reads (needs the built
-//           server), which settles what a start moved past the rule's end leaves. Each has a
-//           control; removes all it makes.
-//   raw5    Which occurrences the server's expansion lists. A: when an all-day occurrence and one
-//           at midnight UTC fall on the same date. B: when an edited occurrence takes the start
-//           another edited one left, with the two stored in either order. Both settle whether the
-//           refusal of a whole-series move that puts two occurrences on one start compares starts as
-//           the server does. C: when the rule ends before the series starts and an edited occurrence
-//           was moved to before that start, which settles which edited occurrences survive a start
-//           moved past the rule's end. Each has a control; removes all it makes.
-//   raw6    Needs the built server. 1: whether an occurrence of an all-day series stored as a clock with
-//           no zone is listed when the window ends 15 seconds, 45 seconds or 11 hours into its day,
-//           by the server's expansion and by this server in two zones. 2: whether one stored at
-//           00:00:30 is listed beside another on the same day. 3a: whether an edited occurrence named
-//           at a skipped time, or an hour later, replaces the series' own. Removes all it makes.
-//           With `watch` it does 3b alone: holds a series for a person to edit in the web app, for up
-//           to 25 minutes, and prints what the app stored at each change. Then removes it.
-//   raw7    Needs the built server. What becomes of stored times that do not exist (month 13, 30 February,
-//           25:00, minute 60) or are no time at all, in single events, edited occurrences, a series'
-//           start, a rule spelled with a space and a time zone definition with two offsets: the PUT's
-//           answer, what a GET holds, where the server's expansion puts each, and what this
-//           server's list and get show. Removes all it makes.
-//   split   Whether Fastmail stores as sent the two records this server writes to change or delete one
-//           occurrence and every later one (`fromOccurrence`). A property the server rewrote, among
-//           those the tool compares, would make the tool undo every such change. Prints the class of
-//           the tool's answer, then what is stored of both records and listed across them. Needs a
-//           build whose two tools take `fromOccurrence`; calls no tool without one. Removes all it makes.
-//   delete1 Whether Fastmail stores and honours what `delete_calendar_event` writes to delete one
-//           occurrence, in cases never run against it before: an edited one, the first, one of a
-//           floating, an all-day and a UTC series, either of two at one start, the last, and one whose
-//           only other occurrence is nearly 8 years away. The floating case settles whether the server
-//           applies an exclusion with no zone. Prints the class of the tool's answer, then the rule,
-//           exclusions, blocks and numbers stored and the occurrences listed, before and after. Needs
-//           the built server. Removes all it makes.
-//   guests  SENDS REAL MAIL, to addresses at `.invalid`, which nobody holds; each message bounces back
-//           to this account. Settles what the calendar server mails for each kind of write this server
-//           makes to a repeating event with guests, by leaving a message to read later with `mail`, or a
-//           lack of one, per case title. Prints the class of the tool's answer, whether it says anyone
-//           was mailed, and the blocks, rule, numbers and attendee counts stored. Runs only when given
-//           `i-know-this-sends-mail`. Needs a build that accepts a repeating event with guests, tried
-//           first with scheduling off; stops there without one. Removes all it makes but the bounces.
-//   invite  PUTs two repeating invitations from an invented organiser, and LEAVES THEM for a person
-//           to look at in the web app and for later phases. Refuses to add a second of either.
-//   invite3 PUTs three more, weekly with the 5th occurrence moved by the organiser, and LEAVES THEM for
-//           a person to answer (one not at all, one yes, one no) and then delete single occurrences of
-//           in the web app. Settles what Fastmail mails the organiser when one occurrence of a received
-//           repeating invitation is deleted there, which `mail` then reads. Refuses to add a second.
-//   received SENDS REAL MAIL, replies to an invented organiser at `probe.invalid`; each bounces back to
-//           this account. Settles what this server's own answers, edits and deletes of a repeating
-//           invitation store, and what the calendar server mails for each, read later with `mail`.
-//           Each case has an invitation of its own, as `invite3` writes them; where a case needs one
-//           answered before, it is written so, with scheduling off. Prints the class of the tool's
-//           answer and what it says of mail, then the blocks, rule, exclusions, numbers, this account's
-//           answer, free/busy and reminders stored before and after, and whether the stamps moved. Runs
-//           only when given `i-know-this-sends-mail`, on a build whose three tools take an occurrence
-//           and a series. Waits 10 seconds between calls. Removes all it makes but the bounces.
+// What each phase does, needs and prints is in this probe's row of README.md, and what it mails or
+// leaves behind under "Safety rules" there: READ BOTH BEFORE A RUN. What some of them decide:
 //
-// One phase stands apart, needing neither that calendar nor a build:
-//
-//   mail    READ-ONLY. What Fastmail mailed for repeating events a person made and changed in the
-//           web app, with guests at the invented `guests.invalid`, and for answers to the organiser
-//           of the `invite`, `invite3` and `received` phases, at `probe.invalid`: each such message
-//           bounces back. Reads the account's mail received since a given time and matching the title prefix or either
-//           domain, through one function that refuses any JMAP method but Email/query, Email/get
-//           and Email/parse, plus downloads of the matched messages' parts. Marks and moves
-//           nothing. A bounce can lag, so a message missing from a run is not proof that none went.
+//   raw4    Whether a switch between all-day and timed can return a series to the calendar's default
+//           reminders; whether "this and all future" can carry an occurrence with its own reminder
+//           into the new series; what a start moved past the rule's end leaves.
+//   raw5    Whether this server compares starts as Fastmail's does, where two occurrences share one;
+//           which edited occurrences survive a start moved past the rule's end.
+//   split   Whether the server rewrites a property the tool compares, which would make the tool undo
+//           every change of one occurrence and every later one.
+//   delete1 Whether the server applies an exclusion with no zone.
 //
 // Usage (via the token launcher; `npm run build` first):
 //
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs create  [calendarName]
-//   ... the operator opens the Fastmail web app and looks at the nine series, and for `app` makes
-//   "MCP-146 app weekly" (timed, on the calendar's default reminders) and "MCP-146 app daily"
-//   (five times, the first occurrence then deleted with "This event only") in the same calendar ...
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs tool    [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs app     [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw     [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw2    [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw3    [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw4    [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw5    [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw6    [calendarName], or raw6 <calendarName> watch
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw7    [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs split   [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs delete1 [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs guests i-know-this-sends-mail [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite  [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs invite3 [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs received i-know-this-sends-mail [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs cleanup [calendarName]
-//   python scripts/probes/run-probe.py server-authored-series.probe.mjs mail <sinceISO> [titlePrefix]
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs <phase> [calendarName]
+//
+//   create, then the operator opens the Fastmail web app and looks at the nine series, and for `app`
+//   makes "MCP-146 app weekly" (timed, on the calendar's default reminders) and "MCP-146 app daily"
+//   (five times, the first occurrence then deleted with "This event only") in the same calendar;
+//   tool, app and raw, in that order; raw2 to raw7, split, delete1, invite and invite3, in any;
+//   raw6 <calendarName> watch
+//   guests i-know-this-sends-mail [calendarName], and the same for received
+//   cleanup
+//   mail <sinceISO> [titlePrefix], which needs neither the calendar nor a build
 //
 // `calendarName` defaults to "MCP series probe calendar" and must be the SAME in every phase.
 // `sinceISO` ends in Z or an offset (2026-12-25T22:15:00+11:00); `titlePrefix` defaults to "mcp-146 ",
-// and one that does not start with "mcp-146" is refused: it is all that parts test events from real mail.
+// and one that does not start with "mcp-146" is refused: it is all that parts test events from real
+// mail. A bounce can lag, so a message missing from a `mail` run is not proof that none went.
 //
-// WHY THE FIXTURES PERSIST. A person has to view them, so `create` leaves them in place and only
-// `cleanup` removes them. Three never end (five with the invitations), so an un-run `cleanup`
-// leaves a calendar that repeats for good. Only the reminders series can alert anyone, by pop-up:
-// the other eight are made with an empty reminder list, since one left out makes an event follow
-// the calendar's default reminders, as the two made by hand do.
+// THE FIXTURES PERSIST until `cleanup`. Three never end (five with the invitations), so an un-run
+// `cleanup` leaves a calendar that repeats for good. Only the reminders series can alert anyone, by
+// pop-up: the other eight are made with an empty reminder list, since one left out makes an event
+// follow the calendar's default reminders, as the two made by hand do.
 //
 // NEVER TOUCH A COLLECTION IT DID NOT MINT. `cleanup` deletes collections, and a display name
 // cannot identify one: a target must carry the name AND sit directly in this account's calendar
@@ -135,40 +47,24 @@
 // mints a fresh collection on every run, with no fallback, and addresses its writes by that URL.
 // Anything else is refused, non-zero.
 //
-// MAIL: `received` SENDS IT, to its invented organiser: in code, before any request that could mail,
-// the organiser is at `.invalid` and every attendee is too or is this account, or the phase ends there.
-// `guests` SENDS IT, to its invented guests. In code, before any request that could mail: every attendee it writes, and
-// every one on the record a tool is about to change, is at `.invalid` or is this account as its
-// organiser, or the phase ends there. The PUTs and deletes of both turn scheduling off, so only the
-// call under test can mail. A run that is killed leaves a record: `cleanup` removes it without mail,
-// and deleting it in the web app would mail.
+// `guests` AND `received` SEND MAIL ON PURPOSE, to invented addresses. In code, before any request
+// that could mail, every person it writes, and every one on the record a tool is about to change, is
+// at `.invalid` or is this account (the organiser for `guests`, never for `received`), or the phase
+// ends there. The PUTs and deletes of both turn scheduling off, so only the call under test can mail.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
-// `invite` and `invite3` write participants (an attendee can make the server send real mail, see the
-// README), and always with an organiser at `.invalid`, never this account:
-//  - The PUT of a received invitation mailed nobody on 2026-12-17: README row of
+// `invite` and `invite3` write participants, always with an organiser at `.invalid`, never this
+// account:
+//  - The PUT of a single received invitation mailed nobody: README row of
 //    `calendar-schedule-agent.probe.mjs`, case A2, created with no scheduling header and deleted
-//    with `Schedule-Reply: F`, 0 bounces beside a control that bounced. That was a single event.
-//    Both send `Scheduling-Enabled: F` as well, which Cyrus's source reads as no scheduling at
-//    all for the request.
-//  - `cleanup` DELETEs each event with `Schedule-Reply: F` (case A2 again) and
-//    `Scheduling-Enabled: F`, then the collection only once it reads as empty: deleting a
-//    collection that still holds an invitation declines it by mail (#271). The `cleanup` of a
-//    checkout older than the `invite` phase does just that: never run it once `invite` has run.
-//  - NEVER ANSWER OR DELETE an invitation in the web app, nor delete this calendar there, but for
-//    what the `invite3` measurement asks: that mails the organiser, and the mail bounces back to
-//    this account.
+//    with `Schedule-Reply: F`. Both phases send `Scheduling-Enabled: F` as well, which Cyrus's
+//    source reads as no scheduling at all for the request.
+//  - `cleanup` DELETEs each event with both headers, then the collection only once it reads as
+//    empty: deleting a collection that still holds an invitation declines it by mail (#271).
 //
-// WHAT `create` PRINTS, per series: the tool's response verbatim, the stored resource raw (REPORT,
-// no expand), the starts the server expanded it to, the checks, and what to look for in the web app.
-// Output redacts the account name, every email-shaped string, and every URL and href.
-//
-// WHAT `mail` PRINTS, per message whose event has a title with the prefix: when it was received,
-// bounce or direct, the recipient as a, b, organiser(.invalid) or other, and from its calendar part
-// METHOD and each event block's title, SEQUENCE, RECURRENCE-ID, STATUS, EXDATE and guest answers;
-// then a summary per title. Every other match is only counted, and of those the bounces from an
-// invented address by that address's label. Never an id, a mailbox, a subject
-// line, a name, an address or body text.
+// NOTHING PRINTED IDENTIFIES THE ACCOUNT. The account name, every email-shaped string, and every URL
+// and href are redacted, and `mail` never prints an id, a mailbox, a subject line, a name, an
+// address or body text.
 
 import { makeChecker, mintedPath, text, jsonOf } from './probelib.mjs';
 import { createClient } from '../mcp-harness.mjs';
@@ -294,7 +190,6 @@ function calendarQuery(window) {
     `</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`;
 }
 
-/** One property of this account's principal, as XML. */
 async function principalProperty(name) {
   const root = await davRead('PROPFIND', ROOT, PROPFIND(['d:current-user-principal']), '0');
   const principal = el(el(root, 'current-user-principal') ?? '', 'href');
@@ -946,7 +841,6 @@ async function changeOne({ client, calendarUrl }, { label, title, stepDays, occu
     return result;
   }
 
-  // The stored record.
   const edited = after.find(block => editedKey(block) === key);
   const source = existing?.lines ?? [
     ...series.lines.filter(line => !['RRULE', 'EXDATE', 'DTSTART', 'DTEND', 'DURATION'].includes(nameOf(line))),
@@ -981,7 +875,6 @@ async function changeOne({ client, calendarUrl }, { label, title, stepDays, occu
     before, calledAt, raises, place, pairs: after.map(block => [before.find(b => editedKey(b) === editedKey(block)) ?? series, block]),
   });
 
-  // The expansion.
   const shown = shownAfter.get(key);
   const [toldTimes, toldRest] = [true, false].map(isStart => told.filter(line => (nameOf(line) === 'DTSTART') === isStart));
   report(strict, `${label}: the server's expansion shows the change`, shown !== undefined &&
@@ -2533,7 +2426,6 @@ async function printSplit(raw, records, { window, idLine }) {
     .sort((a, b) => a.start.localeCompare(b.start)).forEach(({ line }) => console.log(line));
 }
 
-/** Call one of the two tools with `fromOccurrence` and print the class of its answer. */
 async function callFrom(client, tool, record, from, args = {}) {
   if (!isMinted(new URL('.', record.url).href)) throw new Error('refusing a write outside a collection this probe minted');
   const answer = await callTool(client, tool, { eventId: record.url, fromOccurrence: isoOf(keyOf(from)), ...args });
@@ -2562,7 +2454,6 @@ async function newSeriesOf({ calendarUrl }, answer, known) {
   return url && { url };
 }
 
-/** Say whether a delete's answer gives the record as it was before. */
 function sayPrevious({ data }) {
   let previous;
   try {
@@ -3073,7 +2964,6 @@ async function runReceived(client, calendarUrl) {
   printCleanupCommand();
 }
 
-/** `tool`, `app`, `raw2` to `raw4`, `raw6`, `raw7`, `split`, `delete1`, `guests` and `received` need the built server; `raw`, `raw5`, `invite` and `invite3` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {

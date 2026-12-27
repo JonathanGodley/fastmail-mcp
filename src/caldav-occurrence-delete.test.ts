@@ -79,7 +79,6 @@ async function deletes(stored: string, starts: string[], occurrence: string, opt
   return { ...server, result, sent, blocks, text: deleteCalendarEventContent(result, '')[0].text };
 }
 
-/** Refused before anything is written. */
 async function refuses(stored: string, starts: string[], occurrence: string, message: RegExp | string, options: ServerOptions = {}) {
   const server = makeServer(stored, starts, options);
   await assert.rejects(() => server.client.deleteCalendarEvent(UID, occurrence), (err: unknown) => {

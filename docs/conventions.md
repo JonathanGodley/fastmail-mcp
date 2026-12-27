@@ -473,7 +473,7 @@ input. `src/approval-preview.ts` puts them there
   cannot read (shown as `4_unreadable_guests`, on a delete too). A calendar that is not found,
   a plan that cannot be made, and a write the preview shows as refused all ask. A refusal the
   preview does not look for (an end before the start, say, with a repeat rule or without) gets
-  no decision, and the write then refuses. A reminder by email goes to this account alone, so it is not counted. Claude Code lets a call run when a hook fails and no `ask` rule
+  no decision, and the write then refuses. Claude Code lets a call run when a hook fails and no `ask` rule
   matches, so a hook entry for a tool on the `allow` list carries `onFailure: "block"`
   (measured, in the issue).
 - **This is not a confirmation step for the model.** A flag such as `allowEntryReplace` records

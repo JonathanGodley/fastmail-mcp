@@ -4,11 +4,10 @@
 // `zoneOffsetMsAt`.
 //
 // Where the zone follows one yearly rule across the event's span, it writes the block the Fastmail
-// web app stores (measured 2026-12-25, #146): a part per change with a yearly RRULE, or one part
-// for a zone that keeps one offset. The app's LAST-MODIFIED is the stamp of its server's zone data
-// and is left out. Elsewhere it emits one explicit, RRULE-free observance per offset change inside
-// the span, plus the observance already in force when the span starts. Either way the block
-// resolves to the zone's offset for every instant the event touches.
+// web app stores (#146); elsewhere it emits one explicit, RRULE-free observance per offset change
+// inside the span, plus the observance already in force when the span starts. Which zones get which,
+// and how the block differs from the app's, is in docs/conventions.md, "The form of a definition".
+// Either way the block resolves to the zone's offset for every instant the event touches.
 
 import { zoneOffsetMsAt, InvalidInputError, utcMsFromComponents, canonicalZoneName } from './coerce.js';
 import { foldICalLine } from './ical-fold.js';

@@ -21,9 +21,8 @@
 // calendar-data is absent, self-closed, empty or text (and its VEVENT count). Those separate the
 // two cases a fix has to keep apart: data holding no VEVENT, and a failed calendar-data property.
 //
-// Why raw PUT: this server cannot create a repeating event, so both series are PUT over bare
-// `fetch`. Times are Australia/Sydney in June 2027 (standard time, no transition nearby), with a
-// matching VTIMEZONE, the shape the Fastmail client writes.
+// Both series are PUT over bare `fetch`. Times are Australia/Sydney in June 2027 (standard time, no
+// transition nearby), with a matching VTIMEZONE, the shape the Fastmail client writes.
 //
 // Writes: one temporary collection made by MKCALENDAR (no fallback to a real calendar) holding
 // the two synthetic series (no attendees or organizer, so nothing is mailed); the finally block

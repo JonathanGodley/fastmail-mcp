@@ -1021,7 +1021,6 @@ function startLineOf(block: string): string | undefined {
  */
 const expandedMs = (key: OccurrenceKey) => (key.kind === 'date' ? msFromICalDateTime(`${key.date}T000000`) : key.ms);
 
-/** Whether the server's expansion would list only one of two occurrences with these starts. */
 const startsTogether = (a: OccurrenceKey | undefined, b: OccurrenceKey | undefined) => a !== undefined && b !== undefined && expandedMs(a) === expandedMs(b);
 
 /** Whether two date lines have the same text after their names, and so one moment: a check that spares a zone conversion for each. */
@@ -1370,7 +1369,10 @@ function shiftedLine(line: string, series: DatePropertyFrame, byMs: number, newS
   return values.includes(undefined) ? undefined : `${newHead}:${values.join(',')}`;
 }
 
-/** Each of a series' exclusions as one line, a list of them split. */
+/**
+ * Each of a series' exclusions as one line, a list of them split. A date alone excludes nothing from
+ * a timed series (measured).
+ */
 const exclusionLines = (master: string): string[] => valueLines(master, 'EXDATE');
 
 const valueLines = (block: string, name: string): string[] => parseAllICalProperties(block, name).flatMap((line) => {
@@ -1466,7 +1468,6 @@ function refuseMixedForms(block: string, what: 'This event' | 'An edited occurre
     + `${advice ?? `Pass both start and end, as ${mixed.start === 'a date' ? 'dates' : 'times'}`}. Nothing was changed.`);
 }
 
-/** The value of a stored line, without the space around it. */
 const lineValue = (line: string) => line.slice(findValueBoundary(line) + 1).trim();
 
 /**
@@ -1717,7 +1718,6 @@ interface KindSwitch {
 
 interface OtherDates {
   count: number;
-  /** Set where there can be more than were counted. */
   atLeast?: true;
   /** The first of them: the date a listing showed, and the one it is on now. */
   first: Array<{ of: string; start: string }>;
@@ -1756,7 +1756,6 @@ interface WholeSeriesChange {
   /** The series' first start before and after the change, as a read shows it. */
   firstStart: { before: string; after: string };
   dropped?: DroppedParts;
-  /** Nothing asked for differs from what is stored. */
   unchanged?: true;
   /** See `describeFixedLength`; set where the call gave a time or a rule. */
   lengthNote?: string;
@@ -2733,7 +2732,6 @@ function hasOtherInReach(blocks: string[], { master, rule, at }: SteppableSeries
     return !isNamed(block, targetMs) && start !== undefined && isNear(expandedMs(start));
   });
   if (isEditedNear) return true;
-  // A date alone excludes nothing from a timed series (measured).
   const isAllDay = startsOnADate(master);
   const names = [...exclusionLines(master).filter(line => isAllDay || describeDateProperty(line).frame !== 'date'),
     ...edited.map(block => parseAllICalProperties(block, 'RECURRENCE-ID')[0])];
@@ -2749,11 +2747,9 @@ function hasOtherInReach(blocks: string[], { master, rule, at }: SteppableSeries
 
 /**
  * Cut a series before one of its occurrences, as the web app's "This and all future occurrences"
- * does (measured, docs/fastmail-action-availability.md, under that heading). A counted rule ends
- * after the occurrences before that one; a rule with an end date at the previous occurrence while
- * that one is not deleted; any other on the day before. Which side a deleted or edited occurrence
- * is on goes by the occurrence it stands for, wherever it starts itself. The series is one
- * `steppableSeries` takes, with a number that can be raised.
+ * does (measured, docs/fastmail-action-availability.md, under that heading). Which side a
+ * deleted or edited occurrence is on goes by the occurrence it stands for, wherever it starts
+ * itself. The series is one `steppableSeries` takes, with a number that can be raised.
  */
 function cutSeries(stored: string, { master, overrides }: RuledSeries, { resolved, shown }: Pick<ProvenOccurrence, 'resolved' | 'shown'>, configuredZone: string, refuse: (reason: string) => InvalidInputError, verb: 'change' | 'delete'): SeriesCut {
   const steppable = steppableSeries([master], configuredZone);
@@ -2780,7 +2776,6 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, { resolve
   };
   const isLaterBlock = (block: string) => hasRecurrenceId(block) && isLater(parseAllICalProperties(block, 'RECURRENCE-ID')[0]);
   const exclusions = exclusionLines(master);
-  // A date alone excludes nothing from a timed series (measured).
   const deleted = new Set(exclusions.flatMap((line) => { const key = placedKey(line); return key?.kind === resolved.target.kind ? [expandedMs(key)] : []; }));
   const instantOf = (wallMs: number) => (at.zone === undefined ? wallMs : resolveCalendarInstantMs(formatWallClockIso(wallMs), at.zone));
   let previousMs = 0;
@@ -3155,7 +3150,6 @@ interface ProvenOccurrence {
   currentStart: OccurrenceKey;
   /** The server's expansion around both, by `occurrenceMapKey`. */
   shown: Map<string, string>;
-  /** The series' own block, as stored. */
   master: string;
 }
 
@@ -8125,15 +8119,12 @@ export interface WritePlan {
   /** Set when the write is for every occurrence of a series (#146); the times are as a read shows them. */
   series?: {
     firstStart: { before: string; after: string };
-    /** The call takes the repeat rule off, leaving one event. */
     stopsRepeating?: true;
     dropped?: DroppedParts;
-    /** The write is a delete of a series create_calendar_event would not make again. */
     notRemakeable?: true;
     /** The write is for one occurrence and every later one: `firstStart` is that one's, and `now` where it is, if a change has moved it. */
     from?: FromOccurrence & { now?: string };
   } & SeriesShift;
-  /** The call will write nothing. */
   unchanged?: NoChange;
   /** The repeat rule the call sets, a time in `until` on the event's own clock, in `untilZone`. */
   repeats?: { rule: CalendarRecurrenceRule; untilZone?: string };
@@ -9209,7 +9200,6 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
     data = replaceICalProperty(data, property, line);
   };
 
-  // timeZone validation (#157), before any patching.
   let callerZone: string | undefined;
   if (fields.timeZone !== undefined) {
     callerZone = changedEventCallerZone(fields.timeZone, originalVevent);
@@ -9390,7 +9380,6 @@ function occurrenceMismatch(
   return changed ? 'shows another occurrence of the series changed too' : undefined;
 }
 
-/** Whether two readings of a series around the same occurrences are the same. */
 const isSameListing = (before: Map<string, string>, after: Map<string, string>) =>
   before.size === after.size && [...before].every(([key, shown]) => after.get(key) === shown);
 
@@ -10265,7 +10254,6 @@ export class CalDAVCalendarClient {
     let { data } = patched;
     const fold = (line: string) => foldICalLine(line, lineEnding);
     let repeats: WritePlan['repeats'];
-    /** The start of an event made to repeat. */
     let seriesStartLine: string | undefined;
     let lengthNote: string | undefined;
     if (rule) {
@@ -10598,9 +10586,8 @@ export class CalDAVCalendarClient {
    * change, and the original ends before them, as in the web app.
    *
    * THE NEW SERIES IS WRITTEN FIRST, and the original is cut only once a read has shown it stored, so
-   * that no failure leaves the later occurrences nowhere. After a lost answer the cut may still land,
-   * and taking the new series away could then remove them for good; docs/conventions.md ("A change
-   * from one occurrence on") says when it is taken back.
+   * that no failure leaves the later occurrences nowhere. When the new one is taken back, and why not
+   * after a lost answer, is in docs/conventions.md ("A change from one occurrence on").
    */
   private async updateFromOccurrence(
     client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields, asked: AskedOfSeries,
@@ -10945,10 +10932,9 @@ export class CalDAVCalendarClient {
 
   /**
    * Change one occurrence of a repeating event (#146): its own block is patched, or one is added,
-   * and every block carries the same SEQUENCE afterwards, raised where the web app raises it. The server's expansion around the occurrence,
-   * where it was and where it goes, is read before and after, and a write after which it does not
-   * show exactly the change is undone. A write that gave an error may have been stored all the
-   * same, so it is judged by the same reading, and never undone.
+   * and every block carries the same SEQUENCE afterwards, raised where the web app raises it. The
+   * server's expansion around the occurrence, where it was and where it goes, is read before and
+   * after, and `settleOccurrenceWrite` judges the write by the two.
    */
   private async updateOneOccurrence(
     client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields,
@@ -11569,7 +11555,6 @@ export class CalDAVCalendarClient {
         etag = held?.etag;
       }
       if (!etag) return undefined;
-      // Neither its answer nor its failure says what is stored; the read does.
       await put({ ...object, data: record.before, etag }).catch(() => undefined);
       return text((await readRecord())?.data) === text(record.before) ? 'was put back as it was' : undefined;
     } catch {

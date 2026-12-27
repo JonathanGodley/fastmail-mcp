@@ -1,12 +1,9 @@
 // What this probe settles
 // -----------------------
 // What Fastmail's OWN clients write on the wire when a user authors a calendar event —
-// the raw stored iCalendar, fetched back untouched. docs/fastmail-action-availability.md
-// is extended by measurement, never by inference from a role's name, and #165 lists the
-// shapes still unmeasured (UNTIL and BYDAY recurrence forms, a DST-spanning all-day
-// event, a whole-series edit). The workflow: the operator authors events in a Fastmail
-// client with distinctive titles, then this dumps each matching resource's calendar-data
-// exactly as stored, so the client-authored byte-shape can be recorded.
+// the raw stored iCalendar, fetched back untouched, for docs/fastmail-action-availability.md
+// (#165). The operator authors events in a Fastmail client with distinctive titles, then
+// this dumps each matching resource's calendar-data exactly as stored.
 //
 // Usage (via the token launcher, which injects the CalDAV app password):
 //
