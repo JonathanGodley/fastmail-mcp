@@ -1406,8 +1406,8 @@ function withoutVEvents(icalData: string, drop: (block: string) => boolean): str
   return lines.join(detectLineEnding(icalData));
 }
 
-/** Where the end a repeat rule states is, in its value alone: a parameter can have the same name. */
-const RULE_END_RE = /((?:^|;)UNTIL=)([^;]*)/i;
+/** Where the end a repeat rule states is, in its value alone: a parameter can have the same name. A part can have a space before it. */
+const RULE_END_RE = /((?:^|;)\s*UNTIL=)([^;]*)/i;
 
 /** `line`, an RRULE one, with the end its rule states replaced. */
 function withRuleEnd(line: string, end: string): string {
@@ -2687,7 +2687,7 @@ function seriesExtent(blocks: string[], configuredZone: string): { from?: number
   const { steppable, isEnded } = seriesSteps(blocks, configuredZone);
   const last = steppable && lastOccurrence(steppable.rule, steppable.at);
   // An end this server cannot step to is in some zone, and a day past its date is after it in any.
-  const until = /(?:^|;)UNTIL=(\d{8})/i.exec(parseICalValue(master, 'RRULE') ?? '')?.[1];
+  const until = /^\d{8}/.exec(RULE_END_RE.exec(parseICalValue(master, 'RRULE') ?? '')?.[2].trim() ?? '')?.[0];
   const end = last?.kind === 'last' ? resolveCalendarInstantMs(last.start, steppable!.at.zone ?? 'UTC')
     : isEnded ? -Infinity : until !== undefined ? msFromICalDateTime(`${until}T000000`) + 2 * DAY_MS : undefined;
   return { from: Math.min(...all), ...(end === undefined ? {} : { to: Math.max(end, ...all) }) };
@@ -7706,7 +7706,7 @@ function invitationOver(stored: string, reading: string, configuredZone: string,
   const blocks = extractVEventBlocks(reading);
   const master = blocks.find(block => !hasRecurrenceId(block))!;
   const ends = blocks.map(block => veventEnd(withItsDates(block), configuredZone, nowMs).endMs);
-  const hasEnd = /(?:^|;)(?:COUNT|UNTIL)=/i.test(parseICalValue(master, 'RRULE') ?? '');
+  const hasEnd = /(?:^|;)\s*(?:COUNT|UNTIL)=/i.test(parseICalValue(master, 'RRULE') ?? '');
   if (!hasEnd || ends.some(end => end !== undefined && end >= nowMs)) return { ended: false };
   const msOf = (key: OccurrenceKey | undefined) => (key === undefined ? NaN : expandedMs(key));
   const lengths = blocks.map((block, i) => (ends[i] ?? NaN) - msOf(expandedStart(block, true)));

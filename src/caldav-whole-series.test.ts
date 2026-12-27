@@ -595,6 +595,8 @@ describe('update_calendar_event series: a move', () => {
     assert.equal(await ruleAfter(until('20270130T220000Z'), { end: '2027-01-07T11:00:00' }), 'RRULE:FREQ=WEEKLY;UNTIL=20270130T220000Z');
     const odd = swapped(SERIES, { RRULE: 'RRULE:UNTIL=20270130T220000Z;FREQ=WEEKLY;WKST=SU' });
     assert.equal(await ruleAfter(odd, { start }), 'RRULE:UNTIL=20270131T125959Z;FREQ=WEEKLY;WKST=SU');
+    const spaced = swapped(SERIES, { RRULE: 'RRULE: UNTIL=20270130T220000Z;FREQ=WEEKLY' });
+    assert.equal(await ruleAfter(spaced, { start }), 'RRULE: UNTIL=20270131T125959Z;FREQ=WEEKLY');
     // A bare date on a timed series, and a last day whose end falls in the year 10000 in UTC.
     assert.equal(await ruleAfter(until('20270130'), { start }), 'RRULE:FREQ=WEEKLY;UNTIL=20270130T125959Z');
     const newYork = until('99991231T100000Z').map(l => l.replace(SYDNEY, 'America/New_York'));
