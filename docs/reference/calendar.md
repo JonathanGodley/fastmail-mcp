@@ -624,6 +624,7 @@ The new series keeps an end date, or has the number of occurrences that were lef
 - a series someone else organises;
 - a rule `create_calendar_event` could not make, since the occurrences before the cut cannot then be worked out;
 - a deleted or edited occurrence stored in a form that cannot be placed before or after the cut;
+- a change that leaves the first occurrence of the new series ending after the year 9999: pass an earlier `start`, or both `start` and `end`;
 - what [a change of the whole series](#changing-or-deleting-a-whole-series) refuses.
 
 **When a change lands only in part.** The new series is written first and read back, and the original is ended only after that, so the later occurrences are never missing from both. What the caller is told:

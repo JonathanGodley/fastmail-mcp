@@ -72,6 +72,133 @@ describe('the record of the series a change makes', () => {
   });
 });
 
+describe('a cut that would leave the first occurrence of the new series ending after the year 9999', () => {
+  const UTC_STARTS = ['20270106', '20270113', '20270120', '20270127', '20270203'].map(day => `${day}T220000Z`);
+  const DATES = ['20270107', '20270114', '20270121', '20270128', '20270204'];
+  /** The series with its own start and end or length, which the stub server lists by a length it can count with. */
+  const ending = (start: string, ...ends: string[]) => with_(with_(UNLISTED, 'DTSTART', start), 'DURATION', ...ends);
+  const START = at('DTSTART', '20270107T090000');
+  const FORMS: Array<{ what: string; start?: string; end: string; starts?: string[]; from?: string }> = [
+    { what: 'an end in UTC', end: 'DTEND:99991231T230000Z' },
+    { what: 'an end in the series\' zone', end: at('DTEND', '99991231T230000') },
+    { what: 'an end in another zone', end: 'DTEND;TZID=America/New_York:99991231T060000' },
+    { what: 'a length in days', end: 'DURATION:P2912060D' },
+    { what: 'a length in hours', end: 'DURATION:PT69889440H' },
+    { what: 'a series in UTC', start: 'DTSTART:20270106T220000Z', end: 'DTEND:99991231T230000Z', starts: UTC_STARTS },
+    { what: 'a series with no zone', start: 'DTSTART:20270107T090000', end: 'DTEND:99991231T230000' },
+    { what: 'an all-day series', start: 'DTSTART;VALUE=DATE:20270107', end: 'DTEND;VALUE=DATE:99991231', starts: DATES, from: '2027-01-28' },
+    { what: 'an all-day series with a length', start: 'DTSTART;VALUE=DATE:20270107', end: 'DURATION:P2912060D', starts: DATES, from: '2027-01-28' },
+  ];
+  const far = ({ start = START, end, starts = THURSDAYS, from = FOURTH }: Omit<typeof FORMS[number], 'what'>) => {
+    const listed = with_(ending(start, start.includes('VALUE=DATE') ? 'DURATION:P1D' : 'DURATION:PT1H'), 'RRULE', 'RRULE:FREQ=WEEKLY');
+    const { client, writes } = serverOf(record([ending(start, end)]), { starts, lists: record([listed]) });
+    return {
+      writes,
+      update: (fields: UpdateEventFields) => client.updateCalendarEvent(UID, { fromOccurrence: from, ...fields }),
+      planned: (fields: UpdateEventFields) => client.planCalendarUpdate(UID, { fromOccurrence: from, ...fields }),
+      remove: () => client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: from }),
+    };
+  };
+  const timesIn = (body: string[] | undefined) => eventBlocks(body!.join('\r\n'))[0].filter(line => /^(DTSTART|DTEND|DURATION)/.test(line));
+  const REFUSED = {
+    name: 'InvalidInputError',
+    message: '"Planning" is a repeating event, but one occurrence of it and every later one cannot be changed here: the first occurrence of the new series would end after the year 9999. '
+      + 'Pass an earlier start, or both start and end. Nothing was changed.',
+  };
+
+  for (const { what, ...form } of FORMS) {
+    it(`is refused with nothing written: ${what}`, async () => {
+      const { update, planned, writes } = far(form);
+      await assert.rejects(update({ title }), REFUSED);
+      await assert.rejects(planned({ title }), REFUSED);
+      assert.deepEqual(writes, []);
+    });
+  }
+
+  it('is refused as that, and goes by what the call gives or deletes, though the calendar server lists that occurrence with an end past it', async () => {
+    const lists = record([with_(ending(START, 'DURATION:PT1H'), 'RRULE', 'RRULE:FREQ=WEEKLY')]);
+    for (const listed of ['DTEND:100000121T230000Z', 'DURATION:PT251607171600S']) {
+      const served = () => makeSeriesServer(record([ending(START, 'DTEND:99991231T230000Z')]), {
+        starts: THURSDAYS, shows: () => expand(lists, THURSDAYS, -Infinity, Infinity).map(block => with_(block, 'DTEND', listed)),
+      });
+      const [refused, changed, ended] = [served(), served(), served()];
+      await assert.rejects(refused.client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, title }), REFUSED, listed);
+      await changed.client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, start: '2027-01-28T10:00:00', end: '2027-01-28T11:00:00' });
+      await ended.client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: FOURTH });
+      assert.deepEqual([refused, changed, ended].map(({ writes }) => writes.map(write => write.method)), [[], ['create', 'update'], ['update']], listed);
+    }
+  });
+
+  it('is refused at the last day of the year 9999 of an all-day series, one with no end, or an end before its start, included', async () => {
+    const starts = ['99991210', '99991217', '99991224', '99991231'];
+    for (const ends of [['DTEND;VALUE=DATE:99991211'], ['DTEND;VALUE=DATE:99991209'], []]) {
+      const series = ending('DTSTART;VALUE=DATE:99991210', ...ends);
+      const { client, writes } = serverOf(record([series]), { starts, lists: record([with_(ending('DTSTART;VALUE=DATE:99991210', 'DURATION:P1D'), 'RRULE', 'RRULE:FREQ=WEEKLY')]) });
+      await assert.rejects(client.updateCalendarEvent(UID, { fromOccurrence: '9999-12-31', title }), REFUSED, ends[0]);
+      assert.deepEqual(writes, []);
+    }
+  });
+
+  it('is not what a series whose length cannot be read is refused as', async () => {
+    const { update, writes } = far({ end: 'DURATION:SOON' });
+    await update({ title });
+    assert.deepEqual(timesIn(writes[0].body), [at('DTSTART', '20270128T090000'), 'DURATION:SOON']);
+  });
+
+  it('is refused with a new start alone, whether the stored length or the start is what is too much', async () => {
+    for (const end of ['DTEND:99991231T120000Z', at('DTEND', '99991231T230000')]) {
+      const { update, writes } = far({ end });
+      await assert.rejects(update({ start: '2027-01-28T10:00:00' }), REFUSED, end);
+      assert.deepEqual(writes, []);
+    }
+    for (const end of ['DURATION:PT1H', 'DURATION:P1D']) {
+      const { update, writes } = far({ end });
+      await assert.rejects(update({ start: '9999-12-31T23:30:00' }), REFUSED, end);
+      assert.deepEqual(writes, []);
+    }
+    const shorter = fourth(AT_ITS_OWN, 'DURATION:PT10M', 'SUMMARY:Planning');
+    await assert.rejects(plan(record([SERIES, shorter]), { start: '9999-12-31T23:30:00' }), REFUSED);
+  });
+
+  it('takes both a start and an end, and tells of the length there was', async () => {
+    for (const [form, given, times, before] of [
+      [{ end: 'DTEND:99991231T120000Z' }, { start: '2027-01-28T10:00:00', end: '2027-01-28T11:00:00' }, [at('DTSTART', '20270128T100000'), 'DURATION:PT1H'], '2912071 days 14 hours'],
+      [FORMS[7], { start: '2027-01-28', end: '2027-01-30' }, ['DTSTART;VALUE=DATE:20270128', 'DURATION:P2D'], '2912071 days'],
+    ] as const) {
+      const { update, writes } = far(form);
+      assert.equal((await update(given)).series!.length!.before, before);
+      assert.deepEqual(timesIn(writes[0].body), times);
+    }
+  });
+
+  it('takes a start early enough for the end to be in the year 9999, as the refusal says', async () => {
+    const { update, writes } = far({ end: 'DTEND:99991231T120000Z' });
+    await update({ start: '2027-01-01T09:00:00' });
+    assert.deepEqual(timesIn(writes[0].body), [at('DTSTART', '20270101T090000'), 'DURATION:PT69889718H']);
+  });
+
+  it('goes on with an end that is still in the year 9999, in the form it was stored in', async () => {
+    const { update, writes } = far({ end: 'DTEND:99991210T120000Z' });
+    await update({ title });
+    assert.deepEqual(timesIn(writes[0].body), [at('DTSTART', '20270128T090000'), 'DTEND:99991231T120000Z']);
+  });
+
+  it('leaves the end of the original as it is stored, where both start and end are passed or the later ones are deleted', async () => {
+    for (const { what, ...form } of FORMS) {
+      const [cut, ended] = [far(form), far(form)];
+      await cut.update(what.includes('all-day') ? { start: '2027-01-28', end: '2027-01-29' } : { start: '2027-01-28T10:00:00', end: '2027-01-28T11:00:00' });
+      await ended.remove();
+      for (const written of [cut.writes[1], ended.writes[0]]) assert.deepEqual(timesIn(written.body), [form.start ?? START, form.end], what);
+    }
+  });
+
+  it('says that nothing changes where the call passes what the series has', async () => {
+    const { update, writes } = far({ end: 'DTEND:99991231T120000Z' });
+    assert.deepEqual((await update({ title: 'Planning' })).unchanged, { of: 'series' });
+    assert.deepEqual(writes, []);
+  });
+});
+
 describe('what the occurrence a change starts at keeps, where it was edited by itself', () => {
   const keeps = async (blocks: string[][], fields: UpdateEventFields, options?: Options) => {
     const keep = (await plan(record(blocks), fields, options)).from!.keeps;
@@ -101,11 +228,6 @@ describe('what the occurrence a change starts at keeps, where it was edited by i
     assert.deepEqual(await keeps([UNLISTED, fourth(later, 'DURATION:SOON', 'SUMMARY:Planning')], { start: '2027-01-28T10:00:00' }, { lists: record([SERIES, fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')]) }), { what: ['start'] });
     assert.deepEqual(await keeps([with_(UNLISTED, 'DURATION', 'DURATION:SOON'), fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')], { start: '2027-01-28T10:00:00', end: '2027-01-28T11:00:00' },
       { lists: record([SERIES, fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')]) }), { what: ['start'] });
-  });
-
-  it('is its start where the first occurrence of the series now ends after the year 9999', async () => {
-    const own = fourth(at('DTSTART', '20270128T091500'), 'DURATION:PT10M', 'SUMMARY:Planning');
-    assert.deepEqual(await keeps([SERIES, own], { start: '9999-12-31T23:30:00' }), { what: ['start'] });
   });
 
   it('is nothing where it is named by a day its zone skipped, and a move takes the start of the series to another', async () => {

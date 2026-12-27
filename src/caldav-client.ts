@@ -1260,12 +1260,20 @@ function occurrenceBlock(master: string, resolved: ResolvedOccurrence, expandedB
 /** The end line of a timed event from `startMs` to `endMs`, in the form the stored `endLine` has. */
 function timedEndLine(endLine: string, startMs: number, endMs: number): string {
   const end = describeDateProperty(endLine);
-  if (end.frame === 'utc') return `DTEND:${icalUtc(endMs)}`;
+  if (end.frame === 'utc' && endMs < MAX_SPAN_END_MS) return `DTEND:${icalUtc(endMs)}`;
   const zone = end.frame === 'zoned' ? normalizeZoneForComparison(end.tzid!) : undefined;
   const clock = zone !== undefined && isUsableTimezone(zone) ? plainClockIn(endMs, zone) : undefined;
   if (clock !== undefined && WALL_CLOCK_ISO_RE.test(clock)) return `DTEND;TZID=${extractTzidParam(endLine)}:${clock.replace(/[-:]/g, '')}`;
-  // No clock in its zone names this end (the second pass of a repeated hour): a length does.
+  // No clock in its zone names this end (the second pass of a repeated hour, or a year past 9999): a length does.
   return durationLine(endMs - startMs, false);
+}
+
+/** The end line of an occurrence of a series from `startMs` to `endMs`, in the form the stored `endLine` has, or a length where none names an end past the year 9999. */
+function movedEndLine(endLine: string, series: DatePropertyFrame['frame'], startMs: number, endMs: number): string {
+  const isPast = endMs >= MAX_SPAN_END_MS;
+  if (series === 'date') return isPast ? durationLine(endMs - startMs, true) : `DTEND;VALUE=DATE:${icalUtc(endMs).slice(0, 8)}`;
+  if (!isPast && series === 'floating' && describeDateProperty(endLine).frame === 'floating') return `DTEND:${icalUtc(endMs).slice(0, -1)}`;
+  return timedEndLine(endLine, startMs, endMs);
 }
 
 // ---- a whole series (#146) ----
@@ -1519,6 +1527,12 @@ function lengthAsStored(block: string): number | undefined {
   const from = '2000-01-01T00:00:00Z';
   const end = parseICalDuration(duration, from);
   return end === undefined ? undefined : Date.parse(end) - Date.parse(from);
+}
+
+/** Refuses a new series, `block` its first occurrence, that would start with one ending after the year 9999. A series already stored may have such an end. */
+function refuseLateEnd(block: string, unchanged: boolean, refuse: (reason: string) => InvalidInputError): void {
+  if (unchanged || blockTimes(block) !== undefined || lengthAsStored(block) === undefined) return;
+  throw refuse('the first occurrence of the new series would end after the year 9999. Pass an earlier start, or both start and end');
 }
 
 function lengthInWords(lengthMs: number | undefined): string {
@@ -2652,6 +2666,7 @@ function planWholeSeries(
   const sharedStarts = !(moves || rule) ? undefined : countSharedStarts(blocks, next, moves ? 'move' : 'rule', request.fromOccurrence ? 'fromOccurrence' : 'series', configuredZone, refuse);
   const raises = endsRepeat || next.some((b, i) => raisesNumber(blocks[i], b));
   const unchanged = !raises && next.every((b, i) => quietState(b, login) === quietState(blocks[i], login));
+  if (from) refuseLateEnd(block, unchanged, refuse);
   const now = raises ? icalNow() : undefined;
   const sequence = raisedSequence(blocks)! - (raises ? 0 : 1);
   let data = organisedBlocks(editVEvents(stored, (_, i) => numberedBlock(next[i], sequence, now, lineEnding)), people.mail);
@@ -2802,6 +2817,14 @@ function hasOtherInReach(blocks: string[], { master, rule, at }: SteppableSeries
   return isFound;
 }
 
+/** `occurrenceEndMs` for the occurrence a series is cut at, all-day ones that end past the year 9999 included. */
+function laterEndMs(master: string, clock: string, startMs: number, configuredZone: string): number | undefined {
+  const { frame } = describeDateProperty(parseAllICalProperties(master, 'DTSTART')[0]);
+  const endMs = occurrenceEndMs(master, clock, frame === 'zoned' || frame === 'utc' ? configuredZone : 'UTC');
+  // An end no later than the start is read as a day.
+  return endMs ?? (frame === 'date' ? startMs + (blockTimes(master)?.lengthMs || DAY_MS) : undefined);
+}
+
 /**
  * Cut a series before one of its occurrences, as the web app's "This and all future occurrences"
  * does (measured, docs/fastmail-action-availability.md, under that heading). Which side a
@@ -2883,11 +2906,9 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, { resolve
     // One that cannot be read goes on as it is, for the call to replace.
     if (endLine !== undefined && !unreadableSide(master)) {
       refuseMixedForms(master, 'This event', 'Change the series first, passing both start and end with series: true');
-      const endsAt = occurrenceEndMs(master, chosenClock, frame === 'zoned' || frame === 'utc' ? configuredZone : 'UTC');
+      const endsAt = laterEndMs(master, chosenClock, targetMs, configuredZone);
       if (endsAt === undefined) throw refuse('its end cannot be read');
-      const isFloating = frame === 'floating' && describeDateProperty(endLine).frame === 'floating';
-      block = replaceICalProperty(block, 'DTEND', fold(frame === 'date' ? `DTEND;VALUE=DATE:${icalUtc(endsAt).slice(0, 8)}`
-        : isFloating ? `DTEND:${icalUtc(endsAt).slice(0, -1)}` : timedEndLine(endLine, targetMs, endsAt)));
+      block = replaceICalProperty(block, 'DTEND', fold(movedEndLine(endLine, frame, targetMs, endsAt)));
       // Here an end would give the later ones another length, so it is a length, as a changed start of a series has.
       if (zoneState(startLine) === zoneState(endLine) && clockChangeIn(block) !== undefined) block = withLength(block, endsAt - targetMs);
     }
@@ -10870,8 +10891,8 @@ export class CalDAVCalendarClient {
       throw notAnOccurrence(action, title, named);
     }
     const master = blocks.find(b => !hasRecurrenceId(b))!;
-    // A delete makes no block, so an end that cannot be read does not stop it.
-    const block = editedAt !== undefined ? blocks[editedAt] : action === 'delete' ? master
+    // A delete makes no block, nor does a cut, so an end that cannot be read does not stop either.
+    const block = editedAt !== undefined ? blocks[editedAt] : ['delete', 'update-from', 'delete-from'].includes(action) ? master
       : occurrenceBlock(givesEnd && unreadableSide(master) ? removeAllICalProperties(master, 'DTEND') : master, resolved, expandedBlock, configuredZone);
     return { named, resolved, series, editedAt, master, block, currentStart, shown: around.shown };
   }
