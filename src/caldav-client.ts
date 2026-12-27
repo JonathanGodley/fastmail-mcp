@@ -989,7 +989,7 @@ function resolveOccurrence(
 /** Where a block of a series starts, by the date it is on where it is all-day; undefined where that cannot be read, a clock with no zone included unless the series `isFloating`. */
 function blockStart(block: string, isFloating: boolean): OccurrenceKey | undefined {
   if (isDayStoredAsClock(block) && expandedStart(block, isFloating) === undefined) return undefined;
-  const line = parseAllICalProperties(withItsDates(block), 'DTSTART')[0];
+  const line = startLineOf(withItsDates(block));
   return line === undefined ? undefined : isFloating ? placedKey(line) : readOccurrenceKey(line);
 }
 
@@ -999,14 +999,19 @@ function expandedStart(block: string, isFloating: boolean): OccurrenceKey | unde
   return placedKey(parseAllICalProperties(block, 'DTSTART')[0]);
 }
 
-/** Where a day or a time that does not exist would fall if it ran over into the next, which is where the server may list it; undefined for any other start. */
-function overrunStart(block: string): OccurrenceKey | undefined {
+/**
+ * A block's DTSTART line, with the time of an edited occurrence that does not exist (30 February,
+ * 25:00) written as the one it counts on to, which is where the server lists it (measured). The
+ * server does not count on a date, a clock an all-day occurrence is stored as, or a series' own
+ * start, so those are as stored.
+ */
+function startLineOf(block: string): string | undefined {
   const line = parseAllICalProperties(block, 'DTSTART')[0];
-  if (line === undefined) return undefined;
+  if (line === undefined || !hasRecurrenceId(block)) return line;
   const value = lineValue(line);
-  if (!/^\d{8}(?:T\d{6}Z?)?$/.test(value)) return undefined;
-  const real = formatWallClockIso(msFromICalDateTime(value.length === 8 ? `${value}T000000` : value)).replace(/[-:]/g, '');
-  return placedKey(`${line.slice(0, findValueBoundary(line) + 1)}${value.length === 8 ? real.slice(0, 8) : real}${value.slice(15)}`);
+  if (!/^\d{8}T\d{6}Z?$/.test(value) || isStoredTime(value) || describeDateProperty(line).frame === 'date' || isDayStoredAsClock(block)) return line;
+  const real = formatWallClockIso(msFromICalDateTime(value)).replace(/[-:]/g, '');
+  return `${line.slice(0, findValueBoundary(line) + 1)}${real}${value.slice(15)}`;
 }
 
 /**
@@ -1311,6 +1316,8 @@ function seriesClockAt(ms: number, start: string, zone: string): number | undefi
 /** A line's clock where daylight saving skips it that day, its zone, and the instant it falls at; undefined for any other line. */
 function skippedClock(line: string): { clock: string; zone: string; ms: number } | undefined {
   const d = describeDateProperty(line);
+  // One on no day or at no time is not one daylight saving skips.
+  if (!isStoredTime(d.value)) return undefined;
   const clock = formatICalDate(d.value);
   const zone = d.frame === 'zoned' ? normalizeZoneForComparison(d.tzid!) : undefined;
   if (zone === undefined || clock === undefined || !WALL_CLOCK_ISO_RE.test(clock) || !isUsableTimezone(zone)) return undefined;
@@ -1477,7 +1484,7 @@ function unreadableSide(block: string): 'end' | 'length' | undefined {
 
 /** The start and the elapsed length of an event block, a date or a floating clock counted as UTC. */
 function blockTimes(block: string): { startMs: number; lengthMs: number } | undefined {
-  const line = parseAllICalProperties(block, 'DTSTART')[0];
+  const line = startLineOf(block);
   if (line === undefined || mixedForms(block) || unreadableSide(block)) return undefined;
   const d = describeDateProperty(line);
   const key = readOccurrenceKey(line);
@@ -1760,10 +1767,9 @@ interface DroppedParts {
 const SHOWN_TIME_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})?)?$/;
 
 const UNREADABLE_START = 'an unreadable start';
-const UNREAD_START_ADVICE = 'Delete that occurrence, or give it another start in Fastmail';
 
 const shownStart = (block: string, configuredZone: string): string => {
-  const line = parseAllICalProperties(block, 'DTSTART')[0];
+  const line = startLineOf(block);
   const time = line === undefined ? undefined : classifyWrittenLine(line, configuredZone).time;
   return time !== undefined && SHOWN_TIME_RE.test(time) ? time : UNREADABLE_START;
 };
@@ -1776,7 +1782,7 @@ const shownStart = (block: string, configuredZone: string): string => {
  */
 function movedTo({ resolved, block, editedAt, currentStart, series }: ProvenOccurrence, configuredZone: string): { now?: string } {
   if (editedAt === undefined) return {};
-  const now = currentStart === undefined || (series.frame === 'floating' && !startsOnADate(block)) ? shownStart(block, configuredZone) : displayOccurrence(currentStart, configuredZone);
+  const now = series.frame === 'floating' && !startsOnADate(block) ? shownStart(block, configuredZone) : displayOccurrence(currentStart, configuredZone);
   return now === resolved.display ? {} : { now };
 }
 
@@ -2248,11 +2254,10 @@ function countSharedStarts(before: string[], after: string[], by: 'move' | 'rule
     const shared = new Set(all.filter(({ why }) => why === 'shared').map(({ start }) => start));
     return shared.size || undefined;
   }
-  const { at, why, start } = hidden;
+  const { at, why } = hidden;
   const of = `the edited occurrence of ${shownName(before[at], configuredZone)}`;
   if (why === 'unchecked') {
     const unchecked = `so whether the ${by === 'move' ? 'move' : 'new rule'} would leave it and another occurrence on one start cannot be checked`;
-    if (start === undefined) throw refuse(`the start of ${of} cannot be read, ${unchecked}. ${UNREAD_START_ADVICE}, first`);
     const { steppable, isEnded } = seriesSteps(after, configuredZone);
     throw refuse(steppable || isEnded ? `the start of ${of} cannot be placed among the series' occurrences, ${unchecked}. Give it another start in Fastmail first`
       : `its repeat rule is not one this server can step through, and ${of} has a start of its own, ${unchecked}. Pass recurrenceRule too, with the whole rule the series is to have`);
@@ -2349,8 +2354,8 @@ function planWholeSeries(
   let { data: block } = patched;
   const { startSide, endSide } = patched;
   const frame = describeDateProperty(parseAllICalProperties(master, 'DTSTART')[0] ?? 'DTSTART:');
-  const wallOf = (b: string, prop: string) => {
-    const line = parseAllICalProperties(b, prop)[0];
+  const wallOf = (b: string, prop: 'DTSTART' | 'RECURRENCE-ID') => {
+    const line = prop === 'DTSTART' ? startLineOf(b) : parseAllICalProperties(b, prop)[0];
     return line === undefined ? undefined : seriesWallMs(line, frame);
   };
   const hasOwnStart = (edited: string) => wallOf(edited, 'DTSTART') !== wallOf(edited, 'RECURRENCE-ID');
@@ -2473,9 +2478,9 @@ function planWholeSeries(
   };
   /** For one with no `blockTimes`, though its end or length is in a form that can be read: an end can still be in a zone that cannot be resolved. */
   const unreadOwnTime = (edited: string) => {
-    const start = parseAllICalProperties(edited, 'DTSTART')[0];
+    const start = startLineOf(edited);
     return start !== undefined && placedKey(start) ? unreadOwnSide(edited, 'end')
-      : refuse(`the start of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read. ${UNREAD_START_ADVICE}, first`);
+      : refuse(`the start of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read`);
   };
   const followed = (edited: string): string => {
     let out = edited;
@@ -2492,7 +2497,7 @@ function planWholeSeries(
     }
     const own = blockTimes(edited);
     const starts = wallOf(edited, 'DTSTART');
-    const [startLine, nameLine] = ['DTSTART', 'RECURRENCE-ID'].map(prop => parseAllICalProperties(edited, prop)[0]);
+    const [startLine, nameLine] = [startLineOf(edited)!, parseAllICalProperties(edited, 'RECURRENCE-ID')[0]];
     // By the clock alone, a start in the second pass of a repeated hour would be the first's.
     const isOneMoment = () => isWrittenAlike(startLine, nameLine) || startsTogether(placedKey(startLine), placedKey(nameLine));
     const isAtItsOwn = starts !== undefined && starts === wallOf(edited, 'RECURRENCE-ID') && isOneMoment();
@@ -2509,7 +2514,7 @@ function planWholeSeries(
     const movesToo = isAtItsOwn ? moves : rezones && onOneClock(describeDateProperty(parseAllICalProperties(edited, 'DTSTART')[0] ?? 'DTSTART:'), frame);
     if (rezones && !movesToo) keepStart++;
     if (moves) out = mapICalProperties(out, 'RECURRENCE-ID', line => moved(line));
-    if (movesToo) out = mapICalProperties(out, 'DTSTART', line => (isAtItsOwn ? moved(line) : moved(line, 0, describeDateProperty(line))));
+    if (movesToo) out = mapICalProperties(out, 'DTSTART', () => (isAtItsOwn ? moved(startLine) : moved(startLine, 0, describeDateProperty(startLine))));
     const takesLength = lengthMs !== undefined && followsLength(edited);
     if (takesLength || movesToo) {
       refuseUnreadableOwn(edited);
@@ -3130,14 +3135,10 @@ interface ProvenOccurrence {
   editedAt?: number;
   /** Its block as stored, else the one `occurrenceBlock` makes, or for a delete the series' own. */
   block: string;
-  /** Where it is now, which for an edited one need not be near `resolved.target`; undefined where that cannot be read. */
-  currentStart?: OccurrenceKey;
-  /** `resolved.target`, and where the server lists it now, as far as that is known. */
-  places: OccurrenceKey[];
-  /** The server's expansion around those, by `occurrenceMapKey`. */
+  /** Where it is now, which for an edited one need not be near `resolved.target`. */
+  currentStart: OccurrenceKey;
+  /** The server's expansion around both, by `occurrenceMapKey`. */
   shown: Map<string, string>;
-  /** The record that listing was completed from: without this one where its start cannot be read, which would keep any hidden one from being worked out. */
-  record: string;
   /** The series' own block, as stored. */
   master: string;
 }
@@ -7563,7 +7564,7 @@ function veventEnd(vevent: string, configuredZone: string, nowMs: number): { end
   };
   let end: { iso: string; zone: string | null } | undefined;
   const dtend = parseAllICalProperties(vevent, 'DTEND')[0];
-  const dtstart = parseAllICalProperties(vevent, 'DTSTART')[0];
+  const dtstart = startLineOf(vevent);
   const start = dtstart === undefined ? undefined : sideOf(dtstart);
   if (dtend !== undefined) {
     end = sideOf(dtend);
@@ -10729,8 +10730,7 @@ export class CalDAVCalendarClient {
    * server works out is itself the evidence that both read the series' zone alike.
    */
   private async proveOccurrence(
-    client: DAVClient, match: CalendarObjectMatch, occurrence: unknown, action: OccurrenceAction, eventId: string, configuredZone: string,
-    { givesStart = false, givesEnd = false, isRemoved = false }: { givesStart?: boolean; givesEnd?: boolean; isRemoved?: boolean } = {},
+    client: DAVClient, match: CalendarObjectMatch, occurrence: unknown, action: OccurrenceAction, eventId: string, configuredZone: string, givesEnd = false,
   ): Promise<ProvenOccurrence> {
     const data = match.object.data ?? '';
     const title = calendarObjectTitle(data, eventId);
@@ -10763,20 +10763,14 @@ export class CalDAVCalendarClient {
       }
     } else {
       currentStart = blockStart(blocks[editedAt], isFloating);
-      if (currentStart === undefined && action !== 'delete' && !(givesStart && givesEnd)) {
-        throw occurrenceSeriesRefusal(action, title, `that occurrence has been edited, and its own start cannot be read. ${UNREAD_START_ADVICE}${action === 'update' ? ', or pass both start and end, with timeZone unless they are dates' : ''}`);
-      }
+      if (currentStart === undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and its own start cannot be read');
     }
-    const isUnread = currentStart === undefined;
-    const placed = currentStart ?? overrunStart(blocks[editedAt!]);
-    const places = [target, ...(placed ? [placed] : [])];
-    const record = isUnread ? withoutVEvents(data, b => hasRecurrenceId(b) && isNamed(b, expandedMs(target))) : data;
 
-    const around = await this.expandAround(client, match, places, series.start, configuredZone, record, action === 'delete' ? occurrenceMapKey(target) : undefined);
+    const around = await this.expandAround(client, match, [target, currentStart], series.start, configuredZone, data, action === 'delete' ? occurrenceMapKey(target) : undefined);
     if ('unusable' in around) throw unusableExpansion(action, title, named, around.unusable);
     const expandedBlock = around.shown.get(occurrenceMapKey(target));
-    if (expandedBlock === undefined && !(isUnread && isRemoved)) {
-      const standsAt = editedAt === undefined ? target : expandedStart(blocks[editedAt], isFloating);
+    if (expandedBlock === undefined) {
+      const standsAt = editedAt === undefined ? target : expandedStart(blocks[editedAt], isFloating)!;
       const isHidden = blocks.some((block, at) => at !== editedAt && hasRecurrenceId(block) && startsTogether(expandedStart(block, isFloating), standsAt));
       if (isHidden) {
         throw occurrenceSeriesRefusal(action, title, 'another occurrence of the series is stored at the same start, and the calendar server shows only one of them');
@@ -10787,8 +10781,8 @@ export class CalDAVCalendarClient {
     const master = blocks.find(b => !hasRecurrenceId(b))!;
     // A delete makes no block, so an end that cannot be read does not stop it.
     const block = editedAt !== undefined ? blocks[editedAt] : action === 'delete' ? master
-      : occurrenceBlock(givesEnd && unreadableSide(master) ? removeAllICalProperties(master, 'DTEND') : master, resolved, expandedBlock!, configuredZone);
-    return { named, resolved, series, editedAt, master, block, currentStart, places, shown: around.shown, record };
+      : occurrenceBlock(givesEnd && unreadableSide(master) ? removeAllICalProperties(master, 'DTEND') : master, resolved, expandedBlock, configuredZone);
+    return { named, resolved, series, editedAt, master, block, currentStart, shown: around.shown };
   }
 
   /**
@@ -10951,8 +10945,8 @@ export class CalDAVCalendarClient {
       throw new InvalidInputError(`Nothing to change on that occurrence: pass title, description, location, start, end, participants, transparency, reminders or clearFields. ${NOTIFY_ALONE}`);
     }
 
-    const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone, { givesStart: fields.start !== undefined, givesEnd: fields.end !== undefined });
-    const { resolved, editedAt } = proven;
+    const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone, fields.end !== undefined);
+    const { resolved, editedAt, currentStart } = proven;
     const isFloating = proven.series.frame === 'floating';
     // A floating clock is held as if it were UTC, which only the block it came from says.
     const displayStart = (key: OccurrenceKey, of: string) => (isFloating && !startsOnADate(of) ? shownStart(of, configuredZone) : displayOccurrence(key, configuredZone));
@@ -11014,10 +11008,7 @@ export class CalDAVCalendarClient {
     if (mail.isOn) refuseContradictedZone(data, proven, 'update', title);
     if (startSide || endSide) data = inListedOrder(removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever')), configuredZone);
 
-    const newStart = blockStart(block, isFloating);
-    if (newStart === undefined) {
-      throw occurrenceSeriesRefusal('update', title, 'that occurrence is stored with no time zone, which the series has, so the times passed would have none either. Pass both start and end with timeZone, or both as date-only values');
-    }
+    const newStart = blockStart(block, isFloating)!;
     if (startSide) {
       const nameAt = (all: string[]) => (at: number) => parseAllICalProperties(all[at], 'RECURRENCE-ID')[0];
       const was = unlistedInAnyOrder(stored, configuredZone).map(nameAt(stored));
@@ -11030,12 +11021,12 @@ export class CalDAVCalendarClient {
       }
     }
 
-    const checked = [...proven.places, newStart];
+    const checked = [resolved.target, currentStart, newStart];
     const targetKey = occurrenceMapKey(resolved.target);
     const before = new Map(proven.shown);
     let sharesStart = false;
     if (startSide) {
-      const there = await this.expandAround(client, match, [newStart], proven.series.start, configuredZone, proven.record);
+      const there = await this.expandAround(client, match, [newStart], proven.series.start, configuredZone);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
       // The server's expansion holds one occurrence at any instant; the rest must come from the record.
       const placed = expandedStart(block, isFloating) ?? newStart;
@@ -11043,9 +11034,13 @@ export class CalDAVCalendarClient {
       const recovered = new Set(hiddenOccurrences(data, configuredZone).map(({ key }) => key));
       sharesStart = sharing.length > 0;
       if ([...sharing, targetKey].filter(key => !recovered.has(key)).length > 1) {
+        // One with no start stops every hidden occurrence from being worked out, whatever the rule.
+        const unread = extractVEventBlocks(data).find(b => hasRecurrenceId(b) && expandedStart(b, true) === undefined);
+        const cause = unread === undefined ? 'the repeat rule is not one this server can work the other out from'
+          : `the other cannot be worked out beside the edited occurrence of ${shownName(unread, configuredZone)}, whose start cannot be read`;
         throw new InvalidInputError(
           `${sentenceText()} cannot be moved to start at "${displayStart(newStart, block)}": `
-          + 'another occurrence of the series starts then, the calendar server would show only one of them, and the repeat rule is not one this server can work the other out from. Nothing was changed.',
+          + `another occurrence of the series starts then, the calendar server would show only one of them, and ${cause}. Nothing was changed.`,
         );
       }
       for (const [key, shown] of there.shown) before.set(key, shown);
@@ -11062,7 +11057,7 @@ export class CalDAVCalendarClient {
     // So are reminders it did not change: an expansion need not say that a block follows the defaults.
     if (!reminderOutcome && !leavesClock && startsOnADate(block) === startsOnADate(proven.block)) wanted.reminders = was.reminders;
     // Where the rule cannot be stepped, one behind this one's old start is not known before it shows.
-    const mayUncover = editedAt !== undefined && !steppableSeries(stored, configuredZone) ? occurrenceMapKey(proven.places.at(-1)!) : undefined;
+    const mayUncover = editedAt !== undefined && !steppableSeries(stored, configuredZone) ? occurrenceMapKey(currentStart) : undefined;
     const hides = [previousICalendar, data].some(record => hiddenOccurrences(record, configuredZone).length > 0);
     const isShown = !sameContent(was, wanted) && !changesUnseen(proven.block, block);
     const check = async (): Promise<OccurrenceCheck> => {
@@ -11386,7 +11381,7 @@ export class CalDAVCalendarClient {
       if (typeof held !== 'string') return { unusable: 'the read that would show it did not return the event' };
       const isUnchanged = textAsStored(held) === textAsStored(stored);
       if (!holdsInvitation(isOwn)(held, data, username)) return { mismatch: words.missing, isUnchanged };
-      const after = await this.expandAround(client, match, proven.places, proven.series.start, configuredZone, held, targetKey);
+      const after = await this.expandAround(client, match, [proven.resolved.target, proven.currentStart], proven.series.start, configuredZone, held, targetKey);
       if ('unusable' in after) return after;
       return { mismatch: (action === 'update' ? undefined : answerMismatch(after.shown)) ?? occurrenceMismatch(proven.shown, after.shown, targetKey, undefined, wanted, contentOf), isUnchanged };
     };
@@ -11936,8 +11931,8 @@ export class CalDAVCalendarClient {
     const gate = 'reason' in assessed ? assessed : await this.seriesPeopleGate(client, match.calendar.url, previousICalendar, 'delete-occurrence');
     if ('reason' in gate) throw occurrenceSeriesRefusal('delete', title, gate.reason);
     if (gate.isReceived) return this.declineOccurrence(client, match, eventId, occurrence, notify, gate.own!, dryRun, brokenCollections);
-    const proven = await this.proveOccurrence(client, match, occurrence, 'delete', eventId, configuredZone, { isRemoved: true });
-    const { resolved, series, editedAt, block, master } = proven;
+    const proven = await this.proveOccurrence(client, match, occurrence, 'delete', eventId, configuredZone);
+    const { resolved, series, editedAt, currentStart, block, master } = proven;
     const people = await this.seriesPeopleRequest(client, match, eventId, gate.own, notify);
     // The exclusion goes on the series, so each guest of it is reached, on this occurrence or not.
     const mail = seriesDeleteMail(people, {
@@ -11976,9 +11971,8 @@ export class CalDAVCalendarClient {
 
     const targetKey = occurrenceMapKey(resolved.target);
     // Where the rule cannot be stepped, one behind this one's start is not known before it shows.
-    const mayUncover = isEdited && !steppableSeries(stored, configuredZone) ? occurrenceMapKey(proven.places.at(-1)!) : undefined;
-    // One whose start cannot be read need not have been listed before the write, so its absence says nothing.
-    const hides = proven.currentStart === undefined || [previousICalendar, data].some(record => hiddenOccurrences(record, configuredZone).length > 0);
+    const mayUncover = isEdited && !steppableSeries(stored, configuredZone) ? occurrenceMapKey(currentStart) : undefined;
+    const hides = [previousICalendar, data].some(record => hiddenOccurrences(record, configuredZone).length > 0);
     const contentOf = (shown: string) => occurrenceContent(shown, configuredZone, this.config.username, series.frame === 'floating');
     const check = async (): Promise<OccurrenceCheck> => {
       const record = hides ? (await this.readRecord(client, match)).held?.data : data;
@@ -12038,11 +12032,13 @@ export class CalDAVCalendarClient {
    * is never expanded whole, to `searchReachMs` on either side, and refuses where none is found.
    */
   private async findAnotherOccurrence(
-    client: DAVClient, match: CalendarObjectMatch, { resolved, series, places: around, shown, master, named, record }: ProvenOccurrence, title: string, configuredZone: string,
+    client: DAVClient, match: CalendarObjectMatch, { resolved, series, currentStart, shown, master, named }: ProvenOccurrence, title: string, configuredZone: string,
   ): Promise<{ shown: Map<string, string>; windows: Array<{ start: string; end: string }> }> {
     const targetKey = occurrenceMapKey(resolved.target);
+    const around = [resolved.target, currentStart];
     if ([...shown.keys()].some(key => key !== targetKey)) return { shown, windows: occurrenceWindows(around) };
 
+    const record = match.object.data!;
     const at = expandedMs(resolved.target);
     const startOf = (block: string) => expandedStart(block, true);
     const { from, to } = seriesExtent(extractVEventBlocks(record), configuredZone);

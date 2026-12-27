@@ -1755,8 +1755,7 @@ describe('update_calendar_event series: a move that is refused', () => {
       await changeAll(record([sundays, OWN]), { title });
       await changeAll(record([sundays, OWN]), { start, recurrenceRule: { frequency: 'weekly' } });
       const unplaced = /the start of the edited occurrence of 2027-02-11T09:00:00 cannot be placed among the series' occurrences, so whether the move would leave it and another occurrence on one start cannot be checked\. Give it another start in Fastmail first\. Nothing was changed\.$/;
-      await refusesAll(record([SERIES, swapped(OWN, { DTSTART: 'DTSTART;TZID=Nowhere/Land:20270211T093000' })]), { start },
-        /the start of the edited occurrence of 2027-02-11T09:00:00 cannot be read, so whether the move would leave it and another occurrence on one start cannot be checked\. Delete that occurrence, or give it another start in Fastmail, first\. Nothing was changed\.$/);
+      await refusesAll(record([SERIES, swapped(OWN, { DTSTART: 'DTSTART;TZID=Nowhere/Land:20270211T093000' })]), { start }, unplaced);
       // Past the most dates this server steps a daily rule through.
       await refusesAll(record([swapped(SERIES, { RRULE: 'RRULE:FREQ=DAILY' }), ownAt('22270211T093000')]), { start }, unplaced);
     });
