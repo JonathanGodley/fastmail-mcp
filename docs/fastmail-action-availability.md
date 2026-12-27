@@ -1599,17 +1599,19 @@ month 13 too.
 after the colon, was stored as `RRULE:FREQ=WEEKLY;UNTIL=20270128T000000Z`. So was the same rule without
 the space. Each listed its four Thursdays.
 
-**Where a definition gives two offsets, the later line counts.** An event at 9:00 whose only definition
-part has two `TZOFFSETTO` lines was accepted:
+**Where the definition of an invented zone gives two offsets, the later line counts; under the name
+`Australia/Sydney`, neither did.** An event at 9:00 on 7 January 2027, when Sydney is eleven hours ahead,
+was accepted with two `TZOFFSETTO` lines in its only definition part:
 
 | Zone name | `TZOFFSETTO` lines, in order | Listed at |
 | --- | --- | --- |
 | An invented one | `+1100`, `+0900` | `20270107T000000Z`, nine hours ahead |
 | An invented one | `+0900`, `+1100` | `20270106T220000Z`, eleven hours ahead |
-| `Australia/Sydney` | `+1100`, `+0900` | `20270106T220000Z`, eleven hours ahead: Sydney's own offset, not the later line's |
+| `Australia/Sydney` | `+1100`, `+0900` | `20270106T220000Z`, eleven hours ahead |
+| `Australia/Sydney` | `+0900`, `+0500` | `20270106T220000Z`, eleven hours ahead, the offset of neither line but Sydney's own |
 
-The Sydney one, though a single event, came back with a `RECURRENCE-ID` equal to its start, and so with
-a `recurrenceId` in `list_calendar_events`. For the first, `list_calendar_events` gave 11:00, that moment
+The Sydney two, though single events, came back with a `RECURRENCE-ID` equal to their start, and so with
+a `recurrenceId` in `list_calendar_events`. For the table's first row, `list_calendar_events` gave 11:00, that moment
 in Sydney, and `get_calendar_event` the stored 9:00.
 
 ### A rule that ends before the series starts
@@ -1661,7 +1663,8 @@ Three weekly series were stored, each with a `VTIMEZONE` putting its zone at UTC
 invented name, `Pacific/Kiritimati` and `Australia/ACT`. All three definitions were stored as sent.
 Under the invented name the server placed the first occurrence by the stored definition. **For the
 two real names this run settled nothing**: each answered with four events, but the probe found no
-first occurrence it could read among them.
+first occurrence it could read among them. For `Australia/Sydney`, two single events did settle it: see
+[Stored times that do not exist](#stored-times-that-do-not-exist).
 
 ## Availability: what the client offers on a received invitation
 

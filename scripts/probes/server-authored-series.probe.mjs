@@ -2462,6 +2462,8 @@ const IMPOSSIBLE = [
   // A zone the server knows by name could be read without its definition; an invented one cannot.
   ['the same, for an invented zone', twoOffsets('Z2', 'Probe/Invented', '+1100', '+0900')],
   ['the same, +0900 first', twoOffsets('Z3', 'Probe/Invented', '+0900', '+1100')],
+  // Sydney is at +1100 that day, so Z1 cannot tell its own offset from the first line's; here all three differ.
+  ['Z1 with neither offset Sydney\'s own, +0900 first', twoOffsets('Z4', RAW_ZONE, '+0900', '+0500')],
 ];
 
 async function runRaw7(calendarUrl) {
