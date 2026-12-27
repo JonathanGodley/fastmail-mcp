@@ -76,9 +76,22 @@ describe('an edited occurrence stored at a time that does not exist', () => {
     }
   });
 
-  it('is read, with its end counted from the time it is listed at', async () => {
-    const { event } = await serve([NINE, own(NAME, at('DTSTART', '20270230T090000'))]).client.getCalendarEventById(UID, FOURTH);
-    assert.deepEqual([event.title, event.start, event.end], ['Offsite', '2027-02-30T09:00:00', '2027-03-02T10:00:00']);
+  it('is read, with its start as stored and its end counted from the time it is listed at', async () => {
+    const floating = weekly('DTSTART:20270107T090000');
+    for (const [clock, ends, inUtc] of [
+      ['20270230T090000', '2027-03-02T10:00:00', '2027-03-02T21:00:00'], ['20270128T250000', '2027-01-29T02:00:00', '2027-01-29T13:00:00'],
+      ['20270128T106000', '2027-01-28T12:00:00', '2027-01-28T23:00:00'], ['20271307T090000', '2028-01-07T10:00:00', '2028-01-07T21:00:00'],
+    ]) {
+      const start = clock.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)$/, '$1-$2-$3T$4:$5:$6');
+      for (const [blocks, shown, end] of [
+        [[NINE, own(NAME, at('DTSTART', clock))], start, ends],
+        [[NINE, own(NAME, `DTSTART:${clock}Z`)], `${start}Z`, inUtc],
+        [[floating, own('RECURRENCE-ID:20270128T090000', `DTSTART:${clock}`)], start, ends],
+      ] as const) {
+        const { event } = await serve([...blocks]).client.getCalendarEventById(UID, FOURTH);
+        assert.deepEqual([event.title, event.start, event.end], ['Offsite', shown, end]);
+      }
+    }
   });
 
   it('is deleted and changed where the time it is listed at is another occurrence\'s start', async () => {

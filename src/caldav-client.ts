@@ -4338,7 +4338,7 @@ function parseVEvent(
     // Trimmed here because this feeds parseICalDuration, which anchors its pattern.
     const rawDuration = parseICalValue(dated, 'DURATION')?.trim();
     if (rawDuration) {
-      const startIso = formatICalDate(rawStart);
+      const startIso = formatICalDate(lineValue(startLineOf(dated)!));
       if (startIso) {
         const startDesc = classifyZoneFromLines(parseAllICalProperties(dated, 'DTSTART'));
         const startTzid = startDesc.kind === 'tzid' ? normalizeZoneForComparison(startDesc.name) : undefined;
