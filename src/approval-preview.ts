@@ -8,7 +8,7 @@ import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
 import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
-import type { CalDAVCalendarClient, CalendarEvent, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
+import type { CalDAVCalendarClient, CalendarEvent, CalendarObjectLookup, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
 import { memoCallState } from './memo.js';
@@ -28,9 +28,11 @@ export interface PreviewSources {
   };
   contacts(): { getContactById(id: string): Promise<any> };
   calendar(): {
-    getCalendarEventById(id: string): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
-    planCalendarUpdate(id: string, fields: UpdateEventFields): Promise<WritePlan>;
-    planCalendarDelete(id: string, notify: unknown, series?: unknown, occurrence?: unknown, fromOccurrence?: unknown): Promise<WritePlan>;
+    // Searches every calendar, so a preview does it once and hands `found` to what follows (#316).
+    findCalendarObjectByUID(id: string): Promise<CalendarObjectLookup>;
+    getCalendarEventById(id: string, occurrence?: undefined, found?: CalendarObjectLookup): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
+    planCalendarUpdate(id: string, fields: UpdateEventFields, found: CalendarObjectLookup): Promise<WritePlan>;
+    planCalendarDelete(id: string, notify: unknown, series: unknown, occurrence: unknown, fromOccurrence: unknown, found: CalendarObjectLookup): Promise<WritePlan>;
     planCalendarResponse(id: string, response: unknown, scope: { occurrence?: unknown; series?: unknown }): Promise<WritePlan | undefined>;
     planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
@@ -312,7 +314,8 @@ async function eventFields(
   verb: string, args: any, sources: PreviewSources,
 ): Promise<BuiltFields> {
   const calendar = sources.calendar();
-  const { event, scheduling } = await calendar.getCalendarEventById(args.eventId);
+  const found = await calendar.findCalendarObjectByUID(args.eventId);
+  const { event, scheduling } = await calendar.getCalendarEventById(args.eventId, undefined, found);
   const one = args.occurrence != null;
   const all = coerceBool(args.series, 'series');
   // Beside `series` or `fromOccurrence` it is refused, which the plan finds.
@@ -325,8 +328,8 @@ async function eventFields(
   let refused: string | undefined;
   try {
     plan = verb === 'change'
-      ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args))
-      : await calendar.planCalendarDelete(args.eventId, args.notify, args.series, args.occurrence, args.fromOccurrence);
+      ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args), found)
+      : await calendar.planCalendarDelete(args.eventId, args.notify, args.series, args.occurrence, args.fromOccurrence, found);
     planned = true;
   } catch (err) {
     // The write will refuse as the plan did; the prompt says why when no argument can fix it,

@@ -6350,11 +6350,11 @@ interface CalendarObjectMatch {
  * as this url, so the writes refuse rather than act on the addressed one. `addressedUid` is the
  * addressed record's UID only where that UID reaches it alone; otherwise no id does.
  *
- * `unreadable` (#239) is read by the writes only: every hit for the id that `isReadableHit`
- * rejects, which the writes refuse. `addressedUid` is set beside it on the url path, by the same
+ * `unreadable` (#239) is every hit for the id that `isReadableHit` rejects: the writes refuse on
+ * any, and `getCalendarEventById` discloses those that may be copies. `addressedUid` is set beside it on the url path, by the same
  * reach rule as `collision`.
  */
-interface CalendarObjectLookup {
+export interface CalendarObjectLookup {
   matches: CalendarObjectMatch[];
   addressed: boolean;
   collision?: { addressedUid: string | undefined };
@@ -6362,6 +6362,9 @@ interface CalendarObjectLookup {
   addressedUid?: string;
   brokenCollections: BrokenCollections;
 }
+
+/** Only a dry run may take a lookup already made (`found`): a write always reads its event afresh. */
+type DryRunOptions = { dryRun?: false; found?: undefined } | { dryRun: true; found?: CalendarObjectLookup };
 
 /**
  * Every character XML 1.0's `Char` excludes that SURVIVES TO THE WIRE: C0 except tab, LF and
@@ -9746,7 +9749,7 @@ export class CalDAVCalendarClient {
    * BOTH FORMS OF THE ID ARE TRIED AND UNIONED, never branched on the string's shape: a UID can
    * be url-shaped, and dispatching would make that event unfindable by its own id.
    */
-  private async findCalendarObjectByUID(eventId: string): Promise<CalendarObjectLookup> {
+  async findCalendarObjectByUID(eventId: string): Promise<CalendarObjectLookup> {
     // Here, not in the handler, whose guard tests presence only; all three tools inherit it.
     if (eventId != null && typeof eventId !== 'string') {
       throw new InvalidInputError(
@@ -9787,13 +9790,18 @@ export class CalDAVCalendarClient {
       const holders: Array<{ calendar: DAVCalendar; obj: DAVCalendarObject }> = [];
       // Matched by the server, but the exact check below cannot dismiss what it cannot read (#239).
       const unreadableHolders: Array<{ calendar: DAVCalendar; obj: DAVCalendarObject }> = [];
-      for (const calendar of selectable) {
-        const objects = await davCall(() => client.fetchCalendarObjects({
+      // Asked at once, since each answer is a round trip or more (#316); read in calendar order.
+      // Where several fail, the first to fail is reported, so a failing call need not wait for all.
+      const answers = await Promise.all(selectable.map(async calendar => ({
+        calendar,
+        objects: await davCall(() => client.fetchCalendarObjects({
           calendar,
           filters: uidEqualsFilter(uid),
           urlFilter: calendarResourceUrlFilter(calendar.url),
           fetch: checkedReadFetch(client, calendar),
-        }));
+        })),
+      })));
+      for (const { calendar, objects } of answers) {
         for (const obj of objects) {
           if (!isReadableHit(obj)) unreadableHolders.push({ calendar, obj });
           // LOAD-BEARING: the server matches case-insensitively; see `uidEqualsFilter`.
@@ -9909,8 +9917,8 @@ export class CalDAVCalendarClient {
    * `occurrence` (#146) reads one occurrence of a repeating event in place of the series block:
    * its own block when it has been edited, else the one the series gives it.
    */
-  async getCalendarEventById(eventId: string, occurrence?: unknown): Promise<CalendarEventResult> {
-    const { matches, addressed, collision, unreadable, brokenCollections } = await this.findCalendarObjectByUID(eventId);
+  async getCalendarEventById(eventId: string, occurrence?: unknown, found?: CalendarObjectLookup): Promise<CalendarEventResult> {
+    const { matches, addressed, collision, unreadable, brokenCollections } = found ?? await this.findCalendarObjectByUID(eventId);
     // A hit at a match's own url is that match failing the writes' stricter rule, not a copy.
     const answered = new Set(matches.map(m => addressComparisonKey(m.object.url)));
     // A UID-query hit whose data holds another UID is not a copy (the server matches case-
@@ -10115,7 +10123,7 @@ export class CalDAVCalendarClient {
     };
   }
 
-  async updateCalendarEvent(eventId: string, fields: UpdateEventFields, options: { dryRun?: boolean } = {}): Promise<UpdateCalendarEventResult> {
+  async updateCalendarEvent(eventId: string, fields: UpdateEventFields, options: DryRunOptions = {}): Promise<UpdateCalendarEventResult> {
     const notifyArg = coerceBool(fields.notify, 'notify');
     const reminders = coerceReminders(fields.reminders);
     const replaceReminders = coerceBool(fields.replaceReminders, 'replaceReminders');
@@ -10140,7 +10148,7 @@ export class CalDAVCalendarClient {
     // every write while one collection is unhealthy is NOT the safe default here: it guards only
     // a duplicate UID whose other copy sits in the broken collection, and this path writes once,
     // to the one resource it resolved.
-    const lookup = await this.findCalendarObjectByUID(eventId);
+    const lookup = options.found ?? await this.findCalendarObjectByUID(eventId);
     refuseUnreadableMatches(eventId, 'update', lookup);
     const { matches, addressed, collision, brokenCollections } = lookup;
     const obj = matches[0]?.object;
@@ -11734,13 +11742,13 @@ export class CalDAVCalendarClient {
   }
 
   /** What `updateCalendarEvent` would send, with nothing written: the approval preview's source. */
-  async planCalendarUpdate(eventId: string, fields: UpdateEventFields): Promise<WritePlan> {
-    return (await this.updateCalendarEvent(eventId, fields, { dryRun: true })).plan!;
+  async planCalendarUpdate(eventId: string, fields: UpdateEventFields, found?: CalendarObjectLookup): Promise<WritePlan> {
+    return (await this.updateCalendarEvent(eventId, fields, { dryRun: true, found })).plan!;
   }
 
   /** What a `deleteCalendarEvent` would do, with nothing deleted. */
-  async planCalendarDelete(eventId: string, notify: unknown, series?: unknown, occurrence?: unknown, fromOccurrence?: unknown): Promise<WritePlan> {
-    return (await this.deleteCalendarEvent(eventId, occurrence, notify, { series, fromOccurrence, dryRun: true })).plan!;
+  async planCalendarDelete(eventId: string, notify: unknown, series?: unknown, occurrence?: unknown, fromOccurrence?: unknown, found?: CalendarObjectLookup): Promise<WritePlan> {
+    return (await this.deleteCalendarEvent(eventId, occurrence, notify, { series, fromOccurrence, dryRun: true, found })).plan!;
   }
 
   /** What an answer to a part of a repeating invitation would do, with nothing written; undefined for one to an event that does not repeat. */
@@ -11818,13 +11826,13 @@ export class CalDAVCalendarClient {
    * expanded locally is a denial of service.
    */
   async deleteCalendarEvent(
-    eventId: string, occurrence?: unknown, notify?: unknown, options: { series?: unknown; fromOccurrence?: unknown; dryRun?: boolean } = {},
+    eventId: string, occurrence?: unknown, notify?: unknown, options: { series?: unknown; fromOccurrence?: unknown } & DryRunOptions = {},
   ): Promise<DeleteCalendarEventResult> {
     const notifyArg = coerceBool(notify, 'notify');
     const scope = writeScope('delete', { occurrence, series: options.series, fromOccurrence: options.fromOccurrence });
     const client = await this.getClient();
     // Proceeds on the copy it found, as update does (#136).
-    const lookup = await this.findCalendarObjectByUID(eventId);
+    const lookup = options.found ?? await this.findCalendarObjectByUID(eventId);
     refuseUnreadableMatches(eventId, 'delete', lookup);
     const { matches, addressed, collision, brokenCollections } = lookup;
     const match = matches[0];

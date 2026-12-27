@@ -108,6 +108,7 @@ function sources(stub: Stub = {}): PreviewSources {
       getCalendars: async () => ({
         calendars: [{ id: 'https://cal.example.com/home/', displayName: 'Work' }, { id: 'https://cal.example.com/work/', displayName: 'Home' }],
       }),
+      findCalendarObjectByUID: async () => ({ matches: [], addressed: false, unreadable: [], brokenCollections: [] }),
       getCalendarEventById: async () => ({
         event: stub.event
           ?? { id: 'e1', url: 'u', title: 'Lunch', start: '2026-01-15T12:00', end: '2026-01-15T13:00', participants: [SAM] },
@@ -714,7 +715,7 @@ describe('bulk and event details', () => {
       assert.equal(shown['2_when'], 'every occurrence, the first on 2026-01-15T12:00:00');
       assert.equal(shown['4_drops'], '3 edited occurrences');
       assert.ok(!('3_repeats' in shown));
-      assert.deepEqual(asked, [['e1', true, 'true', undefined, undefined]]);
+      assert.deepEqual(asked.map(args => (args as unknown[]).slice(0, 5)), [['e1', true, 'true', undefined, undefined]]);
     });
 
     it('fromOccurrence says this and every later one, with the date, and what stays, moves and goes', async () => {
@@ -773,7 +774,7 @@ describe('bulk and event details', () => {
         '3_original': 'keeps the earlier occurrences and ends on 2026-02-04T12:00:00', '4_drops': '2 edited occurrences and 1 exclusion for deleted occurrences',
       });
       assert.equal(dropped.permissionDecision, 'ask');
-      assert.deepEqual(asked, [['e1', undefined, undefined, undefined, at]]);
+      assert.deepEqual(asked.map(args => (args as unknown[]).slice(0, 5)), [['e1', undefined, undefined, undefined, at]]);
 
       for (const verb of ['update', 'delete'] as const) {
         const unplanned = await show(verb, input, new Error('no such occurrence'));
