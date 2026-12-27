@@ -55,8 +55,8 @@ export function parseArgs(argv) {
   return { error: argv.length === 0 ? 'A commit, --base <ref> or --all is required.' : `Unexpected arguments: ${argv.join(' ')}` };
 }
 
-// Instrumenting src/index.ts at all breaks jmap-client.test.ts's version-sync check, and every
-// other test pinning its content is one of the EXCLUDED_TESTS, so it is never mutated.
+// src/index.ts is never mutated: tests that run under Stryker read it as text and fail on an
+// instrumented copy, which would stop the run at its initial test run.
 export const isMutable = (file) => file.startsWith('src/') && file.endsWith('.ts') && file !== 'src/index.ts'
   && !file.endsWith('.test.ts') && !file.startsWith('src/testing/');
 
