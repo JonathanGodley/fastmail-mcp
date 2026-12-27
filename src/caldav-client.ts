@@ -1493,6 +1493,16 @@ function blockTimes(block: string): { startMs: number; lengthMs: number } | unde
   return startMs === undefined || endMs === undefined ? undefined : { startMs, lengthMs: endMs - startMs };
 }
 
+/** A block's length from the way it is stored alone, for one whose end is after the year 9999 and so has no `blockTimes`; undefined beside an end. */
+function lengthAsStored(block: string): number | undefined {
+  if (hasICalProperty(block, 'DTEND')) return undefined;
+  const duration = parseICalValue(block, 'DURATION')?.trim();
+  if (duration === undefined) return startsOnADate(block) ? DAY_MS : 0;
+  const from = '2000-01-01T00:00:00Z';
+  const end = parseICalDuration(duration, from);
+  return end === undefined ? undefined : Date.parse(end) - Date.parse(from);
+}
+
 function lengthInWords(lengthMs: number | undefined): string {
   if (lengthMs === undefined) return 'an unreadable length';
   let left = lengthMs;
@@ -2478,11 +2488,12 @@ function planWholeSeries(
     const side = unreadableSide(edited);
     if (side) throw unreadOwnSide(edited, side);
   };
-  /** For one with no `blockTimes`, though its end or length is in a form that can be read: an end can still be in a zone that cannot be resolved. */
+  /** For one with no `blockTimes`, though its end or length is in a form that can be read: an end can still be in a zone that cannot be resolved, or a length run past the year 9999. */
   const unreadOwnTime = (edited: string) => {
     const start = startLineOf(edited);
-    return start !== undefined && placedKey(start) ? unreadOwnSide(edited, 'end')
-      : refuse(`the start of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read`);
+    if (start === undefined || !placedKey(start)) return refuse(`the start of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read`);
+    return lengthAsStored(edited) === undefined ? unreadOwnSide(edited, 'end')
+      : refuse(`the edited occurrence of ${shownName(edited, configuredZone)} ends after the year 9999. Change that occurrence first, passing both start and end`);
   };
   const followed = (edited: string): string => {
     let out = edited;
@@ -2506,7 +2517,9 @@ function planWholeSeries(
     if (switches) {
       refuseUnreadableOwn(edited);
       refuseMixedForms(edited, 'An edited occurrence of this event', 'Change that occurrence first, passing both start and end');
-      if (!own || lengthMs === undefined) throw unreadOwnTime(edited);
+      // The new start and length can both be read, so only an end after the year 9999 leaves none.
+      if (lengthMs === undefined) throw refuse('the first occurrence changed would end after the year 9999, so the edited ones cannot be changed with it. Pass an earlier start');
+      if (!own) throw unreadOwnTime(edited);
       const ownLength = sameLength(edited, master) ? undefined : own.lengthMs;
       if (ownLength !== undefined) refuseTwoZones(edited, 'An edited occurrence of this event');
       const { frame: ownFrame, value } = describeDateProperty(startLine);
@@ -2597,6 +2610,7 @@ function planWholeSeries(
     const [was, is] = [shownStart(b, configuredZone), shownStart(next[i], configuredZone)];
     return was === is ? [] : [{ of: shownName(b, configuredZone), start: is }];
   });
+  const newLengthMs = lengthMs ?? (switches ? lengthAsStored(block) : undefined);
   const { fewer, more } = moves && !isMoved && !rule ? describeDateMove(blocks, next, true, configuredZone) : {};
   const zoneName = (d: DatePropertyFrame) => (d.frame === 'floating' ? FLOATING : d.tzid!);
   return {
@@ -2604,8 +2618,8 @@ function planWholeSeries(
     mail: unchanged ? NO_MAIL : people.mail,
     firstStart,
     shift: {
-      ...(lengthMs === undefined ? {}
-        : { length: { before: lengthInWords(blockTimes(master)?.lengthMs), after: lengthInWords(lengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
+      ...(newLengthMs === undefined ? {}
+        : { length: { before: lengthInWords(blockTimes(master)?.lengthMs ?? lengthAsStored(master)), after: lengthInWords(newLengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
       ...(ruleEnd ? { ruleEnd } : {}),
       ...(switched ? { switched } : {}),
       ...(fewer || more ? { recount: { ...(fewer ? { fewer } : {}), ...(more ? { more } : {}) } } : {}),

@@ -204,11 +204,42 @@ describe('a series made all-day or timed', () => {
     assert.match(text, /Every occurrence is now all-day\. /);
   });
 
-  it('is refused with an edited occurrence where the first day ends after the year 9999', async () => {
-    const [first, name] = ['DTSTART', 'RECURRENCE-ID'].map(line => at(line, '99991231T090000'));
-    const { client, writes } = serve([series(first, ':FREQ=WEEKLY', HOUR), edited(name, at('DTSTART', '99991231T093000'), HOUR)]);
-    await assert.rejects(client.updateCalendarEvent(UID, { series: true, start: '9999-12-31' }), /^InvalidInputError: .* cannot be changed here in one call: .*Nothing was changed\.$/);
+  const LAST = '99991231';
+  const LAST_TIMED = series(at('DTSTART', `${LAST}T090000`), ':FREQ=WEEKLY', HOUR);
+  const lastDay = (...lines: string[]) => series(`DTSTART;VALUE=DATE:${LAST}`, ':FREQ=WEEKLY', ...lines);
+  const editedDay = edited(`RECURRENCE-ID;VALUE=DATE:${LAST}`, `DTSTART;VALUE=DATE:${LAST}`, 'DURATION:P1D');
+
+  it('is refused with an edited occurrence where the first one would end after the year 9999', async () => {
+    for (const [blocks, start] of [
+      [[LAST_TIMED, edited(at('RECURRENCE-ID', `${LAST}T090000`), at('DTSTART', `${LAST}T093000`), HOUR)], '9999-12-31'],
+      [[lastDay('DURATION:P1D'), editedDay], '9999-12-31T23:30:00'],
+    ] as const) {
+      const { client, writes } = serve([...blocks]);
+      await assert.rejects(client.updateCalendarEvent(UID, { series: true, start }), {
+        name: 'InvalidInputError', message: '"Planning" is a repeating event, but all of it cannot be changed here in one call: the first occurrence changed would end after the year 9999, '
+          + 'so the edited ones cannot be changed with it. Pass an earlier start. Nothing was changed.',
+      }, start);
+      assert.deepEqual(writes, []);
+    }
+  });
+
+  it('is refused where an edited occurrence ends after the year 9999', async () => {
+    const { client, writes } = serve([series('DTSTART;VALUE=DATE:99991224', ':FREQ=WEEKLY', 'DURATION:P1D'), editedDay]);
+    await assert.rejects(client.updateCalendarEvent(UID, { series: true, start: '9999-12-24T09:00:00' }),
+      /: the edited occurrence of 9999-12-31 ends after the year 9999\. Change that occurrence first, passing both start and end\. Nothing was changed\.$/);
     assert.deepEqual(writes, []);
+  });
+
+  it('tells of its new length where the first occurrence ends after the year 9999, before or after', async () => {
+    for (const [block, start, told] of [
+      [LAST_TIMED, '9999-12-31', 'from 1 hour to 1 day'],
+      [lastDay('DURATION:P1D'), '9999-12-31T23:30:00', 'from 1 day to 1 hour'],
+      [lastDay('DURATION:P2D'), '9999-12-31T09:00:00', 'from 2 days to 1 hour'],
+      [lastDay(), '9999-12-31T09:00:00', 'from 1 day to 1 hour'],
+    ] as const) {
+      const { text } = await change([block], { series: true, start });
+      assert.ok(text.includes(` The series' length changed ${told}. `), `${start}: ${text}`);
+    }
   });
 
   it('keeps a line of only a no-break space in an edited occurrence, beside the mark that it is shown without its time', async () => {
