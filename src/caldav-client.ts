@@ -1391,6 +1391,15 @@ function withoutVEvents(icalData: string, drop: (block: string) => boolean): str
   return lines.join(detectLineEnding(icalData));
 }
 
+/** Where the end a repeat rule states is, in its value alone: a parameter can have the same name. */
+const RULE_END_RE = /((?:^|;)UNTIL=)([^;]*)/i;
+
+/** `line`, an RRULE one, with the end its rule states replaced. */
+function withRuleEnd(line: string, end: string): string {
+  const valueAt = findValueBoundary(line) + 1;
+  return line.slice(0, valueAt) + line.slice(valueAt).replace(RULE_END_RE, (_, name: string) => `${name}${end}`);
+}
+
 /**
  * An RRULE line whose end is the last second of its day on the series' clock, as the web app
  * leaves one after a time move (docs/fastmail-action-availability.md, "Editing a whole series").
@@ -1399,7 +1408,7 @@ function withoutVEvents(icalData: string, drop: (block: string) => boolean): str
  * clock of `now`, which is another where the series changes its zone, or between all-day and timed.
  */
 function ruleEndingWithItsDay(line: string, series: DatePropertyFrame, now: DatePropertyFrame): string | undefined {
-  const until = /(?:^|[;:])UNTIL=([^;]*)/i.exec(line)?.[1];
+  const until = RULE_END_RE.exec(line.slice(findValueBoundary(line) + 1))?.[2].trim();
   if (until === undefined || (series.frame === 'date' && now.frame === 'date')) return line;
   if (now.frame === 'floating' && /T235959Z?$/.test(until)) return line;
   // Whatever time of day the end of an all-day series is stored with, it is that date.
@@ -1414,7 +1423,7 @@ function ruleEndingWithItsDay(line: string, series: DatePropertyFrame, now: Date
     if (err instanceof SeriesTooLongError) return line;
     throw err;
   }
-  return line.replace(/([;:]UNTIL=)[^;]*/i, (_, name: string) => `${name}${end}`);
+  return withRuleEnd(line, end);
 }
 
 /** What each side of a block that starts on a date and ends at a time, or the reverse, is; else undefined. */
@@ -2355,7 +2364,7 @@ function planWholeSeries(
     } else if (moves) {
       block = mapICalProperties(block, 'RRULE', (line) => {
         const ending = lastDate === undefined ? ruleEndingWithItsDay(line, datedFrame, newFrame)
-          : line.replace(/([;:]UNTIL=)[^;]*/i, (_, name: string) => `${name}${ruleUntilValue(lastDate, seriesStart(newFrame))}`);
+          : withRuleEnd(line, ruleUntilValue(lastDate, seriesStart(newFrame)));
         if (ending === undefined) throw refuse('the end of its repeat rule is stored in a form that cannot be moved with the series');
         if (!storedRule || !datedRule || (!isMoved && datedRule === storedRule)) return ending;
         const byDay = isMoved ? byDayAfterMove(datedRule, dateOf(dated), dateOf(block)) : datedRule.byDay;

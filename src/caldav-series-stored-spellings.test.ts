@@ -158,19 +158,30 @@ describe('a new time for a series', () => {
     assert.deepEqual(starting(sent[0], 'EXDATE'), [at('EXDATE', '20271003T023000')]);
   });
 
-  it('is refused where the repeat rule\'s end has a space after it', async () => {
-    for (const until of ['20270601T235959Z', '20270601T120000Z']) {
-      await refused([swapped(FLOATING, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${until} ` })], LATER, cannot('Camp', 'the end of its repeat rule is stored in a form that cannot be moved with the series'));
+  const ruleSent = async (block: string[], fields: UpdateEventFields = LATER) => property((await change([block], fields)).sent[0], 'RRULE');
+  const TIMED = { series: true, start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' };
+
+  it('takes the end of the repeat rule to the last second of its day, with or without a space after it', async () => {
+    for (const until of ['20270601T235959Z', '20270601T235959Z ', '20270601T120000Z', '20270601T120000Z ']) {
+      assert.equal((await ruleSent(swapped(FLOATING, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${until}` })))?.trimEnd(), 'RRULE:FREQ=WEEKLY;UNTIL=20270601T235959Z', until);
     }
   });
 
-  it('is refused where the first end named on the rule\'s line, in a parameter, is not a date', async () => {
-    const refusal = 'the end of its repeat rule is stored in a form that cannot be moved with the series';
-    for (const end of ['x20270601', '2x']) {
-      const rule = `RRULE;UNTIL=${end};X-NOTE=1:FREQ=WEEKLY;UNTIL=20270601T000000Z`;
-      await refused([swapped(FLOATING, { RRULE: rule })], LATER, cannot('Camp', refusal));
-      await refused([swapped(CAMP, { RRULE: rule })], { series: true, start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' }, cannot('Camp', refusal));
+  it('takes the end from the rule itself where a parameter of its line has the same name', async () => {
+    for (const parameter of ['20270501', 'x20270601', '2x']) {
+      const line = (end: string) => `RRULE;UNTIL=${parameter};X-NOTE=1:FREQ=WEEKLY;UNTIL=${end}`;
+      assert.equal(await ruleSent(swapped(SERIES, { RRULE: line('20270527T000000Z') }), { series: true, start: '2027-01-07T11:00:00' }), line('20270527T135959Z'));
+      assert.equal(await ruleSent(swapped(FLOATING, { RRULE: line('20270601T000000Z') })), line('20270601T235959Z'));
+      assert.equal(await ruleSent(swapped(CAMP, { RRULE: line('20270601T000000Z') }), TIMED), line('20270601T135959Z'));
+      // Stored in UTC, where the last occurrence is on the date before the one listed.
+      const utc = swapped(FLOATING, { DTSTART: 'DTSTART:20270106T220000Z', RRULE: line('20270526T220000Z') });
+      assert.equal(await ruleSent(utc, { series: true, start: '2027-01-07', end: '2027-01-08' }), line('20270527T000000Z'));
     }
+  });
+
+  it('takes no end from a parameter of a rule that has none', async () => {
+    const rule = 'RRULE;UNTIL=20270501:FREQ=WEEKLY';
+    assert.equal(await ruleSent(swapped(SERIES, { RRULE: rule })), rule);
   });
 
   it('is refused where a deleted occurrence is on a line with a quote that is never closed', async () => {
