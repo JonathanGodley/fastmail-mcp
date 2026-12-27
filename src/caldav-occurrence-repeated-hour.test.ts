@@ -179,6 +179,22 @@ describe('an edited occurrence that starts in the first pass of a repeated hour'
     assert.equal(writes.length, 1);
   });
 
+  it('is reported as unchanged after a refused write where the server lists its end the other way', async () => {
+    const shows: SeriesServerOptions['shows'] = (blocks, writes) => blocks.map(block => block.map(line => (line === LISTED[0] ? LISTED[writes === 0 ? 0 : 1] : line)));
+    const { client } = serve(own(COUNTED), [], { onWrite: () => ({ status: 412 }), shows });
+    await assert.rejects(change({ title: 'New' })(client), { message: 'Failed to change one occurrence: server returned 412. Nothing was changed: the series read as unchanged just afterwards.' });
+  });
+
+  it('is confirmed by one read of the record beside another occurrence at the same start', async () => {
+    const other = vevent(at('RECURRENCE-ID', '20270408T090000'), PLAIN, 'DURATION:PT1H', 'SUMMARY:Other', 'SEQUENCE:3');
+    let reads = 0;
+    const { client } = makeSeriesServer(record([SERIES, own(PLAIN), other]), {
+      starts: THURSDAYS, onRead: writes => (writes.length > 0 && ++reads > 1 ? { status: 500, body: '' } : undefined),
+    });
+    assert.match(await change({ title: 'New' })(client), /^Calendar event updated\./);
+    assert.equal(reads, 1);
+  });
+
   it('is not reported as unchanged either where the listing reads the same after it', async () => {
     // The second occurrence to be edited raises no number, so all that differs is the length.
     const sundays = vevent(at('DTSTART', '20270321T023000'), 'DURATION:PT0S', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
@@ -209,6 +225,8 @@ describe('an edited occurrence that starts in the first pass of a repeated hour'
     const ends = async (times: UpdateEventFields) => change(times)(serve(own(COUNTED, 'PT2H'), [], { onRead: writes => (writes.length > 0 ? { status: 500, body: '' } : undefined) }).client);
     assert.match(await ends({ end: SECOND_PASS }), /^Not confirmed: /);
     assert.match(await ends({ start: '2027-04-04T01:00:00', end: '2027-04-04T01:30:00' }), /^Calendar event updated\./);
+    const gone = serve(own(COUNTED, 'PT2H'), [], { onRead: writes => (writes.length > 0 ? { body: multistatus('') } : undefined) });
+    assert.match(await change({ end: SECOND_PASS })(gone.client), /^Not confirmed: .* was written, but the read that would show the end as it is stored did not return the event, /);
   });
 });
 
@@ -283,6 +301,9 @@ describe('an unedited occurrence that starts in the first pass of a repeated hou
         [edited('PT1H', 'Offsite'), { title: 'New' }, /^Not confirmed: /],
         [edited('PT1H', 'Offsite'), { ...back, transparency: 'free' }, /^Not confirmed: /],
         [inserted(edited('PT1H', 'Offsite'), 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.com'), back, /^Not confirmed: /],
+        ...['DESCRIPTION:Bring lunch', 'LOCATION:Room 2'].map(line => [inserted(edited('PT1H', 'Offsite'), line), back, /^Not confirmed: /]),
+        // The two texts together read as the series' title alone.
+        [inserted(edited('PT1H', 'Offsite'), 'DESCRIPTION:ning'), { title: 'Plan' }, /^Not confirmed: /],
         [edited('PT45M', 'Offsite'), back, /^Not as asked: /],
         [edited('PT1H', 'Offsite', at('DTSTART', '20270404T021500')), back, /^Not confirmed: /],
       ] as Array<[string[], UpdateEventFields, RegExp]>) {
@@ -294,6 +315,16 @@ describe('an unedited occurrence that starts in the first pass of a repeated hou
         assert.equal(writes.length, 1);
       }
     }
+  });
+
+  it('is not confirmed where the record read back holds only another edited one, without the series', async () => {
+    const own = vevent(at('RECURRENCE-ID', '20270404T023000'), PLAIN, 'DURATION:PT15M', 'SUMMARY:Offsite', 'SEQUENCE:3');
+    const other = vevent(at('RECURRENCE-ID', '20270411T023000'), at('DTSTART', '20270411T100000'), 'DURATION:PT1H', 'SUMMARY:Other', 'SEQUENCE:3');
+    const { client } = makeSeriesServer(record([BOTH[0], own]), {
+      starts: SUNDAYS,
+      onRead: (sent, urls) => (sent.length === 0 ? undefined : { body: multistatus(resp(new URL(urls[0]).pathname, dataProp(record([other])))) }),
+    });
+    assert.match(await update({ occurrence: SUNDAY, title: 'New' })(client), /^Not confirmed: .* was written, but the record read back does not hold that occurrence as an edited one, /);
   });
 
   it('is reported as unchanged where a move of it to a zone that repeats no hour was refused, or gave an error', async () => {

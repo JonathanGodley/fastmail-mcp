@@ -9,7 +9,7 @@ import { approvalPreview, type PreviewSources } from './approval-preview.js';
 import { deleteCalendarEventContent, updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, instant, property } from './testing/caldav-expansion.js';
-import { LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
+import { EVENT_URL, LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
 import { FOURTH, SERIES, THURSDAYS } from './testing/series-calls.js';
 
 let zoneBefore: string | undefined;
@@ -345,6 +345,26 @@ describe('an edited occurrence whose own start the calendar server does not coun
     ]);
     for (const zone of IN_UTC) assert.deepEqual(await read(`;TZID=${zone}:20270128T250000`), ['2027-01-28T25:00:00', undefined], zone);
     for (const zone of ['Etc/GMT', 'utc']) assert.deepEqual(await read(`;TZID=${zone}:20270128T250000`), ['2027-01-28T25:00:00', '2027-01-29T13:00:00'], zone);
+  });
+
+  it('keeps its end where it is a date, stored without its series', async () => {
+    const { event } = await serve([vevent('RECURRENCE-ID;VALUE=DATE:20270128', 'DTSTART;VALUE=DATE:20270230', 'DURATION:P1D', 'SUMMARY:Offsite')]).client.getCalendarEventById(UID);
+    assert.deepEqual([event.start, event.end], ['2027-02-30', '2027-03-03']);
+  });
+
+  it('is told as changed too where a change of another occurrence leaves it listed with another end, in the hour daylight saving repeats', async () => {
+    const start = at('DTSTART', 'SOON');
+    const night = vevent(at('RECURRENCE-ID', '20270401T090000'), start, at('DTEND', '20270404T023000'), 'SUMMARY:Offsite', 'SEQUENCE:3');
+    const nines = from(Date.UTC(2027, 0, 7), 14, 7, 'T090000');
+    // With its rule spelled so that the stand-in server lists only what `shows` gives.
+    const stored = record([SERIES, night]).replace('RRULE:FREQ=WEEKLY', 'RRULE:INTERVAL=1;FREQ=WEEKLY');
+    const changeNext = (after: string) => {
+      const made = makeSeriesServer(stored, { starts: nines, now: NOW, shows: (_, writes) => expand(made.held.get(EVENT_URL)!.data.replace(/\r\n[ \t]/g, '').replace('INTERVAL=1;', '')
+        .replace(start, at('DTSTART', '20270404T020000')).replace('20270404T023000', writes === 0 ? '20270404T023000' : after), nines, -Infinity, Infinity) });
+      return update({ occurrence: '2027-04-08T09:00:00', title: 'New' })(made.client);
+    };
+    assert.match(await changeNext('20270404T023000'), /^Calendar event updated\./);
+    assert.match(await changeNext('20270404T024500').catch((err: Error) => err.message), /the calendar server shows another occurrence of the series changed too/);
   });
 
   it('has an end where it is in a zone this server cannot resolve and is stored without its series', async () => {
