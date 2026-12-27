@@ -58,9 +58,13 @@ describe('a repeat rule as passed', () => {
   });
 
   describe('whose last occurrence is as far on as a definition reaches', () => {
-    let hostZone: string | undefined;
-    before(() => { hostZone = process.env.TZ; process.env.TZ = SYDNEY; });
-    after(() => { if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone; });
+    const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const hostTz = process.env.TZ;
+    before(() => { process.env.TZ = SYDNEY; });
+    after(() => {
+      process.env.TZ = hostZone;
+      if (hostTz === undefined) delete process.env.TZ; else process.env.TZ = hostTz;
+    });
 
     it('is written, though the clock of the host changes between the two dates', () => {
       const at = { start: '2027-03-01T09:00:00', zone: BRISBANE };

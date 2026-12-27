@@ -159,9 +159,14 @@ describe('the dates both series are on', () => {
   });
 
   describe('where the configured clock is 25 hours ahead of the series\'', () => {
-    let hostZone: string | undefined;
-    before(() => { hostZone = process.env.TZ; process.env.TZ = 'UTC'; setDefaultTimezone('Pacific/Kiritimati'); });
-    after(() => { setDefaultTimezone(SYDNEY); if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone; });
+    const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const hostTz = process.env.TZ;
+    before(() => { process.env.TZ = 'UTC'; setDefaultTimezone('Pacific/Kiritimati'); });
+    after(() => {
+      setDefaultTimezone(SYDNEY);
+      process.env.TZ = hostZone;
+      if (hostTz === undefined) delete process.env.TZ; else process.env.TZ = hostTz;
+    });
 
     it('are dates on the configured clock', async () => {
       // 23:10 there is shown as 00:10 two days later.

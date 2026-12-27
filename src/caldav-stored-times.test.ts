@@ -17,17 +17,18 @@ import { SERIES, THURSDAYS } from './testing/series-calls.js';
 const NEW_YORK = 'America/New_York';
 
 let zoneBefore: string | undefined;
-let hostZone: string | undefined;
+const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const hostTz = process.env.TZ;
 before(() => {
   zoneBefore = getDefaultTimezone();
   setDefaultTimezone(SYDNEY);
   // A host behind UTC, for the whole file: a formatter made with no zone named is kept, with the host's zone of that moment.
-  hostZone = process.env.TZ;
   process.env.TZ = NEW_YORK;
 });
 after(() => {
   setDefaultTimezone(zoneBefore);
-  if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone;
+  process.env.TZ = hostZone;
+  if (hostTz === undefined) delete process.env.TZ; else process.env.TZ = hostTz;
 });
 
 const with_ = (block: string[], start: string, ...lines: string[]) => block.flatMap(line => (line.startsWith(start) ? lines : [line]));
