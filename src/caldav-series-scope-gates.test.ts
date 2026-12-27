@@ -3,7 +3,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { CALENDAR_MAX_OCCURRENCES_PER_SERIES, CalDAVCalendarClient, type UpdateEventFields } from './caldav-client.js';
+import { CALENDAR_MAX_OCCURRENCES_PER_SERIES, CalDAVCalendarClient, deleteCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, property, stamp } from './testing/caldav-expansion.js';
 import { multistatus, resp } from './testing/caldav-fake-server.js';
@@ -84,17 +84,21 @@ describe('a change or a delete from an occurrence on', () => {
     }
   });
 
-  it('answers a delete with where the series ends, what went and the record from before, and nothing it does not know', async () => {
+  it('answers a delete with where the series ends, what went and the record from before', async () => {
     const { client } = server([SERIES, OWN]);
-    const { from } = await client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: FOURTH });
-    assert.deepEqual(from, { at: FOURTH, ends: { until: '2027-01-27T09:00:00' }, parts: { exclusions: 0, edited: 1 }, previousICalendar: `${record([SERIES, OWN])}\r\n` });
+    const [said, data, ...more] = deleteCalendarEventContent(await client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: FOURTH }), '');
+    assert.equal(said.text, `Deleted the occurrence of ${FOURTH} and every later one from a repeating event. Event ID: "${UID}", resource url: "${EVENT_URL}". `
+      + 'The series now ends on 2027-01-27T09:00:00. Edited and deleted occurrences dropped with them: 1 edited occurrence.');
+    assert.deepEqual([JSON.parse(data.text), more], [{ previousICalendar: `${record([SERIES, OWN])}\r\n` }, []]);
   });
 
   describe('its plan', () => {
     const planned = async (fields: UpdateEventFields) => server([SERIES]).client.planCalendarUpdate(UID, { fromOccurrence: FOURTH, ...fields });
+    /** The rule the plan gives, without the parts that are not set. */
+    const ruleOf = async (fields: UpdateEventFields) => JSON.parse(JSON.stringify((await planned(fields)).repeats));
     it('gives a new rule, and the stored one passed back with a new date as it was passed', async () => {
-      assert.deepEqual((await planned({ recurrenceRule: { frequency: 'weekly', count: 4 } })).repeats, { rule: { frequency: 'weekly', count: 4, byDay: undefined } });
-      assert.deepEqual((await planned({ recurrenceRule: { frequency: 'weekly' }, start: '2027-01-29T09:00:00' })).repeats, { rule: { frequency: 'weekly', byDay: undefined } });
+      assert.deepEqual(await ruleOf({ recurrenceRule: { frequency: 'weekly', count: 4 } }), { rule: { frequency: 'weekly', count: 4 } });
+      assert.deepEqual(await ruleOf({ recurrenceRule: { frequency: 'weekly' }, start: '2027-01-29T09:00:00' }), { rule: { frequency: 'weekly' } });
     });
     it('gives the reminders it adds', async () => {
       const { reminders } = await planned({ reminders: [{ amount: 1, unit: 'hours' }] });
