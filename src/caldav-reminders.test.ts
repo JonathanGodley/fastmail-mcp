@@ -570,8 +570,8 @@ describe('applyReminders', () => {
   });
 
   it('refuses a resource whose event never opens or never closes, and one with a folded marker', () => {
-    assert.throws(() => applyReminders('BEGIN:VCALENDAR\r\nEND:VCALENDAR', [], true, LOGIN, '\r\n'), /^Error: scanAlarmBlocks: the stored record holds no event$/);
-    assert.throws(() => applyReminders('BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x', [], true, LOGIN, '\r\n'), /^Error: scanAlarmBlocks: the stored event is never closed$/);
+    assert.throws(() => applyReminders('BEGIN:VCALENDAR\r\nEND:VCALENDAR', [], true, LOGIN, '\r\n'), /^Error: The calendar data cannot be read: it holds no event\.$/);
+    assert.throws(() => applyReminders('BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x', [], true, LOGIN, '\r\n'), /^Error: The calendar data of "Untitled" cannot be read: an event in it, or a part of one such as a reminder, is never closed\.$/);
     const hidden = eventWith(['BEGIN:VALARM', 'TRIGGER:-PT1H', 'ACTION:DISPLAY', 'END:VAL', ' ARM']);
     assert.throws(() => applyReminders(hidden, [], true, LOGIN, '\r\n'), /component boundary hidden behind a folded line/);
   });

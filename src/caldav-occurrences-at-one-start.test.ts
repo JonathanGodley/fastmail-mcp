@@ -154,10 +154,10 @@ describe('a new rule or time for a series with occurrences at one start', () => 
     // On the Friday only the new rule gives an occurrence; the other shared start was there before.
     const friday = edited('Friday', on('RECURRENCE-ID', 1), at('DTSTART', '20270115T090000'));
     await assert.rejects(changeAll([weekly(), friday, moved(1, 1), moved(2, 3)], daily).call,
-      refusal(/the edited occurrence of 2027-01-14T09:00:00, .* 2027-01-15T09:00:00, is stored in two edited copies/));
+      refusal(/the edited occurrence of 2027-01-14T09:00:00, which starts at 2027-01-15T09:00:00, is stored in two edited copies/));
     // The old rule is outside the repeat menu, so whether the start was shared before is not known.
     await assert.rejects(changeAll([weekly('FREQ=WEEKLY;BYSETPOS=1'), moved(1, 2), moved(1, 4)], daily).call,
-      refusal(/the edited occurrence of 2027-01-14T09:00:00, .* 2027-01-21T09:00:00, is stored in two edited copies/));
+      refusal(/the edited occurrence of 2027-01-14T09:00:00, which starts at 2027-01-21T09:00:00, is stored in two edited copies/));
   });
 
   it('is refused for one stored in two edited copies whose start a new time zone changes, saying where it would be', async () => {
@@ -175,6 +175,14 @@ describe('a new rule or time for a series with occurrences at one start', () => 
     const unplaced = edited('Unplaced', on('RECURRENCE-ID', 3).replace('TZID=', 'TZID=/'), on('DTSTART', 4, '110000'));
     // The one shared start is the one the third was moved to.
     assert.equal((await changeAll([weekly(), moved(2, 5), moved(1, 2), unplaced], daily).call).series?.sharedStarts, 1);
+  });
+
+  it('is refused where a move leaves two at each other\'s starts, saying of one whose own start stays that it starts there', async () => {
+    // The series goes from 9:00 to 10:00, and with it the starts the two edited ones stand for.
+    const swap = [[1, 2], [2, 1]].map(([n, to]) => edited(`${n}`, on('RECURRENCE-ID', n), on('DTSTART', to, '100000')));
+    const { call, writes } = changeAll([weekly(), ...swap], { start: iso(0, '10:00:00'), end: iso(0, '11:00:00') });
+    await assert.rejects(call, refusal(/the edited occurrence of 2027-01-(14T09:00:00, which starts at 2027-01-21|21T09:00:00, which starts at 2027-01-14)T10:00:00, and another would then have taken each other's starts/));
+    assert.equal(writes.length, 0);
   });
 
   it('is refused, naming the scope of the call, where two would have taken each other\'s starts', async () => {

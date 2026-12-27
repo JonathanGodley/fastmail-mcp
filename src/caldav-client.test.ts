@@ -3258,10 +3258,10 @@ describe('the write helpers find the first VEVENT and its properties on whole li
     ['insertBeforeEndVEvent', data => insertBeforeEndVEvent(data, 'SUMMARY:s')],
   ];
 
-  it('names the helper when there is no VEVENT, or it never ends', () => {
-    for (const [name, helper] of HELPERS) {
-      assert.throws(() => helper('BEGIN:VCALENDAR\r\nEND:VCALENDAR'), { message: `${name}: the stored record holds no event` });
-      assert.throws(() => helper('BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x'), { message: `${name}: the stored event is never closed` });
+  it('says which event cannot be read where one never ends, or that there is none', () => {
+    for (const [, helper] of HELPERS) {
+      assert.throws(() => helper('BEGIN:VCALENDAR\r\nEND:VCALENDAR'), { message: 'The calendar data cannot be read: it holds no event.' });
+      assert.throws(() => helper('BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Lunch'), { message: 'The calendar data of "Lunch" cannot be read: an event in it, or a part of one such as a reminder, is never closed.' });
     }
   });
 
@@ -3769,7 +3769,7 @@ describe('replaceICalProperty', () => {
   });
 
   it('throws on missing BEGIN:VEVENT', () => {
-    assert.throws(() => replaceICalProperty('no vevent', 'SUMMARY', 'SUMMARY:x'), /the stored record holds no event/);
+    assert.throws(() => replaceICalProperty('no vevent', 'SUMMARY', 'SUMMARY:x'), /it holds no event/);
   });
 
   it('throws on empty input', () => {
@@ -8681,7 +8681,7 @@ describe('timeZone parameter (#157)', () => {
           start: '2026-03-20T08:30:00', end: '2026-03-20T09:30:00+10:00',
           timeZone: 'America/New_York',
         }),
-        /timeZone cannot be combined with a end that already carries Z or a UTC offset/
+        /timeZone cannot be combined with an end that already carries Z or a UTC offset/
       );
     });
 

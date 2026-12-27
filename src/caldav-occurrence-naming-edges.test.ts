@@ -118,7 +118,7 @@ const DAYS = THURSDAYS.map(start => start.slice(0, 8));
 
 it('a read of an all-day occurrence fails where the calendar server lists it with a reminder that is never closed', async () => {
   const { client } = serve([CAMP, day('20270128', 'DTSTART:20270130T090000')], { starts: DAYS, shows: blocks => blocks.map(block => inserted(block, 'BEGIN:VALARM')) });
-  await assert.rejects(() => client.getCalendarEventById(UID, '2027-01-28'), { message: 'mapICalProperties: the stored event is never closed' });
+  await assert.rejects(() => client.getCalendarEventById(UID, '2027-01-28'), { message: 'The calendar data of "From 20270128" cannot be read: an event in it, or a part of one such as a reminder, is never closed.' });
 });
 
 describe('an occurrence the calendar server does not list', () => {

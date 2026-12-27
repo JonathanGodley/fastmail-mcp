@@ -116,8 +116,10 @@ describe('an invitation with an organizer outside its parts', () => {
     assert.equal(writes.length, 0);
   };
 
-  it('is refused, whether each of those has one or not', async () => {
-    await isRefused([invited(own('ACCEPTED'))], /^InvalidInputError: /);
+  it('is refused, saying which is wrong: that line, or a part that names none', async () => {
+    const outside = /: someone else organises it, and its organizer is named outside its events as well\. Nothing was deleted\.$/;
+    await isRefused([invited(own('ACCEPTED'))], outside);
+    await isRefused([invited(own('ACCEPTED')), edited(own('ACCEPTED'))], outside);
     await isRefused([invited(own('ACCEPTED')), without(edited(own('ACCEPTED')), 'ORGANIZER')], /its parts do not all name the same organizer/);
   });
 });

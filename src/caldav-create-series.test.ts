@@ -441,7 +441,7 @@ describe('a floating series', () => {
   it('refuses a value that names a moment or a date, and an until that names a moment', async () => {
     for (const recurrenceRule of [undefined, { frequency: 'weekly' }]) {
       await assert.rejects(created({ ...FLOATING, start: '2027-01-02T09:00:00Z', recurrenceRule }), /timeZone cannot be combined with a start that already carries Z or a UTC offset/);
-      await assert.rejects(created({ ...FLOATING, end: '2027-01-02T10:00:00+11:00', recurrenceRule }), /timeZone cannot be combined with a end that already carries Z or a UTC offset/);
+      await assert.rejects(created({ ...FLOATING, end: '2027-01-02T10:00:00+11:00', recurrenceRule }), /timeZone cannot be combined with an end that already carries Z or a UTC offset/);
       await assert.rejects(created({ ...FLOATING, recurrenceRule }, ALL_DAY), /timeZone cannot be combined with a date-only start/);
     }
     await assert.rejects(created({ ...FLOATING, recurrenceRule: { frequency: 'daily', until: '2027-02-07T09:00:00Z' } }),

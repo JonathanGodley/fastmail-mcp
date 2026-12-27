@@ -200,6 +200,10 @@ describe('a new time for a series', () => {
 
   it('is refused by name where it is not a time', async () => {
     await refused([FLOATING], { series: true, start: 'soon' }, 'start must be ISO-8601 date or datetime (got: "soon")');
+    for (const scope of [{ series: true }, { fromOccurrence: FOURTH }]) {
+      await refused([SERIES], { ...scope, end: 'soon' }, 'end must be ISO-8601 date or datetime (got: "soon")');
+    }
+    await refused([SERIES], { series: true, end: '2027-13-01' }, 'end is not a real calendar date (got: 2027-13-01)');
   });
 
   it('keeps the spelling of an all-day rule\'s end', async () => {

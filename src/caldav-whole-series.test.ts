@@ -1615,7 +1615,7 @@ describe('update_calendar_event series: a move that is refused', () => {
     it('is refused where two edited ones would take each other\'s starts, one of which the server would not list', async () => {
       const to = (named: string, clock: string) => vevent(at('RECURRENCE-ID', `${named}T090000`), at('DTSTART', clock), 'DURATION:PT1H', 'SEQUENCE:3');
       const crossed = record([SERIES, to('20270128', '20270211T110000'), to('20270211', '20270128T110000')]);
-      await refusesAll(crossed, { start }, /the edited occurrence of 2027-(01-28|02-11)T09:00:00, which would then start at 2027-(02-11|01-28)T11:00:00, and another would then have taken each other's starts, and the calendar server would not list both\. Give that occurrence another start first, with occurrence in place of series\. Nothing was changed\.$/);
+      await refusesAll(crossed, { start }, /the edited occurrence of 2027-(01-28|02-11)T09:00:00, which starts at 2027-(02-11|01-28)T11:00:00, and another would then have taken each other's starts, and the calendar server would not list both\. Give that occurrence another start first, with occurrence in place of series\. Nothing was changed\.$/);
       await changeAll(crossed, { start: '2027-01-07T12:00:00' });
       // Crossed already, they part under a new time and stay as they are under a new title.
       const now = record([SERIES, to('20270128', '20270211T090000'), to('20270211', '20270128T090000')]);

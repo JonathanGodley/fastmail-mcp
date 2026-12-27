@@ -1245,6 +1245,7 @@ type SeriesWrite = 'occurrence' | 'delete-occurrence' | 'series' | 'end-repeat' 
 const RECEIVED_WRITES: ReadonlySet<SeriesWrite> = new Set(['occurrence', 'series', 'delete-occurrence', 'delete']);
 
 const NOT_ONE_ORGANIZER = 'someone else organises it, or part of it, and its parts do not all name the same organizer';
+const NAMED_OUTSIDE = 'someone else organises it, and its organizer is named outside its events as well';
 const IN_PART_OR_WHOLE = 'someone else organises it, and one occurrence and every later one of an invitation cannot be';
 /** Left out where a refusal lists every part, open or not. */
 const FROM_ADVICE = ': use occurrence for one or series for all';
@@ -1379,7 +1380,7 @@ function withoutRepeatedDates(icalData: string, configuredZone: string): { data:
 function mapICalProperties(icalData: string, key: string, edit: (line: string) => string): string {
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
-  const { properties } = firstVEventProperties(lines, key, 'mapICalProperties');
+  const { properties } = firstVEventProperties(lines, key);
   for (const p of [...properties].reverse()) {
     lines.splice(p.first, p.last - p.first + 1, ...foldICalLine(edit(p.text), lineEnding).split(/\r?\n/));
   }
@@ -1771,9 +1772,9 @@ const occurrenceNameKey = (line: string) => {
   return key ? occurrenceMapKey(key) : line;
 };
 
-/** Whether the start a call passes makes an all-day series timed, or the reverse. */
-const switchesKind = (block: string, start: string | undefined) =>
-  start !== undefined && /^\d{8}$/.test(validateAndFormatICalDate(start, 'start')) !== startsOnADate(block);
+/** Whether the start or end a call passes makes an all-day series timed, or the reverse. */
+const switchesKind = (block: string, value: string | undefined, label: 'start' | 'end' = 'start') =>
+  value !== undefined && /^\d{8}$/.test(validateAndFormatICalDate(value, label)) !== startsOnADate(block);
 
 /** Refuses times this server does not give a series that is stored as this one is. */
 function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: (reason: string) => InvalidInputError): void {
@@ -1783,7 +1784,7 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
   const callerZone = fields.timeZone === undefined ? undefined : changedEventCallerZone(fields.timeZone, master);
   // Both sides are judged by the start's frame: a length ends in it too, and an end stored in another is refused or replaced.
   const d = describeDateProperty(startLine);
-  if (fields.start === undefined && switchesKind(master, fields.end)) {
+  if (fields.start === undefined && switchesKind(master, fields.end, 'end')) {
     const [is, end, becomes] = d.frame === 'date' ? ['all-day', 'a time', 'timed'] : ['timed', 'a date alone', 'all-day'];
     throw refuse(`it is ${is} and the end passed is ${end}. To make every occurrence ${becomes}, pass start as well`);
   }
@@ -2196,13 +2197,16 @@ function countSharedStarts(before: string[], after: string[], by: 'move' | 'rule
   const names = after.map(block => (hasRecurrenceId(block) ? nameOf(block) : undefined));
   const isCopied = ({ at }: HiddenStart) => names.indexOf(names[at]) !== names.lastIndexOf(names[at]);
   const hidden = all.find(entry => entry.why === 'unchecked' || isCopied(entry));
+  const startsWhere = (at: number) => {
+    const [was, is] = [before[at], after[at]].map(block => shownStart(withItsDates(block), configuredZone));
+    return was === is ? `starts at ${is}` : `would then start at ${is}`;
+  };
   if (!hidden) {
     // A rule changes no edited occurrence's start, and a move is written in `listedOrder`.
     const wasUnlisted = unlistedInAnyOrder(before, configuredZone);
     const unlisted = by === 'rule' ? undefined : unlistedInAnyOrder(after, configuredZone).find(at => !wasUnlisted.includes(at));
     if (unlisted !== undefined) {
-      throw refuse(`the edited occurrence of ${shownName(before[unlisted], configuredZone)}, which would then start at `
-        + `${shownStart(withItsDates(after[unlisted]), configuredZone)}, and another would then have taken each other's starts, and the calendar server would not list both. `
+      throw refuse(`the edited occurrence of ${shownName(before[unlisted], configuredZone)}, which ${startsWhere(unlisted)}, and another would then have taken each other's starts, and the calendar server would not list both. `
         + `Give that occurrence another start first, with occurrence in place of ${scope}`);
     }
     const shared = new Set(all.filter(({ why }) => why === 'shared').map(({ start }) => start));
@@ -2218,8 +2222,7 @@ function countSharedStarts(before: string[], after: string[], by: 'move' | 'rule
   }
   // A write to one occurrence is refused while two edited copies stand for it, so only the web app can part the two.
   const already = hiddenStarts(before, configuredZone).find(was => was.at === at && was.why !== 'unchecked');
-  throw refuse(`${of}, which ${already ? `starts at ${shownStart(before[at], configuredZone)}` : `would then start at ${shownStart(withItsDates(after[at]), configuredZone)}`}, `
-    + 'is stored in two edited copies, and the calendar server would not show both. Give it another start in Fastmail first');
+  throw refuse(`${of}, which ${already ? `starts at ${shownStart(before[at], configuredZone)}` : startsWhere(at)}, is stored in two edited copies, and the calendar server would not show both. Give it another start in Fastmail first`);
 }
 
 /** The mark on an edited occurrence of an all-day series that keeps a time or a length of its own; see `isDayStoredAsClock`. */
@@ -2278,7 +2281,7 @@ function switchedReminders(
       throw new InvalidInputError(`reminders[${unsupported}] is marked unsupported, and a series that changes between all-day and timed keeps none of the reminders it had. Leave it out. Nothing was changed.`);
     }
     assertReminderForms(wanted, startsOnADate(data));
-    if (wanted.some(spec => spec.action === 'email')) validateOrganizerUsername(login);
+    if (wanted.some(spec => spec.action === 'email')) validateOrganizerUsername(login, 'the address an email reminder goes to');
     const added = wanted.flatMap(spec => reminderLines(spec as WritableReminderSpec, login, randomUUID(), secondsIntoDay(data)));
     data = insertBeforeEndVEvent(data, added.map(line => foldICalLine(line, lineEnding)).join(lineEnding));
   }
@@ -3399,9 +3402,9 @@ interface VEventChild {
  * inside it, in order. The first of them is where a new property goes, since RFC 5545 puts
  * event properties before alarms.
  */
-function firstVEventSpan(lines: string[], caller: string): { start: number; end: number; children: VEventChild[] } {
+function firstVEventSpan(lines: string[]): { start: number; end: number; children: VEventChild[] } {
   const start = lines.findIndex(isVEventBegin);
-  if (start === -1) throw new Error(`${caller}: the stored record holds no event`);
+  if (start === -1) throw new Error('The calendar data cannot be read: it holds no event.');
   const children: VEventChild[] = [];
   let open: VEventChild | undefined;
   let depth = 0;
@@ -3422,19 +3425,20 @@ function firstVEventSpan(lines: string[], caller: string): { start: number; end:
       if (depth === 0) return { start, end: i, children };
     }
   }
-  throw new Error(`${caller}: the stored event is never closed`);
+  const title = calendarTitleOf(lines.slice(start).join('\n')) || 'Untitled';
+  throw new Error(`The calendar data of "${echoCallerText(title)}" cannot be read: an event in it, or a part of one such as a reminder, is never closed.`);
 }
 
 /** `firstVEventSpan` for a write, which first refuses a marker hidden behind a fold: a physical-line splice cannot place it. */
-function firstVEventBounds(lines: string[], caller: string): { start: number; end: number; firstNested: number } {
+function firstVEventBounds(lines: string[]): { start: number; end: number; firstNested: number } {
   refuseFoldedComponentMarkers(lines);
-  const { start, end, children } = firstVEventSpan(lines, caller);
+  const { start, end, children } = firstVEventSpan(lines);
   return { start, end, firstNested: children[0]?.start ?? -1 };
 }
 
 /** The first VEVENT's own properties named `key`, with physical line indices into `lines`. */
-function firstVEventProperties(lines: string[], key: string, caller: string) {
-  const bounds = firstVEventBounds(lines, caller);
+function firstVEventProperties(lines: string[], key: string) {
+  const bounds = firstVEventBounds(lines);
   const name = key.toUpperCase();
   const properties = icalProperties(lines.slice(bounds.start, bounds.end + 1))
     .filter(p => p.own && p.name === name)
@@ -3451,7 +3455,7 @@ export function replaceICalProperty(icalData: string, key: string, newLine: stri
   if (!icalData) throw new Error('replaceICalProperty: empty input');
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
-  const { bounds, properties: [found] } = firstVEventProperties(lines, key, 'replaceICalProperty');
+  const { bounds, properties: [found] } = firstVEventProperties(lines, key);
   const newLines = newLine === null ? [] : newLine.split(/\r?\n/);
   if (found) lines.splice(found.first, found.last - found.first + 1, ...newLines);
   else lines.splice(bounds.firstNested !== -1 ? bounds.firstNested : bounds.end, 0, ...newLines);
@@ -3463,7 +3467,7 @@ export function removeAllICalProperties(icalData: string, key: string): string {
   if (!icalData) throw new Error('removeAllICalProperties: empty input');
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
-  const { properties } = firstVEventProperties(lines, key, 'removeAllICalProperties');
+  const { properties } = firstVEventProperties(lines, key);
   for (const p of [...properties].reverse()) lines.splice(p.first, p.last - p.first + 1);
   return lines.join(lineEnding);
 }
@@ -3620,7 +3624,7 @@ export function setAttendeePartstat(
 export function insertBeforeEndVEvent(icalData: string, newLine: string): string {
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
-  const bounds = firstVEventBounds(lines, 'insertBeforeEndVEvent');
+  const bounds = firstVEventBounds(lines);
   lines.splice(bounds.firstNested !== -1 ? bounds.firstNested : bounds.end, 0, ...newLine.split(/\r?\n/));
   return lines.join(lineEnding);
 }
@@ -3640,7 +3644,7 @@ interface AlarmBlock {
  * of that VEVENT's END line. Callers that splice run `refuseFoldedComponentMarkers` first.
  */
 function scanAlarmBlocks(lines: string[]): { blocks: AlarmBlock[]; veventEnd: number } {
-  const { end, children } = firstVEventSpan(lines, 'scanAlarmBlocks');
+  const { end, children } = firstVEventSpan(lines);
   const blocks = children.filter(c => c.name === 'VALARM').map(c => ({
     start: c.start,
     end: c.end,
@@ -3775,7 +3779,7 @@ export function applyReminders(
   const plan = planReminders(stored, wanted, replace);
   const changes = { added: plan.add.map(specReminder), removed: plan.remove.map(at => stored[at].reminder) };
   if (plan.add.length === 0 && plan.remove.length === 0) return { data, changes };
-  if (plan.add.some(spec => spec.action === 'email')) validateOrganizerUsername(login);
+  if (plan.add.some(spec => spec.action === 'email')) validateOrganizerUsername(login, 'the address an email reminder goes to');
 
   const removed = plan.remove.map(at => lines.slice(blocks[at].start, blocks[at].end + 1).join(lineEnding));
   let insertAt = veventEnd;
@@ -4972,17 +4976,18 @@ export function validateAttendeeEmail(email: string): void {
 }
 
 /**
- * The participant addr-spec check, applied to the configured CalDAV username (embedded in the
- * ORGANIZER line). Rethrown as a plain Error: server configuration is not caller-fixable.
+ * The participant addr-spec check, applied to the configured CalDAV username, which goes on the
+ * ORGANIZER line and is the address an email reminder is sent to. Rethrown as a plain Error:
+ * server configuration is not caller-fixable.
  */
-function validateOrganizerUsername(username: string): void {
+function validateOrganizerUsername(username: string, use: 'the organizer\'s address' | 'the address an email reminder goes to' = 'the organizer\'s address'): void {
   try {
     validateAttendeeEmail(username);
   } catch (e) {
     // `detail` is already echoed at its throw; do not echo the finished sentence
     // (docs/conventions.md, sanitise the value, never the sentence).
     const detail = e instanceof Error ? e.message : String(e);
-    throw new Error(`The configured CalDAV username is not usable as the organizer's address. ${detail}`);
+    throw new Error(`The configured CalDAV username is not usable as ${use}. ${detail}`);
   }
 }
 
@@ -8349,10 +8354,11 @@ function changeSeriesPeople(
 const OWN_COPY_OUTCOME: SchedulingOutcome = { notify: false, source: 'default', reason: 'own-copy', role: 'received' };
 
 /** Whether every block of a record names the one organizer, whose keys all its ORGANIZER lines gave are `organizers`. */
-function isWhollyOrganisedBy(data: string, organizers: string[]): boolean {
-  const blocks = extractVEventBlocks(data);
-  return new Set(organizers).size === 1 && organizers.length === blocks.length && blocks.every(block => parseAllICalProperties(block, 'ORGANIZER').length === 1);
-}
+const isOneOrganizers = (data: string, organizers: string[]) =>
+  new Set(organizers).size === 1 && extractVEventBlocks(data).every(block => parseAllICalProperties(block, 'ORGANIZER').length === 1);
+
+/** `isOneOrganizers`, with no line outside the blocks. */
+const isWhollyOrganisedBy = (data: string, organizers: string[]) => isOneOrganizers(data, organizers) && organizers.length === extractVEventBlocks(data).length;
 
 type IsOwn = (key: string) => boolean;
 
@@ -9020,7 +9026,7 @@ function rejectTimezoneConflict(value: string, label: 'start' | 'end'): void {
   }
   if (serialized.endsWith('Z')) {
     throw new InvalidInputError(
-      `timeZone cannot be combined with a ${label} that already carries Z or a UTC offset ("${echoCallerText(value)}") ` +
+      `timeZone cannot be combined with ${label === 'end' ? 'an' : 'a'} ${label} that already carries Z or a UTC offset ("${echoCallerText(value)}") ` +
       `— that value already names a fixed instant of its own. Drop timeZone, or pass ${label} as a ` +
       `bare wall-clock value (no Z, no offset) for timeZone to qualify.`
     );
@@ -9901,7 +9907,7 @@ export class CalDAVCalendarClient {
     const notify = notifyArg ?? true;
     const reminders = coerceReminders(event.reminders);
     const rule = coerceRecurrenceRule(event.recurrenceRule);
-    if (reminders?.some(spec => spec.action === 'email')) validateOrganizerUsername(this.config.username);
+    if (reminders?.some(spec => spec.action === 'email')) validateOrganizerUsername(this.config.username, 'the address an email reminder goes to');
     // Before discovery, and by update's rules.
     assertTextType('title', event.title);
     const title = requireNonEmptyText(event.title, 'title', 'pass the event title');
@@ -10788,7 +10794,7 @@ export class CalDAVCalendarClient {
     const { organizers } = people;
     const own = organizers.length === 0 ? undefined : await this.schedulingAddresses(client, collectionUrl, action ?? (write === 'delete' ? 'delete' : 'update'));
     if (organizers.some(address => !own!.has(address))) {
-      if (!isWhollyOrganisedBy(data, organizers)) return { reason: NOT_ONE_ORGANIZER };
+      if (!isWhollyOrganisedBy(data, organizers)) return { reason: isOneOrganizers(data, organizers) ? NAMED_OUTSIDE : NOT_ONE_ORGANIZER };
       return RECEIVED_WRITES.has(write) ? { own, isReceived: true } : { reason: SERIES_PEOPLE_REFUSALS[write as keyof typeof SERIES_PEOPLE_REFUSALS] };
     }
     // An invitation's number is its organizer's, and no write here raises it.
@@ -11424,7 +11430,7 @@ export class CalDAVCalendarClient {
     client: DAVClient, match: CalendarObjectMatch, title: string, before: string, written: string | undefined, send: () => Promise<unknown>, mail: SeriesMail,
     { verb, reach, holds, look = 'check it with list_calendar_events' }: { verb: 'update' | 'delete' | 'answer'; reach: string; holds?: typeof storesSeriesAs; look?: string } = { verb: written === undefined ? 'delete' : 'update', reach: 'every occurrence' },
   ): Promise<string | undefined> {
-    const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: mail.isOn, holds, ...(verb === 'answer' ? { op: verb } : {}) });
+    const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: mail.isOn, holds, op: verb });
     const failed = (message: string) => new SeriesWriteError(message, wholeRecord(before));
     if (judged.state === 'done') return undefined;
     if (judged.state === 'refused') throw failed(judged.isChanged ? `${judged.message}. ${changedNotDeleted('series')}` : judged.message);
