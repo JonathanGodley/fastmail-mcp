@@ -1,6 +1,8 @@
-// Deleting one occurrence of a repeating event (#146): how the other occurrence it needs is looked
-// for and what is said where there is none, how the server's answers around it are read, and what a
-// plan or a refusal holds. What is stored is tested in caldav-occurrence-delete.test.ts.
+// Deleting an event, or one occurrence, a later part or the whole of a repeating one (#146): how the
+// other occurrence a delete of one needs is looked for, how the server's listing and the read after a
+// write are taken, and what a plan, a refusal or a failure says. Also a change from one occurrence on
+// whose new series is read back without its event. What a delete of one occurrence stores is tested in
+// caldav-occurrence-delete.test.ts.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';

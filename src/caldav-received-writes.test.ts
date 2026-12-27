@@ -6,7 +6,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SeriesWriteError } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
-import { eventBlocks, property, without } from './testing/caldav-expansion.js';
+import { eventBlocks, without } from './testing/caldav-expansion.js';
 import { etagProp, multistatus, resp } from './testing/caldav-fake-server.js';
 import { EVENT_URL, LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent, type OnWrite, type SeriesServerOptions } from './testing/caldav-series-server.js';
 import { FOURTH, THURSDAYS } from './testing/series-calls.js';
