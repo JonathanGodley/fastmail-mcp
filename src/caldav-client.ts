@@ -5021,7 +5021,7 @@ export type WriteTarget =
 
 export interface FormattedDateProperty {
   line: string;
-  /** Set only when a TZID was actually written onto `line`. */
+  /** Where the zone the value is on the clock of came from. */
   tzidSource?: TzidSource;
   /** The instant written, for a timed value not kept as the clock it was given as. */
   ms?: number;
@@ -5105,12 +5105,13 @@ export function formatDateTimeProperty(
       `${sideOf(propName)} falls outside years 0001-9999 on the clock of zone "${describeUntrustedAt(zone, ZONE_ECHO_LIMIT)}" it is written in; ${YEAR_RANGE} (got: "${echoCallerText(value)}")`,
     );
   }
-  if (clock === 'second-pass') return { line: fold(`${propName}:${icalUtc(ms)}`), secondPass: true, ...read };
+  const tzidSource = target.kind === 'zone' ? target.source : undefined;
+  if (clock === 'second-pass') return { line: fold(`${propName}:${icalUtc(ms)}`), secondPass: true, tzidSource, ...read };
   // Interpolated unescaped: a caller zone is ICU's canonical spelling, and a stored TZID passed
   // `inheritableStoredTzid`, so neither can carry `:`, `"`, CR or LF.
   const value8601 = clock.replace(/[-:]/g, '');
   return target.kind === 'zone'
-    ? { line: fold(`${propName};TZID=${target.tzid}:${value8601}`), tzidSource: target.source, ...read }
+    ? { line: fold(`${propName};TZID=${target.tzid}:${value8601}`), tzidSource, ...read }
     : { line: fold(`${propName}:${value8601}`), ...read };
 }
 
@@ -5326,8 +5327,7 @@ function writeSeriesTimes(
   if (endSide) {
     const startFrame = startSide && !startSide.rewritten ? describeWrittenSide(startSide.formatted)
       : describeStoredSide(parseAllICalProperties(moved, 'DTSTART')[0] ?? 'DTSTART:', configuredZone);
-    // An end in the second pass of a repeated hour is on the start's clock like any other.
-    const endFrame = endSide.formatted.secondPass ? { ...describeWrittenSide(endSide.formatted), frame: startFrame.frame, tzid: startFrame.tzid } : describeWrittenSide(endSide.formatted);
+    const endFrame = describeWrittenEnd(endSide.formatted, endSide.zone);
     const startMs = blockTimes(moved)?.startMs;
     const endMs = endSide.formatted.ms;
     validateDateConsistency(startFrame, endFrame, startFrame.frame === 'zoned' && startMs !== undefined && endMs !== undefined ? startMs < endMs : undefined);
@@ -5396,6 +5396,12 @@ interface DatePropertyFrame {
 /** A side the caller passed, as a refusal shows it (#257): what was passed and how it was read. */
 function describeWrittenSide(formatted: FormattedDateProperty): DatePropertyFrame {
   return { ...describeDateProperty(formatted.line, undefined, formatted.tzidSource), input: formatted.input, readAs: formatted.readAs, moved: formatted.moved };
+}
+
+/** An end written in `zone`: in the second pass of a repeated hour it is on that zone's clock like any other, though its line is in UTC. */
+function describeWrittenEnd(formatted: FormattedDateProperty, zone: string | undefined): DatePropertyFrame {
+  const end = describeWrittenSide(formatted);
+  return formatted.secondPass ? { ...end, frame: 'zoned', tzid: zone, tzidSource: formatted.tzidSource } : end;
 }
 
 /** A stored side left alone, as a refusal shows it (#257): by the display rule. */
@@ -7749,7 +7755,7 @@ function writeNewTimes(event: NewEventTimes, callerZone: string | undefined, con
 
   // Classified from the serialized lines, as update does, so both reject the same pairs.
   const startFrame = describeWrittenSide(startFormatted);
-  const endFrame = endFormatted.secondPass ? { ...describeWrittenSide(endFormatted), frame: startFrame.frame, tzid: startFrame.tzid } : describeWrittenSide(endFormatted);
+  const endFrame = describeWrittenEnd(endFormatted, zone);
   const instants = repeating && startFormatted.ms !== undefined && endFormatted.ms !== undefined;
   validateDateConsistency(startFrame, endFrame, instants ? startFormatted.ms! < endFormatted.ms! : undefined);
   const block = ['BEGIN:VEVENT', startFormatted.line, endFormatted.line, 'END:VEVENT'].join('\r\n');
