@@ -1363,7 +1363,7 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 
 **Measured on 2026-12-25** by `scripts/probes/server-authored-series.probe.mjs`
 ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Only `invite`
-wrote events with guests. `raw4` and `raw5` ran on 2026-12-26, `raw6` and `raw7` on 2026-12-27. Its phases are named below: `create` and `tool`
+wrote events with guests. `raw4` and `raw5` ran on 2026-12-26, `raw6` on 2026-12-27, `raw7` on that day and the next. Its phases are named below: `create` and `tool`
 wrote through this server's own tools, `app` through them on two series made by hand in the web
 client, `raw` by the probe's own CalDAV requests, on invented series of four occurrences, and
 `raw2` to `raw7` and `invite` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
@@ -1585,17 +1585,17 @@ date in none of these: the edited occurrence replaced it.
 | `20271002T263000`, on to 2:30 on 3 October, which is skipped | `20271002T163000Z` | 3 October 3:30 to 4:30 | start `2027-10-02T26:30:00`, end 3 October 4:30 |
 | `20270403T263000`, on to 2:30 on 4 April, which comes twice | `20270403T153000Z`, the first of the two, `DURATION:PT0S` | 4 April 2:30 to 2:30 | start `2027-04-03T26:30:00`, end `2027-04-04T02:30:00+10:00`, the second |
 | In UTC, `20270113T350000Z` | `00000000T000000`, `DURATION:PT1799928000S` | no row | refused: its own start cannot be read |
-| In a zone named UTC, `TZID=UTC:20270128T250000` | `00000000T000000`, `DURATION:PT1801188000S` | no row | start `2027-01-28T25:00:00`, end 29 January 13:00 |
+| In a zone named UTC, sent with no definition, `TZID=UTC:20270128T250000` | `00000000T000000`, `DURATION:PT1801188000S` | no row | start `2027-01-28T25:00:00`, end 29 January 13:00 |
 | Series with no zone, `20270128T250000` | `00000000T000000`, `DURATION:PT1801188000S` | no row | refused: its own start cannot be read |
 | All-day series, `VALUE=DATE:20270230` | `VALUE=DATE:20270230`, unchanged | `2027-02-30` to `2027-03-03` | refused, the same |
 | All-day series, untimed, `20271330T000000` | `00000000T000000`, `DURATION:PT1832889600S` | `2027-13-30`, no end | refused, the same |
 | All-day series, untimed, `20270129T240000` | `00000000T000000`, `DURATION:PT1801353600S` | `2027-01-29` to `2027-01-30` | refused, the same |
 
-- **A start in `Australia/Sydney` rolls over** to the time it would be if counted on, or back: 30 February to
+- **A start in a zone other than UTC rolls over**, in each of the five measured (below), to the time it would be if counted on, or back: 30 February to
   2 March, 25:00 to 1:00 the next day, month 13 to the next January, day 00 to the last day of the month
   before. One that lands in a skipped hour is listed an hour later. `get_calendar_event` gives such a
   start as stored, beside an end counted from where it rolls to.
-- **A clock in UTC, in a zone named UTC, or with no zone loses its date**, untimed or not. Each length,
+- **A clock in UTC, in a zone named `UTC` or `Etc/UTC`, or with no zone loses its date**, untimed or not. Each length,
   counted from 1 January 1970, ends where the occurrence would if its start did roll over.
 - **The start of 3 April is listed with no length** because it lands in
   [an hour that comes twice](#an-occurrence-in-an-hour-that-comes-twice).
@@ -1605,6 +1605,25 @@ date in none of these: the edited occurrence replaced it.
 - **A series that starts at a time that does not exist lists once.** Weekly four times from
   `20271307T090000`, it was accepted; the expansion and `list_calendar_events` gave 7 January 2028
   9:00 only, in a window to 1 March 2028.
+
+**Which zones a start is counted on in** was measured on 2026-12-28, with the
+occurrence of 28 January stored at 25:00 that day, for an hour, in a weekly series at 9:00 in the same
+zone. London's is the occurrence of 15 July, stored at 25:00 on 14 July. `list_calendar_events` is in
+Sydney time.
+
+| Zone of the start | Definition sent | Listed by the expansion | `list_calendar_events` | `get_calendar_event` with `occurrence` |
+| --- | --- | --- | --- | --- |
+| `America/New_York` | yes | `20270129T060000Z`, 1:00 there | 29 January 17:00 | start `2027-01-28T25:00:00`, end 29 January 18:00 |
+| `Asia/Tokyo` | no | `20270128T160000Z`, 1:00 there | 29 January 3:00 | the same start, end 29 January 4:00 |
+| `Etc/GMT-10` | no | `20270128T150000Z`, 1:00 there | 29 January 2:00 | the same start, end 29 January 3:00 |
+| `Europe/London`, in summer time | no | `20270715T000000Z`, 1:00 there | 15 July 10:00 | start `2027-07-14T25:00:00`, end 15 July 11:00 |
+| `Australia/Sydney`, in a series in New York | both | `20270128T140000Z`, 1:00 in Sydney | 29 January 1:00 | start `2027-01-28T25:00:00`, end 29 January 2:00 |
+| `Etc/UTC` | no | `00000000T000000` | no row | the same start, end 29 January 13:00 |
+| `UTC` | yes | `00000000T000000` | no row | the same start, end 29 January 13:00 |
+
+The Sydney start in a New York series counts on to the very time the occurrence it stands for has, 9:00
+in New York, so that row does not show which of the two the server took. The series' own was not listed
+beside it.
 
 **A rule is put in the server's own order.** `RRULE: UNTIL=20270128T000000Z;FREQ=WEEKLY`, with a space
 after the colon, was stored as `RRULE:FREQ=WEEKLY;UNTIL=20270128T000000Z`. So was the same rule without

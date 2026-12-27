@@ -2322,6 +2322,15 @@ const editedNear = (name, first, start, length = 'DURATION:PT1H') => {
     blocks: [[clockLine('DTSTART', begins), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=6'], [clockLine('DTSTART', start), length, clockLine('RECURRENCE-ID', named)]],
   };
 };
+/** A weekly series at 9:00 in `zone`, the occurrence of `named` starting at 25:00 on `day`, in the same zone unless `startZone` says otherwise. */
+const editedIn = (name, zone, definition, { first = '2027-01-07', named = '2027-01-28', day = named, startZone = zone } = {}) => {
+  const line = (property, date, clock, tzid = zone) => `${property};TZID=${tzid}:${date.replaceAll('-', '')}T${clock}`;
+  const id = line('RECURRENCE-ID', named, '090000');
+  return {
+    name, definition, occurrence: isoOf(keyOf(id)),
+    blocks: [[line('DTSTART', first, '090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=6'], [line('DTSTART', day, '250000', startZone), 'DURATION:PT1H', id]],
+  };
+};
 const editedDay = (name, ...start) => ({
   name, definition: [], occurrence: '2027-01-28',
   blocks: [['DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=6'], [...start, 'DURATION:P1D', 'RECURRENCE-ID;VALUE=DATE:20270128']],
@@ -2382,6 +2391,13 @@ const IMPOSSIBLE = [
   ['the same, with an end of 3:30 in place of the length', {
     ...single('S20', clockLine('DTSTART', '20270328T023000'), clockLine('DTEND', '20270328T033000'), 'RRULE:FREQ=WEEKLY;COUNT=4'), occurrence: '2027-04-03T15:30:00Z',
   }],
+  ['a series in New York, the occurrence of 28 January at 25:00', editedIn('S21', NEW_YORK, NEW_YORK_DEFINITION)],
+  ['the same in Tokyo, sent with no definition', editedIn('S22', 'Asia/Tokyo', [])],
+  ['the same in Etc/UTC, sent with no definition', editedIn('S23', 'Etc/UTC', [])],
+  ['the same in Etc/GMT-10, sent with no definition', editedIn('S24', 'Etc/GMT-10', [])],
+  ['the same in a zone named UTC, sent with a definition', editedIn('S25', 'UTC', definitionOf('UTC', ['DTSTART:19700101T000000', 'TZOFFSETFROM:+0000', 'TZOFFSETTO:+0000']))],
+  ['a series in London, sent with no definition, the occurrence of 15 July at 25:00 on 14 July', editedIn('S26', 'Europe/London', [], { first: '2027-07-01', named: '2027-07-15', day: '2027-07-14' })],
+  ['a series in New York, the occurrence of 28 January at 25:00 in Sydney', editedIn('S27', NEW_YORK, [...NEW_YORK_DEFINITION, ...RAW_ZONE_DEFINITION], { startZone: RAW_ZONE })],
   ['an all-day series, the occurrence of 28 January on 30 February', editedDay('A1', 'DTSTART;VALUE=DATE:20270230')],
   ['the same, untimed at midnight on day 30 of month 13', editedDay('A2', 'DTSTART:20271330T000000', UNTIMED)],
   ['the same, untimed at 24:00', editedDay('A3', 'DTSTART:20270129T240000', UNTIMED)],
