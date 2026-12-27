@@ -2465,10 +2465,17 @@ function planWholeSeries(
   const keepOwn = endsRepeat ? 0 : overrides.filter(edited => (switches ? !sameLength(edited, master) : !followsLength(edited))).length;
   const cleared = new Set(fields.clearFields);
   let keepStart = 0;
-  const unreadOwnStart = (edited: string) => refuse(`the start of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read. ${UNREAD_START_ADVICE}, first`);
+  const unreadOwnSide = (edited: string, side: 'end' | 'length') =>
+    refuse(`the stored ${side} of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read. Change that occurrence first, passing both start and end`);
   const refuseUnreadableOwn = (edited: string) => {
     const side = unreadableSide(edited);
-    if (side) throw refuse(`the stored ${side} of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read. Change that occurrence first, passing both start and end`);
+    if (side) throw unreadOwnSide(edited, side);
+  };
+  /** For one with no `blockTimes`, though its end or length is in a form that can be read: an end can still be in a zone that cannot be resolved. */
+  const unreadOwnTime = (edited: string) => {
+    const start = parseAllICalProperties(edited, 'DTSTART')[0];
+    return start !== undefined && placedKey(start) ? unreadOwnSide(edited, 'end')
+      : refuse(`the start of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read. ${UNREAD_START_ADVICE}, first`);
   };
   const followed = (edited: string): string => {
     let out = edited;
@@ -2492,7 +2499,7 @@ function planWholeSeries(
     if (switches) {
       refuseUnreadableOwn(edited);
       refuseMixedForms(edited, 'An edited occurrence of this event', 'Change that occurrence first, passing both start and end');
-      if (!own || lengthMs === undefined) throw unreadOwnStart(edited);
+      if (!own || lengthMs === undefined) throw unreadOwnTime(edited);
       const ownLength = sameLength(edited, master) ? undefined : own.lengthMs;
       if (ownLength !== undefined) refuseTwoZones(edited, 'An edited occurrence of this event');
       const { frame: ownFrame, value } = describeDateProperty(startLine);
@@ -2510,7 +2517,7 @@ function planWholeSeries(
       refuseTwoZones(edited, 'An edited occurrence of this event');
     }
     if (takesLength || (movesToo && hasICalProperty(edited, 'DTEND'))) {
-      if (!own) throw unreadOwnStart(edited);
+      if (!own) throw unreadOwnTime(edited);
       out = withLength(out, takesLength ? lengthMs : own.lengthMs);
     }
     return out;
@@ -10757,7 +10764,7 @@ export class CalDAVCalendarClient {
     } else {
       currentStart = blockStart(blocks[editedAt], isFloating);
       if (currentStart === undefined && action !== 'delete' && !(givesStart && givesEnd)) {
-        throw occurrenceSeriesRefusal(action, title, `that occurrence has been edited, and its own start cannot be read. ${UNREAD_START_ADVICE}${action === 'update' ? ', or pass both start and end' : ''}`);
+        throw occurrenceSeriesRefusal(action, title, `that occurrence has been edited, and its own start cannot be read. ${UNREAD_START_ADVICE}${action === 'update' ? ', or pass both start and end, with timeZone unless they are dates' : ''}`);
       }
     }
     const isUnread = currentStart === undefined;
@@ -11007,7 +11014,10 @@ export class CalDAVCalendarClient {
     if (mail.isOn) refuseContradictedZone(data, proven, 'update', title);
     if (startSide || endSide) data = inListedOrder(removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever')), configuredZone);
 
-    const newStart = blockStart(block, isFloating)!;
+    const newStart = blockStart(block, isFloating);
+    if (newStart === undefined) {
+      throw occurrenceSeriesRefusal('update', title, 'that occurrence is stored with no time zone, which the series has, so the times passed would have none either. Pass both start and end with timeZone, or both as date-only values');
+    }
     if (startSide) {
       const nameAt = (all: string[]) => (at: number) => parseAllICalProperties(all[at], 'RECURRENCE-ID')[0];
       const was = unlistedInAnyOrder(stored, configuredZone).map(nameAt(stored));

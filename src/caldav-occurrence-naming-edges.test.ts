@@ -365,6 +365,21 @@ describe('an edited occurrence whose own start cannot be read', () => {
     assert.equal(property(sent[1], 'DTSTART'), 'DTSTART;VALUE=DATE:20270129');
   });
 
+  it('that is in no time zone, or in one that cannot be resolved, takes new times where the call gives one too', async () => {
+    const times = { occurrence: FOURTH, start: '2027-01-28T14:00:00', end: '2027-01-28T15:00:00' };
+    for (const [start, why] of [
+      ['DTSTART:20270128T093000', /: that occurrence is stored with no time zone, which the series has, so the times passed would have none either\. Pass both start and end with timeZone, or both as date-only values\. Nothing was changed\.$/],
+      ['DTSTART;TZID=Nowhere/Land:20270128T093000', /^The stored start is in time zone "Nowhere\/Land", which this server cannot resolve, .* Pass both start and end with no Z or offset and with timeZone, /],
+    ] as Array<[string, RegExp]>) {
+      const at0930: [string, string] = [start, at('DTSTART', '20270128T093000')];
+      await refused(serve([SERIES, edited(NAME, start)], listing(at0930)), c => c.updateCalendarEvent(UID, times), why);
+      const { sent } = await change([SERIES, edited(NAME, start)], { ...times, timeZone: SYDNEY }, listing(at0930));
+      assert.equal(property(sent[1], 'DTSTART'), at('DTSTART', '20270128T140000'));
+      const { client } = serve([SERIES, edited(NAME, start)], listing(at0930));
+      assert.equal((await client.deleteCalendarEvent(UID, FOURTH)).occurrence!.failure, undefined);
+    }
+  });
+
   it('is refused for a read or another change, saying what to do', async () => {
     for (const start of STARTS) {
       const stored = () => serve([SERIES, edited(NAME, start[0])], listing(start));
@@ -372,9 +387,23 @@ describe('an edited occurrence whose own start cannot be read', () => {
         `"Planning" is a repeating event, but one occurrence of it cannot be read here: that occurrence has been edited, and its own start cannot be read. ${WAY_OUT}.`);
       for (const fields of [{ title: 'New' }, { start: '2027-01-28T14:00:00' }, { end: '2027-01-28T15:00:00' }]) {
         await refused(stored(), c => c.updateCalendarEvent(UID, { occurrence: FOURTH, ...fields }),
-          `"Planning" is a repeating event, but one occurrence of it cannot be changed here: that occurrence has been edited, and its own start cannot be read. ${WAY_OUT}, or pass both start and end. Nothing was changed.`);
+          `"Planning" is a repeating event, but one occurrence of it cannot be changed here: that occurrence has been edited, and its own start cannot be read. ${WAY_OUT}, or pass both start and end, with timeZone unless they are dates. Nothing was changed.`);
       }
     }
+  });
+
+  it('is refused for an answer, saying what to do', async () => {
+    const people = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:${LOGIN}`];
+    for (const start of STARTS) {
+      await refused(serve([inserted(SERIES, ...people), edited(NAME, start[0], ...people)], listing(start)), c => c.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH }),
+        `"Planning" is a repeating event, but one occurrence of it cannot be answered here: that occurrence has been edited, and its own start cannot be read. ${WAY_OUT}. Nothing was answered.`);
+    }
+  });
+
+  it('is not what a series made all-day is refused for, where it is the end that is in a zone that cannot be resolved', async () => {
+    const abroad = vevent(NAME, at('DTSTART', '20270128T090000'), 'DTEND;TZID=Nowhere/Land:20270128T100000', 'SUMMARY:Offsite', 'SEQUENCE:3');
+    await refused(serve([SERIES, abroad]), c => c.updateCalendarEvent(UID, { series: true, start: '2027-01-07', end: '2027-01-08' }),
+      /: the stored end of the edited occurrence of 2027-01-28T09:00:00 cannot be read\. Change that occurrence first, passing both start and end\. Nothing was changed\.$/);
   });
 
   it('refuses a move or a new rule of the whole series, naming it and what to do', async () => {
