@@ -1427,7 +1427,7 @@ async function withRawRecords(calendarUrl, run) {
 /** The records this run made to remove: by UID, or by the title of any block when this server made them. */
 const rawRecordsLeft = async calendarUrl => (await fetchResources(calendarUrl)).filter(({ data }) => recordBlocks(data).some((block) => {
   const [uid, title] = ['UID', 'SUMMARY'].map(name => prop(block, name) ?? '');
-  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (/^SUMMARY:MCP-146 (raw2|tool|split|delete1|guests|recv) /.test(title) && title.endsWith(RUN));
+  return (uid.startsWith('UID:mcp-146-raw-') && uid.endsWith(RUN.toLowerCase())) || (/^SUMMARY:MCP-146 (raw2|raw6|tool|split|delete1|guests|recv) /.test(title) && title.endsWith(RUN));
 })).map(({ href }) => abs(href));
 
 /** Two texts of a record compared: byte for byte, else the property names that differ. */
