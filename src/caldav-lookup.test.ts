@@ -51,7 +51,7 @@ describe('looking an event up across calendars (#316)', () => {
       const [item] = await approvalPreview({ tool, input: JSON.stringify({ eventId: 'e1', ...input }) }, sources);
       const fields = JSON.parse(item.text).hookSpecificOutput.updatedInput;
       assert.equal(fields[titleField], 'Planning');
-      // Present only when the plan could not be made.
+      // This event has no guests, so the field appears only when the plan could not be made.
       assert.equal('3_email' in fields, false);
       assert.equal(dav.fetchCalendarObjects.mock.callCount(), CALENDARS.length);
     });

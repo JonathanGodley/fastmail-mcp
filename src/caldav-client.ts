@@ -3719,8 +3719,8 @@ interface CalendarObjectMatch {
  * as this url, so the writes refuse rather than act on the addressed one. `addressedUid` is the
  * addressed record's UID only where that UID reaches it alone; otherwise no id does.
  *
- * `unreadable` (#239) is read by the writes only: every hit for the id that `isReadableHit`
- * rejects, which the writes refuse. `addressedUid` is set beside it on the url path, by the same
+ * `unreadable` (#239) is every hit for the id that `isReadableHit` rejects: the writes refuse on
+ * any, and `getCalendarEventById` discloses those that may be copies. `addressedUid` is set beside it on the url path, by the same
  * reach rule as `collision`.
  */
 export interface CalendarObjectLookup {
@@ -5816,6 +5816,7 @@ export class CalDAVCalendarClient {
       // Matched by the server, but the exact check below cannot dismiss what it cannot read (#239).
       const unreadableHolders: Array<{ calendar: DAVCalendar; obj: DAVCalendarObject }> = [];
       // Asked at once, since each answer is a round trip or more (#316); read in calendar order.
+      // Where several fail, the first to fail is reported, so a failing call need not wait for all.
       const answers = await Promise.all(selectable.map(async calendar => ({
         calendar,
         objects: await davCall(() => client.fetchCalendarObjects({
