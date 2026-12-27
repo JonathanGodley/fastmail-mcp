@@ -1733,7 +1733,8 @@ describe('update_calendar_event series: a move that is refused', () => {
       await changeAll(record([sundays, OWN]), { title });
       await changeAll(record([sundays, OWN]), { start, recurrenceRule: { frequency: 'weekly' } });
       const unplaced = /the start of the edited occurrence of 2027-02-11T09:00:00 cannot be placed among the series' occurrences, so whether the move would leave it and another occurrence on one start cannot be checked\. Give it another start in Fastmail first\. Nothing was changed\.$/;
-      await refusesAll(record([SERIES, swapped(OWN, { DTSTART: 'DTSTART;TZID=Nowhere/Land:20270211T093000' })]), { start }, unplaced);
+      await refusesAll(record([SERIES, swapped(OWN, { DTSTART: 'DTSTART;TZID=Nowhere/Land:20270211T093000' })]), { start },
+        /the start of the edited occurrence of 2027-02-11T09:00:00 cannot be read, so whether the move would leave it and another occurrence on one start cannot be checked\. Delete that occurrence, or give it another start in Fastmail, first\. Nothing was changed\.$/);
       // Past the most dates this server steps a daily rule through.
       await refusesAll(record([swapped(SERIES, { RRULE: 'RRULE:FREQ=DAILY' }), ownAt('22270211T093000')]), { start }, unplaced);
     });
@@ -1920,6 +1921,8 @@ describe('update_calendar_event series: the repeat rule', () => {
     assert.deepEqual(result.stoppedRepeating, { start: '2027-01-07T09:00:00', dropped: { exclusions: 1, edited: 2 }, previousICalendar: `${EDITED}\r\n` });
     const content = updateCalendarEventContent(result, ' NOTE');
     assert.equal(content[0].text, `Calendar event updated. Event ID: "${UID}". One event is left, starting 2027-01-07T09:00:00. Dropped with the repeat rule: 2 edited occurrences and 1 exclusion for deleted occurrences. NOTE`);
+    const unread = await changeAll(record([swapped(SERIES, { DTSTART: at('DTSTART', '20271307T090000') })]), { clearFields: ['recurrenceRule'] });
+    assert.match(updateCalendarEventContent(unread.result, '')[0].text, / One event is left, with a start that cannot be read\. Dropped with the repeat rule: /);
     assert.deepEqual(JSON.parse(content[1].text), { previousICalendar: `${EDITED}\r\n` });
     const twice = swapped(SERIES, { EXDATE: at('EXDATE', '20270121T090000,20270304T090000') });
     const counts = await changeAll(record([inserted(twice, 'EXDATE:20270120T220000Z')]), { clearFields: ['recurrenceRule'] });
