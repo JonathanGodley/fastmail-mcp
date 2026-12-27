@@ -192,6 +192,30 @@ describe('the end written for an occurrence that had no block of its own', () =>
     assert.equal(endOf(sent[1]), at('DTEND', '20270128T210000'));
   });
 
+  describe('of a series whose stored end cannot be read is the one the calendar server lists', () => {
+    const cases = [at('DTEND', '20270107T250000'), at('DTEND', 'SOON')].map((end): [string[][], Options] => [
+      [inserted(ended(at('DTSTART', '20270107T090000'), end), 'ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:${LOGIN}`)],
+      { expands: data => data.replace(end, at('DTEND', '20270107T113000')) },
+    ]);
+
+    it('when it is answered', async () => {
+      for (const [blocks, options] of cases) {
+        const { client, writes } = serve(blocks, options);
+        const answer = await client.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH });
+        const [, answered] = eventBlocks(writes[0].body!.join('\r\n'));
+        assert.deepEqual([property(answered, 'DTSTART'), endOf(answered)], [at('DTSTART', '20270128T090000'), at('DTEND', '20270128T113000')]);
+        assert.doesNotMatch(JSON.stringify(answer), /Not (as asked|confirmed)/);
+      }
+    });
+
+    it('when it is read', async () => {
+      for (const [blocks, options] of cases) {
+        const { start, end } = await read(blocks, FOURTH, options);
+        assert.deepEqual([start, end], [FOURTH, '2027-01-28T11:30:00']);
+      }
+    });
+  });
+
   describe('on an all-day series', () => {
     const camp = vevent('DTSTART;VALUE=DATE:20270117', 'DTEND;VALUE=DATE:20270119', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Camp');
     const starts = ['20270117', '20270124', '20270131'];

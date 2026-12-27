@@ -38,20 +38,22 @@ const COUNTED: Array<[stored: string, listed: string]> = [
   ['DTSTART:20270230T090000Z', '2027-03-02T20:00:00'],
 ];
 
-type Call = (client: ReturnType<typeof makeSeriesServer>['client']) => Promise<unknown>;
+/** Gives the text of the result, where the tool words one from it. */
+type Call = (client: ReturnType<typeof makeSeriesServer>['client']) => Promise<string>;
 const serve = (blocks: string[][], starts = NINES) => makeSeriesServer(record(blocks), { starts });
 const messageOf = (call: Promise<unknown>) => call.then(() => assert.fail('the call was not refused'), (err: Error) => err.message);
 /** A call that is accepted and confirmed: the text of its result, and the blocks of its one write. */
 async function done(blocks: string[][], call: Call, starts?: string[]) {
   const { client, writes } = serve(blocks, starts);
-  const result = await call(client) as any;
+  const text = await call(client);
   assert.equal(writes.length, 1);
-  const text = result.occurrence ? deleteCalendarEventContent(result, '')[0].text : result.eventId && result.url === undefined ? updateCalendarEventContent(result, '')[0].text : '';
   assert.doesNotMatch(text, /Not (confirmed|as asked|removed)/);
   return { text, sent: eventBlocks(writes[0].body!.join('\r\n')) };
 }
-const remove = (occurrence = FOURTH): Call => client => client.deleteCalendarEvent(UID, occurrence);
-const update = (fields: UpdateEventFields): Call => client => client.updateCalendarEvent(UID, fields);
+const remove = (occurrence = FOURTH): Call => async client => deleteCalendarEventContent(await client.deleteCalendarEvent(UID, occurrence), '')[0].text;
+const update = (fields: UpdateEventFields): Call => async client => updateCalendarEventContent(await client.updateCalendarEvent(UID, fields), '')[0].text;
+/** An answer is given as an object, `unconfirmed` in it where it could not be shown to have gone through. */
+const accept: Call = async client => JSON.stringify(await client.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH }));
 const AT_TWO = { start: '2027-01-28T14:00:00', end: '2027-01-28T15:30:00' };
 const HALF_PAST_ONE = [at('DTSTART', '20270128T140000'), 'DURATION:PT1H30M'];
 const timesOf = (block: string[]) => [property(block, 'DTSTART'), property(block, 'DURATION')];
@@ -117,7 +119,7 @@ describe('an edited occurrence stored at a time that does not exist', () => {
     for (const [stored] of COUNTED) {
       const blocks = [[...NINE.slice(0, -1), ...INVITED, 'END:VEVENT'], own(NAME, stored, ...INVITED)];
       const answerOf = ({ sent }: { sent: string[][] }) => /PARTSTAT=([A-Z]+)/.exec(sent[1].find(line => line.startsWith('ATTENDEE'))!)![1];
-      assert.equal(answerOf(await done(blocks, client => client.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH }))), 'ACCEPTED', stored);
+      assert.equal(answerOf(await done(blocks, accept)), 'ACCEPTED', stored);
       assert.equal(answerOf(await done(blocks, remove())), 'DECLINED', stored);
     }
   });
@@ -195,7 +197,7 @@ describe('an edited occurrence whose own start the calendar server does not coun
   it('is refused for a read, a change, a delete and an answer, saying what is wrong', async () => {
     for (const [blocks, start, listed, occurrence] of UNREAD) {
       const calls: Array<[Call, string]> = [
-        [client => client.getCalendarEventById(UID, occurrence), 'read here: that occurrence has been edited, and its own start cannot be read.'],
+        [async client => JSON.stringify(await client.getCalendarEventById(UID, occurrence)), 'read here: that occurrence has been edited, and its own start cannot be read.'],
         [remove(occurrence), 'deleted here: that occurrence has been edited, and its own start cannot be read. Nothing was deleted.'],
         [update({ occurrence, title: 'New' }), 'changed here: that occurrence has been edited, and its own start cannot be read. Nothing was changed.'],
         [update({ occurrence, ...(occurrence.length === 10 ? { start: '2027-01-29', end: '2027-01-30' } : AT_TWO) }), 'changed here: that occurrence has been edited, and its own start cannot be read. Nothing was changed.'],
