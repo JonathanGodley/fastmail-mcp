@@ -110,7 +110,8 @@ describe('the two series a cut leaves', () => {
   });
 
   it('end the earlier one on the day before where the occurrence before the cut was deleted, whatever zone this machine is in', async () => {
-    const hostZone = process.env.TZ;
+    const hostZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const hostTz = process.env.TZ;
     process.env.TZ = 'Asia/Tokyo';
     try {
       // 6:00 in Tokyo is the day before in UTC.
@@ -120,7 +121,8 @@ describe('the two series a cut leaves', () => {
       const days = series('DTSTART;VALUE=DATE:20270107', 'RRULE:FREQ=WEEKLY;UNTIL=20270218', 'DURATION:P1D', 'EXDATE;VALUE=DATE:20270121');
       assert.equal(line((await cut([days], { from: '2027-01-28', starts: DAYS })).earlier, 'RRULE'), 'RRULE:FREQ=WEEKLY;UNTIL=20270127T000000Z');
     } finally {
-      if (hostZone === undefined) delete process.env.TZ; else process.env.TZ = hostZone;
+      process.env.TZ = hostZone;
+      if (hostTz === undefined) delete process.env.TZ; else process.env.TZ = hostTz;
     }
   });
 });
