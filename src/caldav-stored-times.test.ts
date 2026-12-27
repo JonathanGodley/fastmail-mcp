@@ -356,6 +356,40 @@ describe('a stored end or length that cannot be kept', () => {
     for (const start of [undefined, '2027-01-07T09:00:00']) assert.deepEqual(timesOf(await change([START, ...twice], { recurrenceRule, start })), [START, 'DURATION:PT2H']);
   });
 
+  it('leaves a length that cannot be read as it is stored where a change does not need it', async () => {
+    const occurrence = '2027-01-28T09:00:00';
+    for (const length of ['DURATION:SOON', 'DURATION:']) {
+      const sentFor = async (fields: UpdateEventFields) => {
+        const { client, writes } = serverOf(record([with_(UNLISTED, 'DURATION', length)]), { unread: length });
+        await client.updateCalendarEvent(UID, fields);
+        return writes.flatMap(({ body }) => eventBlocks(body!.join('\r\n')).map((_, i) => timesOf(body!.join('\r\n'), i).join(' ')));
+      };
+      const [first, fourth] = [START, at('DTSTART', '20270128T090000')].map(start => `${start} ${length}`);
+      assert.deepEqual(await sentFor({ occurrence, title: 'New' }), [first, fourth]);
+      for (const fields of [{ title: 'New' }, { transparency: 'free' }]) assert.deepEqual((await sentFor({ fromOccurrence: occurrence, ...fields })).sort(), [first, fourth]);
+      assert.deepEqual(await sentFor({ series: true, start: '2027-01-07' }), ['DTSTART;VALUE=DATE:20270107 DURATION:P1D']);
+      assert.ok((await sentFor({ fromOccurrence: occurrence, start: '2027-01-28' })).includes('DTSTART;VALUE=DATE:20270128 DURATION:P1D'));
+    }
+  });
+
+  it('gives a series a new length and leaves an edited occurrence whose own cannot be read, unless the series\' cannot be read either', async () => {
+    const own = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T090000'), 'DURATION:SOON', 'SUMMARY:Planning', 'SEQUENCE:3');
+    const longer = { series: true, start: '2027-01-07T09:00:00', end: '2027-01-07T12:00:00' };
+    const { client, held } = serverOf(record([SERIES, own]), { unread: 'DURATION:SOON' });
+    await client.updateCalendarEvent(UID, longer);
+    assert.deepEqual([0, 1].map(i => timesOf(held.get(EVENT_URL)!.data, i)[1]), ['DURATION:PT3H', 'DURATION:SOON']);
+    const neither = serverOf(record([with_(SERIES, 'DURATION', 'DURATION:'), own]));
+    await assert.rejects(neither.client.updateCalendarEvent(UID, longer), refusal(/: the stored length of the edited occurrence of 2027-01-28T09:00:00 cannot be read\. Change that occurrence first, /));
+  });
+
+  it('leaves both lengths of an edited occurrence that moves with its series, and of an event that does not repeat', async () => {
+    const twice = ['DURATION:PT2H', 'DURATION:PT5H'];
+    const { client, held } = serverOf(record([SERIES, vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T090000'), ...twice, 'SUMMARY:Planning', 'SEQUENCE:3')]));
+    await client.updateCalendarEvent(UID, { series: true, start: '2027-01-07T10:00:00' });
+    assert.deepEqual(timesOf(held.get(EVENT_URL)!.data, 1), [at('DTSTART', '20270128T100000'), ...twice]);
+    assert.deepEqual(timesOf(await change([START, ...twice], { start: '2027-01-08T09:00:00' })), [at('DTSTART', '20270108T090000'), ...twice]);
+  });
+
   it('refuses a new rule by the start where that cannot be read, with one length or two', async () => {
     const [NO_ZONE, NO_DATE] = ['start is in a time zone this server cannot read.', 'start must be a real date, or a date and time with no Z or offset.'];
     for (const [start, message] of [
