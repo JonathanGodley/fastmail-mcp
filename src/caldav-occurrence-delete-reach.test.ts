@@ -154,9 +154,12 @@ describe('a delete that goes wrong', () => {
     assert.doesNotMatch(message, /guests/);
   });
 
-  it('of one occurrence and every later one is told as the update it is sent as', async () => {
-    const it = server([SERIES], { onWrite: () => ({ status: 412 }) });
-    assert.equal(await messageOf(it.client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: FOURTH })), 'Failed to update calendar event: server returned 412');
+  it('of one occurrence and every later one is told as a delete, though it is sent as an update', async () => {
+    const remove = (options: Parameters<typeof server>[1]) => server([SERIES], options).client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: FOURTH });
+    assert.equal(await messageOf(remove({ onWrite: () => ({ status: 412 }) })), 'Failed to delete calendar event: server returned 412');
+    const { from } = await remove({ onWrite: () => ({ status: 500 }), onRead: writes => (writes.length === 0 ? undefined : { status: 500 }) });
+    assert.equal(from!.failure, `Not confirmed: the delete of the occurrence of ${FOURTH} and every later one of "Planning" gave an error (Failed to delete calendar event: server returned 500), `
+      + 'and the read that would show it failed, so whether it was done is unknown; check it with list_calendar_events.');
   });
 
   it('of one occurrence: a record that is not returned afterwards is told as that', async () => {

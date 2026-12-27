@@ -40,9 +40,13 @@ describe('the offset a stored time zone definition gives', () => {
     assert.equal(offsetOf(second, first), -9);
   });
 
-  it('is the first part\'s where two change at one moment', () => {
-    const change = (to: string) => part('STANDARD', 'DTSTART:20200101T000000', 'TZOFFSETFROM:+0000', `TZOFFSETTO:${to}`);
-    assert.equal(offsetOf(change('+0100'), change('+0200')), 1);
+  it('is not known where two parts change to different ones at one moment, unless a later change settles it', () => {
+    const change = (to: string, year = 2020) => part('STANDARD', `DTSTART:${year}0101T000000`, 'TZOFFSETFROM:+0000', `TZOFFSETTO:${to}`);
+    const [one, two, three] = ['+0100', '+0200', '+0300'].map(to => change(to));
+    for (const parts of [[one, two], [two, one], [one, two, one], [one, two, three]]) assert.equal(offsetOf(...parts), undefined);
+    assert.equal(offsetOf(one, one), 1);
+    const later = change('+0400', 2021);
+    for (const parts of [[one, two, later], [later, one, two], [one, later, two]]) assert.equal(offsetOf(...parts), 4);
   });
 
   it('is not known where any part lacks an offset or a start', () => {
@@ -93,6 +97,32 @@ describe('changing one occurrence with mail on, by the zone definition stored', 
 
   it('is refused where one of two definitions of the zone does not', async () => {
     for (const definitions of [[...RIGHT, ...WRONG], [...WRONG, ...RIGHT]]) await assert.rejects(change(record([GUESTS], definitions)), REFUSED);
+  });
+
+  it('is refused where the definition gives two offsets from one moment', async () => {
+    const TEN_HOURS = part('STANDARD', 'DTSTART:19700101T000000', 'TZOFFSETFROM:+1100', 'TZOFFSETTO:+1000');
+    for (const parts of [[ELEVEN, TEN_HOURS], [TEN_HOURS, ELEVEN]]) await assert.rejects(change(record([GUESTS], zone(SYDNEY, ...parts))), REFUSED);
+  });
+
+  it('is refused where one part of the definition states an offset or its start twice, or leaves out a change', async () => {
+    const START = 'DTSTART:19700101T000000';
+    const [FROM, TO] = ['TZOFFSETFROM:+1100', 'TZOFFSETTO:+1100'];
+    const parts = [
+      [START, FROM, TO, 'TZOFFSETTO:+0900'],
+      [START, FROM, TO, TO],
+      [START, FROM, 'TZOFFSETFROM:+1000', TO],
+      [START, 'DTSTART:20280101T000000', FROM, TO],
+      [START, FROM, TO, 'EXDATE:19700101T000000'],
+    ];
+    for (const lines of parts) await assert.rejects(change(record([GUESTS], zone(SYDNEY, part('STANDARD', ...lines)))), REFUSED, lines.join());
+  });
+
+  it('is made where the definition is one Outlook writes, or states the same change in two parts', async () => {
+    const outlook = [
+      part('STANDARD', 'DTSTART:16010101T030000', 'TZOFFSETFROM:+1100', 'TZOFFSETTO:+1000', 'RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=4'),
+      part('DAYLIGHT', 'DTSTART:16010101T020000', 'TZOFFSETFROM:+1000', 'TZOFFSETTO:+1100', 'RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=1SU;BYMONTH=10'),
+    ];
+    for (const parts of [outlook, [ELEVEN, ELEVEN]]) assert.equal(await change(record([GUESTS], zone(SYDNEY, ...parts))), true);
   });
 
   it('goes by no other zone\'s definition', async () => {

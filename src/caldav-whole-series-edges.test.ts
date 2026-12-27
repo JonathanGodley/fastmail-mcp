@@ -104,12 +104,37 @@ describe('a move of a series', () => {
     await refused([weekly(), edited('RECURRENCE-ID;X-KIND="EXDATE:";TZID=/Australia/Sydney:20270114T090000', at('DTSTART', '20270114T100000'), HOUR)], HOUR_ON, pattern);
   });
 
-  it('leaves an occurrence at its own start where it only looks to be at the clock daylight saving skips', async () => {
-    // Sydney's clocks go from 2:00 to 3:00 on 3 October 2027, so the series' own is at 3:30.
-    const own = edited(at('RECURRENCE-ID', '20271003T023000'), at('DTSTART', '20271003T033000'), HOUR);
-    const { written } = await change([series(at('DTSTART', '20270930T023000'), ':FREQ=DAILY', HOUR), own], { start: '2027-09-30T05:30:00', end: '2027-09-30T06:30:00' }, { starts: [] });
-    assert.equal(property(written[1], 'RECURRENCE-ID'), at('RECURRENCE-ID', '20271003T053000'));
-    assert.equal(property(written[1], 'DTSTART'), at('DTSTART', '20271003T033000'));
+  describe('with an occurrence at a clock daylight saving skips', () => {
+    // Sydney's clocks go from 2:00 to 3:00 on 3 October 2027, so an occurrence at 2:30 that day is at 3:30.
+    const nightly = series(at('DTSTART', '20270926T023000'), ':FREQ=WEEKLY', HOUR);
+    const moveOn = async (name: string, start: string, fields = { start: '2027-09-26T03:30:00', end: '2027-09-26T04:30:00' }) => {
+      const { written } = await change([nightly, edited(at('RECURRENCE-ID', name), at('DTSTART', start), HOUR)], fields, { starts: [] });
+      return [property(written[1], 'RECURRENCE-ID'), property(written[1], 'DTSTART')];
+    };
+    const NAMES = ['20271003T023000', '20271003T033000'];
+
+    it('moves the name of an edited one, whichever clock it is stored by', async () => {
+      for (const name of NAMES) assert.deepEqual(await moveOn(name, '20271003T150000'), [at('RECURRENCE-ID', '20271003T033000'), at('DTSTART', '20271003T150000')], name);
+    });
+
+    it('moves the start of an edited one still at the series\' own, whichever clock it is stored by', async () => {
+      for (const name of NAMES) for (const start of ['20271003T023000', '20271003T033000']) {
+        assert.deepEqual(await moveOn(name, start, { start: '2027-09-26T05:30:00', end: '2027-09-26T06:30:00' }),
+          [at('RECURRENCE-ID', '20271003T053000'), at('DTSTART', '20271003T053000')], `${name} at ${start}`);
+      }
+    });
+
+    it('keeps one deleted that is named by the later clock', async () => {
+      const holed = series(at('DTSTART', '20270926T023000'), ':FREQ=WEEKLY', HOUR, at('EXDATE', '20271003T033000'));
+      const { written } = await change([holed], { start: '2027-09-26T03:30:00', end: '2027-09-26T04:30:00' }, { starts: [] });
+      assert.equal(property(written[0], 'EXDATE'), at('EXDATE', '20271003T033000'));
+    });
+
+    it('keeps the clock of one moved to the later clock from another day, where the series changes time zone', async () => {
+      const own = edited(at('RECURRENCE-ID', '20271010T023000'), at('DTSTART', '20271003T033000'), HOUR);
+      const { written } = await change([nightly, own], { start: '2027-09-26T02:30:00', end: '2027-09-26T03:30:00', timeZone: 'Asia/Tokyo' }, { starts: [] });
+      assert.equal(property(written[1], 'DTSTART'), 'DTSTART;TZID=Asia/Tokyo:20271003T033000');
+    });
   });
 
   it('can be written where an edited occurrence is centuries on', async () => {

@@ -42,6 +42,7 @@ async function refused(server: Server, call: (client: Server['client']) => Promi
   });
   assert.equal(server.writes.length, 0);
 }
+const messageOf = (call: Promise<unknown>) => call.then(() => assert.fail('the call was not refused'), (err: Error) => err.message);
 const read = async (blocks: string[][], occurrence: string, options?: Options) => (await serve(blocks, options).client.getCalendarEventById(UID, occurrence)).event;
 /** Change one occurrence, and give the result with the blocks sent. */
 async function change(blocks: string[][], fields: UpdateEventFields, options?: Options) {
@@ -117,7 +118,7 @@ const DAYS = THURSDAYS.map(start => start.slice(0, 8));
 
 it('a read of an all-day occurrence fails where the calendar server lists it with a reminder that is never closed', async () => {
   const { client } = serve([CAMP, day('20270128', 'DTSTART:20270130T090000')], { starts: DAYS, shows: blocks => blocks.map(block => inserted(block, 'BEGIN:VALARM')) });
-  await assert.rejects(() => client.getCalendarEventById(UID, '2027-01-28'), { message: 'mapICalProperties: the stored event is never closed' });
+  await assert.rejects(() => client.getCalendarEventById(UID, '2027-01-28'), { message: 'The calendar data of "From 20270128" cannot be read: an event in it, or a part of one such as a reminder, is never closed.' });
 });
 
 describe('an occurrence the calendar server does not list', () => {
@@ -132,6 +133,16 @@ describe('an occurrence the calendar server does not list', () => {
     const blocks = [CAMP, day('20270128', 'DTSTART: 20270130T090000'), day('20270211', 'DTSTART:20270130T090000')];
     const expands = (stored: string) => stored.replace('DTSTART: ', 'DTSTART:');
     for (const name of ['2027-01-28', '2027-02-11']) assert.equal((await read(blocks, name, { expands, starts: DAYS })).title, `From ${name.replace(/-/g, '')}`);
+  });
+
+  it('is not said to share a start with an all-day one on its day, unless it is stored at midnight', async () => {
+    const onDate = day('20270211', 'DTSTART;VALUE=DATE:20270130').filter(line => !line.startsWith('SHOW-WITHOUT-TIME'));
+    const reason = (clock: string) => {
+      const stored = [CAMP, onDate, day('20270128', `DTSTART:20270130T${clock}`)];
+      return messageOf(serve(stored, { starts: DAYS, shows: blocks => blocks.filter(block => !block.includes('SUMMARY:From 20270128')) }).client.getCalendarEventById(UID, '2027-01-28'));
+    };
+    for (const clock of ['000030', '000001', '000100']) assert.match(await reason(clock), /that occurrence has been edited, and the calendar server does not list it/);
+    assert.match(await reason('000000'), /another occurrence of the series is stored at the same start/);
   });
 
   it('is said not to be one, where an edited occurrence of the series has a start that cannot be placed', async () => {
@@ -179,6 +190,30 @@ describe('the end written for an occurrence that had no block of its own', () =>
   it('keeps the zone of an end stored with one beside a start that has none', async () => {
     const { sent } = await change([ended('DTSTART:20270107T090000', at('DTEND', '20270107T210000'))], { occurrence: FOURTH, title: 'New' });
     assert.equal(endOf(sent[1]), at('DTEND', '20270128T210000'));
+  });
+
+  describe('of a series whose stored end cannot be read is the one the calendar server lists', () => {
+    const cases = [at('DTEND', '20270107T250000'), at('DTEND', 'SOON')].map((end): [string[][], Options] => [
+      [inserted(ended(at('DTSTART', '20270107T090000'), end), 'ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:${LOGIN}`)],
+      { expands: data => data.replace(end, at('DTEND', '20270107T113000')) },
+    ]);
+
+    it('when it is answered', async () => {
+      for (const [blocks, options] of cases) {
+        const { client, writes } = serve(blocks, options);
+        const answer = await client.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH });
+        const [, answered] = eventBlocks(writes[0].body!.join('\r\n'));
+        assert.deepEqual([property(answered, 'DTSTART'), endOf(answered)], [at('DTSTART', '20270128T090000'), at('DTEND', '20270128T113000')]);
+        assert.doesNotMatch(JSON.stringify(answer), /Not (as asked|confirmed)/);
+      }
+    });
+
+    it('when it is read', async () => {
+      for (const [blocks, options] of cases) {
+        const { start, end } = await read(blocks, FOURTH, options);
+        assert.deepEqual([start, end], [FOURTH, '2027-01-28T11:30:00']);
+      }
+    });
   });
 
   describe('on an all-day series', () => {
@@ -259,4 +294,13 @@ describe('the listing read after one occurrence is changed', () => {
         + 'so whether the series now reads as asked is unknown; check it with list_calendar_events.');
     }
   });
+});
+
+it('new times go on one day of an all-day series whose end cannot be read, though the calendar server lists it with no end', async () => {
+  const blocks = [swapped(CAMP, 'DURATION', 'DTEND;VALUE=DATE:20270108T100000')];
+  const { sent } = await change(blocks, { occurrence: '2027-01-28', start: '2027-01-29', end: '2027-01-31' }, {
+    starts: DAYS,
+    shows: list => list.map(block => (property(block, 'DTSTART')!.endsWith(':20270129') ? block : block.filter(line => !line.startsWith('DTEND')))),
+  });
+  assert.deepEqual([property(sent[1], 'DTSTART'), property(sent[1], 'DURATION')], ['DTSTART;VALUE=DATE:20270129', 'DURATION:P2D']);
 });

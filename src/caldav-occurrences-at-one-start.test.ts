@@ -3,6 +3,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { updateCalendarEventContent } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property, stamp } from './testing/caldav-expansion.js';
@@ -154,10 +155,10 @@ describe('a new rule or time for a series with occurrences at one start', () => 
     // On the Friday only the new rule gives an occurrence; the other shared start was there before.
     const friday = edited('Friday', on('RECURRENCE-ID', 1), at('DTSTART', '20270115T090000'));
     await assert.rejects(changeAll([weekly(), friday, moved(1, 1), moved(2, 3)], daily).call,
-      refusal(/the edited occurrence of 2027-01-14T09:00:00, .* 2027-01-15T09:00:00, is stored in two edited copies/));
+      refusal(/the edited occurrence of 2027-01-14T09:00:00, which starts at 2027-01-15T09:00:00, is stored in two edited copies/));
     // The old rule is outside the repeat menu, so whether the start was shared before is not known.
     await assert.rejects(changeAll([weekly('FREQ=WEEKLY;BYSETPOS=1'), moved(1, 2), moved(1, 4)], daily).call,
-      refusal(/the edited occurrence of 2027-01-14T09:00:00, .* 2027-01-21T09:00:00, is stored in two edited copies/));
+      refusal(/the edited occurrence of 2027-01-14T09:00:00, which starts at 2027-01-21T09:00:00, is stored in two edited copies/));
   });
 
   it('is refused for one stored in two edited copies whose start a new time zone changes, saying where it would be', async () => {
@@ -177,12 +178,50 @@ describe('a new rule or time for a series with occurrences at one start', () => 
     assert.equal((await changeAll([weekly(), moved(2, 5), moved(1, 2), unplaced], daily).call).series?.sharedStarts, 1);
   });
 
+  it('is refused where a move leaves two at each other\'s starts, saying of one whose own start stays that it starts there', async () => {
+    // The series goes from 9:00 to 10:00, and with it the starts the two edited ones stand for.
+    const swap = [[1, 2], [2, 1]].map(([n, to]) => edited(`${n}`, on('RECURRENCE-ID', n), on('DTSTART', to, '100000')));
+    const { call, writes } = changeAll([weekly(), ...swap], { start: iso(0, '10:00:00'), end: iso(0, '11:00:00') });
+    await assert.rejects(call, refusal(/the edited occurrence of 2027-01-(14T09:00:00, which starts at 2027-01-21|21T09:00:00, which starts at 2027-01-14)T10:00:00, and another would then have taken each other's starts/));
+    assert.equal(writes.length, 0);
+  });
+
   it('is refused, naming the scope of the call, where two would have taken each other\'s starts', async () => {
     const swap = [[4, 5], [5, 4]].map(([n, to]) => edited(`${n}`, on('RECURRENCE-ID', n), on('DTSTART', to, '100000')));
     const { client, writes } = serve([weekly(), ...swap]);
     await assert.rejects(client.updateCalendarEvent(UID, { fromOccurrence: iso(3), start: iso(3, '10:00:00'), end: iso(3, '11:00:00') }),
       refusal(/would then have taken each other's starts, .*Give that occurrence another start first, with occurrence in place of fromOccurrence/));
     assert.equal(writes.length, 0);
+  });
+});
+
+describe('an all-day occurrence stored as a clock', () => {
+  const textOf = (result: Parameters<typeof updateCalendarEventContent>[0]) => updateCalendarEventContent(result, '')[0].text;
+  const SHARED = / 1 start now has more than one occurrence\./;
+  const dateOf = (n: number) => `;VALUE=DATE:${DAYS[n]}`;
+  const camp = vevent(`DTSTART${dateOf(0)}`, 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Camp', 'SEQUENCE:3');
+  /** The occurrence of the nth Thursday, on Saturday 30 January at `clock`. */
+  const stored = (n: number, clock: string) =>
+    vevent(`RECURRENCE-ID${dateOf(n)}`, `DTSTART:20270130T${clock}`, 'DURATION:P1D', 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE', `SUMMARY:Camp ${n}`, 'SEQUENCE:3');
+
+  it('shares its start with an occurrence moved to its day only where it is stored at midnight', async () => {
+    const told = async (clock: string) =>
+      textOf(await serve([camp, stored(3, clock)], { starts: DAYS }).client.updateCalendarEvent(UID, { occurrence: day(5), start: '2027-01-30', end: '2027-01-31' }));
+    const shares = / Another occurrence of the series starts at that time too\./;
+    assert.match(await told('000000'), shares);
+    for (const clock of ['000001', '000030', '000059', '000100']) assert.doesNotMatch(await told(clock), shares, clock);
+  });
+
+  it('is counted as at one start with another only where both are stored at the same clock', async () => {
+    const told = async (clock: string, other: string) =>
+      textOf(await serve([camp, stored(3, clock), stored(5, other)], { starts: DAYS }).client.updateCalendarEvent(UID, { series: true, recurrenceRule: { frequency: 'weekly', interval: 2 } }));
+    assert.match(await told('000030', '000030'), SHARED);
+    assert.doesNotMatch(await told('000030', '000000'), SHARED);
+  });
+
+  it('is listed where another hides it, each on its own day', async () => {
+    assert.deepEqual((await listed([camp, stored(3, '000030'), stored(5, '000030')], { starts: DAYS }, '2027-01-29', '2027-02-02')).sort(),
+      ['Camp 3 2027-01-30 2027-01-31', 'Camp 5 2027-01-30 2027-01-31']);
   });
 });
 

@@ -51,6 +51,40 @@ describe('the times of a new event', () => {
     assert.equal(writes.length, 0);
   });
 
+  describe('are refused as a date and a time together', () => {
+    const PLAIN = '2027-04-04T05:00:00';
+    const repeated = async (end: string) => {
+      const { client, writes } = makeSeriesServer(record([SERIES]), { starts: THURSDAYS });
+      const message = await client.createCalendarEvent({ calendarId: CAL_URL, title: 'Camp', start: '2027-04-03', end, recurrenceRule }).then(() => 'not refused', (err: Error) => err.message);
+      assert.equal(writes.length, 0, message);
+      return message;
+    };
+    const mixed = (end: string) => `start and end must use the same date/time form — start "2027-04-03" is written as a date-only (all-day) value but end "${end}" (read as ${end} in time zone "Australia/Sydney") is written as a date-time in the account's configured time zone (Australia/Sydney), applied because you named none. `
+      + 'Pass start and end together, both date-only (2026-03-20) or both with no Z or offset (2026-03-20T09:30:00) and with timeZone, which writes the event in that zone.';
+
+    it('for a new series, though the end is in the second pass of a repeated hour', async () => {
+      assert.equal(await repeated(PLAIN), mixed(PLAIN));
+      assert.equal(await repeated(SECOND_PASS), mixed(SECOND_PASS));
+    });
+
+    it('for a stored series, though the end is in the second pass of a repeated hour', async () => {
+      const camp = vevent('DTSTART;VALUE=DATE:20270403', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Camp');
+      const single = vevent('DTSTART;VALUE=DATE:20270403', 'DTEND;VALUE=DATE:20270404', 'SUMMARY:Camp');
+      for (const end of [PLAIN, SECOND_PASS]) {
+        assert.match(await refusal(camp, { series: true, start: '2027-04-03', end }), /^start and end must use the same date\/time form — start "2027-04-03" is written as a date-only \(all-day\) value but end "[^"]*" \(read as [^)]*\) is written as a date-time in the account's configured time zone \(Australia\/Sydney\), /, end);
+        assert.match(await refusal(single, { recurrenceRule, start: '2027-04-03', end }), /^start and end must use the same date\/time form — start "2027-04-03" is written as a date-only \(all-day\) value but end "[^"]*" \(read as [^)]*\) is written as a date-time in the account's configured time zone \(Australia\/Sydney\), /, end);
+      }
+    });
+  });
+
+  it('are refused as two forms where the stored start has no time zone and the end is in the second pass of a repeated hour', async () => {
+    const floating = vevent('DTSTART:20270404T010000', 'DURATION:PT1H', 'SUMMARY:Once');
+    for (const [end, readAs] of [['2027-04-04T05:00:00+10:00', '2027-04-04T05:00:00'], ['2027-04-04T02:30:00+10:00', '2027-04-04T02:30:00+10:00']]) {
+      assert.equal(await refusal(floating, { recurrenceRule, end }), `start and end must use the same date/time form — the stored start "2027-04-04T01:00:00" is a date-time with no time zone but end "${end}" (read as ${readAs} in time zone "Australia/Sydney") is written as a date-time in the account's configured time zone (Australia/Sydney), applied because you named none. `
+        + 'Pass start and end together, both date-only (2026-03-20) or both with no Z or offset (2026-03-20T09:30:00) and with timeZone, which writes the event in that zone.');
+    }
+  });
+
   it('are wrong by themselves only where a repeating event could not have them for a reason of its own', () => {
     assert.equal(newTimesRefused({ start: SECOND_PASS, end: '2027-04-04T05:00:00' }), false);
     assert.equal(newTimesRefused({ start: '2027-04-04T01:00:00', end: SECOND_PASS }), false);

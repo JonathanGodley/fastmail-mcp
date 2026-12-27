@@ -99,7 +99,7 @@ describe('what the occurrence a change starts at keeps, where it was edited by i
     assert.deepEqual(await keeps([UNLISTED, fourth(AT_ITS_OWN, 'DURATION:SOON', 'SUMMARY:Offsite')], { title }, { lists: record([SERIES, fourth(AT_ITS_OWN, 'DURATION:PT1H', 'SUMMARY:Offsite')]) }), { what: ['title'] });
     const later = at('DTSTART', '20270128T140000');
     assert.deepEqual(await keeps([UNLISTED, fourth(later, 'DURATION:SOON', 'SUMMARY:Planning')], { start: '2027-01-28T10:00:00' }, { lists: record([SERIES, fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')]) }), { what: ['start'] });
-    assert.deepEqual(await keeps([with_(UNLISTED, 'DURATION', 'DURATION:SOON'), fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')], { start: '2027-01-28T10:00:00' },
+    assert.deepEqual(await keeps([with_(UNLISTED, 'DURATION', 'DURATION:SOON'), fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')], { start: '2027-01-28T10:00:00', end: '2027-01-28T11:00:00' },
       { lists: record([SERIES, fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')]) }), { what: ['start'] });
   });
 
@@ -126,9 +126,10 @@ describe('what the occurrence a change starts at keeps, where it was edited by i
       return (await plan(record([series, edited]), { start, title }, { starts: clocks, from })).from!;
     };
 
-    it('is not told of an occurrence that a move takes off the start of the series', async () => {
-      // Stored by the clock its skipped start falls at, which moves to another than the series' own.
-      assert.equal((await cut('023000', '033000', '2027-10-03T03:30:00', '2027-10-03T04:00:00')).keeps, undefined);
+    it('is told of the first one of the new series, whichever clock of the skipped hour it is stored by', async () => {
+      for (const name of ['023000', '033000']) {
+        assert.deepEqual((await cut('023000', name, '2027-10-03T03:30:00', '2027-10-03T04:00:00')).keeps, { what: ['title'], under: '2027-10-03T04:00:00' }, name);
+      }
     });
 
     it('is not told of an occurrence that a move puts on the start of the series', async () => {

@@ -43,7 +43,7 @@ describe('update_calendar_event on an event that does not repeat', () => {
     assert.equal(await refusal(once(), { start: '2027-01-07', end: '2027-01-08', timeZone }),
       'timeZone cannot be combined with a date-only start ("2027-01-07") — an all-day value has no time zone. Drop timeZone, or pass start with a time component for it to qualify.');
     assert.equal(await refusal(once(), { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00Z', timeZone }),
-      'timeZone cannot be combined with a end that already carries Z or a UTC offset ("2027-01-07T10:00:00Z") — that value already names a fixed instant of its own. '
+      'timeZone cannot be combined with an end that already carries Z or a UTC offset ("2027-01-07T10:00:00Z") — that value already names a fixed instant of its own. '
       + 'Drop timeZone, or pass end as a bare wall-clock value (no Z, no offset) for timeZone to qualify.');
     assert.equal(await refusal(once(), { timeZone }),
       `timeZone was supplied ('${timeZone}') but neither start nor end was. timeZone only qualifies a start/end value being written in this same call — it cannot be applied to a stored value on its own. `

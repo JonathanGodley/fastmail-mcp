@@ -8,7 +8,7 @@ import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, property, stamp } from './testing/caldav-expansion.js';
 import { multistatus, resp } from './testing/caldav-fake-server.js';
 import { CAL_URL, EVENT_URL, LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent, type SeriesServerOptions } from './testing/caldav-series-server.js';
-import { ANN, FOURTH, ORGANIZER, OWN, SERIES, THURSDAYS } from './testing/series-calls.js';
+import { ANN, FOURTH, ORGANIZER, OWN, SERIES, SINGLE, THURSDAYS } from './testing/series-calls.js';
 
 let zoneBefore: string | undefined;
 before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
@@ -135,11 +135,20 @@ describe('a series with extra dates', () => {
 });
 
 describe('a delete of a whole series', () => {
-  it('is planned with the digits its first start is stored with, where those are in no form of a time', async () => {
-    const { client } = server([swapped(SERIES, { DTSTART: 'DTSTART;TZID=Asia/Tokyo:2027-01-07T09:00' })]);
-    const { event } = await client.getCalendarEventById(UID);
-    const { series } = await client.planCalendarDelete(UID, undefined, true);
-    assert.deepEqual([event.start, series?.firstStart.before], ['2027-01-07T09:00', '2027-01-07T09:00:00']);
+  it('is planned as one with a start that cannot be read, where what is stored is in no form of a time or on no day', async () => {
+    for (const start of ['2027-01-07T09:00', '2027-01-07T09:00:00', '2027-01-07', '20271307T090000', '20270107T250000', 'soon']) {
+      const { client } = server([swapped(SERIES, { DTSTART: `DTSTART;TZID=Asia/Tokyo:${start}` })]);
+      const { series } = await client.planCalendarDelete(UID, undefined, true);
+      assert.equal(series?.firstStart.before, 'an unreadable start', start);
+    }
+    // Two real clocks whose moment falls outside the years 0000 to 9999: by the configured clock, and by UTC.
+    for (const start of ['DTSTART;TZID=America/New_York:99991231T235959', 'DTSTART;TZID=Australia/Sydney:00000101T000000']) {
+      const { series } = await server([swapped(SERIES, { DTSTART: start })]).client.planCalendarDelete(UID, undefined, true);
+      assert.equal(series?.firstStart.before, 'an unreadable start', start);
+    }
+    // A read still gives what is stored.
+    const { event } = await server([swapped(SERIES, { DTSTART: 'DTSTART;TZID=Asia/Tokyo:2027-01-07T09:00' })]).client.getCalendarEventById(UID);
+    assert.equal(event.start, '2027-01-07T09:00');
   });
 });
 
@@ -173,6 +182,37 @@ describe('guests put on a series', () => {
     await client.updateCalendarEvent(UID, { occurrence: FOURTH, participants, notify: false });
     const blocks = eventBlocks(writes[0].body!.join('\r\n'));
     assert.deepEqual(blocks.map(block => /:mailto:(.*)/.exec(property(block, 'ORGANIZER') ?? '')?.[1]), [LOGIN, LOGIN, LOGIN]);
+  });
+});
+
+describe('an email reminder where the login is no address one could go to', () => {
+  const reminders = [{ amount: 1, unit: 'hours', action: 'email' }];
+  const unaddressed = (blocks: string[][]) => {
+    const { client, writes } = server(blocks);
+    const own = new CalDAVCalendarClient({ username: 'owner', password: 'x' });
+    (own as any).client = (client as any).client;
+    return { own, writes };
+  };
+
+  it('is refused for a new event and for a stored one, repeating or not, in words about the reminder', async () => {
+    const { own, writes } = unaddressed([SERIES]);
+    const single = unaddressed([SINGLE]);
+    const calls = [
+      own.createCalendarEvent({ calendarId: CAL_URL, title, start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00', reminders }),
+      own.updateCalendarEvent(UID, { series: true, reminders } as UpdateEventFields),
+      // From all-day to timed, which gives every occurrence its reminders anew.
+      unaddressed([swapped(SERIES, { DTSTART: 'DTSTART;VALUE=DATE:20270107', DURATION: 'DURATION:P1D', EXDATE: 'EXDATE;VALUE=DATE:20270121' })]).own
+        .updateCalendarEvent(UID, { series: true, start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00', reminders } as UpdateEventFields),
+      single.own.updateCalendarEvent(UID, { reminders } as UpdateEventFields),
+    ];
+    for (const call of calls) {
+      await assert.rejects(call, (err: Error) => {
+        assert.equal(err.message, 'The configured CalDAV username is not usable as the address an email reminder goes to. Invalid participant email: "owner"');
+        assert.equal(err.name, 'Error');
+        return true;
+      });
+    }
+    assert.deepEqual([...writes, ...single.writes], []);
   });
 });
 

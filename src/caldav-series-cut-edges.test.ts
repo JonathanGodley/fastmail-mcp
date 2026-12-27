@@ -145,7 +145,7 @@ describe('the end of the later series, where it is not in the zone of the start'
 
   it('is refused where it cannot be read, or is a date beside a time', async () => {
     const utc = (end: string) => [series('DTSTART:20270107T090000Z', 'RRULE:FREQ=WEEKLY', end)];
-    await refused(utc('DTEND:soon'), { change: `${FROM}Z` }, /its end cannot be read\. Nothing was changed/, UTC);
+    await refused(utc('DTEND:soon'), { change: `${FROM}Z` }, /^The stored end cannot be read, so the length cannot be kept\. Pass start and end as well\. Nothing was changed\.$/, UTC);
     await refused([series(on('DTSTART', 0), 'RRULE:FREQ=WEEKLY', 'DTEND;VALUE=DATE:20270108')], { change: FROM },
       /^This event starts on a time and ends on a date.* Change the series first, passing both start and end with series: true\. Nothing was changed\.$/);
   });
