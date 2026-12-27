@@ -1000,16 +1000,25 @@ function expandedStart(block: string, isFloating: boolean): OccurrenceKey | unde
 }
 
 /**
+ * Whether the server counts on a start in the zone `tzid` names: not under these three names, as
+ * they are spelled here, though it does under others for UTC (measured,
+ * docs/fastmail-action-availability.md, "Stored times that do not exist").
+ */
+const isCountedOnIn = (tzid: string) => !['UTC', 'Etc/UTC', 'GMT'].includes(tzid);
+
+/**
  * A block's DTSTART line, with the time of an edited occurrence that does not exist (30 February,
  * 25:00) written as the one it counts on to, which is where the server lists it (measured). The
- * server counts on only a time in a named zone, and not a series' own start, so any other is as
- * stored.
+ * server counts on only a time in a named zone (`isCountedOnIn`), and not a series' own start, so
+ * any other is as stored.
  */
 function startLineOf(block: string): string | undefined {
   const line = parseAllICalProperties(block, 'DTSTART')[0];
   if (line === undefined || !hasRecurrenceId(block)) return line;
   const value = lineValue(line);
-  if (!/^\d{8}T\d{6}$/.test(value) || isStoredTime(value) || describeDateProperty(line).frame !== 'zoned') return line;
+  if (!/^\d{8}T\d{6}$/.test(value) || isStoredTime(value)) return line;
+  const { frame, tzid } = describeDateProperty(line);
+  if (frame !== 'zoned' || !isCountedOnIn(tzid!)) return line;
   const real = formatWallClockIso(msFromICalDateTime(value)).replace(/[-:]/g, '');
   return `${line.slice(0, findValueBoundary(line) + 1)}${real}`;
 }

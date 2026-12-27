@@ -1599,6 +1599,7 @@ date in none of these: the edited occurrence replaced it.
   start as stored, beside an end counted from where it rolls to.
 - **A clock in UTC, in a zone named `UTC`, `Etc/UTC` or `GMT`, or with no zone loses its date**,
   untimed or not. Each length, counted from 1 January 1970, ends where the occurrence would if its start did roll over.
+  `get_calendar_event` with `occurrence` now refuses all of them: the rows under those three names were read before it did.
 - **The start of 3 April is listed with no length** because it lands in
   [an hour that comes twice](#an-occurrence-in-an-hour-that-comes-twice).
 - **A rolled-over start hides the series' own at that moment.** On a series of every weekday, whose own

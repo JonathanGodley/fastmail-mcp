@@ -1,6 +1,7 @@
 // An edited occurrence stored at a time that does not exist, such as 30 February or 25:00: in a
-// named time zone the calendar server lists it at the time that counts on to, and so do the calls
-// that read, change, delete and answer it (#146). In any other form its start cannot be read.
+// named time zone but for three names for UTC, the calendar server lists it at the time that counts
+// on to, and so do the calls that read, change, delete and answer it (#146). In any other form its
+// start cannot be read.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -93,6 +94,21 @@ describe('an edited occurrence stored at a time that does not exist', () => {
     ]) {
       const { event } = await serve([NINE, own(NAME, at('DTSTART', clock))]).client.getCalendarEventById(UID, FOURTH);
       assert.deepEqual([event.title, event.start, event.end], ['Offsite', start, end]);
+    }
+  });
+
+  it('is counted on in a zone that is UTC by another name', async () => {
+    const answered = [[...NINE.slice(0, -1), ...INVITED, 'END:VEVENT'], INVITED] as const;
+    for (const zone of ['Etc/GMT', 'Zulu']) {
+      const start = `DTSTART;TZID=${zone}:20270128T250000`;
+      const blocks = [NINE, own(NAME, start)];
+      const { event } = await serve(blocks).client.getCalendarEventById(UID, FOURTH);
+      assert.equal(event.end, '2027-01-29T13:00:00', zone);
+      assert.equal((await serve(blocks).client.planCalendarDelete(UID, undefined, undefined, FOURTH)).occurrence!.now, '2027-01-29T12:00:00', zone);
+      assert.match((await done(blocks, remove())).text, /^One occurrence deleted/);
+      assert.equal(property((await done(blocks, update({ occurrence: FOURTH, title: 'New' }))).sent[1], 'DTSTART'), start);
+      await done(blocks, update({ series: true, start: '2027-01-07T10:30:00' }));
+      await done([[...answered[0]], own(NAME, start, ...answered[1])], accept);
     }
   });
 
@@ -205,8 +221,9 @@ describe('an edited occurrence whose own start the calendar server does not coun
   const DAYS = THURSDAYS.map(start => start.slice(0, 8));
   const onDay = (start: string, ...lines: string[]) => vevent('RECURRENCE-ID;VALUE=DATE:20270128', start, 'DURATION:P1D', 'SUMMARY:Offsite', 'SEQUENCE:3', ...lines);
   const UNTIMED = 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE';
+  const IN_UTC = ['UTC', 'Etc/UTC', 'GMT'];
   const FLOATING = weekly('DTSTART:20270107T090000');
-  /** Each with a start the stand-in server can place, to list it at. One in UTC gets no date, and a length counted from 1970 to its end (measured). */
+  /** Each with a start the stand-in server can place, to list it at. One in UTC, or with no zone, gets no date, and a length counted from 1970 to its end (measured). */
   const UNREAD: Array<[blocks: string[][], start: string, listed: string, occurrence: string]> = [
     [[CAMP, onDay('DTSTART;VALUE=DATE:20270230')], 'DTSTART;VALUE=DATE:20270230', 'DTSTART;VALUE=DATE:20270128', '2027-01-28'],
     [[CAMP, onDay('DTSTART;VALUE=DATE:20270128T250000')], 'DTSTART;VALUE=DATE:20270128T250000', 'DTSTART;VALUE=DATE:20270128', '2027-01-28'],
@@ -214,7 +231,8 @@ describe('an edited occurrence whose own start the calendar server does not coun
       [[CAMP, onDay(`DTSTART:${clock}`, UNTIMED)], `DTSTART:${clock}`, 'DTSTART:20270128T000000', '2027-01-28']),
     ...[at('DTSTART', 'SOON'), 'DTSTART:', 'DTSTART:20270128T093000', 'DTSTART;TZID=Nowhere/Land:20270128T093000'].map((start): [string[][], string, string, string] =>
       [[SERIES, own(NAME, start)], start, at('DTSTART', '20270128T093000'), FOURTH]),
-    ...[['DTSTART:20270113T350000Z', '20270114T110000Z'], ['DTSTART:20270230T090000Z', '20270302T090000Z'], ['DTSTART:20270128T250000', '20270129T010000Z']].flatMap(([start, listed]) =>
+    ...[['DTSTART:20270113T350000Z', '20270114T110000Z'], ['DTSTART:20270230T090000Z', '20270302T090000Z'], ['DTSTART:20270128T250000', '20270129T010000Z'],
+      ...IN_UTC.map(zone => [`DTSTART;TZID=${zone}:20270128T250000`, '20270129T010000Z'])].flatMap(([start, listed]) =>
       [[SERIES, own(NAME, start)], [FLOATING, own('RECURRENCE-ID:20270128T090000', start)]].map((blocks): [string[][], string, string, string] => [blocks, start, `DTSTART:${listed}`, FOURTH])),
   ];
   const starts = (occurrence: string) => (occurrence.length === 10 ? DAYS : THURSDAYS);
@@ -266,6 +284,7 @@ describe('an edited occurrence whose own start the calendar server does not coun
     for (const [blocks, start, occurrence, isRead, stops] of [
       [allDay(at('DTSTART', '20270230T090000')), at('DTSTART', '20270230T090000'), '2027-01-28', true, false],
       [allDay('DTSTART:20270230T090000Z'), 'DTSTART:20270230T090000Z', '2027-01-28', false, true],
+      ...IN_UTC.map(zone => [allDay(`DTSTART;TZID=${zone}:20270230T090000`), `DTSTART;TZID=${zone}:20270230T090000`, '2027-01-28', false, true]),
       [timed('DTSTART;VALUE=DATE:20270230'), 'DTSTART;VALUE=DATE:20270230', FOURTH, false, true],
       [allDay('DTSTART:20270130T100000'), 'DTSTART:20270130T100000', '2027-01-28', false, false],
       [allDay('DTSTART:20270230T100000'), 'DTSTART:20270230T100000', '2027-01-28', false, true],
@@ -317,13 +336,15 @@ describe('an edited occurrence whose own start the calendar server does not coun
 
   it('has no end in UTC or with no zone, stored without its series, whether the date or the clock does not exist', async () => {
     const read = async (stored: string) => {
-      const { event } = await serve([vevent(NAME, `DTSTART:${stored}`, 'DURATION:PT1H', 'SUMMARY:Offsite')]).client.getCalendarEventById(UID);
+      const { event } = await serve([vevent(NAME, `DTSTART${stored}`, 'DURATION:PT1H', 'SUMMARY:Offsite')]).client.getCalendarEventById(UID);
       return [event.start, event.end];
     };
-    assert.deepEqual(await Promise.all(['20270230T090000Z', '20270230T090000', '20270128T250000Z', '20270128T250000', '20270228T090000'].map(read)), [
+    assert.deepEqual(await Promise.all([':20270230T090000Z', ':20270230T090000', ':20270128T250000Z', ':20270128T250000', ':20270228T090000'].map(read)), [
       ['2027-02-30T09:00:00Z', undefined], ['2027-02-30T09:00:00', undefined], ['2027-01-28T25:00:00Z', undefined], ['2027-01-28T25:00:00', undefined],
       ['2027-02-28T09:00:00', '2027-02-28T10:00:00'],
     ]);
+    for (const zone of IN_UTC) assert.deepEqual(await read(`;TZID=${zone}:20270128T250000`), ['2027-01-28T25:00:00', undefined], zone);
+    for (const zone of ['Etc/GMT', 'utc']) assert.deepEqual(await read(`;TZID=${zone}:20270128T250000`), ['2027-01-28T25:00:00', '2027-01-29T13:00:00'], zone);
   });
 
   it('has an end where it is in a zone this server cannot resolve and is stored without its series', async () => {
