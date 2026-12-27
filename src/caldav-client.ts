@@ -5342,12 +5342,14 @@ function writeUpdatedTimes(
   return sides;
 }
 
-/** Refuses to keep a stored end not after the time a skipped stored start really falls, which would leave no length. */
-function refuseEndBeforeSkippedStart(storedStart: string | undefined, storedEnd: string | undefined): void {
-  const skipped = storedStart === undefined ? undefined : skippedClock(storedStart);
+/** Refuses to keep a stored end not after the time a skipped start of `vevent`, as it is listed, really falls, which would leave no length. */
+function refuseEndBeforeSkippedStart(vevent: string): void {
+  const [start, storedStart, storedEnd] = [startLineOf(vevent), ...['DTSTART', 'DTEND'].map(name => parseAllICalProperties(vevent, name)[0])];
+  const skipped = start === undefined ? undefined : skippedClock(start);
   const end = storedEnd === undefined ? undefined : readOccurrenceKey(storedEnd);
   if (!skipped || end?.kind !== 'instant' || end.ms > skipped.ms) return;
-  throw new InvalidInputError(`The stored end "${formatICalDate(describeDateProperty(storedEnd!).value)}" cannot be kept: daylight saving skips the stored start "${skipped.clock}" that day in time zone `
+  const storedAs = start === storedStart ? '' : ` (stored as ${formatICalDate(describeDateProperty(storedStart!).value)})`;
+  throw new InvalidInputError(`The stored end "${formatICalDate(describeDateProperty(storedEnd!).value)}" cannot be kept: daylight saving skips the stored start "${skipped.clock}"${storedAs} that day in time zone `
     + `"${describeUntrustedAt(skipped.zone, ZONE_ECHO_LIMIT)}", so the event really starts at ${plainClockIn(skipped.ms, skipped.zone)} there, and that end is not after it. Pass end too. Nothing was changed.`);
 }
 
@@ -5362,7 +5364,7 @@ function writeSeriesTimes(
   vevent: string, start: string | undefined, end: string | undefined, callerZone: string | undefined, configuredZone: string, lineEnding: string, ofSeries: SeriesTimes,
 ): { sides: WrittenSides; startLine?: string; lengthMs?: number } {
   const storedStart = parseAllICalProperties(vevent, 'DTSTART')[0];
-  const [listedStart, storedEnd] = [startLineOf(vevent), parseAllICalProperties(vevent, 'DTEND')[0]];
+  const storedEnd = parseAllICalProperties(vevent, 'DTEND')[0];
   const storedLength = blockTimes(vevent)?.lengthMs;
   const givesNone = start === undefined && end === undefined;
   // The old length says nothing about the other kind of event, so none of its form is asked for.
@@ -5374,7 +5376,7 @@ function writeSeriesTimes(
     refuseMixedForms(vevent, 'This event');
     refuseTwoZones(vevent, 'This event');
   }
-  if (end === undefined && ofSeries === 'new-series') refuseEndBeforeSkippedStart(listedStart, storedEnd);
+  if (end === undefined && ofSeries === 'new-series') refuseEndBeforeSkippedStart(vevent);
   const keepsLine = storedEnd === undefined && !hasSpareLengths(vevent);
   const asItWas = ofSeries === 'new-series' && !keepsLine ? { sides: [], lengthMs: storedLength } : { sides: [] };
   if (givesNone) return asItWas;
@@ -5418,7 +5420,7 @@ function writeSeriesTimes(
   const hasInstants = (block: string) => ['zoned', 'utc'].includes(describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:').frame);
   if (ofSeries !== 'new-series' && !(ofSeries === 'series' && startSide?.formatted.asGiven) && !(callerZone && start !== undefined && end !== undefined) && keepsLength && hasInstants(moved) && hasInstants(vevent)
     && blockTimes(moved)?.startMs === blockTimes(vevent)?.startMs) return asItWas;
-  if (end === undefined && !switches) refuseEndBeforeSkippedStart(listedStart, storedEnd);
+  if (end === undefined && !switches) refuseEndBeforeSkippedStart(vevent);
   return {
     sides, ...(startSide && startSide.formatted.line !== storedStart ? { startLine: startSide.formatted.line } : {}),
     ...(keepsLength && keepsLine ? {} : { lengthMs }),

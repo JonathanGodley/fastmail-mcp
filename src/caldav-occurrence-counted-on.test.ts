@@ -140,11 +140,14 @@ describe('an edited occurrence stored at a time that does not exist', () => {
 
   it('is refused a new start alone where its stored end is before the time daylight saving moves it to', async () => {
     // Sydney skips 02:00 to 03:00 on 3 October 2027.
-    const skipped = vevent(NAME, at('DTSTART', '20271002T263000'), at('DTEND', '20271003T031500'), 'SUMMARY:Offsite', 'SEQUENCE:3');
-    const { client, writes } = serve([NINE, skipped]);
-    assert.match(await messageOf(client.updateCalendarEvent(UID, { occurrence: FOURTH, start: '2027-10-04T09:00:00' })),
-      /^The stored end "2027-10-03T03:15:00" cannot be kept: .* so the event really starts at 2027-10-03T03:30:00 there, and that end is not after it\. Pass end too\. Nothing was changed\.$/);
-    assert.equal(writes.length, 0);
+    for (const [stored, named] of [['20271002T263000', '"2027-10-03T02:30:00" (stored as 2027-10-02T26:30:00)'], ['20271003T023000', '"2027-10-03T02:30:00"']]) {
+      const skipped = vevent(NAME, at('DTSTART', stored), at('DTEND', '20271003T031500'), 'SUMMARY:Offsite', 'SEQUENCE:3');
+      const { client, writes } = serve([NINE, skipped]);
+      assert.equal(await messageOf(client.updateCalendarEvent(UID, { occurrence: FOURTH, start: '2027-10-04T09:00:00' })),
+        `The stored end "2027-10-03T03:15:00" cannot be kept: daylight saving skips the stored start ${named} that day in time zone "Australia/Sydney", `
+        + 'so the event really starts at 2027-10-03T03:30:00 there, and that end is not after it. Pass end too. Nothing was changed.');
+      assert.equal(writes.length, 0);
+    }
   });
 
   it('takes the time it is listed at as a new start, which is then stored as that time', async () => {
