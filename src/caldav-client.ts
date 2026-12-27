@@ -991,7 +991,7 @@ function blockStart(block: string, isFloating: boolean): OccurrenceKey | undefin
 
 /** `blockStart` where the server's expansion puts it, which shows one occurrence at any instant: a clock with no zone is at that clock in UTC. */
 function expandedStart(block: string, isFloating: boolean): OccurrenceKey | undefined {
-  if (!isDayStoredAsClock(block) || secondsIntoDay(block) === 0) return blockStart(block, isFloating);
+  if (!isDayStoredAsClock(block)) return blockStart(block, isFloating);
   return { kind: 'instant', ms: msFromICalDateTime(parseICalValue(block, 'DTSTART')!.trim()) };
 }
 
@@ -2090,8 +2090,7 @@ function hiddenOccurrences(stored: string, configuredZone: string): RecoveredOcc
     if (held.get(start) === at || (copies.get(name) ?? 0) > 1) return [];
     const block = blocks[at];
     const [own, named] = ['DTSTART', 'RECURRENCE-ID'].map(property => describeDateProperty(parseAllICalProperties(block, property)[0]));
-    const startMs = own.frame === 'floating' ? msFromICalDateTime(own.value) : start;
-    return recovered(block, startMs, { ms: name, isDate: named.frame === 'date' }, veventEnd(block, zoneFor(own.frame), 0).endMs);
+    return recovered(block, start, { ms: name, isDate: named.frame === 'date' }, veventEnd(block, zoneFor(own.frame), 0).endMs);
   });
   const { frame, value, tzid } = describeDateProperty(seriesLine);
   const taken = [...new Set(moved.flatMap(({ start }) => start ?? []))];

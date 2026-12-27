@@ -186,6 +186,33 @@ describe('a new rule or time for a series with occurrences at one start', () => 
   });
 });
 
+describe('an all-day occurrence stored as a clock', () => {
+  const dateOf = (n: number) => `;VALUE=DATE:${DAYS[n]}`;
+  const camp = vevent(`DTSTART${dateOf(0)}`, 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Camp', 'SEQUENCE:3');
+  /** The occurrence of the nth Thursday, on Saturday 30 January at `clock`. */
+  const stored = (n: number, clock: string) =>
+    vevent(`RECURRENCE-ID${dateOf(n)}`, `DTSTART:20270130T${clock}`, 'DURATION:P1D', 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE', `SUMMARY:Camp ${n}`, 'SEQUENCE:3');
+
+  it('shares its start with an occurrence moved to its day only where it is stored at midnight', async () => {
+    const shares = async (clock: string) =>
+      (await serve([camp, stored(3, clock)], { starts: DAYS }).client.updateCalendarEvent(UID, { occurrence: day(5), start: '2027-01-30', end: '2027-01-31' })).sharesStart;
+    assert.equal(await shares('000000'), true);
+    for (const clock of ['000001', '000030', '000059', '000100']) assert.equal(await shares(clock), undefined, clock);
+  });
+
+  it('is counted as at one start with another only where both are stored at the same clock', async () => {
+    const shared = async (clock: string, other: string) =>
+      (await serve([camp, stored(3, clock), stored(5, other)], { starts: DAYS }).client.updateCalendarEvent(UID, { series: true, recurrenceRule: { frequency: 'weekly', interval: 2 } })).series?.sharedStarts;
+    assert.equal(await shared('000030', '000030'), 1);
+    assert.equal(await shared('000030', '000000'), undefined);
+  });
+
+  it('is listed where another hides it, each on its own day', async () => {
+    assert.deepEqual((await listed([camp, stored(3, '000030'), stored(5, '000030')], { starts: DAYS }, '2027-01-29', '2027-02-02')).sort(),
+      ['Camp 3 2027-01-30 2027-01-31', 'Camp 5 2027-01-30 2027-01-31']);
+  });
+});
+
 describe('the order edited occurrences are written in', () => {
   /** Moves a last occurrence out of the way of the others, and gives the record then stored. */
   async function written(moves: Array<[number, number]>) {

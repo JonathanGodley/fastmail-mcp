@@ -42,6 +42,7 @@ async function refused(server: Server, call: (client: Server['client']) => Promi
   });
   assert.equal(server.writes.length, 0);
 }
+const messageOf = (call: Promise<unknown>) => call.then(() => assert.fail('the call was not refused'), (err: Error) => err.message);
 const read = async (blocks: string[][], occurrence: string, options?: Options) => (await serve(blocks, options).client.getCalendarEventById(UID, occurrence)).event;
 /** Change one occurrence, and give the result with the blocks sent. */
 async function change(blocks: string[][], fields: UpdateEventFields, options?: Options) {
@@ -132,6 +133,16 @@ describe('an occurrence the calendar server does not list', () => {
     const blocks = [CAMP, day('20270128', 'DTSTART: 20270130T090000'), day('20270211', 'DTSTART:20270130T090000')];
     const expands = (stored: string) => stored.replace('DTSTART: ', 'DTSTART:');
     for (const name of ['2027-01-28', '2027-02-11']) assert.equal((await read(blocks, name, { expands, starts: DAYS })).title, `From ${name.replace(/-/g, '')}`);
+  });
+
+  it('is not said to share a start with an all-day one on its day, unless it is stored at midnight', async () => {
+    const onDate = day('20270211', 'DTSTART;VALUE=DATE:20270130').filter(line => !line.startsWith('SHOW-WITHOUT-TIME'));
+    const reason = (clock: string) => {
+      const stored = [CAMP, onDate, day('20270128', `DTSTART:20270130T${clock}`)];
+      return messageOf(serve(stored, { starts: DAYS, shows: blocks => blocks.filter(block => !block.includes('SUMMARY:From 20270128')) }).client.getCalendarEventById(UID, '2027-01-28'));
+    };
+    for (const clock of ['000030', '000001', '000100']) assert.match(await reason(clock), /that occurrence has been edited, and the calendar server does not list it/);
+    assert.match(await reason('000000'), /another occurrence of the series is stored at the same start/);
   });
 
   it('is said not to be one, where an edited occurrence of the series has a start that cannot be placed', async () => {
