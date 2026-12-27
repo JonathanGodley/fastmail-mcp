@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { deleteCalendarEventContent, updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, property } from './testing/caldav-expansion.js';
+import { multistatus, dataProp, resp } from './testing/caldav-fake-server.js';
 import { EVENT_URL, LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent, type SeriesServerOptions } from './testing/caldav-series-server.js';
 
 let zoneBefore: string | undefined;
@@ -118,6 +119,14 @@ describe('an edited occurrence that starts in the first pass of a repeated hour'
     }
   });
 
+  it('is so reported where the change moved it there from a zone that repeats no hour', async () => {
+    const tokyo = own('DTSTART;TZID=Asia/Tokyo:20270401T100000');
+    const there = { start: '2027-04-04T02:30:00', end: '2027-04-04T04:30:00', timeZone: SYDNEY, notify: true };
+    for (const [stored, says] of [['DURATION:PT1H', /^Not as asked: /], ['DURATION:PT3H', /^Calendar event updated\./]] as const) {
+      assert.match(await change(there)(serve(tokyo, GUEST, { onWrite: storesLength(stored) }).client), says);
+    }
+  });
+
   it('is so reported beside another occurrence at the same start', async () => {
     const other = vevent(at('RECURRENCE-ID', '20270408T090000'), at('DTSTART', '20270404T021500'), 'DURATION:PT1H', 'SUMMARY:Other', 'SEQUENCE:3');
     const fields = { start: '2027-04-04T02:15:00+11:00', end: '2027-04-04T02:15:00+10:00', notify: true };
@@ -157,6 +166,17 @@ describe('an edited occurrence that starts in the first pass of a repeated hour'
       const { client } = serve(edited, [], { onWrite: (land) => { land(other(record([SERIES, edited]))); return { status: 412 }; } });
       await assert.rejects(change({ end: '2027-04-04T02:15:00+10:00' })(client), { message: 'Failed to change one occurrence: server returned 412. Nothing was changed: the series read as unchanged just afterwards.' });
     }
+  });
+
+  it('is not confirmed where the record read back no longer holds it as an edited one', async () => {
+    const edited = own(at('DTSTART', '20270404T001500'), 'PT2H');
+    const { client, writes } = serve(edited, GUEST, {
+      onWrite: storesLength('DURATION:PT0S'),
+      onRead: (sent, urls) => (sent.length === 0 ? undefined : { body: multistatus(resp(new URL(urls[0]).pathname, dataProp(record([inserted(SERIES, ...GUEST)])))) }),
+    });
+    const text = await change({ start: '2027-04-04T02:15:00+11:00', end: SECOND_PASS.replace('30', '15'), title: 'N', notify: true })(client);
+    assert.match(text, /^Not confirmed: the change to occurrence "2027-04-01T09:00:00" of "Planning" was written, but the record read back does not hold that occurrence as an edited one, /);
+    assert.equal(writes.length, 1);
   });
 
   it('is not reported as unchanged either where the listing reads the same after it', async () => {
@@ -249,6 +269,31 @@ describe('an unedited occurrence that starts in the first pass of a repeated hou
         assert.match(await call(client), says);
         assert.equal(writes.length, 1);
         assert.deepEqual(await read(client), after);
+      }
+    }
+  });
+
+  it('is reported as unchanged where a move of it to a zone that repeats no hour was refused, or gave an error', async () => {
+    const toTokyo = { start: '2027-04-05T10:00:00', end: '2027-04-05T11:00:00', timeZone: 'Asia/Tokyo' };
+    const tokyo = (name: string, clock: string) => `${name};TZID=Asia/Tokyo:${clock}`;
+    const abroad = [
+      vevent(tokyo('DTSTART', '20270321T090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3'),
+      vevent(tokyo('RECURRENCE-ID', '20270404T090000'), PLAIN, 'DURATION:PT1H', 'SUMMARY:Offsite', 'SEQUENCE:3'),
+    ];
+    const occurrence = '2027-04-04T10:00:00';
+    const NINES = ['0321', '0328', '0404', '0411', '0418'].map(day => `2027${day}T090000`);
+    const deletes: Call = async client => deleteCalendarEventContent(await client.deleteCalendarEvent(UID, occurrence), '')[0].text;
+    for (const [blocks, starts, call] of [
+      ...BOTH.map(series => [[series], SUNDAYS, update({ occurrence: SUNDAY, ...toTokyo })]),
+      [abroad, NINES, update({ occurrence, ...toTokyo })], [abroad, NINES, deletes],
+    ] as Array<[string[][], string[], Call]>) {
+      for (const [status, says] of [
+        [412, /server returned 412\. Nothing was (changed|deleted): the series read as unchanged just afterwards\.$/],
+        [503, /server returned 503\. The series read as unchanged just afterwards, but the write may still land: /],
+      ] as const) {
+        const { client, writes } = makeSeriesServer(record(blocks), { starts, onWrite: () => ({ status }) });
+        await assert.rejects(call(client), says);
+        assert.equal(writes.length, 1);
       }
     }
   });

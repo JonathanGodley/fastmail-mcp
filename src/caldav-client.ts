@@ -9447,6 +9447,11 @@ const isSameListing = (before: Map<string, string>, after: Map<string, string>) 
 /** What a reading after a write to one occurrence found: how it differs from what was asked for, and whether it is the reading from before. */
 type OccurrenceCheck = { mismatch?: string; isUnchanged?: boolean } | { unusable: string };
 
+/** `seen` of an occurrence just written, but where nothing differs and `record` has no block for it: its end was then taken from the series. */
+const heldAsEdited = (record: string, target: OccurrenceKey, seen: { mismatch?: string; isUnchanged: boolean }): OccurrenceCheck =>
+  (seen.mismatch !== undefined || extractVEventBlocks(record).some(block => hasRecurrenceId(block) && isNamed(block, expandedMs(target))) ? seen
+    : { unusable: 'the record read back does not hold that occurrence as an edited one' });
+
 /** What became of a write to one occurrence. `unchanged` is only for one that gave an error; `now` says how an undone one left the series. */
 type SettledOccurrence =
   | { state: 'done' }
@@ -10894,7 +10899,7 @@ export class CalDAVCalendarClient {
    * `expandAround` for windows already worked out. Two occurrences of one name make the answer
    * unusable, or, for a delete, which passes its `target`, only where they have that name: any
    * other two are both kept, the second under a key of its own. The record is read again
-   * only where one shown ends in an hour that comes twice.
+   * only where one shown ends in an hour that comes twice, by `record` or the one before the write.
    */
   private async expandWindows(
     client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, { record, reread }: RecordBeside, target?: string,
@@ -10931,7 +10936,9 @@ export class CalDAVCalendarClient {
         shown.set(key, block);
       }
     }
-    const held = reread && [...shown.values()].some(endsAsStored(record, configuredZone).isUnsure) ? await reread() : { record };
+    // A write that was not stored leaves the ends the record had before it.
+    const isUnsure = [record, match.object.data ?? ''].some(of => [...shown.values()].some(endsAsStored(of, configuredZone).isUnsure));
+    const held = reread && isUnsure ? await reread() : { record };
     if ('unusable' in held) return held;
     const { withItsEnd } = endsAsStored(held.record, configuredZone);
     for (const [key, block] of shown) shown.set(key, withItsEnd(block));
@@ -11172,7 +11179,7 @@ export class CalDAVCalendarClient {
         if (textAsStored(held) === textAsStored(previousICalendar)) return { mismatch: 'does not show the change on it', isUnchanged: true };
         return { unusable: 'what the calendar server now holds is neither the series as it was nor what was asked for' };
       }
-      return { mismatch, isUnchanged: isSameListing(before, after.shown) };
+      return heldAsEdited(after.record, resolved.target, { mismatch, isUnchanged: isSameListing(before, after.shown) });
     };
     const settled = await this.settleOccurrenceWrite(client, match, data, 'change', mail, check);
     const failed = (message: string) => new SeriesWriteError(message, wholeRecord(previousICalendar));
