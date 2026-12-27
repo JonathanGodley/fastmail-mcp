@@ -1292,6 +1292,8 @@ function seriesWallMs(line: string, series: DatePropertyFrame): number | undefin
   if (key?.kind !== 'instant' || zone === undefined || !isUsableTimezone(zone)) return ownMs;
   const wallMs = ownMs ?? key.ms + zoneOffsetMsAt(key.ms, zone);
   if (!/^\d{8}T\d{6}Z?$/.test(series.value)) return wallMs;
+  // A clock at the series' time of day is the series' own; from its instant alone, one on a day its zone skips would be the next day's.
+  if (ownMs !== undefined && d.value.slice(8, 15) === series.value.slice(8, 15)) return ownMs;
   return seriesClockAt(key.ms, series.value, zone) ?? wallMs;
 }
 

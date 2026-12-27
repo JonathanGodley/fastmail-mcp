@@ -576,6 +576,21 @@ describe('update_calendar_event series: a move', () => {
     await assert.rejects(client.updateCalendarEvent(UID, { title, timeZone: 'floating' }), /timeZone was supplied \('floating'\) but neither start nor end was/);
   });
 
+  it('a zone change keeps an exclusion and an edited occurrence on a day the old zone skipped on their own date', async () => {
+    // Samoa had no 30 December 2011.
+    const apia = (name: string, value: string) => `${name};TZID=Pacific/Apia:${value}`;
+    const tokyo = (name: string, value: string) => `${name};TZID=Asia/Tokyo:${value}`;
+    const both = { start: '2011-12-23T09:00:00', end: '2011-12-23T10:00:00', timeZone: 'Asia/Tokyo' };
+    for (const [rule, clock] of [['WEEKLY', 'T090000'], ['DAILY', 'T090000'], ['DAILY', 'T003000']]) {
+      const series = (...lines: string[]) => vevent(apia('DTSTART', `20111223${clock}`), 'DURATION:PT1H', `RRULE:FREQ=${rule}`, ...lines, 'SUMMARY:Planning', 'SEQUENCE:3');
+      const excluded = await changeAll(record([series(apia('EXDATE', `20111230${clock}`))], []), both);
+      assert.ok(excluded.blocks[0].includes(tokyo('EXDATE', '20111230T090000')), `${rule} ${clock} ${excluded.blocks[0].join()}`);
+      const edited = vevent(apia('RECURRENCE-ID', `20111230${clock}`), apia('DTSTART', '20120105T140000'), 'DURATION:PT1H', 'SUMMARY:Own', 'SEQUENCE:3');
+      const kept = await changeAll(record([series(), edited], []), both);
+      assert.ok(kept.blocks[1].includes(tokyo('RECURRENCE-ID', '20111230T090000')), `${rule} ${clock} ${kept.blocks[1].join()}`);
+    }
+  });
+
   it('timeZone naming the series\' own zone only says how to read the times, and the stored spelling stays', async () => {
     const auckland = (block: string[]) => block.map(l => l.replace(SYDNEY, 'NZ'));
     const { blocks } = await changeAll(record([auckland(SERIES)], []), { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00', timeZone: 'Pacific/Auckland' });
