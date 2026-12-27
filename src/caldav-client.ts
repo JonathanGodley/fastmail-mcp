@@ -11481,8 +11481,10 @@ export class CalDAVCalendarClient {
       const held = (await this.readRecord(client, match)).held?.data;
       if (typeof held !== 'string') return { unusable: 'the read that would show it did not return the event' };
       const isUnchanged = textAsStored(held) === textAsStored(stored);
-      if (!holdsInvitation(isOwn)(held, data, username)) return { mismatch: words.missing, isUnchanged };
+      const isHeld = holdsInvitation(isOwn)(held, data, username);
+      if (!isHeld && isUnchanged) return { mismatch: words.missing, isUnchanged };
       const after = await this.expandAround(client, match, [proven.resolved.target, proven.currentStart], proven.series.start, configuredZone, held, targetKey);
+      if (!isHeld) return { mismatch: words.missing, isUnchanged: 'shown' in after && isSameListing(proven.shown, after.shown) };
       if ('unusable' in after) return after;
       return { mismatch: (action === 'update' ? undefined : answerMismatch(after.shown)) ?? occurrenceMismatch(proven.shown, after.shown, targetKey, undefined, wanted, contentOf), isUnchanged };
     };

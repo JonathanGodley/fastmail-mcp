@@ -171,6 +171,24 @@ describe('deleting one occurrence of a repeating invitation', () => {
 });
 
 describe('one occurrence of a repeating invitation: the listing after the write', () => {
+  it('is said to be unchanged where a refused write found another change in the record', async () => {
+    const calls: Array<[what: string, call: (client: Server['client']) => Promise<unknown>]> = [
+      ['answered', client => client.respondToCalendarEvent(UID, 'accepted', { occurrence: FIFTH })],
+      ['deleted', client => client.deleteCalendarEvent(UID, FIFTH)],
+      ['changed', client => client.updateCalendarEvent(UID, { occurrence: FIFTH, transparency: 'free' })],
+    ];
+    const stored = [invited(), moved()];
+    for (const [what, call] of calls) {
+      const refused = async (other: (text: string) => string) => {
+        const it = server(stored, { onWrite: (land) => { land(other(record(stored))); return { status: 412 }; } });
+        return call(it.client).then(result => JSON.stringify(result), (err: Error) => err.message);
+      };
+      assert.match(await refused(text => text.replace('VERSION:2.0', 'VERSION:2.0\r\nPRODID:-//Other//EN')),
+        new RegExp(`server returned 412\\. Nothing was ${what}: the series read as unchanged just afterwards\\.$`));
+      assert.match(await refused(text => text.replace(/SUMMARY:Planning/g, 'SUMMARY:Other')), /Not confirmed: .*gave an error \(.*server returned 412\)/, 'an occurrence reads otherwise');
+    }
+  });
+
   const DAILY = ['20270107T090000', '20270108T090000', '20270109T090000', '20270110T090000', '20270111T090000'];
   const daily = invited('ACCEPTED').map(line => line.replace('FREQ=WEEKLY', 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU')).filter(line => !line.startsWith('EXDATE'));
 
