@@ -2787,6 +2787,12 @@ describe('validateCallerTimezone refusals say what to pass instead', () => {
     rejectsAsInvalidInput(() => validateCallerTimezone('+10:00'), /pass the zone the wall clock is actually in/);
     rejectsAsInvalidInput(() => validateCallerTimezone('+10:00'), /works out the offset/);
   });
+
+  it('a blank timeZone is refused with how to make an event whose times have no zone', () => {
+    for (const blank of [null, '', ' ']) {
+      assert.throws(() => validateCallerTimezone(blank), /A new event whose times have no zone at all is made with timeZone: "floating"\.$/);
+    }
+  });
 });
 
 describe('resolveConfiguredTimezone input handling', () => {
