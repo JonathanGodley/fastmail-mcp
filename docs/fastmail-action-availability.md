@@ -1366,10 +1366,10 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 
 **Measured on 2026-12-25** by `scripts/probes/server-authored-series.probe.mjs`
 ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Only `invite`
-wrote events with guests. `raw4` and `raw5` ran on 2026-12-26, `raw6` on 2026-12-27. Its phases are named below: `create` and `tool`
+wrote events with guests. `raw4` and `raw5` ran on 2026-12-26, `raw6` and `raw7` on 2026-12-27. Its phases are named below: `create` and `tool`
 wrote through this server's own tools, `app` through them on two series made by hand in the web
 client, `raw` by the probe's own CalDAV requests, on invented series of four occurrences, and
-`raw2` to `raw6` and `invite` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
+`raw2` to `raw7` and `invite` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
 
 ### Through this server's tools
 
@@ -1546,6 +1546,71 @@ week as `DTSTART;VALUE=DATE:20270217` with a `RECURRENCE-ID` of the same form. W
 
 `list_calendar_events` gave a row for both in all five, each all-day on that date, so nothing in its
 rows tells 00:00:30 from midnight.
+
+### Stored times that do not exist
+
+Measured by probe on 2026-12-27 (`raw7`), one record per case, in `Australia/Sydney` unless a date or
+marked untimed. Times are the stored clock, and an expansion's are UTC, 11 hours behind. The tools ran
+with `FASTMAIL_TIMEZONE` at Sydney. A refusal is HTTP 403 with `valid-calendar-data`, and nothing was
+stored; every record accepted was stored as sent but for the rules below.
+
+**Single events**, starting at 9:00 on 7 January 2027 unless given:
+
+| Stored | Answer | Listed by the expansion | `list_calendar_events` | `get_calendar_event` |
+| --- | --- | --- | --- | --- |
+| End `20271307T100000`, `20270107T250000`, `T240000` or `T096000` | refused: "DTEND must occur after DTSTART" | | | |
+| Start `20270228T090000`, end `20270230T100000` | accepted | end `20270301T230000Z` | end 2 March 10:00 | end `2027-02-30T10:00:00` |
+| All-day, start `20270228`, end `20270230` | accepted | end `20270302` | end `2027-03-02` | end `2027-02-30` |
+| Start `20271307T090000`, end `20271307T100000` | accepted | start and end both `20280106T220000Z` | 7 January 2028, 9:00 to 9:00 | `2027-13-07`, 9:00 to 10:00 |
+| `DTEND:SOON`, `DURATION:SOON`, or `DURATION:PT2H` and `DURATION:PT5H` | refused (below) | | | |
+| A blank `DURATION:` | accepted | `DURATION:PT0S` | end equal to the start | no end |
+
+The reasons given for the last refusals were "Can't parse as DATE-TIME value in DTEND property", "Can't
+parse as DURATION value in DURATION property" and "Expected zero or one instances of the property and
+got 2". An end in month 13 was refused where the start was a real time, not where the start was in
+month 13 too.
+
+**One edited occurrence**, of 28 January 2027, in a weekly series of six from 7 January. The series' own
+28 January was listed in none of these: the edited occurrence replaced it.
+
+| Its stored start | Listed by the expansion | `list_calendar_events` | `get_calendar_event` with `occurrence` |
+| --- | --- | --- | --- |
+| `20270230T090000` | `20270301T220000Z` | 2 March 9:00 | start `2027-02-30T09:00:00` |
+| `20270128T250000` | `20270128T140000Z` | 29 January 1:00 | start `2027-01-28T25:00:00` |
+| `20270128T096000` | `20270127T230000Z` | 28 January 10:00 | start `2027-01-28T09:60:00` |
+| `20271307T090000` | `20280106T220000Z` | 7 January 2028 9:00 | start `2027-13-07T09:00:00` |
+| All-day series, `VALUE=DATE:20270230` | `VALUE=DATE:20270230`, unchanged | `2027-02-30` to `2027-03-03` | the same |
+| All-day series, untimed, `20271330T000000` | `00000000T000000`, `DURATION:PT1832889600S` | `2027-13-30`, no end | the same |
+| All-day series, untimed, `20270129T240000` | `00000000T000000`, `DURATION:PT1801353600S` | `2027-01-29` to `2027-01-30` | the same |
+
+- **A timed start rolls over** to the time it would be if counted on: 30 February to 2 March, 25:00 to
+  1:00 the next day, month 13 to the next January. `get_calendar_event` gives such a start as stored,
+  beside an end counted from where it rolls to.
+- **An untimed clock that does not exist loses its date.** The two lengths, counted from 1 January 1970,
+  end a day after 30 January 2028 and 30 January 2027, where the two starts would roll to.
+- **A rolled-over start hides the series' own at that moment.** On a series of every weekday, whose own
+  occurrence falls at 9:00 on 2 March, the expansion listed only the one stored at `20270230T090000`
+  there. `list_calendar_events` gave both.
+- **A series that starts at a time that does not exist lists once.** Weekly four times from
+  `20271307T090000`, it was accepted; the expansion and `list_calendar_events` gave 7 January 2028
+  9:00 only, in a window to 1 March 2028.
+
+**A rule is put in the server's own order.** `RRULE: UNTIL=20270128T000000Z;FREQ=WEEKLY`, with a space
+after the colon, was stored as `RRULE:FREQ=WEEKLY;UNTIL=20270128T000000Z`. So was the same rule without
+the space. Each listed its four Thursdays.
+
+**Where a definition gives two offsets, the later line counts.** An event at 9:00 whose only definition
+part has two `TZOFFSETTO` lines was accepted:
+
+| Zone name | `TZOFFSETTO` lines, in order | Listed at |
+| --- | --- | --- |
+| An invented one | `+1100`, `+0900` | `20270107T000000Z`, nine hours ahead |
+| An invented one | `+0900`, `+1100` | `20270106T220000Z`, eleven hours ahead |
+| `Australia/Sydney` | `+1100`, `+0900` | `20270106T220000Z`, eleven hours ahead: Sydney's own offset, not the later line's |
+
+The Sydney one, though a single event, came back with a `RECURRENCE-ID` equal to its start, and so with
+a `recurrenceId` in `list_calendar_events`. For the first, `list_calendar_events` gave 11:00, that moment
+in Sydney, and `get_calendar_event` the stored 9:00.
 
 ### A rule that ends before the series starts
 

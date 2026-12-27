@@ -45,6 +45,11 @@
 //           at a skipped time, or an hour later, replaces the series' own. Removes all it makes.
 //           With `watch` it does 3b alone: holds a series for a person to edit in the web app, for up
 //           to 25 minutes, and prints what the app stored at each change. Then removes it.
+//   raw7    Needs the built server. What becomes of stored times that do not exist (month 13, 30 February,
+//           25:00, minute 60) or are no time at all, in single events, edited occurrences, a series'
+//           start, a rule spelled with a space and a time zone definition with two offsets: the PUT's
+//           answer, what a GET holds, where the server's expansion puts each, and what this
+//           server's list and get show. Removes all it makes.
 //   split   Whether Fastmail stores as sent the two records this server writes to change or delete one
 //           occurrence and every later one (`fromOccurrence`). A property the server rewrote, among
 //           those the tool compares, would make the tool undo every such change. Prints the class of
@@ -104,6 +109,7 @@
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw4    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw5    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw6    [calendarName], or raw6 <calendarName> watch
+//   python scripts/probes/run-probe.py server-authored-series.probe.mjs raw7    [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs split   [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs delete1 [calendarName]
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs guests i-know-this-sends-mail [calendarName]
@@ -170,7 +176,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'split', 'delete1', 'guests', 'invite', 'invite3', 'received', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'split', 'delete1', 'guests', 'invite', 'invite3', 'received', 'cleanup', 'mail'];
 const MAILING_MODES = ['guests', 'received'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 
@@ -679,7 +685,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw to raw6, split, delete1, guests, invite, invite3, received: what a write to a stored series does
+// --- tool, app, raw to raw7, split, delete1, guests, invite, invite3, received: what a write to a stored series does
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag. Every raw write goes through `writeRaw`, which refuses
@@ -2341,6 +2347,138 @@ async function runRaw6(calendarUrl) {
   }
 }
 
+// --- raw7: stored times that do not exist
+
+const RAW7 = 'MCP-146 raw7';
+// From before the earliest date written to after the latest one a month 13 of 2027 would roll over to.
+const RAW7_WINDOW = ['2026-12-20', '2028-03-01'];
+/** A Sydney clock spelled as given, which need not exist. */
+const clockLine = (name, value) => `${name};TZID=${RAW_ZONE}:${value}`;
+
+/** The condition a refusal's body names and the server's reason, both its own words about a record this phase wrote. */
+const refusalIn = (body) => {
+  const error = el(body, 'error') ?? '';
+  const [, condition = body ? 'a body that names no condition' : 'no body'] = /<(?:[\w-]+:)?([a-z][\w-]*)/.exec(error) ?? [];
+  const reason = el(body, 'responsedescription');
+  return `${condition}${reason ? `, "${publishable(unescapeXml(reason))}"` : ''}`;
+};
+
+/** This server's rows of one record, by address or title, read page by page over the window. */
+async function rowsOf({ client, calendarUrl }, url, title) {
+  const [startDate, endDate] = RAW7_WINDOW;
+  const rows = [];
+  for (let position = 0; ; position += 100) {
+    const answer = await callTool(client, 'list_calendar_events', { calendarId: calendarUrl, startDate, endDate, limit: 100, position });
+    if (answer.failed) return { refused: publishable(answer.message) };
+    const page = /"title"/.test(answer.message) ? [jsonOf(answer.message)].flat() : [];
+    rows.push(...page.filter(row => row.title === title || row.title === `${title} edited` || (row.url && pathOf(row.url) === pathOf(url))));
+    if (page.length < 100) return { rows };
+  }
+}
+
+const eventLines = blocks => blocks.map(block => `\n  ${[timesOf(block), ...['RRULE', 'SUMMARY'].flatMap(name => linesNamed(block.lines, name)).map(line => shownLine(line))].join('  ')}`).join('');
+
+/** Store one record, print what became of it, and remove it, so that no later case is read beside it.
+ *  `shown` keeps the occurrences of a long series worth printing; `occurrence` is also asked for alone. */
+async function measureImpossible(context, raw, { name, definition = RAW_ZONE_DEFINITION, blocks, occurrence, shown = () => true }) {
+  const title = `${RAW7} ${name}`;
+  const uid = `mcp-146-raw-${name}-${RUN}`.toLowerCase();
+  const { url } = raw.adopt(new URL(`${uid}.ics`, context.calendarUrl).href);
+  const sent = recordText(uid, definition, blocks.map((lines, i) => [...lines, `SUMMARY:${title}${i ? ' edited' : ''}`]));
+  try {
+    const put = await writeRaw('PUT', url, sent, { 'If-None-Match': '*' });
+    measured('the PUT', succeeded(put) ? accepted(put) : `${accepted(put)}, naming ${refusalIn(put.text)}`);
+    const got = await dav('GET', url);
+    if (!succeeded(got)) {
+      measured('a GET', outcomeOf(got));
+      return;
+    }
+    measured('a GET holds', `${compareText(sent, got.text)}${eventLines(recordBlocks(got.text))}`);
+    const [was, is] = [sent, got.text].map(text => unfold(text).split('\n').filter(Boolean));
+    for (const line of is.filter(line => !was.includes(line))) console.log(`  added or changed: ${shownLine(line)}`);
+    for (const line of was.filter(line => !is.includes(line))) console.log(`  not returned: ${shownLine(line)}`);
+
+    const listed = await expansionOf(context.calendarUrl, url, daysFrom(...RAW7_WINDOW)).catch(err => ({ answer: `the REPORT failed: ${publishable(err.message)}`, blocks: [] }));
+    measured('the server\'s expansion', `${listed.answer}${eventLines(listed.blocks.filter(block => shown(block.lines.join('\n'))))}`);
+
+    const { rows, refused } = await rowsOf(context, url, title);
+    measured('list_calendar_events', refused === undefined ? `${rows.length} row(s)` : `refused: ${refused}`);
+    for (const row of (rows ?? []).filter(row => shown(JSON.stringify(row)))) console.log(`  ${readFields(row)}`);
+    for (const args of [{}, ...(occurrence ? [{ occurrence }] : [])]) {
+      const answer = await callTool(context.client, 'get_calendar_event', { eventId: url, ...args });
+      const notes = answer.failed ? '' : answer.message.split('\n').filter(line => line.startsWith('Note:')).map(line => `; ${publishable(line)}`).join('');
+      measured(`get_calendar_event${args.occurrence ? `, occurrence ${args.occurrence}` : ''}`, answer.failed ? `refused: ${publishable(answer.message)}` : readFields(jsonOf(answer.message)) + notes);
+    }
+  } finally {
+    // What this leaves, the end of the phase removes and reports.
+    await writeRaw('DELETE', url).catch(() => undefined);
+  }
+}
+
+const START = clockLine('DTSTART', '20270107T090000');
+const single = (name, ...lines) => ({ name, blocks: [lines] });
+const editedAt = (name, start, rule = 'RRULE:FREQ=WEEKLY;COUNT=6') => ({
+  name, occurrence: '2027-01-27T22:00:00Z',
+  blocks: [[START, 'DURATION:PT1H', rule], [clockLine('DTSTART', start), 'DURATION:PT1H', clockLine('RECURRENCE-ID', '20270128T090000')]],
+});
+const editedDay = (name, ...start) => ({
+  name, definition: [], occurrence: '2027-01-28',
+  blocks: [['DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=6'], [...start, 'DURATION:P1D', 'RECURRENCE-ID;VALUE=DATE:20270128']],
+});
+/** One event in a zone whose only definition part gives two offsets. */
+const twoOffsets = (name, zone, ...offsets) => ({
+  name, definition: definitionOf(zone, ['DTSTART:19700101T000000', 'TZOFFSETFROM:+1000', ...offsets.map(offset => `TZOFFSETTO:${offset}`)]),
+  blocks: [[`DTSTART;TZID=${zone}:20270107T090000`, 'DURATION:PT1H']],
+});
+const UNTIMED = 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE';
+const IMPOSSIBLE = [
+  ['control: a time that exists', single('E0', START, clockLine('DTEND', '20270107T100000'))],
+  ['an end in month 13', single('E1', START, clockLine('DTEND', '20271307T100000'))],
+  ['an end at 25:00', single('E2', START, clockLine('DTEND', '20270107T250000'))],
+  ['an end at 24:00', single('E3', START, clockLine('DTEND', '20270107T240000'))],
+  ['an end at minute 60', single('E4', START, clockLine('DTEND', '20270107T096000'))],
+  ['an end on 30 February', single('E5', clockLine('DTSTART', '20270228T090000'), clockLine('DTEND', '20270230T100000'))],
+  ['an all-day end on 30 February', { ...single('E6', 'DTSTART;VALUE=DATE:20270228', 'DTEND;VALUE=DATE:20270230'), definition: [] }],
+  ['an end that is a word', single('E7', START, 'DTEND:SOON')],
+  ['a length that is a word', single('E8', START, 'DURATION:SOON')],
+  ['a blank length', single('E9', START, 'DURATION:')],
+  ['two lengths', single('E10', START, 'DURATION:PT2H', 'DURATION:PT5H')],
+  ['a start and an end in month 13', single('E11', clockLine('DTSTART', '20271307T090000'), clockLine('DTEND', '20271307T100000'))],
+  ['the occurrence of 28 January on 30 February', editedAt('S1', '20270230T090000')],
+  ['the occurrence of 28 January at 25:00', editedAt('S2', '20270128T250000')],
+  ['the occurrence of 28 January at minute 60', editedAt('S3', '20270128T096000')],
+  ['the occurrence of 28 January in month 13', editedAt('S4', '20271307T090000')],
+  ['as S1, in a series of every weekday, which has its own occurrence on 2 March', {
+    ...editedAt('S5', '20270230T090000', 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;COUNT=42'),
+    shown: said => / edited|202701(27T22|28)|2027-01-(27T22|28)|20270(301T22|302|230)|2027-0(3-01T22|3-02|2-30)/.test(said),
+  }],
+  ['an all-day series, the occurrence of 28 January on 30 February', editedDay('A1', 'DTSTART;VALUE=DATE:20270230')],
+  ['the same, untimed at midnight on day 30 of month 13', editedDay('A2', 'DTSTART:20271330T000000', UNTIMED)],
+  ['the same, untimed at 24:00', editedDay('A3', 'DTSTART:20270129T240000', UNTIMED)],
+  ['a series that starts in month 13', single('M1', clockLine('DTSTART', '20271307T090000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=4')],
+  ['a rule with a space after its colon', single('R1', START, 'DURATION:PT1H', 'RRULE: UNTIL=20270128T000000Z;FREQ=WEEKLY')],
+  ['the same rule without the space', single('R2', START, 'DURATION:PT1H', 'RRULE:UNTIL=20270128T000000Z;FREQ=WEEKLY')],
+  ['a definition with two offsets, +1100 first', twoOffsets('Z1', RAW_ZONE, '+1100', '+0900')],
+  // A zone the server knows by name could be read without its definition; an invented one cannot.
+  ['the same, for an invented zone', twoOffsets('Z2', 'Probe/Invented', '+1100', '+0900')],
+  ['the same, +0900 first', twoOffsets('Z3', 'Probe/Invented', '+0900', '+1100')],
+];
+
+async function runRaw7(calendarUrl) {
+  const client = createClient({ env: { ...process.env, FASTMAIL_TIMEZONE: RAW_ZONE } });
+  try {
+    await client.init();
+    const configured = await configuredZoneOf(client);
+    check(`a server started in ${RAW_ZONE} is configured for it`, configured === RAW_ZONE, configured);
+    if (configured !== RAW_ZONE) return;
+    await withRawRecords(calendarUrl, async (raw) => {
+      for (const [what, record] of IMPOSSIBLE) await section(`${record.name}. ${what}`, () => measureImpossible({ client, calendarUrl }, raw, record));
+    });
+  } finally {
+    client.close();
+  }
+}
+
 // --- split: one occurrence and every later one, changed or deleted through this server's tools
 
 /** The class of the tool's answer, by its leading words after what a thrown error is wrapped in. A
@@ -2933,7 +3071,7 @@ async function runReceived(client, calendarUrl) {
   printCleanupCommand();
 }
 
-/** `tool`, `app`, `raw2` to `raw4`, `raw6`, `split`, `delete1`, `guests` and `received` need the built server; `raw`, `raw5`, `invite` and `invite3` do not. */
+/** `tool`, `app`, `raw2` to `raw4`, `raw6`, `raw7`, `split`, `delete1`, `guests` and `received` need the built server; `raw`, `raw5`, `invite` and `invite3` do not. */
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -2943,6 +3081,7 @@ async function runWrites() {
   if (MODE === 'raw') return runRaw(calendarUrl);
   if (MODE === 'raw5') return runRaw5(calendarUrl);
   if (MODE === 'raw6') return runRaw6(calendarUrl);
+  if (MODE === 'raw7') return runRaw7(calendarUrl);
   if (MODE === 'invite') return runInvite(calendarUrl);
   if (MODE === 'invite3') return runInvite3(calendarUrl);
   const client = createClient({ env: process.env });
