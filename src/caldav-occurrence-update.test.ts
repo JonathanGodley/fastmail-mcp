@@ -1160,6 +1160,13 @@ describe('an edited occurrence of an all-day series stored as a clock with no zo
     assert.deepEqual([row.start, row.floating], ['2027-02-08T13:30:00', true]);
   });
 
+  it('takes times in a time zone, or that name a moment, though its own clock has no zone', async () => {
+    const brisbane = await update(edited(), { start: '2027-02-08T09:00:00', end: '2027-02-08T10:00:00', timeZone: 'Australia/Brisbane' });
+    assert.deepEqual(times(brisbane.block), ['RECURRENCE-ID;VALUE=DATE:20270208', 'DTSTART;TZID=Australia/Brisbane:20270208T090000', 'DURATION:PT1H']);
+    const moment = await update(edited(), { start: '2027-02-07T23:00:00Z', end: '2027-02-08T00:00:00Z' });
+    assert.deepEqual(times(moment.block), ['RECURRENCE-ID;VALUE=DATE:20270208', `DTSTART;TZID=${SYDNEY}:20270208T100000`, 'DURATION:PT1H']);
+  });
+
   it('a change with no dates leaves its start, its length and its mark as stored', async () => {
     const { block } = await update(edited(), { title: 'Count', location: 'Shed', transparency: 'busy' });
     assert.deepEqual(times(block), times(edited()));
