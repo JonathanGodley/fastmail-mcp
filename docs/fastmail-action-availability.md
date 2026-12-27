@@ -1386,7 +1386,8 @@ client, `raw` by the probe's own CalDAV requests, on invented series of four occ
   `SEQUENCE`, except where a reminders change ended the default reminders (below).
 - **The expansion carries the block's `SEQUENCE` and `DTSTAMP`**: the changed occurrence was listed
   with the raised number and the write's own stamp in all nine changes. The build measured raised the
-  number at every change, which the web client [does not](#sequence-numbers-on-a-series).
+  number on every block at every change, which the web client
+  [does not](#sequence-numbers-on-a-series).
 - **`get_calendar_event` with `occurrence`** gave the right title, times and location for an
   unedited, an edited and a moved occurrence (`tool`).
 
