@@ -1374,7 +1374,7 @@ describe('update_calendar_event series: between all-day and timed', () => {
     const start = at('DTSTART', '20270208T123000');
     await refusesAll(record([TIMED, timed('20270208', start, day('DTEND', '20270209'))]), toDays, /An edited occurrence of this event .*Change that occurrence first, passing both start and end/);
     await refusesAll(record([TIMED, timed('20270208', start, 'DTEND;TZID=Asia/Tokyo:20270208T140000')]), toDays, /An edited occurrence of this event .*zone/);
-    await refusesAll(record([TIMED, timed('20270208', start, 'DURATION:soon')]), toDays, /an edited occurrence of it has a start or an end that cannot be read/);
+    await refusesAll(record([TIMED, timed('20270208', start, 'DURATION:soon')]), toDays, /the stored length of the edited occurrence of 2027-02-08T11:00:00 cannot be read\. Change that occurrence first, passing both start and end\./);
   });
 
   it('an edited occurrence with only a length of its own, stored at midnight with no zone, goes back to midnight in the zone', async () => {
@@ -1545,7 +1545,7 @@ describe('update_calendar_event series: a move that is refused', () => {
     await refusesAll(unknown, { start }, /time zone "Nowhere\/Land", which this server cannot resolve/);
     assert.ok((await changeAll(unknown, { title })).blocks[0].includes('SUMMARY:New'), 'a title needs no zone');
     await refusesAll(record([swapped(SERIES, { DTSTART: at('DTSTART', 'soon') })]), { start }, /its start cannot be read\./);
-    await refusesAll(record([SERIES, swapped(FOLLOWER, { DURATION: at('DTEND', 'soon') })]), { start }, /an edited occurrence of it has a start or an end that cannot be read\./);
+    await refusesAll(record([SERIES, swapped(FOLLOWER, { DURATION: at('DTEND', 'soon') })]), { start }, /the stored end of the edited occurrence of 2027-01-28T09:00:00 cannot be read\. Change that occurrence first, passing both start and end\./);
   });
 
   it('an exclusion or a name that cannot be moved with it, rather than leaving a deleted occurrence to come back', async () => {

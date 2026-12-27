@@ -33,7 +33,7 @@ after(() => {
 
 const with_ = (block: string[], start: string, ...lines: string[]) => block.flatMap(line => (line.startsWith(start) ? lines : [line]));
 const refusal = (pattern: RegExp) => (err: unknown) => {
-  assert.ok(err instanceof InvalidInputError, `expected InvalidInputError, got ${err}`);
+  assert.ok(err instanceof InvalidInputError, `expected InvalidInputError, got ${(err as Error).stack}`);
   assert.match(err.message, pattern);
   return true;
 };
@@ -169,12 +169,13 @@ describe('a repeat rule given to an event', () => {
   });
 });
 
-interface Stored { starts?: string[]; lists?: string }
-/** Lists the occurrences of `lists`, and after a write those of the record then held. */
-function serverOf(stored: string, { starts = THURSDAYS, lists = stored }: Stored = {}) {
+interface Stored { starts?: string[]; lists?: string; unread?: string }
+/** Lists the occurrences of `lists`, and after a write those of the record then held, a line `unread` taken for an hour. */
+function serverOf(stored: string, { starts = THURSDAYS, lists = stored, unread }: Stored = {}) {
+  const readable = (data: string) => (unread === undefined ? data : data.replaceAll(`\r\n${unread}\r\n`, '\r\nDURATION:PT1H\r\n'));
   const server = makeSeriesServer(stored, {
     starts,
-    shows: (_, writes) => expand(writes === 0 ? lists : server.held.get(EVENT_URL)!.data.replace(/\r?\n[ \t]/g, '').replace(/\r?\n/g, '\r\n'), starts, -Infinity, Infinity),
+    shows: (_, writes) => expand(readable(writes === 0 ? lists : server.held.get(EVENT_URL)!.data.replace(/\r?\n[ \t]/g, '').replace(/\r?\n/g, '\r\n')), starts, -Infinity, Infinity),
   });
   return server;
 }
@@ -216,12 +217,9 @@ describe('new times on a whole series', () => {
     assert.deepEqual(timesOf((await changeAll(unread, { title: 'New', recurrenceRule: { frequency: 'weekly' } })).data), [at('DTSTART', '20270107T090000'), 'DURATION:SOON']);
   });
 
-  it('keep a length stored with a space after it, or stored blank', async () => {
-    const start = '2027-01-07T10:00:00';
-    for (const length of ['DURATION:PT1H ', 'DURATION: ']) {
-      const { data } = await changeAll(with_(SERIES, 'DURATION', length), { start });
-      assert.deepEqual(timesOf(data).map(line => line.trimEnd()), [at('DTSTART', '20270107T100000'), length.trimEnd()], length);
-    }
+  it('keep a length stored with a space after it', async () => {
+    const { data } = await changeAll(with_(SERIES, 'DURATION', 'DURATION:PT1H '), { start: '2027-01-07T10:00:00' });
+    assert.deepEqual(timesOf(data).map(line => line.trimEnd()), [at('DTSTART', '20270107T100000'), 'DURATION:PT1H']);
   });
 
   it('leave one length where two are stored', async () => {
@@ -246,6 +244,116 @@ describe('new times on a whole series', () => {
   it('a new rule is refused where the start holds a stray letter', async () => {
     const stray = with_(with_(SERIES, 'DTSTART', 'DTSTART:Z2027-01-07T09:00:00'), 'EXDATE');
     await assert.rejects(changeAll(stray, { recurrenceRule: { frequency: 'daily' } }), refusal(/start must be a real date/));
+  });
+});
+
+describe('a stored end or length that cannot be kept', () => {
+  const recurrenceRule = { frequency: 'daily' };
+  const daily = { series: true, recurrenceRule };
+  const NO_END = (pass = 'end') => refusal(new RegExp(`^The stored end cannot be read, so the length cannot be kept\\. Pass ${pass} as well\\. Nothing was changed\\.$`));
+  const NO_LENGTH = (pass = 'end') => refusal(new RegExp(`^The stored length cannot be read, so it cannot be kept\\. Pass ${pass} as well\\. Nothing was changed\\.$`));
+  const START = at('DTSTART', '20270107T090000');
+  /** With its rule spelled so that the stub server lists only what a test says. */
+  const UNLISTED = with_(SERIES, 'RRULE', 'RRULE:INTERVAL=1;FREQ=WEEKLY');
+  /** Ends on no day, at no time, or that are no time at all. */
+  const ENDS = [...['20271307T100000', '20270107T250000', '20270107T240000', '20270107T096000', '20270107T106000', '20270230T100000', 'SOON', ''].map(value => at('DTEND', value)),
+    'DTEND:20270107T250000Z', 'DTEND:20270107T250000', 'DTEND:', 'DTEND:SOON', 'DTEND;VALUE=DATE:20270230', 'DTEND;VALUE=DATE:20270108T100000'];
+
+  it('refuses a repeat rule on an event with such an end, with or without a new start, until the call gives an end', async () => {
+    const start = '2027-01-07T08:00:00';
+    for (const end of ENDS) {
+      await assert.rejects(change([START, end], { recurrenceRule }), NO_END(), end);
+      await assert.rejects(change([START, end], { recurrenceRule, start }), NO_END(), end);
+      assert.deepEqual(timesOf(await change([START, end], { recurrenceRule, end: '2027-01-07T11:00:00' })), [START, 'DURATION:PT2H'], end);
+    }
+    for (const [begins, end] of [[at('DTSTART', '20270228T090000'), at('DTEND', '20270229T100000')], [at('DTSTART', '20270228T220000'), at('DTEND', '20270230T010000')],
+      [at('DTSTART', '20271003T023000'), at('DTEND', '20271003T026000')], ['DTSTART:20270107T090000', 'DTEND:20270107T250000'], ['DTSTART;VALUE=DATE:20270228', 'DTEND;VALUE=DATE:20270230']]) {
+      await assert.rejects(change([begins, end], { recurrenceRule }), NO_END(), end);
+    }
+  });
+
+  it('refuses a new start alone, or a new rule, on a series with such an end, until the call gives the times asked for', async () => {
+    const changeAll = async (end: string, fields: UpdateEventFields) => {
+      const stored = record([with_(SERIES, 'DURATION', end)]);
+      const { client, held, writes } = serverOf(stored, { unread: end });
+      await client.updateCalendarEvent(UID, { series: true, ...fields }).catch((err) => { assert.deepEqual(writes, []); throw err; });
+      return held.get(EVENT_URL)!.data;
+    };
+    const start = '2027-01-07T10:00:00';
+    const end = '2027-01-07T12:00:00';
+    for (const line of ENDS) {
+      await assert.rejects(changeAll(line, { start }), NO_END(), line);
+      await assert.rejects(changeAll(line, daily), NO_END('start and end'), line);
+      assert.deepEqual(timesOf(await changeAll(line, { start, end })), [at('DTSTART', '20270107T100000'), 'DURATION:PT2H'], line);
+      assert.deepEqual(timesOf(await changeAll(line, { ...daily, start: '2027-01-07T09:00:00', end })), [START, 'DURATION:PT3H'], line);
+      assert.deepEqual(timesOf(await changeAll(line, { title: 'New' })), [START, line], line);
+    }
+  });
+
+  it('refuses a new start alone on one occurrence whose own end, or the series\', is such a one, until the call gives an end', async () => {
+    const changeOne = async (blocks: string[][], unread: string, fields: UpdateEventFields) => {
+      const { client, held, writes } = serverOf(record(blocks), { unread });
+      await client.updateCalendarEvent(UID, { occurrence: '2027-01-28T09:00:00', ...fields }).catch((err) => { assert.deepEqual(writes, []); throw err; });
+      return held.get(EVENT_URL)!.data;
+    };
+    const start = '2027-01-28T10:00:00';
+    const edited = (...times: string[]) => vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T090000'), ...times, 'SUMMARY:Planning', 'SEQUENCE:3');
+    for (const line of ENDS) {
+      for (const blocks of [[with_(UNLISTED, 'DURATION', line)], [UNLISTED, edited(line)]]) {
+        await assert.rejects(changeOne(blocks, line, { start }), NO_END(), `${line} ${blocks.length}`);
+        assert.deepEqual(timesOf(await changeOne(blocks, line, { start, end: '2027-01-28T12:00:00' }), 1), [at('DTSTART', '20270128T100000'), 'DURATION:PT2H'], line);
+      }
+    }
+    for (const length of ['DURATION:SOON', 'DURATION:']) await assert.rejects(changeOne([UNLISTED, edited(length)], length, { start }), NO_LENGTH(), length);
+  });
+
+  it('refuses a move of a series beside an edited occurrence with such an end or length, naming it and what to do', async () => {
+    const start = '2027-01-07T10:00:00';
+    const edited = (time: string) => vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T090000'), time, 'SUMMARY:Offsite', 'SEQUENCE:3');
+    const moves = (time: string) => serverOf(record([SERIES, edited(time)]), { unread: time }).client.updateCalendarEvent(UID, { series: true, start });
+    for (const line of ENDS) {
+      await assert.rejects(moves(line), refusal(/: the stored end of the edited occurrence of 2027-01-28T09:00:00 cannot be read\. Change that occurrence first, passing both start and end\. Nothing was changed\.$/), line);
+    }
+    for (const line of ['DURATION:SOON', 'DURATION:']) {
+      await assert.rejects(moves(line), refusal(/: the stored length of the edited occurrence of 2027-01-28T09:00:00 cannot be read\. Change that occurrence first/), line);
+    }
+  });
+
+  it('refuses any change from one occurrence on beside such an end, until the call gives a start and an end', async () => {
+    const changeFrom = async (end: string, fields: UpdateEventFields) => {
+      const stored = record([with_(UNLISTED, 'DURATION', end)]);
+      const { client, held, writes } = serverOf(stored, { unread: end });
+      await client.updateCalendarEvent(UID, { fromOccurrence: '2027-01-28T09:00:00', ...fields }).catch((err) => { assert.deepEqual(writes, []); throw err; });
+      return [...held.entries()].find(([url]) => url !== EVENT_URL)![1].data;
+    };
+    for (const line of ENDS) {
+      for (const fields of [{ title: 'New' }, { recurrenceRule }]) await assert.rejects(changeFrom(line, fields), NO_END('start and end'), line);
+      await assert.rejects(changeFrom(line, { start: '2027-01-28T10:00:00' }), NO_END(), line);
+      await assert.rejects(changeFrom(line, { end: '2027-01-28T11:00:00' }), refusal(/: the end it is stored with cannot be read, so an end alone cannot be told from the end of another of its occurrences\. Pass start with it\. Nothing was changed\.$/), line);
+      assert.deepEqual(timesOf(await changeFrom(line, { title: 'New', start: '2027-01-28T09:00:00', end: '2027-01-28T11:00:00' })), [at('DTSTART', '20270128T090000'), 'DURATION:PT2H'], line);
+    }
+  });
+
+  it('refuses a blank length, and one that cannot be read stored beside one that can', async () => {
+    for (const lengths of [['DURATION:'], ['DURATION: '], ['DURATION:PT2H', 'DURATION:SOON'], ['DURATION:SOON', 'DURATION:PT2H']]) {
+      const series = with_(SERIES, 'DURATION', ...lengths);
+      const changeAll = (fields: UpdateEventFields) => serverOf(record([series]), { lists: record([SERIES]) }).client.updateCalendarEvent(UID, { series: true, ...fields });
+      await assert.rejects(changeAll({ start: '2027-01-07T10:00:00' }), NO_LENGTH(), lengths.join());
+      await assert.rejects(changeAll({ recurrenceRule }), NO_LENGTH('start and end'), lengths.join());
+      await assert.rejects(change([START, ...lengths], { recurrenceRule }), NO_LENGTH(), lengths.join());
+      assert.deepEqual(timesOf(await change([START, ...lengths], { recurrenceRule, end: '2027-01-07T10:00:00' })), [START, 'DURATION:PT1H'], lengths.join());
+    }
+  });
+
+  it('keeps the first of two lengths that can be read', async () => {
+    const twice = ['DURATION:PT2H', 'DURATION:PT5H'];
+    const { client, held } = serverOf(record([with_(SERIES, 'DURATION', ...twice)]));
+    await client.updateCalendarEvent(UID, { series: true, start: '2027-01-07T10:00:00' });
+    assert.deepEqual(timesOf(held.get(EVENT_URL)!.data), [at('DTSTART', '20270107T100000'), 'DURATION:PT2H']);
+    const ruled = serverOf(record([with_(SERIES, 'DURATION', ...twice)]));
+    await ruled.client.updateCalendarEvent(UID, daily);
+    assert.deepEqual(timesOf(ruled.held.get(EVENT_URL)!.data), [START, 'DURATION:PT2H']);
+    for (const start of [undefined, '2027-01-07T09:00:00']) assert.deepEqual(timesOf(await change([START, ...twice], { recurrenceRule, start })), [START, 'DURATION:PT2H']);
   });
 });
 

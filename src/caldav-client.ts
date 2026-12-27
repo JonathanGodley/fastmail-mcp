@@ -1446,10 +1446,26 @@ function refuseMixedForms(block: string, what: 'This event' | 'An edited occurre
     + `${advice ?? `Pass both start and end, as ${mixed.start === 'a date' ? 'dates' : 'times'}`}. Nothing was changed.`);
 }
 
+/** The value of a stored line, without the space around it. */
+const lineValue = (line: string) => line.slice(findValueBoundary(line) + 1).trim();
+
+/**
+ * Which of a block's end and length is stored so that no length can be taken from it: blank, no
+ * time or length at all, or on a day or at a time that does not exist. A length beside an end is
+ * not read. An end in a time zone nothing here can use is not one of these.
+ */
+function unreadableSide(block: string): 'end' | 'length' | undefined {
+  const ends = parseAllICalProperties(block, 'DTEND').map(line => describeDateProperty(line));
+  if (ends.length > 0) return ends.every(({ frame, value }) => isStoredTime(value) && (frame === 'date') === /^\d{8}$/.test(value)) ? undefined : 'end';
+  // From a start of its own, since that is not what is judged here.
+  const isLength = (line: string) => parseICalDuration(lineValue(line), '2000-01-01T00:00:00Z') !== undefined;
+  return parseAllICalProperties(block, 'DURATION').every(isLength) ? undefined : 'length';
+}
+
 /** The start and the elapsed length of an event block, a date or a floating clock counted as UTC. */
 function blockTimes(block: string): { startMs: number; lengthMs: number } | undefined {
   const line = parseAllICalProperties(block, 'DTSTART')[0];
-  if (line === undefined || mixedForms(block)) return undefined;
+  if (line === undefined || mixedForms(block) || unreadableSide(block)) return undefined;
   const d = describeDateProperty(line);
   const key = readOccurrenceKey(line);
   const startMs = d.frame === 'floating' ? seriesWallMs(line, d) : key?.kind === 'date' ? msFromICalDateTime(`${key.date}T000000`) : key?.ms;
@@ -1500,13 +1516,15 @@ function withLength(block: string, lengthMs: number): string {
   return removeAllICalProperties(replaceICalProperty(removeAllICalProperties(ended, 'DURATION'), 'DTEND', line), 'DTEND');
 }
 
-/** Refuses to keep a stored length that cannot be read; `pass` is what gives the block another. */
+/** Refuses to keep the length of a block whose stored end or length cannot be read; `pass` is what gives the block another. */
 function refuseUnreadableLength(block: string, pass: 'end' | 'start and end'): void {
-  const duration = parseICalValue(block, 'DURATION')?.trim();
-  // From a start of its own, since that is not what is judged here.
-  if (!duration || hasICalProperty(block, 'DTEND') || parseICalDuration(duration, '2000-01-01T00:00:00Z') !== undefined) return;
-  throw new InvalidInputError(`The stored length cannot be read, so it cannot be kept. Pass ${pass} as well. Nothing was changed.`);
+  const side = unreadableSide(block);
+  if (side === undefined) return;
+  throw new InvalidInputError(`The stored ${side} cannot be read, so ${side === 'end' ? 'the length' : 'it'} cannot be kept. Pass ${pass} as well. Nothing was changed.`);
 }
+
+/** Whether a block states several lengths and no end, of which a write that keeps its length keeps the first, the one a read goes by. */
+const hasSpareLengths = (block: string) => !hasICalProperty(block, 'DTEND') && parseAllICalProperties(block, 'DURATION').length > 1;
 
 /** Refuses to change one side of a block whose end is stored in another zone than its start, which a length cannot carry. */
 function refuseTwoZones(block: string, what: 'This event' | 'An edited occurrence of this event'): void {
@@ -1850,6 +1868,10 @@ function refuseSeriesMove(
     }
   }
   if (sides.end && !sides.start) {
+    const unread = unreadableSide(was);
+    if (unread) {
+      throw refuse(`the ${unread} it is stored with cannot be read, so an end alone cannot be told from the end of another of its occurrences. Pass start with it`);
+    }
     const endDay = (block: string) => {
       const times = blockTimes(block);
       if (!times) return undefined;
@@ -2362,7 +2384,10 @@ function planWholeSeries(
 
   // One passed back is no change, however it is stored, one no new rule may be like included.
   if (rule && !moves && isStoredRule(master, rule, configuredZone)) rule = undefined;
-  if (rule) refuseUnreadableLength(block, 'start and end');
+  if (rule) {
+    refuseUnreadableLength(block, 'start and end');
+    if (hasSpareLengths(block)) block = withLength(block, blockTimes(block)!.lengthMs);
+  }
 
   let dropped: DroppedParts | undefined;
   let ruleEnd: SeriesShift['ruleEnd'];
@@ -2425,6 +2450,10 @@ function planWholeSeries(
   const keepOwn = endsRepeat ? 0 : overrides.filter(edited => (switches ? !sameLength(edited, master) : !followsLength(edited))).length;
   const cleared = new Set(fields.clearFields);
   let keepStart = 0;
+  const refuseUnreadableOwn = (edited: string) => {
+    const side = unreadableSide(edited);
+    if (side) throw refuse(`the stored ${side} of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read. Change that occurrence first, passing both start and end`);
+  };
   const followed = (edited: string): string => {
     let out = edited;
     for (const [field, property] of SERIES_TEXT_FIELDS) {
@@ -2445,6 +2474,7 @@ function planWholeSeries(
     const isOneMoment = () => isWrittenAlike(startLine, nameLine) || startsTogether(placedKey(startLine), placedKey(nameLine));
     const isAtItsOwn = starts !== undefined && starts === wallOf(edited, 'RECURRENCE-ID') && isOneMoment();
     if (switches) {
+      refuseUnreadableOwn(edited);
       refuseMixedForms(edited, 'An edited occurrence of this event', 'Change that occurrence first, passing both start and end');
       if (!own || lengthMs === undefined) throw refuse('an edited occurrence of it has a start or an end that cannot be read');
       const ownLength = sameLength(edited, master) ? undefined : own.lengthMs;
@@ -2459,6 +2489,7 @@ function planWholeSeries(
     if (movesToo) out = mapICalProperties(out, 'DTSTART', line => (isAtItsOwn ? moved(line) : moved(line, 0, describeDateProperty(line))));
     const takesLength = lengthMs !== undefined && followsLength(edited);
     if (takesLength || movesToo) {
+      refuseUnreadableOwn(edited);
       refuseMixedForms(edited, 'An edited occurrence of this event', 'Change that occurrence first, passing both start and end');
       refuseTwoZones(edited, 'An edited occurrence of this event');
     }
@@ -2753,7 +2784,8 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, { resolve
   const later = () => {
     let block = replaceICalProperty(master, 'DTSTART', fold(`${startLine.slice(0, findValueBoundary(startLine))}:${resolved.value}`));
     const endLine = parseAllICalProperties(master, 'DTEND')[0];
-    if (endLine !== undefined) {
+    // One that cannot be read goes on as it is, for the call to replace.
+    if (endLine !== undefined && !unreadableSide(master)) {
       refuseMixedForms(master, 'This event', 'Change the series first, passing both start and end with series: true');
       const endsAt = occurrenceEndMs(master, chosenClock, frame === 'zoned' || frame === 'utc' ? configuredZone : 'UTC');
       if (endsAt === undefined) throw refuse('its end cannot be read');
@@ -5305,13 +5337,16 @@ function writeSeriesTimes(
   const givesNone = start === undefined && end === undefined;
   // The old length says nothing about the other kind of event, so none of its form is asked for.
   const switches = ofSeries === 'series' && switchesKind(vevent, start);
-  if (!switches && ((givesNone && ofSeries === 'new-series') || (!givesNone && (start === undefined || end === undefined)))) {
+  if (end === undefined && !switches && (!givesNone || ofSeries === 'new-series')) refuseUnreadableLength(vevent, 'end');
+  // One that cannot be read goes, for the end passed.
+  const keepsSide = end === undefined || unreadableSide(vevent) !== 'end';
+  if (!switches && keepsSide && ((givesNone && ofSeries === 'new-series') || (!givesNone && (start === undefined || end === undefined)))) {
     refuseMixedForms(vevent, 'This event');
     refuseTwoZones(vevent, 'This event');
   }
   if (end === undefined && ofSeries === 'new-series') refuseEndBeforeSkippedStart(storedStart, storedEnd);
-  const asItWas = ofSeries === 'new-series' && storedEnd !== undefined ? { sides: [], lengthMs: storedLength } : { sides: [] };
-  if (end === undefined && !switches && (!givesNone || ofSeries === 'new-series')) refuseUnreadableLength(vevent, 'end');
+  const keepsLine = storedEnd === undefined && !hasSpareLengths(vevent);
+  const asItWas = ofSeries === 'new-series' && !keepsLine ? { sides: [], lengthMs: storedLength } : { sides: [] };
   if (givesNone) return asItWas;
   if (end === undefined && storedEnd !== undefined && !switches) {
     inheritableStoredTzid('DTEND', storedEnd);
@@ -5346,7 +5381,7 @@ function writeSeriesTimes(
   }
 
   const keepsLength = !switches && lengthMs === storedLength;
-  const next = keepsLength && storedEnd === undefined ? withLinesOf(moved, vevent, 'DURATION') : lengthMs === undefined ? moved : withLength(moved, lengthMs);
+  const next = keepsLength && keepsLine ? withLinesOf(moved, vevent, 'DURATION') : lengthMs === undefined ? moved : withLength(moved, lengthMs);
   if (timesState(next) === timesState(vevent)) return asItWas;
   // The same moments in another zone are a change only where the call names that zone for both. A
   // skipped time given for a series is one too: it is another time on every other day.
@@ -5356,7 +5391,7 @@ function writeSeriesTimes(
   if (end === undefined && !switches) refuseEndBeforeSkippedStart(storedStart, storedEnd);
   return {
     sides, ...(startSide && startSide.formatted.line !== storedStart ? { startLine: startSide.formatted.line } : {}),
-    ...(keepsLength && storedEnd === undefined ? {} : { lengthMs }),
+    ...(keepsLength && keepsLine ? {} : { lengthMs }),
   };
 }
 
@@ -5738,9 +5773,11 @@ export function regenerateVTimezones(icalData: string, lineEnding: string, overl
   let zoneTzids = [...referencedZoneTzids(frames)];
   if (zoneTzids.length === 0) return icalData;
 
-  const instants = vevents.flatMap(vevent => veventZoneInstants(vevent, hasRecurrenceId(vevent) ? 'the start of an edited occurrence' : 'start'));
-
   const hasRule = vevents.some(vevent => hasICalProperty(vevent, 'RRULE'));
+  // Blocks of a repeating event that this change leaves alone can keep an end that cannot be read, which is at no time to cover.
+  const placeable = (vevent: string) => ((hasRule || vevents.length > 1) && unreadableSide(vevent) === 'end' ? removeAllICalProperties(vevent, 'DTEND') : vevent);
+  const instants = vevents.flatMap(vevent => veventZoneInstants(placeable(vevent), hasRecurrenceId(vevent) ? 'the start of an edited occurrence' : 'start'));
+
   const master = vevents.find(vevent => !hasRecurrenceId(vevent));
   const masterStart = parseAllICalProperties(master ?? '', 'DTSTART')[0];
   const masterFrame = masterStart === undefined ? undefined : describeDateProperty(masterStart);
@@ -10539,6 +10576,7 @@ export class CalDAVCalendarClient {
       ...asked, rule, moveSeriesTo: true, login: this.config.username, nowMs: this.nowMs(), fromOccurrence: { stored: previousICalendar, earlier },
       people: await this.seriesPeopleRequest(client, match, eventId, own, asked.notify, fields.participants),
     };
+    if (fields.end === undefined && !switchesKind(series.master, fields.start) && unreadableSide(series.master) === 'end') refuseUnreadableLength(series.master, fields.start === undefined ? 'start and end' : 'end');
     const tail = cut.later();
     const later = wholeSeries(tail);
     if ('reason' in later) throw refuse(later.reason);
@@ -10662,7 +10700,7 @@ export class CalDAVCalendarClient {
    * server works out is itself the evidence that both read the series' zone alike.
    */
   private async proveOccurrence(
-    client: DAVClient, match: CalendarObjectMatch, occurrence: unknown, action: OccurrenceAction, eventId: string, configuredZone: string,
+    client: DAVClient, match: CalendarObjectMatch, occurrence: unknown, action: OccurrenceAction, eventId: string, configuredZone: string, givesEnd = false,
   ): Promise<ProvenOccurrence> {
     const data = match.object.data ?? '';
     const title = calendarObjectTitle(data, eventId);
@@ -10713,7 +10751,7 @@ export class CalDAVCalendarClient {
     const master = blocks.find(b => !hasRecurrenceId(b))!;
     // A delete makes no block, so an end that cannot be read does not stop it.
     const block = editedAt !== undefined ? blocks[editedAt] : action === 'delete' ? master
-      : occurrenceBlock(master, resolved, expandedBlock, configuredZone);
+      : occurrenceBlock(givesEnd && unreadableSide(master) ? removeAllICalProperties(master, 'DTEND') : master, resolved, expandedBlock, configuredZone);
     return { named, resolved, series, editedAt, master, block, currentStart, shown: around.shown };
   }
 
@@ -10877,13 +10915,15 @@ export class CalDAVCalendarClient {
       throw new InvalidInputError(`Nothing to change on that occurrence: pass title, description, location, start, end, participants, transparency, reminders or clearFields. ${NOTIFY_ALONE}`);
     }
 
-    const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone);
+    const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone, fields.end !== undefined);
     const { resolved, editedAt, currentStart } = proven;
     const isFloating = proven.series.frame === 'floating';
     // A floating clock is held as if it were UTC, which only the block it came from says.
     const displayStart = (key: OccurrenceKey, of: string) => (isFloating && !startsOnADate(of) ? shownStart(of, configuredZone) : displayOccurrence(key, configuredZone));
     if (isFloating) refuseZoneOnFloating(proven.block, fields);
-    if (editedAt === undefined) refuseMixedForms(proven.master, 'This event', 'Change the series first, passing both start and end with series: true');
+    // The block of one not edited yet has the end the listing gave it.
+    if (fields.start !== undefined && fields.end === undefined) refuseUnreadableLength(editedAt === undefined ? proven.master : proven.block, 'end');
+    if (editedAt === undefined && !(fields.end !== undefined && unreadableSide(proven.master))) refuseMixedForms(proven.master, 'This event', 'Change the series first, passing both start and end with series: true');
     const patched = patchOccurrence(proven.block, fields, configuredZone);
     const { startSide, endSide, lineEnding } = patched;
     let { data: block } = patched;
