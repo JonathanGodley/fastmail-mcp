@@ -141,6 +141,23 @@ describe('a repeat rule given to an event', () => {
     await assert.rejects(change([started, at('DTEND', 'SOON')], { recurrenceRule, start }), refusal(/^The stored end cannot be read, so the length cannot be kept\. Pass end as well\. Nothing was changed\.$/));
   });
 
+  it('is refused where its length cannot be read, unless the call gives an end', async () => {
+    const unread = [at('DTSTART', '20270107T090000'), 'DURATION:SOON'];
+    await assert.rejects(change(unread, { recurrenceRule }), refusal(/^The stored length cannot be read, so it cannot be kept\. Pass end as well\. Nothing was changed\.$/));
+    await assert.rejects(change(unread, { recurrenceRule, start: '2027-01-07T08:00:00' }), refusal(/^The stored length cannot be read, so it cannot be kept\. Pass end as well\. Nothing was changed\.$/));
+    assert.deepEqual(timesOf(await change(unread, { recurrenceRule, end: '2027-01-07T11:00:00' })), [at('DTSTART', '20270107T090000'), 'DURATION:PT2H']);
+  });
+
+  it('takes the length to a stored end over one stored beside it that cannot be read', async () => {
+    const data = await change([at('DTSTART', '20270107T090000'), at('DTEND', '20270107T100000'), 'DURATION:SOON'], { recurrenceRule });
+    assert.deepEqual(timesOf(data), [at('DTSTART', '20270107T090000'), 'DURATION:PT1H']);
+  });
+
+  it('keeps a length that can be read beside a stored start that cannot', async () => {
+    const data = await change([`DTSTART;TZID=${SYDNEY}:0SOON`, 'DURATION:PT1H'], { recurrenceRule, start: '2027-01-07T08:00:00' });
+    assert.deepEqual(timesOf(data), [at('DTSTART', '20270107T080000'), 'DURATION:PT1H']);
+  });
+
   it('takes the start passed, though daylight saving skips the stored one, which falls then', async () => {
     const data = await change([at('DTSTART', '20271003T023000'), at('DTEND', '20271003T050000')], { recurrenceRule, start: '2027-10-03T03:30:00', end: '2027-10-03T04:30:00' });
     assert.deepEqual(timesOf(data), [at('DTSTART', '20271003T033000'), 'DURATION:PT1H']);
@@ -180,15 +197,43 @@ describe('new times on a whole series', () => {
     assert.deepEqual([result.unchanged, writes], [{ of: 'series' }, []]);
   });
 
-  it('are none where the stored start is passed back beside a length that cannot be read', async () => {
-    const { result, data } = await changeAll(with_(SERIES, 'DURATION', 'DURATION:SOON'), { start: '2027-01-07T09:00:00', title: 'New' });
-    assert.equal(result.start, undefined);
-    assert.deepEqual(timesOf(data), [at('DTSTART', '20270107T090000'), 'DURATION:SOON']);
+  it('are refused as a start alone, or with a new rule, beside a length that cannot be read', async () => {
+    const recurrenceRule = { frequency: 'daily' };
+    const start = '2027-01-07T10:00:00';
+    for (const length of ['DURATION:SOON', 'DURATION:P', 'DURATION:PT', 'DURATION:P1', 'DURATION:P99999999999D']) {
+      const unread = with_(SERIES, 'DURATION', length);
+      const noLength = (pass: string) => refusal(new RegExp(`^The stored length cannot be read, so it cannot be kept\\. Pass ${pass} as well\\. Nothing was changed\\.$`));
+      for (const fields of [{ start }, { start: '2027-01-07T09:00:00', title: 'New' }, { start, recurrenceRule }]) await assert.rejects(changeAll(unread, fields), noLength('end'), `${length} ${JSON.stringify(fields)}`);
+      await assert.rejects(changeAll(unread, { recurrenceRule }), noLength('start and end'), length);
+    }
   });
 
-  it('move the start beside a length that cannot be read', async () => {
-    const { data } = await changeAll(with_(SERIES, 'DURATION', 'DURATION:SOON'), { start: '2027-01-07T10:00:00' });
-    assert.deepEqual(timesOf(data), [at('DTSTART', '20270107T100000'), 'DURATION:SOON']);
+  it('are taken beside a length that cannot be read where the call gives another, or changes neither time nor rule', async () => {
+    const unread = with_(SERIES, 'DURATION', 'DURATION:SOON');
+    const end = '2027-01-07T11:00:00';
+    assert.deepEqual(timesOf((await changeAll(unread, { start: '2027-01-07T09:00:00', end, recurrenceRule: { frequency: 'daily' } })).data), [at('DTSTART', '20270107T090000'), 'DURATION:PT2H']);
+    assert.deepEqual(timesOf((await changeAll(unread, { start: '2027-01-07T10:00:00', end })).data), [at('DTSTART', '20270107T100000'), 'DURATION:PT1H']);
+    assert.deepEqual(timesOf((await changeAll(unread, { title: 'New', recurrenceRule: { frequency: 'weekly' } })).data), [at('DTSTART', '20270107T090000'), 'DURATION:SOON']);
+  });
+
+  it('keep a length stored with a space after it, or stored blank', async () => {
+    const start = '2027-01-07T10:00:00';
+    for (const length of ['DURATION:PT1H ', 'DURATION: ']) {
+      const { data } = await changeAll(with_(SERIES, 'DURATION', length), { start });
+      assert.deepEqual(timesOf(data).map(line => line.trimEnd()), [at('DTSTART', '20270107T100000'), length.trimEnd()], length);
+    }
+  });
+
+  it('leave one length where two are stored', async () => {
+    const twice = with_(SERIES, 'DURATION', 'DURATION:PT1H', 'DURATION:PT3H');
+    assert.deepEqual(timesOf((await changeAll(twice, { end: '2027-01-07T11:00:00' })).data), [at('DTSTART', '20270107T090000'), 'DURATION:PT2H']);
+  });
+
+  it('are refused where the stored start is on a day or at a time that does not exist', async () => {
+    for (const start of ['20271307T090000', '20270230T090000', '20270107T240000', '20270107T096000']) {
+      const impossible = with_(with_(SERIES, 'DTSTART', at('DTSTART', start)), 'EXDATE');
+      await assert.rejects(changeAll(impossible, { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00' }), refusal(/: its start cannot be read\. Nothing was changed\.$/), start);
+    }
   });
 
   it('leave the start\'s line as it is stored, folds included, where only the end is another', async () => {
@@ -204,6 +249,20 @@ describe('new times on a whole series', () => {
   });
 });
 
+describe('a series with no time zone, cut in two', () => {
+  it('has no date in common that is the start of an edited occurrence that cannot be read', async () => {
+    const series = vevent('DTSTART:20270107T090000', 'DURATION:PT1H', 'RRULE:INTERVAL=1;FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
+    const edited = (name: string, start: string) => vevent(`RECURRENCE-ID:${name}T090000`, `DTSTART:${start}`, 'DURATION:PT1H', 'SUMMARY:Planning', 'SEQUENCE:3');
+    /** One edited occurrence on each side of the cut. */
+    const bothOn = async (first: string, second: string) => {
+      const { client } = serverOf(record([series, edited('20270114', first), edited('20270211', second)]), { lists: record([series]) });
+      return (await client.planCalendarUpdate(UID, { fromOccurrence: '2027-01-28T09:00:00', title: 'New' })).series!.from!.bothOn;
+    };
+    assert.deepEqual(await bothOn('20270210T090000', '20270210T100000'), { count: 1, first: ['2027-02-10'] });
+    assert.equal(await bothOn('soon', 'later'), undefined);
+  });
+});
+
 describe('new times on one occurrence', () => {
   const changeOne = async (blocks: string[][], occurrence: string, fields: UpdateEventFields, options?: Stored) => {
     const { client, held, writes } = serverOf(record(blocks), options);
@@ -216,6 +275,11 @@ describe('new times on one occurrence', () => {
     const starts = ['20270106', '20270113', '20270120', '20270127'].map(day => `${day}T220000Z`);
     const { data } = await changeOne([series], '2027-01-28T09:00:00', { start: '2027-01-28T13:00:00', end: '2027-01-28T14:00:00' }, { starts });
     assert.deepEqual(timesOf(data, 1), [at('DTSTART', '20270128T130000'), 'DURATION:PT1H']);
+  });
+
+  it('are refused as a start alone beside a length that cannot be read', async () => {
+    const call = changeOne([with_(with_(SERIES, 'DURATION', 'DURATION:SOON'), 'RRULE', 'RRULE:INTERVAL=1;FREQ=WEEKLY')], '2027-01-28T09:00:00', { start: '2027-01-28T10:00:00' }, { lists: record([SERIES]) });
+    await assert.rejects(call, refusal(/^The stored length cannot be read, so it cannot be kept\. Pass end as well\. Nothing was changed\.$/));
   });
 
   it('are none where the clock passed is skipped and falls at the start it has', async () => {

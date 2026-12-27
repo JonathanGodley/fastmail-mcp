@@ -54,14 +54,18 @@ describe('a series with guests this account organises', () => {
     assert.equal(scheduling!.reason, 'mailed-guests');
   });
 
-  it('whose stored start is in a month no year has, has occurrences whose end is not known', async () => {
-    // The 7th of month 13, listed here as the 7th of January.
-    const start = 'DTSTART:20261307T010000Z';
-    const block = GUESTS.filter(line => !line.startsWith('EXDATE')).flatMap(line => (line.startsWith('DTSTART') ? [start] : line.startsWith('DURATION') ? ['DTEND:20270107T020000Z'] : [line]));
-    const starts = ['20270107T010000Z', '20270114T010000Z', '20270121T010000Z'];
-    const { client } = makeSeriesServer(record([block]), { starts });
-    const plan = await client.planCalendarDelete(UID, undefined, undefined, '2027-01-14T01:00:00Z');
-    assert.deepEqual([plan.ended, plan.endKnown], [false, false]);
+  it('whose stored start is on a day or at a time that does not exist has no occurrence to delete', async () => {
+    for (const start of ['20261307T010000Z', '20270230T010000Z', '20270107T250000Z', '20261307T010000', '20270107T016000', at('', '20261307T010000')]) {
+      const line = start.startsWith(';') ? `DTSTART${start}` : `DTSTART:${start}`;
+      const block = GUESTS.filter(l => !l.startsWith('EXDATE')).flatMap(l => (l.startsWith('DTSTART') ? [line] : l.startsWith('DURATION') ? ['DTEND:20270107T020000Z'] : [l]));
+      const { client, writes } = makeSeriesServer(record([block]), { starts: ['20270107T010000Z', '20270114T010000Z', '20270121T010000Z'] });
+      const refused = { message: '"Planning" is a repeating event, but one occurrence of it cannot be deleted here: its start cannot be read. Nothing was deleted.' };
+      for (const occurrence of ['2027-01-14T01:00:00Z', '2027-01-14T12:00:00']) {
+        await assert.rejects(client.planCalendarDelete(UID, undefined, undefined, occurrence), refused, line);
+        await assert.rejects(client.deleteCalendarEvent(UID, occurrence), refused, line);
+      }
+      assert.deepEqual(writes, []);
+    }
   });
 
   it('with no end, is planned as one that has not ended and has no end known, whole or cut in two', async () => {

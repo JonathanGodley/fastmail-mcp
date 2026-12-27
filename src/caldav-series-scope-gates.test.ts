@@ -135,11 +135,15 @@ describe('a series with extra dates', () => {
 });
 
 describe('a delete of a whole series', () => {
-  it('is planned with the digits its first start is stored with, where those are in no form of a time', async () => {
-    const { client } = server([swapped(SERIES, { DTSTART: 'DTSTART;TZID=Asia/Tokyo:2027-01-07T09:00' })]);
-    const { event } = await client.getCalendarEventById(UID);
-    const { series } = await client.planCalendarDelete(UID, undefined, true);
-    assert.deepEqual([event.start, series?.firstStart.before], ['2027-01-07T09:00', '2027-01-07T09:00:00']);
+  it('is planned as one with a start that cannot be read, where what is stored is in no form of a time or on no day', async () => {
+    for (const start of ['2027-01-07T09:00', '2027-01-07T09:00:00', '2027-01-07', '20271307T090000', '20270107T250000', 'soon']) {
+      const { client } = server([swapped(SERIES, { DTSTART: `DTSTART;TZID=Asia/Tokyo:${start}` })]);
+      const { series } = await client.planCalendarDelete(UID, undefined, true);
+      assert.equal(series?.firstStart.before, 'an unreadable start', start);
+    }
+    // A read still gives what is stored.
+    const { event } = await server([swapped(SERIES, { DTSTART: 'DTSTART;TZID=Asia/Tokyo:2027-01-07T09:00' })]).client.getCalendarEventById(UID);
+    assert.equal(event.start, '2027-01-07T09:00');
   });
 });
 

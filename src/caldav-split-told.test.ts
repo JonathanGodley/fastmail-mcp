@@ -99,7 +99,7 @@ describe('what the occurrence a change starts at keeps, where it was edited by i
     assert.deepEqual(await keeps([UNLISTED, fourth(AT_ITS_OWN, 'DURATION:SOON', 'SUMMARY:Offsite')], { title }, { lists: record([SERIES, fourth(AT_ITS_OWN, 'DURATION:PT1H', 'SUMMARY:Offsite')]) }), { what: ['title'] });
     const later = at('DTSTART', '20270128T140000');
     assert.deepEqual(await keeps([UNLISTED, fourth(later, 'DURATION:SOON', 'SUMMARY:Planning')], { start: '2027-01-28T10:00:00' }, { lists: record([SERIES, fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')]) }), { what: ['start'] });
-    assert.deepEqual(await keeps([with_(UNLISTED, 'DURATION', 'DURATION:SOON'), fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')], { start: '2027-01-28T10:00:00' },
+    assert.deepEqual(await keeps([with_(UNLISTED, 'DURATION', 'DURATION:SOON'), fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')], { start: '2027-01-28T10:00:00', end: '2027-01-28T11:00:00' },
       { lists: record([SERIES, fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')]) }), { what: ['start'] });
   });
 

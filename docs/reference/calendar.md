@@ -383,8 +383,9 @@ Refused, with nothing written:
 - A series with another person's organizer line anywhere in the record, except for what [Repeating invitations](#repeating-invitations) allows, more than one organizer on a block, or attendees but no organizer (even if the only one is you).
 - A series whose stored `SEQUENCE` is not a whole number that can go up by one within the format's range (2147483647), even where the change would not raise it.
 - A new start another occurrence of the series already has, and a change to an occurrence hidden behind another, only where the hidden one is unedited and the repeat rule is one create could not make (see [Two occurrences at one start](#two-occurrences-at-one-start)).
-- A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE` or an `EXRULE`, a time zone this server cannot resolve, or an edited occurrence whose `RECURRENCE-ID` cannot be read, carries `RANGE` or is stored twice.
+- A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE` or an `EXRULE`, a time zone this server cannot resolve, a start that cannot be read (one on a day or at a time that does not exist included), or an edited occurrence whose `RECURRENCE-ID` cannot be read, carries `RANGE` or is stored twice.
 - On a floating series, an `occurrence` with `Z` or an offset, and a new time with either, or `timeZone`, for an occurrence whose own start has no zone. Its occurrences are matched, stored and shown on the series' own clock.
+- A new `start` with no `end` where the stored end or length cannot be read.
 - A new end in an hour the clocks skip, a new start in the second pass of one they repeat, and a new start the clocks skip in one zone that is stored in another, as on [making a series](#making-a-repeating-event).
 
 Every update of a stored repeating event sends the request header `X-Cyrus-rewrite-usedefaultalerts: F`, without which the server ends the default reminders on every block when one block's reminders change ([measured](../fastmail-action-availability.md#one-occurrences-reminder-and-the-default-reminders)). This server ends them itself, on the changed blocks: it writes `X-JMAP-USEDEFAULTALERTS` as `FALSE` there, where the web app removes the line. A default reminder the new list keeps stays as stored. The result says when what was changed had been following the defaults.
@@ -438,7 +439,7 @@ Refused, with nothing deleted:
 - An occurrence the server's expansion lists twice, as where a `BYHOUR` rule puts two at the moment a skipped hour ends, or one stored in two edited copies.
 - A series with another person's organizer line anywhere in the record, except for what [Repeating invitations](#repeating-invitations) allows, more than one organizer on a block, or attendees but no organizer.
 - A series whose stored `SEQUENCE` is not a whole number that can go up by one within the format's range (2147483647), even where the delete would not raise it.
-- A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE` or an `EXRULE`, a time zone this server cannot resolve, or an edited occurrence whose `RECURRENCE-ID` cannot be read or carries `RANGE`. These are read over the whole record, except a time zone definition's own daylight rules.
+- A series that is not one master carrying the record's only `RRULE` (plus edited occurrences), or that has an `RDATE` or an `EXRULE`, a time zone this server cannot resolve, a start that cannot be read (one on a day or at a time that does not exist included), or an edited occurrence whose `RECURRENCE-ID` cannot be read or carries `RANGE`. These are read over the whole record, except a time zone definition's own daylight rules.
 - A record stored in a malformed form.
 
 ### The number and the stamps
@@ -553,7 +554,7 @@ Refused: a series with an edited occurrence already of the kind asked for, and a
 
 Everything else in the same call applies to that one event, by the rules of an event that does not repeat: `start` may be on another date with no `moveSeriesTo`, `timeZone` with both times puts it in another zone, and it can change between all-day and timed (not together with `reminders`). Its stored start and end stay as they are where the call passes no times. What the web app does with such changes in one save is not measured.
 
-**`recurrenceRule` on an event that does not repeat**, with neither `series` nor `occurrence`, makes it repeat, under create's rules for a repeating event's times. An event stored in UTC needs a new `start` or `end` in the same call, which gives both a time zone. One stored at a start daylight saving skips, with an end not after the time it really falls, needs a new `end`. Its end becomes [a length](#how-a-repeating-events-length-is-stored). An event that carries an exclusion rule (`EXRULE`) is refused. `participants` in the same call gives it guests.
+**`recurrenceRule` on an event that does not repeat**, with neither `series` nor `occurrence`, makes it repeat, under create's rules for a repeating event's times. An event stored in UTC needs a new `start` or `end` in the same call, which gives both a time zone. One stored at a start daylight saving skips, with an end not after the time it really falls, needs a new `end`, as does one whose stored end or length cannot be read. Its end becomes [a length](#how-a-repeating-events-length-is-stored). An event that carries an exclusion rule (`EXRULE`) is refused. `participants` in the same call gives it guests.
 
 **Deleting** with `series: true` removes the record. The response returns it whole, raw, as `previousICalendar`. `create_calendar_event` can make a series again from its start, end, title, description, location and repeat rule, without the deleted and edited occurrences and anything else it has no parameter for; where create would refuse the rule or the times (no end, for one), the approval prompt and the response say so.
 
@@ -564,6 +565,7 @@ Refused, with nothing written:
 - A new time with `Z` or an offset on a floating series.
 - A new start where the rule sets its own times of day (`BYHOUR` and the like, or a rule finer than daily) or cannot be read, or where an exclusion or an edited occurrence's original start cannot be moved with it.
 - On an update, a stored `SEQUENCE` that is not a whole number that can go up by one within the format's range (2147483647), even where the change would not raise it.
+- A new time where the stored start cannot be read, one on a day or at a time that does not exist (month 13, 25:00) included; and a new start or rule where the stored end or length cannot be read, unless the call gives an `end` too (`start` and `end` for a rule).
 - A new start or end in the hours [a new series](#making-a-repeating-event) cannot have them, and a series too long for a time zone definition.
 
 The write sends `If-Match` with the etag the lookup read, so a server that honours it refuses the write if the record changed in between.
