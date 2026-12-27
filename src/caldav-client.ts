@@ -4377,7 +4377,10 @@ function parseVEvent(
     // Trimmed here because this feeds parseICalDuration, which anchors its pattern.
     const rawDuration = parseICalValue(dated, 'DURATION')?.trim();
     if (rawDuration) {
-      const startIso = formatICalDate(lineValue(startLineOf(dated)!));
+      const start = lineValue(startLineOf(dated)!);
+      // An all-day one keeps its end, which the listing shows too.
+      const isNoTime = hasRecurrenceId(dated) && start.includes('T') && !isStoredTime(start);
+      const startIso = isNoTime ? undefined : formatICalDate(start);
       if (startIso) {
         const startDesc = classifyZoneFromLines(parseAllICalProperties(dated, 'DTSTART'));
         const startTzid = startDesc.kind === 'tzid' ? normalizeZoneForComparison(startDesc.name) : undefined;

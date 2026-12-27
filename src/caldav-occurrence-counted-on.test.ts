@@ -315,6 +315,17 @@ describe('an edited occurrence whose own start the calendar server does not coun
     assert.equal(JSON.parse(item.text).hookSpecificOutput.updatedInput['2_when'], '2027-01-28T25:00:00');
   });
 
+  it('has no end in UTC or with no zone, stored without its series, whether the date or the clock does not exist', async () => {
+    const read = async (stored: string) => {
+      const { event } = await serve([vevent(NAME, `DTSTART:${stored}`, 'DURATION:PT1H', 'SUMMARY:Offsite')]).client.getCalendarEventById(UID);
+      return [event.start, event.end];
+    };
+    assert.deepEqual(await Promise.all(['20270230T090000Z', '20270230T090000', '20270128T250000Z', '20270128T250000', '20270228T090000'].map(read)), [
+      ['2027-02-30T09:00:00Z', undefined], ['2027-02-30T09:00:00', undefined], ['2027-01-28T25:00:00Z', undefined], ['2027-01-28T25:00:00', undefined],
+      ['2027-02-28T09:00:00', '2027-02-28T10:00:00'],
+    ]);
+  });
+
   it('has an end where it is in a zone this server cannot resolve and is stored without its series', async () => {
     const block = vevent(NAME, 'DTSTART;TZID=Nowhere/Land:20270128T250000', 'DURATION:PT1H', 'SUMMARY:Offsite');
     const { event } = await serve([block]).client.getCalendarEventById(UID);
