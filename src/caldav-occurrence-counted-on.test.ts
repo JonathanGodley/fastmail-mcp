@@ -4,6 +4,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { approvalPreview, type PreviewSources } from './approval-preview.js';
 import { deleteCalendarEventContent, updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
@@ -307,6 +308,15 @@ describe('an edited occurrence whose own start the calendar server does not coun
         assert.equal(writes.length, start === 'DTSTART:20270128T093000' ? 1 : 0, start);
       }
     }
+  });
+
+  it('gives no end to an occurrence stored without its series, as an approval shows it', async () => {
+    const block = vevent('RECURRENCE-ID;VALUE=DATE:20270128', 'DTSTART;VALUE=DATE:20270128T250000', 'DURATION:P1D', 'SUMMARY:Camp', ...INVITED);
+    const [item] = await approvalPreview(
+      { tool: 'respond_to_calendar_event', input: JSON.stringify({ eventId: UID, response: 'accepted' }) },
+      { calendar: () => serve([block]).client } as unknown as PreviewSources,
+    );
+    assert.equal(JSON.parse(item.text).hookSpecificOutput.updatedInput['2_when'], '2027-01-28T25:00:00');
   });
 
   it('is what a series is refused a switch between all-day and timed for', async () => {

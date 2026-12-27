@@ -116,6 +116,10 @@ describe('deleting a repeating invitation that is answered', () => {
     assert.equal(await reason(boundWith(1000), elsewhere), 'answered-end-unknown');
   });
 
+  it('is not known where the rule\'s end date has something before it', async () => {
+    assert.equal(await reason(boundWith(1000), invited('FREQ=WEEKLY;UNTIL=X20270204T000000Z')), 'answered-end-unknown');
+  });
+
   it('with no end, is planned as one that has not ended', async () => {
     const plan = await serverAt(0, invited('FREQ=WEEKLY')).client.planCalendarDelete(UID, undefined, true);
     assert.deepEqual([plan.ended, plan.endKnown], [false, false]);

@@ -204,6 +204,13 @@ describe('a series made all-day or timed', () => {
     assert.match(text, /Every occurrence is now all-day\. /);
   });
 
+  it('is refused with an edited occurrence where the first day ends after the year 9999', async () => {
+    const [first, name] = ['DTSTART', 'RECURRENCE-ID'].map(line => at(line, '99991231T090000'));
+    const { client, writes } = serve([series(first, ':FREQ=WEEKLY', HOUR), edited(name, at('DTSTART', '99991231T093000'), HOUR)]);
+    await assert.rejects(client.updateCalendarEvent(UID, { series: true, start: '9999-12-31' }), /^InvalidInputError: .* cannot be changed here in one call: .*Nothing was changed\.$/);
+    assert.deepEqual(writes, []);
+  });
+
   it('keeps a line of only a no-break space in an edited occurrence, beside the mark that it is shown without its time', async () => {
     const { written } = await change([weekly(), late(HOUR, '\u00a0')], TO_ALL_DAY);
     assert.ok(written[1].includes('\u00a0'));
