@@ -104,7 +104,7 @@ describe('taking the repeat off says what had become of the first occurrence', (
     for (const exclusion of [`EXDATE;X-NOTE=a"b";TZID=${SYDNEY}:20270107T090000`, at('EXDATE', '20270107T090000X')]) {
       assert.deepEqual(await dropped(swapped(SERIES, { EXDATE: exclusion })), UNKNOWN, exclusion);
     }
-    for (const exclusion of ['EXDATE;VALUE=DATE:120270107', 'EXDATE;VALUE=DATE:202701070']) assert.deepEqual(await dropped(inserted(CAMP, exclusion)), UNKNOWN, exclusion);
+    for (const exclusion of ['EXDATE;VALUE=DATE:120270107', 'EXDATE;VALUE=DATE:202701070', 'EXDATE;VALUE=DATE:20270121T090000']) assert.deepEqual(await dropped(inserted(CAMP, exclusion)), UNKNOWN, exclusion);
   });
 
   it('as unknown where the exclusion is in a zone and the series has none', async () => {
@@ -164,6 +164,12 @@ describe('a new time for a series', () => {
   it('takes the end of the repeat rule to the last second of its day, with or without a space after it', async () => {
     for (const until of ['20270601T235959Z', '20270601T235959Z ', '20270601T120000Z', '20270601T120000Z ']) {
       assert.equal((await ruleSent(swapped(FLOATING, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${until}` })))?.trimEnd(), 'RRULE:FREQ=WEEKLY;UNTIL=20270601T235959Z', until);
+    }
+  });
+
+  it('is refused where the repeat rule\'s end is in small letters', async () => {
+    for (const until of ['20270601t235959z', '20270601T235959z', '20270601T120000z']) {
+      await refused([swapped(FLOATING, { RRULE: `RRULE:FREQ=WEEKLY;UNTIL=${until}` })], LATER, cannot('Camp', 'the end of its repeat rule is stored in a form that cannot be moved with the series'));
     }
   });
 

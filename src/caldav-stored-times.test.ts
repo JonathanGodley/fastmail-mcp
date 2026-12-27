@@ -148,6 +148,18 @@ describe('a repeat rule given to an event', () => {
     assert.deepEqual(timesOf(await change(unread, { recurrenceRule, end: '2027-01-07T11:00:00' })), [at('DTSTART', '20270107T090000'), 'DURATION:PT2H']);
   });
 
+  it('is refused with a new start alone where there is an end, and the stored start is missing or cannot be read', async () => {
+    for (const lines of [[at('DTEND', '20270107T100000')], [`DTSTART;TZID=${SYDNEY}:0SOON`, at('DTEND', '20270107T100000')], [at('DTSTART', '20270230T090000'), at('DTEND', '20270302T100000')]]) {
+      await assert.rejects(change(lines, { recurrenceRule, start: '2027-01-07T08:00:00' }), refusal(/so the length cannot be kept\. Pass end as well\. Nothing was changed\.$/), lines[0]);
+    }
+  });
+
+  it('takes a start in the first pass of a repeated hour and an end in the second, beside a length that cannot be read', async () => {
+    // Sydney's clocks go from 3:00 back to 2:00 on 4 April 2027, so this end is half an hour after the start.
+    const data = await change([at('DTSTART', '20270404T024500'), 'DURATION:SOON'], { recurrenceRule, start: '2027-04-04T02:45:00', end: '2027-04-04T02:15:00+10:00' });
+    assert.deepEqual(timesOf(data), [at('DTSTART', '20270404T024500'), 'DURATION:PT30M']);
+  });
+
   it('takes the length to a stored end over one stored beside it that cannot be read', async () => {
     const data = await change([at('DTSTART', '20270107T090000'), at('DTEND', '20270107T100000'), 'DURATION:SOON'], { recurrenceRule });
     assert.deepEqual(timesOf(data), [at('DTSTART', '20270107T090000'), 'DURATION:PT1H']);

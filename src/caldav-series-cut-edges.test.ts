@@ -24,7 +24,7 @@ const weekly = (rule = 'RRULE:FREQ=WEEKLY', ...lines: string[]) => series(on('DT
 const edited = (name: string, start: string) => vevent(name, start, HOUR, 'SUMMARY:Edited', 'SEQUENCE:3');
 const without = (...ns: number[]) => ns.map(n => on('EXDATE', n));
 
-/** A server that lists the occurrences of any rule, given as `starts`, less the edited ones whose start says nothing, an end that says nothing read as an hour on. */
+/** A server that lists the occurrences of any rule, given as `starts`, less the edited ones whose start says nothing, an end that says nothing or is in no known time zone read as an hour on. */
 function serve(blocks: string[][], starts: string[]) {
   const made = makeSeriesServer(record(blocks), { starts });
   const dav = (made.client as any).client;
@@ -34,7 +34,7 @@ function serve(blocks: string[][], starts: string[]) {
     const { start, end } = p.timeRange;
     made.requests.push(`list ${start} to ${end}`);
     const kept = eventBlocks(made.held.get(EVENT_URL)!.data).filter(block => !block.some(line => /^DTSTART.*:soon$/.test(line)))
-      .map(block => block.map(line => (line === 'DTEND:soon' ? HOUR : line)));
+      .map(block => block.map(line => (/^DTEND(:soon$|;TZID=Nowhere)/.test(line) ? HOUR : line)));
     const shown = expand(record(kept), starts, Date.parse(start), Date.parse(end));
     return shown.length === 0 ? [] : [{ data: ['BEGIN:VCALENDAR', ...shown.flat(), 'END:VCALENDAR'].join('\r\n'), url: EVENT_URL, etag: '"v0"' }];
   };
@@ -150,6 +150,11 @@ describe('the end of the later series, where it is not in the zone of the start'
     await refused(utc('DTEND:soon'), { change: `${FROM}Z` }, /^The stored end cannot be read, so the length cannot be kept\. Pass start and end as well\. Nothing was changed\.$/, UTC);
     await refused([series(on('DTSTART', 0), 'RRULE:FREQ=WEEKLY', 'DTEND;VALUE=DATE:20270108')], { change: FROM },
       /^This event starts on a time and ends on a date.* Change the series first, passing both start and end with series: true\. Nothing was changed\.$/);
+  });
+
+  it('is refused where it is in a time zone that cannot be resolved', async () => {
+    await refused([series(on('DTSTART', 0), 'RRULE:FREQ=WEEKLY', 'DTEND;TZID=Nowhere/Zone:20270107T100000')], { change: FROM },
+      /^"Planning" is a repeating event, but one occurrence of it and every later one cannot be changed here: its end cannot be read\. Nothing was changed\.$/);
   });
 });
 

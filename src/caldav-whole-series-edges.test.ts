@@ -224,10 +224,19 @@ describe('a series made all-day or timed', () => {
   });
 
   it('is refused where an edited occurrence ends after the year 9999', async () => {
-    const { client, writes } = serve([series('DTSTART;VALUE=DATE:99991224', ':FREQ=WEEKLY', 'DURATION:P1D'), editedDay]);
-    await assert.rejects(client.updateCalendarEvent(UID, { series: true, start: '9999-12-24T09:00:00' }),
-      /: the edited occurrence of 9999-12-31 ends after the year 9999\. Change that occurrence first, passing both start and end\. Nothing was changed\.$/);
-    assert.deepEqual(writes, []);
+    for (const length of ['DURATION:P1D', 'DURATION: P1D ']) {
+      const own = editedDay.map(line => (line.startsWith('DURATION') ? length : line));
+      const { client, writes } = serve([series('DTSTART;VALUE=DATE:99991224', ':FREQ=WEEKLY', 'DURATION:P1D'), own]);
+      await assert.rejects(client.updateCalendarEvent(UID, { series: true, start: '9999-12-24T09:00:00' }),
+        /: the edited occurrence of 9999-12-31 ends after the year 9999\. Change that occurrence first, passing both start and end\. Nothing was changed\.$/, length);
+      assert.deepEqual(writes, []);
+    }
+  });
+
+  it('tells of its new length where the one it had cannot be read', async () => {
+    const unread = series(START, ':INTERVAL=1;FREQ=WEEKLY', 'DURATION:SOON');
+    const { text } = await change([unread], { series: true, start: '2027-01-07', end: '2027-01-08' });
+    assert.ok(text.includes(' The series\' length changed from an unreadable length to 1 day. '), text);
   });
 
   it('tells of its new length where the first occurrence ends after the year 9999, before or after', async () => {
