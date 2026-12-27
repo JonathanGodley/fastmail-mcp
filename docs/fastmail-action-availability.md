@@ -1591,12 +1591,14 @@ date in none of these: the edited occurrence replaced it.
 | All-day series, untimed, `20271330T000000` | `00000000T000000`, `DURATION:PT1832889600S` | `2027-13-30`, no end | refused, the same |
 | All-day series, untimed, `20270129T240000` | `00000000T000000`, `DURATION:PT1801353600S` | `2027-01-29` to `2027-01-30` | refused, the same |
 
-- **A start in a zone other than UTC rolls over**, in each of the five measured (below), to the time it would be if counted on, or back: 30 February to
-  2 March, 25:00 to 1:00 the next day, month 13 to the next January, day 00 to the last day of the month
-  before. One that lands in a skipped hour is listed an hour later. `get_calendar_event` gives such a
+- **A start in a named zone rolls over** to the time it would be if counted on, or back. 25:00 went
+  to 1:00 the next day under each of the 18 names measured (below) but `UTC`, `Etc/UTC` and `GMT`. The
+  other forms were measured in Sydney only: 30 February went to 2 March, month 13 to the next January,
+  day 00 to the last day of the month before, and a start that landed in a skipped hour was listed an
+  hour later. `get_calendar_event` gives such a
   start as stored, beside an end counted from where it rolls to.
-- **A clock in UTC, in a zone named `UTC` or `Etc/UTC`, or with no zone loses its date**, untimed or not. Each length,
-  counted from 1 January 1970, ends where the occurrence would if its start did roll over.
+- **A clock in UTC, in a zone named `UTC`, `Etc/UTC` or `GMT`, or with no zone loses its date**,
+  untimed or not. Each length, counted from 1 January 1970, ends where the occurrence would if its start did roll over.
 - **The start of 3 April is listed with no length** because it lands in
   [an hour that comes twice](#an-occurrence-in-an-hour-that-comes-twice).
 - **A rolled-over start hides the series' own at that moment.** On a series of every weekday, whose own
@@ -1606,24 +1608,26 @@ date in none of these: the edited occurrence replaced it.
   `20271307T090000`, it was accepted; the expansion and `list_calendar_events` gave 7 January 2028
   9:00 only, in a window to 1 March 2028.
 
-**Which zones a start is counted on in** was measured on 2026-12-28, with the
-occurrence of 28 January stored at 25:00 that day, for an hour, in a weekly series at 9:00 in the same
-zone. London's is the occurrence of 15 July, stored at 25:00 on 14 July. `list_calendar_events` is in
-Sydney time.
+**Of the zone names measured, a start is counted on under all but `UTC`, `Etc/UTC` and `GMT`.** Measured
+on 2026-12-28, with the occurrence of 28 January stored at 25:00 that day, for an hour, in a weekly series
+at 9:00 in the same zone, unless the row says otherwise. `list_calendar_events` is in Sydney time.
 
 | Zone of the start | Definition sent | Listed by the expansion | `list_calendar_events` | `get_calendar_event` with `occurrence` |
 | --- | --- | --- | --- | --- |
 | `America/New_York` | yes | `20270129T060000Z`, 1:00 there | 29 January 17:00 | start `2027-01-28T25:00:00`, end 29 January 18:00 |
 | `Asia/Tokyo` | no | `20270128T160000Z`, 1:00 there | 29 January 3:00 | the same start, end 29 January 4:00 |
 | `Etc/GMT-10` | no | `20270128T150000Z`, 1:00 there | 29 January 2:00 | the same start, end 29 January 3:00 |
-| `Europe/London`, in summer time | no | `20270715T000000Z`, 1:00 there | 15 July 10:00 | start `2027-07-14T25:00:00`, end 15 July 11:00 |
+| `Europe/London`, in summer time: the occurrence of 15 July, stored at 25:00 on 14 July | no | `20270715T000000Z`, 1:00 there | 15 July 10:00 | start `2027-07-14T25:00:00`, end 15 July 11:00 |
 | `Australia/Sydney`, in a series in New York | both | `20270128T140000Z`, 1:00 in Sydney | 29 January 1:00 | start `2027-01-28T25:00:00`, end 29 January 2:00 |
-| `Etc/UTC` | no | `00000000T000000` | no row | the same start, end 29 January 13:00 |
-| `UTC` | yes | `00000000T000000` | no row | the same start, end 29 January 13:00 |
+| `Australia/Sydney`, the same but at 26:00 | both | `20270128T150000Z`, 2:00 in Sydney | 29 January 2:00 | start `2027-01-28T26:00:00`, end 29 January 3:00 |
+| `Europe/London` in winter and `Africa/Abidjan`, at UTC+0 but not names for UTC | no | `20270129T010000Z`, 1:00 there | 29 January 12:00 | start `2027-01-28T25:00:00`, end 29 January 13:00 |
+| `Etc/GMT`, `Etc/GMT+0`, `Etc/Greenwich`, `Etc/UCT`, `Etc/Universal`, `Etc/Zulu`, `UCT`, `Universal` or `Zulu` | no | `20270129T010000Z` | 29 January 12:00 | the same start, end 29 January 13:00 |
+| `GMT` | no | `00000000T000000`, `DURATION:PT1801188000S` | no row | the same start, end 29 January 13:00 |
+| `Etc/UTC` | no | `00000000T000000`, `DURATION:PT1801188000S` | no row | the same start, end 29 January 13:00 |
+| `UTC` | yes | `00000000T000000`, `DURATION:PT1801188000S` | no row | the same start, end 29 January 13:00 |
 
-The Sydney start in a New York series counts on to the very time the occurrence it stands for has, 9:00
-in New York, so that row does not show which of the two the server took. The series' own was not listed
-beside it.
+In the New York series, 25:00 in Sydney counts on to the very time the occurrence it stands for has; 26:00
+does not, and shows that the start's own zone is the one it is counted on in.
 
 **A rule is put in the server's own order.** `RRULE: UNTIL=20270128T000000Z;FREQ=WEEKLY`, with a space
 after the colon, was stored as `RRULE:FREQ=WEEKLY;UNTIL=20270128T000000Z`. So was the same rule without
