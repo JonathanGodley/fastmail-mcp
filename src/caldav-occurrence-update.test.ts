@@ -1261,6 +1261,16 @@ describe('an edited occurrence of an all-day series stored as a clock with no zo
     assert.deepEqual(triggers(blocks[1]), ['-PT2H', 'PT12H30M']);
   });
 
+  it('new dates are kept where its mark for the default reminders is stored twice, the first of them the one that counts', async () => {
+    const shows = (blocks: string[][]) => blocks.map(b => without(b, 'X-JMAP-USEDEFAULTALERTS'));
+    for (const values of [['TRUE', 'FALSE'], ['FALSE', 'TRUE']]) {
+      const block = edited('DURATION:P1D', CLOCK, ...values.map(value => `X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:${value}`));
+      const { result, blocks } = await change(stored(block), DAYS, { occurrence: EIGHTH, start: '2027-02-10' }, { shows });
+      assert.equal(result.unconfirmed, undefined);
+      assert.equal(property(blocks[1], 'DTSTART'), 'DTSTART;VALUE=DATE:20270210', values.join());
+    }
+  });
+
   it('new dates that gave an error and were not stored read as unchanged, whether or not the expansion says so of the defaults', async () => {
     const shows = (blocks: string[][]) => blocks.map(b => without(b, 'X-JMAP-USEDEFAULTALERTS'));
     for (const value of ['TRUE', 'FALSE']) {

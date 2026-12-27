@@ -184,6 +184,22 @@ describe('one occurrence of a repeating invitation: the listing after the write'
     assert.match(occurrence!.failure!, /^Not declined: after the write that declines .* does not hold it as declined\. /);
   });
 
+  it('is judged by the record alone where a refused write left it as it was, and is not known where it did not, if the listing cannot be read', async () => {
+    const calls: Array<[what: string, call: (client: Server['client']) => Promise<unknown>]> = [
+      ['answered', client => client.respondToCalendarEvent(UID, 'accepted', { occurrence: FIFTH })],
+      ['deleted', client => client.deleteCalendarEvent(UID, FIFTH)],
+      ['changed', client => client.updateCalendarEvent(UID, { occurrence: FIFTH, transparency: 'free' })],
+    ];
+    const stored = [invited(), moved()];
+    const shows: SeriesServerOptions['shows'] = (blocks, writes) => { if (writes > 0) throw new Error('socket hang up'); return blocks; };
+    for (const [what, call] of calls) {
+      const refused = async (onWrite: OnWrite) => call(server(stored, { onWrite, shows }).client).then(result => JSON.stringify(result), (err: Error) => err.message);
+      assert.match(await refused(refuses412), new RegExp(`server returned 412\\. Nothing was ${what}: the series read as unchanged just afterwards\\.$`));
+      const other = record(stored).replace('VERSION:2.0', 'VERSION:2.0\r\nPRODID:-//Other//EN');
+      assert.match(await refused((land) => { land(other); return { status: 412 }; }), /Not confirmed: .*gave an error \(.*server returned 412\)/, what);
+    }
+  });
+
   it('is said to be unchanged where a refused write found another change in the record', async () => {
     const calls: Array<[what: string, call: (client: Server['client']) => Promise<unknown>]> = [
       ['answered', client => client.respondToCalendarEvent(UID, 'accepted', { occurrence: FIFTH })],
