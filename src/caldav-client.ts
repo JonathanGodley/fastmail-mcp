@@ -1102,6 +1102,19 @@ const sameContent = (a: OccurrenceContent, b: OccurrenceContent) =>
   (Object.keys({ ...a, ...b }) as Array<keyof OccurrenceContent>).every(key => a[key] === b[key]);
 
 /**
+ * What the server's expansion may give for `block`, whose content is `wanted`: that, or, where it
+ * ends in the second pass of a repeated hour, the same with its end in the first. An hour from the
+ * first pass was listed so, with no length (docs/fastmail-action-availability.md, "Stored times
+ * that do not exist").
+ */
+function listingsOf(wanted: OccurrenceContent, block: string): OccurrenceContent[] {
+  const { frame, tzid } = describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0]);
+  if (wanted.endMs === undefined || frame !== 'zoned' || !isUsableTimezone(tzid!)) return [wanted];
+  const firstPass = resolveCalendarInstantMs(formatWallClockIso(wanted.endMs + zoneOffsetMsAt(wanted.endMs, tzid!)), tzid!);
+  return firstPass === wanted.endMs ? [wanted] : [wanted, { ...wanted, endMs: firstPass }];
+}
+
+/**
  * Whether a change has a part `occurrenceContent` cannot tell in an expansion, which only the
  * stored record shows: a zone, since an expansion gives every time in UTC, who is on it, or space around a text.
  */
@@ -11072,7 +11085,8 @@ export class CalDAVCalendarClient {
     // Where the rule cannot be stepped, one behind this one's old start is not known before it shows.
     const mayUncover = editedAt !== undefined && !steppableSeries(stored, configuredZone) ? occurrenceMapKey(currentStart) : undefined;
     const hides = [previousICalendar, data].some(record => hiddenOccurrences(record, configuredZone).length > 0);
-    const isShown = !sameContent(was, wanted) && !changesUnseen(proven.block, block);
+    const listings = listingsOf(wanted, block);
+    const isShown = !listings.some(listed => sameContent(was, listed)) && !changesUnseen(proven.block, block);
     const check = async (): Promise<OccurrenceCheck> => {
       const record = hides ? (await this.readRecord(client, match)).held?.data : data;
       if (typeof record !== 'string') return { unusable: 'the read that would show every occurrence at a shared start did not return the event' };
@@ -11084,7 +11098,9 @@ export class CalDAVCalendarClient {
       if (leavesClock && shown !== undefined && !hasICalProperty(shown, 'X-JMAP-USEDEFAULTALERTS')) {
         judged.set(targetKey, withLinesOf(shown, block, 'X-JMAP-USEDEFAULTALERTS'));
       }
-      const mismatch = occurrenceMismatch(before, judged, targetKey, mayUncover, wanted, contentOf);
+      const given = judged.get(targetKey);
+      const asked = listings.find(listed => given !== undefined && sameContent(contentOf(given), listed)) ?? wanted;
+      const mismatch = occurrenceMismatch(before, judged, targetKey, mayUncover, asked, contentOf);
       if (!isShown && mismatch === undefined) {
         const held = (await this.readRecord(client, match)).held?.data;
         if (typeof held === 'string' && storesSeriesAs(held, data, username)) return { isUnchanged: false };
