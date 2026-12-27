@@ -1591,9 +1591,11 @@ date in none of these: the edited occurrence replaced it.
 | All-day series, untimed, `20271330T000000` | `00000000T000000`, `DURATION:PT1832889600S` | `2027-13-30`, no end | refused, the same |
 | All-day series, untimed, `20270129T240000` | `00000000T000000`, `DURATION:PT1801353600S` | `2027-01-29` to `2027-01-30` | refused, the same |
 
-- **A start in a named zone rolls over** to the time it would be if counted on, or back, under each of
-  the 18 names measured (below) but `UTC`, `Etc/UTC` and `GMT`: 30 February to 2 March, 25:00 to 1:00 the
-  next day, month 13 to the next January, day 00 to the last day of the month before. One that lands in a skipped hour is listed an hour later. `get_calendar_event` gives such a
+- **A start in a named zone rolls over** to the time it would be if counted on, or back. 25:00 went
+  to 1:00 the next day under each of the 18 names measured (below) but `UTC`, `Etc/UTC` and `GMT`. The
+  other forms were measured in Sydney only: 30 February went to 2 March, month 13 to the next January,
+  day 00 to the last day of the month before, and a start that landed in a skipped hour was listed an
+  hour later. `get_calendar_event` gives such a
   start as stored, beside an end counted from where it rolls to.
 - **A clock in UTC, in a zone named `UTC`, `Etc/UTC` or `GMT`, or with no zone loses its date**,
   untimed or not. Each length, counted from 1 January 1970, ends where the occurrence would if its start did roll over.
@@ -1620,9 +1622,9 @@ at 9:00 in the same zone, unless the row says otherwise. `list_calendar_events` 
 | `Australia/Sydney`, the same but at 26:00 | both | `20270128T150000Z`, 2:00 in Sydney | 29 January 2:00 | start `2027-01-28T26:00:00`, end 29 January 3:00 |
 | `Europe/London` in winter and `Africa/Abidjan`, at UTC+0 but not names for UTC | no | `20270129T010000Z`, 1:00 there | 29 January 12:00 | start `2027-01-28T25:00:00`, end 29 January 13:00 |
 | `Etc/GMT`, `Etc/GMT+0`, `Etc/Greenwich`, `Etc/UCT`, `Etc/Universal`, `Etc/Zulu`, `UCT`, `Universal` or `Zulu` | no | `20270129T010000Z` | 29 January 12:00 | the same start, end 29 January 13:00 |
-| `GMT` | no | `00000000T000000` | no row | the same start, end 29 January 13:00 |
-| `Etc/UTC` | no | `00000000T000000` | no row | the same start, end 29 January 13:00 |
-| `UTC` | yes | `00000000T000000` | no row | the same start, end 29 January 13:00 |
+| `GMT` | no | `00000000T000000`, `DURATION:PT1801188000S` | no row | the same start, end 29 January 13:00 |
+| `Etc/UTC` | no | `00000000T000000`, `DURATION:PT1801188000S` | no row | the same start, end 29 January 13:00 |
+| `UTC` | yes | `00000000T000000`, `DURATION:PT1801188000S` | no row | the same start, end 29 January 13:00 |
 
 In the New York series, 25:00 in Sydney counts on to the very time the occurrence it stands for has; 26:00
 does not, and shows that the start's own zone is the one it is counted on in.
