@@ -5471,7 +5471,8 @@ function writeSeriesTimes(
   if (givesNone) return asItWas;
   if (end === undefined && storedEnd !== undefined && !switches) {
     inheritableStoredTzid('DTEND', storedEnd);
-    if (storedLength === undefined) throw new InvalidInputError('The stored end cannot be read, so the length cannot be kept. Pass end as well. Nothing was changed.');
+    // An end that cannot be read is refused above.
+    if (storedLength === undefined) throw new InvalidInputError('The stored start cannot be read, so the length cannot be kept. Pass end as well. Nothing was changed.');
   }
 
   const bare = removeAllICalProperties(removeAllICalProperties(vevent, 'DTEND'), 'DURATION');

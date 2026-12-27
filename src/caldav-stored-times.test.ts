@@ -150,7 +150,7 @@ describe('a repeat rule given to an event', () => {
 
   it('is refused with a new start alone where there is an end, and the stored start is missing or cannot be read', async () => {
     for (const lines of [[at('DTEND', '20270107T100000')], [`DTSTART;TZID=${SYDNEY}:0SOON`, at('DTEND', '20270107T100000')], [at('DTSTART', '20270230T090000'), at('DTEND', '20270302T100000')]]) {
-      await assert.rejects(change(lines, { recurrenceRule, start: '2027-01-07T08:00:00' }), refusal(/so the length cannot be kept\. Pass end as well\. Nothing was changed\.$/), lines[0]);
+      await assert.rejects(change(lines, { recurrenceRule, start: '2027-01-07T08:00:00' }), refusal(/^The stored start cannot be read, so the length cannot be kept\. Pass end as well\. Nothing was changed\.$/), lines[0]);
     }
   });
 
