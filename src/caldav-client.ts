@@ -8353,11 +8353,10 @@ function changeSeriesPeople(
 
 const OWN_COPY_OUTCOME: SchedulingOutcome = { notify: false, source: 'default', reason: 'own-copy', role: 'received' };
 
-/** Whether every block of a record names the one organizer, whose keys all its ORGANIZER lines gave are `organizers`. */
+/** Whether every block of a record names the one organizer, whose keys all its ORGANIZER lines gave are `organizers`; a line outside the blocks can name it as well. */
 const isOneOrganizers = (data: string, organizers: string[]) =>
   new Set(organizers).size === 1 && extractVEventBlocks(data).every(block => parseAllICalProperties(block, 'ORGANIZER').length === 1);
 
-/** `isOneOrganizers`, with no line outside the blocks. */
 const isWhollyOrganisedBy = (data: string, organizers: string[]) => isOneOrganizers(data, organizers) && organizers.length === extractVEventBlocks(data).length;
 
 type IsOwn = (key: string) => boolean;
