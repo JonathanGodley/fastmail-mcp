@@ -1259,7 +1259,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * The clock a DTSTART, RECURRENCE-ID or EXDATE line names on the series' own clock, as if that
  * were UTC, so that a move of the series is one number whatever daylight saving does. `series` is
- * the frame of the series' start. Undefined for a line that cannot be placed on it.
+ * the frame of the series' start. An occurrence in an hour daylight saving skips is at the series'
+ * own clock, whether the line names that or the later one it falls at (measured,
+ * docs/fastmail-action-availability.md, "A start the clocks skip, and a start with no zone").
+ * Undefined for a line that cannot be placed on it.
  */
 function seriesWallMs(line: string, series: DatePropertyFrame): number | undefined {
   if (storedParamFault(line) !== undefined) return undefined;
@@ -1268,11 +1271,11 @@ function seriesWallMs(line: string, series: DatePropertyFrame): number | undefin
     return d.frame === series.frame && /^\d{8}$/.test(d.value) ? msFromICalDateTime(`${d.value}T000000`) : undefined;
   }
   if (!/^\d{8}T\d{6}Z?$/.test(d.value)) return undefined;
-  if (d.frame === series.frame && (d.frame !== 'zoned' || zoneNamesEqual(d.tzid!, series.tzid!))) return msFromICalDateTime(d.value);
+  const ownMs = onOneClock(d, series) ? msFromICalDateTime(d.value) : undefined;
   const zone = series.frame === 'utc' ? 'UTC' : series.tzid;
   const key = readOccurrenceKey(line);
-  if (key?.kind !== 'instant' || zone === undefined || !isUsableTimezone(zone)) return undefined;
-  const wallMs = key.ms + zoneOffsetMsAt(key.ms, zone);
+  if (key?.kind !== 'instant' || zone === undefined || !isUsableTimezone(zone)) return ownMs;
+  const wallMs = ownMs ?? key.ms + zoneOffsetMsAt(key.ms, zone);
   if (!/^\d{8}T\d{6}Z?$/.test(series.value)) return wallMs;
   return seriesClockAt(key.ms, series.value, zone) ?? wallMs;
 }
@@ -2373,8 +2376,8 @@ function planWholeSeries(
   }
 
   /** A line of an exclusion or an edited occurrence moved with the series; one left where it was would name nothing. */
-  const moved = (line: string, by = byMs) => {
-    const shifted = shiftedLine(line, frame, by, rezones ? newStart : undefined);
+  const moved = (line: string, by = byMs, of = frame) => {
+    const shifted = shiftedLine(line, of, by, rezones ? newStart : undefined);
     // Only a list of exclusions may hold more than one, and what is told of a move reads each.
     const values = /^EXDATE[;:]/i.test(line) ? exclusionLines(line) : [line];
     if (shifted === undefined || values.some(value => placedKey(value) === undefined)) throw refuse('a deleted or edited occurrence of it is stored in a form that cannot be moved with the series');
@@ -2427,7 +2430,7 @@ function planWholeSeries(
     const movesToo = isAtItsOwn ? moves : rezones && onOneClock(describeDateProperty(parseAllICalProperties(edited, 'DTSTART')[0] ?? 'DTSTART:'), frame);
     if (rezones && !movesToo) keepStart++;
     if (moves) out = mapICalProperties(out, 'RECURRENCE-ID', line => moved(line));
-    if (movesToo) out = mapICalProperties(out, 'DTSTART', line => moved(line, isAtItsOwn ? byMs : 0));
+    if (movesToo) out = mapICalProperties(out, 'DTSTART', line => (isAtItsOwn ? moved(line) : moved(line, 0, describeDateProperty(line))));
     const takesLength = lengthMs !== undefined && followsLength(edited);
     if (takesLength || movesToo) {
       refuseMixedForms(edited, 'An edited occurrence of this event', 'Change that occurrence first, passing both start and end');
