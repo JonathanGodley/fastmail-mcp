@@ -3,6 +3,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { updateCalendarEventContent } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property, stamp } from './testing/caldav-expansion.js';
@@ -195,6 +196,8 @@ describe('a new rule or time for a series with occurrences at one start', () => 
 });
 
 describe('an all-day occurrence stored as a clock', () => {
+  const textOf = (result: Parameters<typeof updateCalendarEventContent>[0]) => updateCalendarEventContent(result, '')[0].text;
+  const SHARED = / 1 start now has more than one occurrence\./;
   const dateOf = (n: number) => `;VALUE=DATE:${DAYS[n]}`;
   const camp = vevent(`DTSTART${dateOf(0)}`, 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Camp', 'SEQUENCE:3');
   /** The occurrence of the nth Thursday, on Saturday 30 January at `clock`. */
@@ -202,17 +205,18 @@ describe('an all-day occurrence stored as a clock', () => {
     vevent(`RECURRENCE-ID${dateOf(n)}`, `DTSTART:20270130T${clock}`, 'DURATION:P1D', 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE', `SUMMARY:Camp ${n}`, 'SEQUENCE:3');
 
   it('shares its start with an occurrence moved to its day only where it is stored at midnight', async () => {
-    const shares = async (clock: string) =>
-      (await serve([camp, stored(3, clock)], { starts: DAYS }).client.updateCalendarEvent(UID, { occurrence: day(5), start: '2027-01-30', end: '2027-01-31' })).sharesStart;
-    assert.equal(await shares('000000'), true);
-    for (const clock of ['000001', '000030', '000059', '000100']) assert.equal(await shares(clock), undefined, clock);
+    const told = async (clock: string) =>
+      textOf(await serve([camp, stored(3, clock)], { starts: DAYS }).client.updateCalendarEvent(UID, { occurrence: day(5), start: '2027-01-30', end: '2027-01-31' }));
+    const shares = / Another occurrence of the series starts at that time too\./;
+    assert.match(await told('000000'), shares);
+    for (const clock of ['000001', '000030', '000059', '000100']) assert.doesNotMatch(await told(clock), shares, clock);
   });
 
   it('is counted as at one start with another only where both are stored at the same clock', async () => {
-    const shared = async (clock: string, other: string) =>
-      (await serve([camp, stored(3, clock), stored(5, other)], { starts: DAYS }).client.updateCalendarEvent(UID, { series: true, recurrenceRule: { frequency: 'weekly', interval: 2 } })).series?.sharedStarts;
-    assert.equal(await shared('000030', '000030'), 1);
-    assert.equal(await shared('000030', '000000'), undefined);
+    const told = async (clock: string, other: string) =>
+      textOf(await serve([camp, stored(3, clock), stored(5, other)], { starts: DAYS }).client.updateCalendarEvent(UID, { series: true, recurrenceRule: { frequency: 'weekly', interval: 2 } }));
+    assert.match(await told('000030', '000030'), SHARED);
+    assert.doesNotMatch(await told('000030', '000000'), SHARED);
   });
 
   it('is listed where another hides it, each on its own day', async () => {

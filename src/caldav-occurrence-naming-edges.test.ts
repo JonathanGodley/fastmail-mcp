@@ -272,6 +272,15 @@ describe('the listing read after one occurrence is changed', () => {
   });
 });
 
+it('new times go on one day of an all-day series whose end cannot be read, though the calendar server lists it with no end', async () => {
+  const blocks = [swapped(CAMP, 'DURATION', 'DTEND;VALUE=DATE:20270108T100000')];
+  const { sent } = await change(blocks, { occurrence: '2027-01-28', start: '2027-01-29', end: '2027-01-31' }, {
+    starts: DAYS,
+    shows: list => list.map(block => (property(block, 'DTSTART')!.endsWith(':20270129') ? block : block.filter(line => !line.startsWith('DTEND')))),
+  });
+  assert.deepEqual([property(sent[1], 'DTSTART'), property(sent[1], 'DURATION')], ['DTSTART;VALUE=DATE:20270129', 'DURATION:P2D']);
+});
+
 describe('an edited occurrence whose own start cannot be read', () => {
   const NAME = at('RECURRENCE-ID', '20270128T090000');
   /** What is stored, and where the calendar server lists it; undefined where it does not. */
@@ -282,22 +291,30 @@ describe('an edited occurrence whose own start cannot be read', () => {
     ['DTSTART:20270230T090000Z', 'DTSTART:20270302T090000Z'],
     [at('DTSTART', '20271307T090000')],
     [at('DTSTART', 'SOON')],
+    [at('DTSTART', 'NOON'), at('DTSTART', '20270128T120000')],
     ['DTSTART:'],
   ];
   const FAR = at('DTSTART', '20350101T090000');
   const listing = ([stored, listed]: [string, string?]): Options => ({ expands: data => data.replace(`\r\n${stored}\r\n`, `\r\n${listed ?? FAR}\r\n`) });
+  /** One this server can step through, and one it cannot. */
+  const RULES = ['RRULE:FREQ=WEEKLY', 'RRULE:FREQ=WEEKLY;BYSETPOS=1'];
   const WAY_OUT = 'Delete that occurrence, or give it another start in Fastmail';
 
   it('is deleted, whether or not the calendar server lists it', async () => {
     for (const start of STARTS) {
-      const { client, writes } = serve([SERIES, edited(NAME, start[0])], listing(start));
-      const { occurrence } = await client.deleteCalendarEvent(UID, FOURTH);
-      assert.deepEqual([occurrence!.excluded, occurrence!.wasEdited, occurrence!.failure], [FOURTH, true, undefined], start[0]);
-      const blocks = eventBlocks(writes[0].body!.join('\r\n'));
-      assert.equal(writes.length, 1);
-      assert.equal(blocks.length, 1, start[0]);
-      assert.ok(blocks[0].includes(at('EXDATE', '20270128T090000')), start[0]);
+      for (const rule of RULES) {
+        const { client, writes } = serve([swapped(SERIES, 'RRULE', rule), edited(NAME, start[0])], listing(start));
+        const { occurrence } = await client.deleteCalendarEvent(UID, FOURTH);
+        assert.deepEqual([occurrence!.excluded, occurrence!.wasEdited, occurrence!.failure], [FOURTH, true, undefined], start[0]);
+        const blocks = eventBlocks(writes[0].body!.join('\r\n'));
+        assert.equal(writes.length, 1);
+        assert.equal(blocks.length, 1, start[0]);
+        assert.ok(blocks[0].includes(at('EXDATE', '20270128T090000')), start[0]);
+      }
     }
+    const none = edited(NAME, '').filter(line => line !== '');
+    const { client } = serve([SERIES, none], { expands: data => data.replace(`${NAME}\r\n`, `${NAME}\r\n${FAR}\r\n`) });
+    assert.equal((await client.deleteCalendarEvent(UID, FOURTH)).occurrence!.failure, undefined, 'one with no start at all');
   });
 
   it('is deleted beside others that share a start, and beside another whose start cannot be read', async () => {
@@ -320,6 +337,14 @@ describe('an edited occurrence whose own start cannot be read', () => {
     assert.match(await messageOf(made.client.deleteCalendarEvent(UID, FOURTH).then(({ occurrence }) => { throw new Error(occurrence!.failure); })), /does not hold it as deleted/);
   });
 
+  it('of an invitation is declined only where the calendar server lists it', async () => {
+    const people = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
+    const declines = (start: [string, string?]) => serve([inserted(SERIES, ...people), edited(NAME, start[0], ...people)], listing(start));
+    const listed = declines(STARTS[0]);
+    assert.equal((await listed.client.deleteCalendarEvent(UID, FOURTH)).occurrence!.isDeclined, true);
+    await refused(declines([at('DTSTART', 'SOON')]), c => c.deleteCalendarEvent(UID, FOURTH), /that occurrence has been edited, and the calendar server does not list it\. Nothing was deleted\.$/);
+  });
+
   it('is planned for a delete as one with a start that cannot be read', async () => {
     const { client } = serve([SERIES, edited(NAME, STARTS[0][0])], listing(STARTS[0]));
     assert.equal((await client.planCalendarDelete(UID, undefined, undefined, FOURTH)).occurrence!.now, 'an unreadable start');
@@ -328,11 +353,16 @@ describe('an edited occurrence whose own start cannot be read', () => {
   it('takes a new start and end together, where the calendar server lists it', async () => {
     const times = { start: '2027-01-28T14:00:00', end: '2027-01-28T15:00:00' };
     for (const start of STARTS.filter(([, listed]) => listed)) {
-      const { sent, result, writes } = await change([SERIES, edited(NAME, start[0])], { occurrence: FOURTH, ...times }, listing(start));
-      assert.equal(writes.length, 1, start[0]);
-      assert.equal(result.unconfirmed?.failure, undefined, start[0]);
-      assert.deepEqual([property(sent[1], 'DTSTART'), property(sent[1], 'DURATION')], [at('DTSTART', '20270128T140000'), 'DURATION:PT1H'], start[0]);
+      for (const rule of RULES) {
+        const { sent, result, writes } = await change([swapped(SERIES, 'RRULE', rule), edited(NAME, start[0])], { occurrence: FOURTH, ...times }, listing(start));
+        assert.equal(writes.length, 1, start[0]);
+        assert.equal(result.unconfirmed?.failure, undefined, start[0]);
+        assert.deepEqual([property(sent[1], 'DTSTART'), property(sent[1], 'DURATION')], [at('DTSTART', '20270128T140000'), 'DURATION:PT1H'], start[0]);
+      }
     }
+    const day30 = vevent('RECURRENCE-ID;VALUE=DATE:20270128', 'DTSTART;VALUE=DATE:20270230', 'DURATION:P1D', 'SUMMARY:Camp');
+    const { sent } = await change([CAMP, day30], { occurrence: '2027-01-28', start: '2027-01-29', end: '2027-01-30' }, { starts: DAYS, expands: data => data.replace('20270230', '20270302') });
+    assert.equal(property(sent[1], 'DTSTART'), 'DTSTART;VALUE=DATE:20270129');
   });
 
   it('is refused for a read or another change, saying what to do', async () => {
@@ -350,7 +380,7 @@ describe('an edited occurrence whose own start cannot be read', () => {
   it('refuses a move or a new rule of the whole series, naming it and what to do', async () => {
     const refusal = new RegExp(`: the start of the edited occurrence of 2027-01-28T09:00:00 cannot be read, so whether the (move|new rule) would leave it and another occurrence on one start cannot be checked\\. ${WAY_OUT}, first\\. Nothing was changed\\.$`);
     for (const start of STARTS) {
-      for (const rule of ['RRULE:FREQ=WEEKLY', 'RRULE:FREQ=WEEKLY;BYSETPOS=1']) {
+      for (const rule of RULES) {
         for (const fields of [{ start: '2027-01-07T10:00:00' }, { start: '2027-01-07T09:00:00', timeZone: 'Asia/Tokyo' }, { recurrenceRule: { frequency: 'daily' } }]) {
           await refused(serve([swapped(SERIES, 'RRULE', rule), edited(NAME, start[0])], listing(start)), c => c.updateCalendarEvent(UID, { series: true, ...fields }), refusal);
         }

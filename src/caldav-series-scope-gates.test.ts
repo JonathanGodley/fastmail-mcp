@@ -141,6 +141,11 @@ describe('a delete of a whole series', () => {
       const { series } = await client.planCalendarDelete(UID, undefined, true);
       assert.equal(series?.firstStart.before, 'an unreadable start', start);
     }
+    // Two real clocks whose moment falls outside the years 0000 to 9999: by the configured clock, and by UTC.
+    for (const start of ['DTSTART;TZID=America/New_York:99991231T235959', 'DTSTART;TZID=Australia/Sydney:00000101T000000']) {
+      const { series } = await server([swapped(SERIES, { DTSTART: start })]).client.planCalendarDelete(UID, undefined, true);
+      assert.equal(series?.firstStart.before, 'an unreadable start', start);
+    }
     // A read still gives what is stored.
     const { event } = await server([swapped(SERIES, { DTSTART: 'DTSTART;TZID=Asia/Tokyo:2027-01-07T09:00' })]).client.getCalendarEventById(UID);
     assert.equal(event.start, '2027-01-07T09:00');

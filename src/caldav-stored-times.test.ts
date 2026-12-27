@@ -4,7 +4,7 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, parseCalendarObject } from './caldav-client.js';
+import { CalDAVCalendarClient, parseCalendarObject, updateCalendarEventContent } from './caldav-client.js';
 import type { UpdateEventFields } from './caldav-client.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
@@ -362,12 +362,14 @@ describe('a series with no time zone, cut in two', () => {
     const series = vevent('DTSTART:20270107T090000', 'DURATION:PT1H', 'RRULE:INTERVAL=1;FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
     const edited = (name: string, start: string) => vevent(`RECURRENCE-ID:${name}T090000`, `DTSTART:${start}`, 'DURATION:PT1H', 'SUMMARY:Planning', 'SEQUENCE:3');
     /** One edited occurrence on each side of the cut. */
-    const bothOn = async (first: string, second: string) => {
+    const told = async (first: string, second: string) => {
       const { client } = serverOf(record([series, edited('20270114', first), edited('20270211', second)]), { lists: record([series]) });
-      return (await client.planCalendarUpdate(UID, { fromOccurrence: '2027-01-28T09:00:00', title: 'New' })).series!.from!.bothOn;
+      return updateCalendarEventContent(await client.updateCalendarEvent(UID, { fromOccurrence: '2027-01-28T09:00:00', title: 'New' }), '')[0].text;
     };
-    assert.deepEqual(await bothOn('20270210T090000', '20270210T100000'), { count: 1, first: ['2027-02-10'] });
-    assert.equal(await bothOn('soon', 'later'), undefined);
+    assert.match(await told('20270210T090000', '20270210T100000'), / Both series now have an occurrence on 2027-02-10\./);
+    const unread = await told('soon', 'later');
+    assert.match(unread, /are now a series of their own/);
+    assert.doesNotMatch(unread, /Both series/);
   });
 });
 
