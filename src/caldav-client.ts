@@ -11483,8 +11483,13 @@ export class CalDAVCalendarClient {
       const isUnchanged = textAsStored(held) === textAsStored(stored);
       const isHeld = holdsInvitation(isOwn)(held, data, username);
       if (!isHeld && isUnchanged) return { mismatch: words.missing, isUnchanged };
-      const after = await this.expandAround(client, match, [proven.resolved.target, proven.currentStart], proven.series.start, configuredZone, held, targetKey);
-      if (!isHeld) return { mismatch: words.missing, isUnchanged: 'shown' in after && isSameListing(proven.shown, after.shown) };
+      const listing = this.expandAround(client, match, [proven.resolved.target, proven.currentStart], proven.series.start, configuredZone, held, targetKey);
+      if (!isHeld) {
+        // The record has shown the mismatch, so a listing that cannot be read does not hide it.
+        const isAsBefore = await listing.then(after => 'shown' in after && isSameListing(proven.shown, after.shown), () => false);
+        return { mismatch: words.missing, isUnchanged: isAsBefore };
+      }
+      const after = await listing;
       if ('unusable' in after) return after;
       return { mismatch: (action === 'update' ? undefined : answerMismatch(after.shown)) ?? occurrenceMismatch(proven.shown, after.shown, targetKey, undefined, wanted, contentOf), isUnchanged };
     };

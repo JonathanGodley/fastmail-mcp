@@ -171,6 +171,19 @@ describe('deleting one occurrence of a repeating invitation', () => {
 });
 
 describe('one occurrence of a repeating invitation: the listing after the write', () => {
+  it('is put back or told as not stored where the listing cannot be read and the record does not hold it', async () => {
+    const storesOther = () => firstStoredAs(sent => sent.replace(/\r\n[ \t]/g, '').replace(/PARTSTAT=[A-Z-]+/g, 'PARTSTAT=NEEDS-ACTION').replace(/TRANSP:TRANSPARENT/g, 'TRANSP:OPAQUE').replace('VERSION:2.0', 'VERSION:2.0\r\nPRODID:-//Other//EN'));
+    const unlisted = () => server([invited(), moved()], { onWrite: storesOther(), shows: (blocks, writes) => { if (writes === 1) throw new Error('socket hang up'); return blocks; } });
+    const changed = unlisted();
+    await assert.rejects(changed.client.updateCalendarEvent(UID, { occurrence: FIFTH, transparency: 'free' }),
+      /^SeriesWriteError: Nothing was changed: .* because after the write the calendar server does not hold the change\. The series was put back as it was\.$/);
+    assert.equal(changed.writes.length, 2);
+    const { unconfirmed } = await unlisted().client.respondToCalendarEvent(UID, 'accepted', { occurrence: FIFTH });
+    assert.match(unconfirmed!.failure, /^Not as asked: after the write that answers .* does not hold the answer\. /);
+    const { occurrence } = await unlisted().client.deleteCalendarEvent(UID, FIFTH);
+    assert.match(occurrence!.failure!, /^Not declined: after the write that declines .* does not hold it as declined\. /);
+  });
+
   it('is said to be unchanged where a refused write found another change in the record', async () => {
     const calls: Array<[what: string, call: (client: Server['client']) => Promise<unknown>]> = [
       ['answered', client => client.respondToCalendarEvent(UID, 'accepted', { occurrence: FIFTH })],
