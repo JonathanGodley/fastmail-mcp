@@ -1567,8 +1567,10 @@ parse as DURATION value in DURATION property" and "Expected zero or one instance
 got 2". An end in month 13 was refused where the start was a real time, not where the start was in
 month 13 too.
 
-**One edited occurrence**, of 28 January 2027, in a weekly series of six from 7 January. The series' own
-28 January was listed in none of these: the edited occurrence replaced it.
+**One edited occurrence**, an hour long or all-day, in a weekly series of six. It stands for 28 January
+2027 in a series from 7 January, for 30 September in one from 16 September (the start of 2 October), and
+for 1 April in one from 18 March (the start of 3 April). The expansion listed the series' own on that
+date in none of these: the edited occurrence replaced it.
 
 | Its stored start | Listed by the expansion | `list_calendar_events` | `get_calendar_event` with `occurrence` |
 | --- | --- | --- | --- |
@@ -1576,15 +1578,26 @@ month 13 too.
 | `20270128T250000` | `20270128T140000Z` | 29 January 1:00 | start `2027-01-28T25:00:00` |
 | `20270128T096000` | `20270127T230000Z` | 28 January 10:00 | start `2027-01-28T09:60:00` |
 | `20271307T090000` | `20280106T220000Z` | 7 January 2028 9:00 | start `2027-13-07T09:00:00` |
-| All-day series, `VALUE=DATE:20270230` | `VALUE=DATE:20270230`, unchanged | `2027-02-30` to `2027-03-03` | the same |
-| All-day series, untimed, `20271330T000000` | `00000000T000000`, `DURATION:PT1832889600S` | `2027-13-30`, no end | the same |
-| All-day series, untimed, `20270129T240000` | `00000000T000000`, `DURATION:PT1801353600S` | `2027-01-29` to `2027-01-30` | the same |
+| `20270014T090000` | `20261213T220000Z` | 14 December 2026 9:00 | start `2027-00-14T09:00:00` |
+| `20270200T090000` | `20270130T220000Z` | 31 January 9:00 | start `2027-02-00T09:00:00` |
+| `20270114T090060` | `20270113T220100Z` | 14 January 9:01 | start `2027-01-14T09:00:60` |
+| `20270114T240000` | `20270114T130000Z` | 15 January 0:00 | start `2027-01-14T24:00:00` |
+| `20271002T263000`, on to 2:30 on 3 October, which is skipped | `20271002T163000Z` | 3 October 3:30 to 4:30 | start `2027-10-02T26:30:00`, end 3 October 4:30 |
+| `20270403T263000`, on to 2:30 on 4 April, which comes twice | `20270403T153000Z`, the first of the two, `DURATION:PT0S` | 4 April 2:30 to 2:30 | start `2027-04-03T26:30:00`, end `2027-04-04T02:30:00+10:00`, the second |
+| In UTC, `20270113T350000Z` | `00000000T000000`, `DURATION:PT1799928000S` | no row | start `2027-01-13T35:00:00Z`, end 14 January 23:00 |
+| Series with no zone, `20270128T250000` | `00000000T000000`, `DURATION:PT1801188000S` | no row | start `2027-01-28T25:00:00`, end 29 January 2:00, both with no zone |
+| All-day series, `VALUE=DATE:20270230` | `VALUE=DATE:20270230`, unchanged | `2027-02-30` to `2027-03-03` | refused: its own start cannot be read |
+| All-day series, untimed, `20271330T000000` | `00000000T000000`, `DURATION:PT1832889600S` | `2027-13-30`, no end | refused, the same |
+| All-day series, untimed, `20270129T240000` | `00000000T000000`, `DURATION:PT1801353600S` | `2027-01-29` to `2027-01-30` | refused, the same |
 
-- **A timed start rolls over** to the time it would be if counted on: 30 February to 2 March, 25:00 to
-  1:00 the next day, month 13 to the next January. `get_calendar_event` gives such a start as stored,
-  beside an end counted from where it rolls to.
-- **An untimed clock that does not exist loses its date.** The two lengths, counted from 1 January 1970,
-  end a day after 30 January 2028 and 30 January 2027, where the two starts would roll to.
+- **A start in a named zone rolls over** to the time it would be if counted on, or back: 30 February to
+  2 March, 25:00 to 1:00 the next day, month 13 to the next January, day 00 to the last day of the month
+  before. One that lands in a skipped hour is listed an hour later. `get_calendar_event` gives such a
+  start as stored, beside an end counted from where it rolls to.
+- **A clock with no named zone loses its date**, whether untimed, in UTC or with no zone. Each length,
+  counted from 1 January 1970, ends where the occurrence would if its start did roll over.
+- **An hour from the first pass of a repeated hour is listed with no length.** That was measured on the
+  start of 3 April only.
 - **A rolled-over start hides the series' own at that moment.** On a series of every weekday, whose own
   occurrence falls at 9:00 on 2 March, the expansion listed only the one stored at `20270230T090000`
   there. `list_calendar_events` gave both.

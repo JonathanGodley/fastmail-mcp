@@ -2243,8 +2243,8 @@ async function runRaw6(calendarUrl) {
 // --- raw7: stored times that do not exist
 
 const RAW7 = 'MCP-146 raw7';
-// From before the earliest date written to after the latest one a month 13 of 2027 would roll over to.
-const RAW7_WINDOW = ['2026-12-20', '2028-03-01'];
+// From before the month a month 00 of 2027 would count back to, to after the one a month 13 would roll over to.
+const RAW7_WINDOW = ['2026-12-01', '2028-03-01'];
 /** A Sydney clock spelled as given, which need not exist. */
 const clockLine = (name, value) => `${name};TZID=${RAW_ZONE}:${value}`;
 
@@ -2314,6 +2314,14 @@ const editedAt = (name, start, rule = 'RRULE:FREQ=WEEKLY;COUNT=6') => ({
   name, occurrence: '2027-01-27T22:00:00Z',
   blocks: [[START, 'DURATION:PT1H', rule], [clockLine('DTSTART', start), 'DURATION:PT1H', clockLine('RECURRENCE-ID', '20270128T090000')]],
 });
+/** The same in a series at 9:00 from another date, its third occurrence the edited one. */
+const editedNear = (name, first, start) => {
+  const [begins, named] = [0, 14].map(days => `${addDays(first, days).replaceAll('-', '')}T090000`);
+  return {
+    name, occurrence: isoOf(keyOf(clockLine('RECURRENCE-ID', named))),
+    blocks: [[clockLine('DTSTART', begins), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=6'], [clockLine('DTSTART', start), 'DURATION:PT1H', clockLine('RECURRENCE-ID', named)]],
+  };
+};
 const editedDay = (name, ...start) => ({
   name, definition: [], occurrence: '2027-01-28',
   blocks: [['DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=6'], [...start, 'DURATION:P1D', 'RECURRENCE-ID;VALUE=DATE:20270128']],
@@ -2344,6 +2352,20 @@ const IMPOSSIBLE = [
   ['as S1, in a series of every weekday, which has its own occurrence on 2 March', {
     ...editedAt('S5', '20270230T090000', 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;COUNT=42'),
     shown: said => / edited|202701(27T22|28)|2027-01-(27T22|28)|20270(301T22|302|230)|2027-0(3-01T22|3-02|2-30)/.test(said),
+  }],
+  ['a series from 16 September, the occurrence of 30 September at 26:30 on 2 October, which rolls over to a time the zone skips', editedNear('S6', '2027-09-16', '20271002T263000')],
+  ['a series from 18 March, the occurrence of 1 April at 26:30 on 3 April, which rolls over to a time that comes twice', editedNear('S7', '2027-03-18', '20270403T263000')],
+  ['the occurrence of 28 January in month 00', editedAt('S8', '20270014T090000')],
+  ['the occurrence of 28 January on day 00', editedAt('S9', '20270200T090000')],
+  ['the occurrence of 28 January at second 60', editedAt('S10', '20270114T090060')],
+  ['the occurrence of 28 January at 24:00', editedAt('S11', '20270114T240000')],
+  ['the occurrence of 28 January at 35:00 UTC', {
+    name: 'S12', occurrence: '2027-01-27T22:00:00Z',
+    blocks: [[START, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=6'], ['DTSTART:20270113T350000Z', 'DURATION:PT1H', clockLine('RECURRENCE-ID', '20270128T090000')]],
+  }],
+  ['a series with no zone, the occurrence of 28 January at 25:00', {
+    name: 'S13', definition: [], occurrence: '2027-01-28T09:00:00',
+    blocks: [['DTSTART:20270107T090000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=6'], ['DTSTART:20270128T250000', 'DURATION:PT1H', 'RECURRENCE-ID:20270128T090000']],
   }],
   ['an all-day series, the occurrence of 28 January on 30 February', editedDay('A1', 'DTSTART;VALUE=DATE:20270230')],
   ['the same, untimed at midnight on day 30 of month 13', editedDay('A2', 'DTSTART:20271330T000000', UNTIMED)],
