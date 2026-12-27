@@ -8585,10 +8585,12 @@ function definitionHasOffset(icalData: string, zone: string, ms: number): boolea
     .every(({ start, end }) => definitionOffsetMs(unfoldedICalLines(lines.slice(start, end + 1).join('\n')).join('\n'), ms) === zoneOffsetMsAt(ms, zone));
 }
 
-/** The offset a time zone definition gives at `ms`: that of its last change by then. Undefined where one of its changes cannot be placed, or two at that moment differ. */
+/** The offset a time zone definition gives at `ms`: that of its last change by then. Undefined where one of its changes cannot be placed, two at that moment differ, or a part states its start or an offset twice or leaves a change out. */
 export function definitionOffsetMs(definition: string, ms: number): number | undefined {
   let latest: { atMs: number; offsetMs: number | undefined } | undefined;
   for (const part of definition.split(/^BEGIN:(?:STANDARD|DAYLIGHT)[ \t]*$/im).slice(1)) {
+    const isStatedTwice = ['TZOFFSETFROM', 'TZOFFSETTO', 'DTSTART'].some(name => parseAllICalProperties(part, name).length > 1);
+    if (isStatedTwice || hasICalProperty(part, 'EXDATE')) return undefined;
     const [from, to] = ['TZOFFSETFROM', 'TZOFFSETTO'].map(name => utcOffsetMs(parseICalValue(part, name)));
     if (from === undefined || to === undefined) return undefined;
     const clockMs = (value: string | undefined) => {
