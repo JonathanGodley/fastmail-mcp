@@ -154,6 +154,12 @@ describe('a repeat rule given to an event', () => {
     }
   });
 
+  it('is refused with a new start alone where the parameters of a stored start with no time zone cannot be read', async () => {
+    for (const lines of [['DTSTART;X =1:20270107T090000', 'DTEND:20270107T100000'], ['DTSTART;X =1:20270107T090000Z', 'DTEND:20270107T100000Z'], ['DTSTART;VALUE=DATE;X =1:20270107', 'DTEND;VALUE=DATE:20270108']]) {
+      await assert.rejects(change(lines, { recurrenceRule, start: '2027-01-07T08:00:00' }), refusal(/^The stored start cannot be read, so the length cannot be kept\. Pass end as well\. Nothing was changed\.$/), lines[0]);
+    }
+  });
+
   it('is refused for the time zone of the stored start where that cannot be resolved, and taken as that refusal says', async () => {
     const start = '2027-01-07T08:00:00';
     const end = '2027-01-07T09:30:00';
