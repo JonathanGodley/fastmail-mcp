@@ -6,8 +6,8 @@
 // list, which has PROPFIND on it and not REPORT. So the two are sent in turn to one calendar:
 // PROPFIND is the control that shows the server allows the connection to be kept.
 //
-// The same is then done against a local server, where only Node's own behaviour can differ, with
-// a `node:http` keep-alive agent beside `fetch`.
+// REPORTs are then sent to a local server, which takes Fastmail out of the question, by `fetch`
+// and by a `node:http` keep-alive agent.
 //
 // It measures the `fetch` of the Node version that runs it, not this server's tools.
 //
@@ -71,6 +71,8 @@ async function fastmail() {
     fetchOptions: { redirect: 'error' },
   });
   await client.login();
+  // Every check on reuse passes on a low count, so a counter that counts nothing must fail.
+  check('the counter saw the login connect', opened > 0);
   const [calendar] = await client.fetchCalendars();
   const authorization = `Basic ${Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64')}`;
   const statuses = new Set();
@@ -111,19 +113,22 @@ async function local() {
     });
     await pause(20);
   };
-  const byFetch = await inTurn(viaFetch);
-  const byAgent = await inTurn(viaAgent);
-  console.log(`Local server, REPORT: fetch opened ${byFetch.connections} new connection(s) for ${REQUESTS} requests, a node:http keep-alive agent ${byAgent.connections}`);
-  check('control: a keep-alive agent kept its connection for REPORT', byAgent.connections === 0);
-  agent.destroy();
-  server.closeAllConnections();
-  server.close();
+  try {
+    const byFetch = await inTurn(viaFetch);
+    const byAgent = await inTurn(viaAgent);
+    console.log(`Local server, REPORT: fetch opened ${byFetch.connections} new connection(s) for ${REQUESTS} requests, a node:http keep-alive agent ${byAgent.connections}`);
+    check('control: a keep-alive agent kept its connection for REPORT', byAgent.connections === 0);
+  } finally {
+    agent.destroy();
+    server.closeAllConnections();
+    server.close();
+  }
 }
 
 console.log(`Node ${process.version}, undici ${process.versions.undici}`);
 try {
-  await local();
   await fastmail();
+  await local();
 } catch (err) {
   // The name alone: a library's message can carry the request url, which holds the account name.
   check('the probe ran to the end', false, err instanceof Error ? err.name : 'a non-Error was thrown');
