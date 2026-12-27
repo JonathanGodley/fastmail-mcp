@@ -33,7 +33,7 @@ export interface PreviewSources {
     getCalendarEventById(id: string, occurrence?: undefined, found?: CalendarObjectLookup): Promise<{ event: CalendarEvent; scheduling: SchedulingFacts }>;
     planCalendarUpdate(id: string, fields: UpdateEventFields, found: CalendarObjectLookup): Promise<WritePlan>;
     planCalendarDelete(id: string, notify: unknown, series: unknown, occurrence: unknown, fromOccurrence: unknown, found: CalendarObjectLookup): Promise<WritePlan>;
-    planCalendarResponse(id: string, response: unknown, scope: { occurrence?: unknown; series?: unknown }): Promise<WritePlan | undefined>;
+    planCalendarResponse(id: string, response: unknown, scope: { occurrence?: unknown; series?: unknown }, found: CalendarObjectLookup): Promise<WritePlan | undefined>;
     planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
@@ -369,11 +369,12 @@ async function eventFields(
 /** An answer mails the organizer alone, and only if it is written: a refusal or a no-op mails nobody. */
 async function respondFields(args: any, sources: PreviewSources): Promise<Record<string, string | undefined>> {
   const calendar = sources.calendar();
-  const { event } = await calendar.getCalendarEventById(args.eventId);
+  const found = await calendar.findCalendarObjectByUID(args.eventId);
+  const { event } = await calendar.getCalendarEventById(args.eventId, undefined, found);
   const one = args.occurrence != null;
   const all = coerceBool(args.series, 'series');
   // One that fails is refused by the write too, whose own message says why.
-  const plan = one || all ? await calendar.planCalendarResponse(args.eventId, args.response, { occurrence: args.occurrence, series: args.series }).catch(() => undefined) : undefined;
+  const plan = one || all ? await calendar.planCalendarResponse(args.eventId, args.response, { occurrence: args.occurrence, series: args.series }, found).catch(() => undefined) : undefined;
   const kept = plan?.keptAnswers;
   return {
     '1_answer': eventTitle(plan?.occurrence ?? event),

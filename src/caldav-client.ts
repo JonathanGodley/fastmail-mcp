@@ -11577,12 +11577,12 @@ export class CalDAVCalendarClient {
    * by JG's ruling; that is stricter than Cyrus, which by default replies until 7 days after the end.
    */
   async respondToCalendarEvent(
-    eventId: string, response: unknown, options: { occurrence?: unknown; series?: unknown; dryRun?: boolean } = {},
+    eventId: string, response: unknown, options: { occurrence?: unknown; series?: unknown } & DryRunOptions = {},
   ): Promise<RespondToCalendarEventResult> {
     const partstat = respondPartstat(response);
     const scope = writeScope('respond', options);
     const client = await this.getClient();
-    const lookup = await this.findCalendarObjectByUID(eventId);
+    const lookup = options.found ?? await this.findCalendarObjectByUID(eventId);
     // First: it is what guarantees the PUT carries If-Match, since tsdav drops a falsy etag.
     refuseUnreadableMatches(eventId, 'respond', lookup);
     const { matches, addressed, collision, brokenCollections } = lookup;
@@ -11752,8 +11752,8 @@ export class CalDAVCalendarClient {
   }
 
   /** What an answer to a part of a repeating invitation would do, with nothing written; undefined for one to an event that does not repeat. */
-  async planCalendarResponse(eventId: string, response: unknown, scope: { occurrence?: unknown; series?: unknown }): Promise<WritePlan | undefined> {
-    return (await this.respondToCalendarEvent(eventId, response, { ...scope, dryRun: true })).plan;
+  async planCalendarResponse(eventId: string, response: unknown, scope: { occurrence?: unknown; series?: unknown }, found?: CalendarObjectLookup): Promise<WritePlan | undefined> {
+    return (await this.respondToCalendarEvent(eventId, response, { ...scope, dryRun: true, found })).plan;
   }
 
   /**
