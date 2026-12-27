@@ -1668,7 +1668,8 @@ weekly series at 2:30 from 28 March.
 - **A start in the repeated hour is taken as the first pass**, edited or not.
 - **A length that ends in the second pass is listed an hour short**, below zero for the 30 minutes. The
   end written out at 3:30 on 4 April, after both passes, is listed at its real time.
-- **`+10:00` marks an end in the second pass.** `list_calendar_events` gave none.
+- **`+10:00` marks an end in the second pass.** `list_calendar_events` gave none. `get_calendar_event` now
+  gives it for the last row too, which was read before it did.
 - The other occurrences of the series at 2:30 were listed an hour long.
 
 ### A rule that ends before the series starts
