@@ -1,7 +1,7 @@
 // The calendar server's expansion of a stored repeating event, for tests whose stub server must
 // list occurrences. Test-only, and in src/testing/ for the reasons given in mock-calls.ts.
 
-import { resolveCalendarInstantMs } from '../coerce.js';
+import { resolveCalendarInstantMs, zoneOffsetMsAt } from '../coerce.js';
 
 export const without = (block: string[], ...starts: string[]) => block.filter(line => !starts.some(start => line.startsWith(start)));
 
@@ -36,7 +36,9 @@ export function eventBlocks(data: string): string[][] {
  * The expansion in the form Fastmail's was measured in: UTC values, no rule, and a RECURRENCE-ID
  * on every block but an unedited first instance. `starts` are the rule's own occurrences. As in
  * the Cyrus source, one thing stands at any instant: an edited block replaces whatever started
- * there, and empties the start it was moved from.
+ * there, and empties the start it was moved from. An end in the second pass of an hour that comes
+ * twice is given in the first, as a length of less than nothing where that is before the start
+ * (docs/fastmail-action-availability.md, "An occurrence in an hour that comes twice").
  */
 export function expand(data: string, starts: string[], from: number, to: number): string[][] {
   const blocks = eventBlocks(data);
@@ -63,7 +65,14 @@ export function expand(data: string, starts: string[], from: number, to: number)
     const ownDay = isDate(valueOf(property(source, 'DTSTART')!));
     const rest = without(source, 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID').slice(1);
     // Measured for this block alone, whose clock with no zone comes back written as UTC (probe of 25 December 2026).
-    const end = property(source, 'SHOW-WITHOUT-TIME') ? `DURATION:PT${length(source) / 1000}S` : show('DTEND', start + length(source), ownDay);
+    const zone = /TZID=([^:;]+)/.exec(property(source, 'DTSTART')!)?.[1];
+    const endMs = start + length(source);
+    const clock = stamp(endMs + (zone === undefined || ownDay ? 0 : zoneOffsetMsAt(endMs, zone))).slice(0, -1);
+    const given = zone === undefined || ownDay ? endMs : instant(`X;TZID=${zone}:${clock}`);
+    const seconds = (given - start) / 1000;
+    const sign = seconds < 0 ? '-' : '';
+    const isLength = property(source, 'SHOW-WITHOUT-TIME') !== undefined || (given !== endMs && property(source, 'DURATION') !== undefined);
+    const end = isLength ? `DURATION:${sign}PT${Math.abs(seconds)}S` : show('DTEND', given, ownDay);
     return [['BEGIN:VEVENT', show('DTSTART', start, ownDay), end,
       ...(source !== series || names !== instant(startLine) ? [show('RECURRENCE-ID', names, day)] : []), ...rest]];
   });

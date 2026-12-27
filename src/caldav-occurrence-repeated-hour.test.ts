@@ -1,6 +1,5 @@
-// An edited occurrence an hour long from the first pass of an hour daylight saving repeats (#146).
-// The calendar server listed one whose stored start counts on to that hour with no length; one
-// stored at the hour's own clock is taken to be listed alike, which is not measured.
+// An occurrence that starts in the first pass of an hour daylight saving repeats and can end in the
+// second, which the calendar server lists as an end in the first (#146).
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,11 +23,8 @@ const own = (start: string, length = 'PT1H') => vevent(at('RECURRENCE-ID', '2027
 const GUEST = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com'];
 const INVITED = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:${LOGIN}`];
 
-/** As measured: from the first 2:30, `DURATION:PT0S` for an hour. */
-const shows: SeriesServerOptions['shows'] = blocks => blocks.map(block => (
-  !block.includes('DTSTART:20270403T153000Z') ? block : block.map(line => (line === 'DTEND:20270403T163000Z' ? 'DURATION:PT0S' : line))));
 const serve = (edited: string[], people: string[] = [], options: Partial<SeriesServerOptions> = {}) =>
-  makeSeriesServer(record([SERIES, edited].map(block => inserted(block, ...people))), { starts: THURSDAYS, shows, ...options });
+  makeSeriesServer(record([SERIES, edited].map(block => inserted(block, ...people))), { starts: THURSDAYS, ...options });
 type Call = (client: ReturnType<typeof serve>['client']) => Promise<string>;
 const update = (fields: UpdateEventFields): Call => async client => updateCalendarEventContent(await client.updateCalendarEvent(UID, fields), '')[0].text;
 const change = (fields: UpdateEventFields) => update({ occurrence: APRIL, ...fields });
@@ -44,7 +40,7 @@ async function done(edited: string[], call: Call, people?: string[]) {
   return { text, times: block && [property(block, 'DTSTART'), property(block, 'DURATION')] };
 }
 
-/** What the server lists for one from a first pass to a second: as measured with no length, or with one that runs back. */
+/** Two ways to list one that ends at a clock before its start's: with no length, or as measured, with one that runs back. */
 const LISTED = ['DURATION:PT0S', 'DURATION:-PT30M'];
 const FIRST_PASS = /^DTSTART:20270403T(143|144|15)/;
 const listedAs = (length: string): SeriesServerOptions['shows'] => blocks => blocks.map(block => (
@@ -114,7 +110,7 @@ describe('an edited occurrence that starts in the first pass of a repeated hour'
       [quarterPast, { ...both, title: 'New', location: 'Room 2' }, 'DURATION:PT0M'],
     ] as Array<[string[], UpdateEventFields, string | undefined]>) {
       for (const [people, then] of [[[], ', and the series was not shown to be put back as it was;'], [GUEST, '. What was written was left in place,']] as const) {
-        const { client, writes } = serve(edited, [...people], { shows: listedAs('DURATION:PT0S'), onWrite: storesLength(stored) });
+        const { client, writes } = serve(edited, [...people], { onWrite: storesLength(stored) });
         const text = await change({ ...fields, ...(people.length > 0 ? { notify: true } : {}) })(client);
         assert.ok(text.startsWith(`Not as asked: occurrence "${APRIL}" of "Planning" was written, but after the write the calendar server does not show the change on it${then}`), text);
         assert.equal(writes.length, 1);
@@ -127,7 +123,7 @@ describe('an edited occurrence that starts in the first pass of a repeated hour'
     const fields = { start: '2027-04-04T02:15:00+11:00', end: '2027-04-04T02:15:00+10:00', notify: true };
     for (const [stored, says] of [['DURATION:PT0M', /^Not as asked: /], ['DURATION:PT1H', /^Calendar event updated\./]] as const) {
       const { client } = makeSeriesServer(record([SERIES, own(at('DTSTART', '20270404T021500'), 'PT90M'), other].map(block => inserted(block, ...GUEST))),
-        { starts: THURSDAYS, shows: listedAs('DURATION:PT0S'), onWrite: storesLength(stored) });
+        { starts: THURSDAYS, onWrite: storesLength(stored) });
       assert.match(await change(fields)(client), says);
     }
   });
@@ -168,8 +164,94 @@ describe('an edited occurrence that starts in the first pass of a repeated hour'
     assert.match(held.get(EVENT_URL)!.data, /DURATION:PT1H\r\n(?:(?!END:VEVENT)[^\r]*\r\n)*?END:VEVENT\r\nEND:VCALENDAR/);
   });
 
-  it('is not confirmed where the record cannot be read back', async () => {
-    const { client } = serve(own(COUNTED, 'PT2H'), [], { onRead: writes => (writes.length > 0 ? { status: 500, body: '' } : undefined) });
-    assert.match(await change({ end: SECOND_PASS })(client), /^Not confirmed: /);
+  it('is reported as not given an end the server stored another length for, where the call left the end alone or put it in the first pass', async () => {
+    const quarterPast = own(at('DTSTART', '20270404T021500'));
+    for (const [edited, fields, stored] of [
+      [quarterPast, { title: 'New' }, 'DURATION:PT0M'],
+      [quarterPast, { title: 'New', start: '2027-04-04T02:15:00+11:00', end: '2027-04-04T02:15:00+10:00' }, 'DURATION:PT0M'],
+      [own(COUNTED), { end: '2027-04-04T02:45:00' }, 'DURATION:PT1H15M'],
+    ] as Array<[string[], UpdateEventFields, string]>) {
+      const { client } = serve(edited, GUEST, { onWrite: storesLength(stored) });
+      assert.match(await change({ ...fields, notify: true })(client), /^Not as asked: .* the calendar server does not show the change on it\. What was written was left in place,/);
+    }
+  });
+
+  it('is not confirmed where the record cannot be read back, and only where it ends in such an hour', async () => {
+    const ends = async (times: UpdateEventFields) => change(times)(serve(own(COUNTED, 'PT2H'), [], { onRead: writes => (writes.length > 0 ? { status: 500, body: '' } : undefined) }).client);
+    assert.match(await ends({ end: SECOND_PASS }), /^Not confirmed: /);
+    assert.match(await ends({ start: '2027-04-04T01:00:00', end: '2027-04-04T01:30:00' }), /^Calendar event updated\./);
+  });
+});
+
+describe('a neighbour that ends in the second pass of a repeated hour', () => {
+  const neighbour = vevent(at('RECURRENCE-ID', '20270408T090000'), COUNTED, 'DURATION:PT1H', 'SUMMARY:Other', 'SEQUENCE:3');
+  const quarter = own(PLAIN, 'PT15M');
+  const settled = async (blocks: string[][], call: (notify: object) => Call, says: RegExp) => {
+    for (const people of [[], GUEST]) {
+      const { client, writes } = makeSeriesServer(record([SERIES, ...blocks].map(block => inserted(block, ...people))), { starts: THURSDAYS });
+      assert.match(await call(people.length > 0 ? { notify: true } : {})(client), says);
+      assert.equal(writes.length, 1);
+    }
+  };
+
+  it('does not stop another being moved to its start', async () => {
+    await settled([neighbour], notify => change({ start: '2027-04-04T02:30:00', end: '2027-04-04T02:45:00', ...notify }), /^Calendar event updated\..* Another occurrence of the series starts at that time too\./);
+  });
+
+  it('does not stop one that shares its start being moved away or deleted, whichever is listed', async () => {
+    for (const blocks of [[neighbour, quarter], [quarter, neighbour]]) {
+      await settled(blocks, notify => change({ start: '2027-04-02T10:00:00', end: '2027-04-02T11:00:00', ...notify }), /^Calendar event updated\./);
+      await settled(blocks, notify => async client => deleteCalendarEventContent(await client.deleteCalendarEvent(UID, APRIL, 'notify' in notify ? true : undefined), '')[0].text, /^One occurrence deleted/);
+    }
+  });
+});
+
+describe('an unedited occurrence that starts in the first pass of a repeated hour', () => {
+  const SUNDAY = '2027-04-04T02:30:00';
+  const SUNDAYS = ['0321', '0328', '0404', '0411', '0418'].map(day => `2027${day}T023000`);
+  const weekly = (length: string) => vevent(at('DTSTART', '20270321T023000'), length, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
+  const BOTH = [weekly('DURATION:PT1H'), weekly(at('DTEND', '20270321T033000'))];
+  const seriesOf = (series: string[], people: string[]) => makeSeriesServer(record([inserted(series, ...people)]), { starts: SUNDAYS, now: Date.parse('2027-01-01T00:00:00Z') });
+  const read = async (client: ReturnType<typeof serve>['client']) => {
+    const { event } = await client.getCalendarEventById(UID, SUNDAY);
+    return [event.title, event.start, event.end];
+  };
+
+  it('is read an hour long, whether the series is stored with a length or an end', async () => {
+    for (const series of BOTH) assert.deepEqual(await read(seriesOf(series, []).client), ['Planning', SUNDAY, SECOND_PASS]);
+  });
+
+  it('keeps its length where the change is not of its end, and takes a new end', async () => {
+    const accepts: Call = async client => JSON.stringify(await client.respondToCalendarEvent(UID, 'accepted', { occurrence: SUNDAY }));
+    const deletes: Call = async client => deleteCalendarEventContent(await client.deleteCalendarEvent(UID, SUNDAY), '')[0].text;
+    const one = (fields: UpdateEventFields) => update({ occurrence: SUNDAY, ...fields });
+    for (const series of BOTH) {
+      for (const [call, says, after, people = []] of [
+        [one({ title: 'New' }), /^Calendar event updated\./, ['New', SUNDAY, SECOND_PASS]],
+        [one({ title: 'New', notify: true }), /^Calendar event updated\./, ['New', SUNDAY, SECOND_PASS], GUEST],
+        [one({ start: '2027-04-04T05:00:00' }), /^Calendar event updated\./, ['Planning', '2027-04-04T05:00:00', '2027-04-04T06:00:00']],
+        [one({ end: '2027-04-04T04:30:00' }), /^Calendar event updated\./, ['Planning', SUNDAY, '2027-04-04T04:30:00']],
+        [one({ end: '2027-04-04T02:45:00' }), /^Calendar event updated\./, ['Planning', SUNDAY, '2027-04-04T02:45:00']],
+        [one({ end: '2027-04-04T02:45:00+10:00' }), /^Calendar event updated\./, ['Planning', SUNDAY, '2027-04-04T02:45:00+10:00']],
+        [accepts, /^\{"answered":/, ['Planning', SUNDAY, SECOND_PASS], INVITED],
+        [deletes, /^One occurrence of a repeating invitation declined/, ['Planning', SUNDAY, SECOND_PASS], INVITED],
+      ] as Array<[Call, RegExp, string[], string[]?]>) {
+        const { client, writes } = seriesOf(series, people);
+        assert.match(await call(client), says);
+        assert.equal(writes.length, 1);
+        assert.deepEqual(await read(client), after);
+      }
+    }
+  });
+
+  it('is deleted, and already has the end a read shows', async () => {
+    for (const series of BOTH) {
+      const deleted = seriesOf(series, []);
+      assert.match(deleteCalendarEventContent(await deleted.client.deleteCalendarEvent(UID, SUNDAY), '')[0].text, /^One occurrence deleted/);
+      assert.ok(deleted.held.get(EVENT_URL)!.data.includes(at('EXDATE', '20270404T023000')));
+      const { client, writes } = seriesOf(series, []);
+      assert.match(await update({ occurrence: SUNDAY, start: SUNDAY, end: SECOND_PASS })(client), /^Nothing was written/);
+      assert.equal(writes.length, 0);
+    }
   });
 });

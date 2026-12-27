@@ -1036,6 +1036,15 @@ function placedKey(line: string): OccurrenceKey | undefined {
 
 const OCCURRENCE_TWICE = 'the answer holds one occurrence more than once';
 
+/** A read of the stored record of one series. */
+type HeldRecord = { record: string } | { unusable: string };
+
+/** The record an expansion is read beside, and, where it may not be what the server now holds, a read of that. */
+interface RecordBeside {
+  record: string;
+  reread?: () => Promise<HeldRecord>;
+}
+
 /** What `CalDAVCalendarClient.expandSeries` read of one series. */
 type ExpandedSeries = { blocks: string[] } | { absent: true } | { unusable: string };
 
@@ -1100,37 +1109,6 @@ function occurrenceContent(block: string, configuredZone: string, login: string,
 
 const sameContent = (a: OccurrenceContent, b: OccurrenceContent) =>
   (Object.keys({ ...a, ...b }) as Array<keyof OccurrenceContent>).every(key => a[key] === b[key]);
-
-/**
- * Whether `endMs` is in the second pass of an hour repeated in the zone `block` starts in. The
- * server's expansion can give such an end in the first pass, and so with no length, as it does an
- * end that is stored there (docs/fastmail-action-availability.md, "Stored times that do not
- * exist"), so only the stored record shows which it is.
- */
-function endsInSecondPass(block: string, endMs: number | undefined): boolean {
-  const { frame, tzid } = describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0]);
-  return endMs !== undefined && frame === 'zoned' && isUsableTimezone(tzid!) && plainClockIn(endMs, tzid!) === 'second-pass';
-}
-
-/**
- * How the end of a change to the occurrence `target` is judged: by the stored record where its new
- * `block` ends in the second pass of a repeated hour, and otherwise by the listing, as the rest of
- * `wanted` always is. `before` is the record as it was.
- */
-function endJudge(block: string, wanted: OccurrenceContent, target: OccurrenceKey, before: string, contentOf: (block: string) => OccurrenceContent) {
-  if (!endsInSecondPass(block, wanted.endMs)) return { asked: () => wanted, mismatch: () => undefined, isKept: () => true };
-  const isTarget = (held: string) => {
-    const name = parseAllICalProperties(held, 'RECURRENCE-ID')[0];
-    return name !== undefined && sameOccurrence(placedKey(name), target);
-  };
-  return {
-    readsFor: 'the end as it is stored',
-    asked: (listed: string | undefined) => (listed === undefined ? wanted : { ...wanted, endMs: contentOf(listed).endMs }),
-    mismatch: (record: string) => (extractVEventBlocks(record).some(held => isTarget(held) && contentOf(held).endMs === wanted.endMs)
-      ? undefined : 'does not show the change on it'),
-    isKept: (record: string) => textAsStored(record) === textAsStored(before),
-  };
-}
 
 /**
  * Whether a change has a part `occurrenceContent` cannot tell in an expansion, which only the
@@ -2212,6 +2190,46 @@ function hiddenOccurrences(stored: string, configuredZone: string): RecoveredOcc
   });
   const all = [...ofEdited, ...ofRule];
   return all.includes(undefined) ? [] : all.flatMap(occurrence => occurrence ?? []);
+}
+
+/** Whether `ms` is in the first pass of an hour that comes twice in `zone`: the same clock comes again within the day. */
+function comesAgain(ms: number, zone: string): boolean {
+  const later = zoneOffsetMsAt(ms + DAY_MS, zone);
+  const again = ms + zoneOffsetMsAt(ms, zone) - later;
+  return again > ms && zoneOffsetMsAt(again, zone) === later;
+}
+
+/**
+ * The occurrences of a stored series as the server's expansion shows them, but for an end in the
+ * second pass of an hour that comes twice: the expansion gives that in the first pass (measured,
+ * docs/fastmail-action-availability.md, "An occurrence in an hour that comes twice"), so an end
+ * shown there is taken from `record`. `isUnsure` says whether an occurrence is shown with one.
+ */
+function endsAsStored(record: string, configuredZone: string) {
+  const blocks = extractVEventBlocks(record);
+  const series = blocks.find(block => !hasRecurrenceId(block));
+  const edited = new Map(blocks.filter(hasRecurrenceId).map((block) => {
+    const name = placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0]);
+    return [name && occurrenceMapKey(name), block];
+  }));
+  /** The block an occurrence is stored in, and the zone it starts in, where its end is shown in such a first pass. */
+  const storedFor = (shown: string) => {
+    const block = edited.get(occurrenceMapKey(expandedOccurrenceKey(shown)!)) ?? series ?? '';
+    const { frame, tzid } = describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:');
+    const { endMs } = veventEnd(shown, 'UTC', 0);
+    return frame === 'zoned' && isUsableTimezone(tzid!) && endMs !== undefined && comesAgain(endMs, tzid!) ? { block, zone: tzid! } : undefined;
+  };
+  return {
+    isUnsure: (shown: string) => storedFor(shown) !== undefined,
+    withItsEnd: (shown: string): string => {
+      const start = placedKey(parseAllICalProperties(shown, 'DTSTART')[0]);
+      const stored = storedFor(shown);
+      if (start?.kind !== 'instant' || !stored) return shown;
+      const clock = formatWallClockIso(start.ms + zoneOffsetMsAt(start.ms, stored.zone));
+      const endMs = occurrenceEndMs(stored.block, clock, configuredZone);
+      return endMs === undefined ? shown : replaceICalProperty(removeAllICalProperties(shown, 'DURATION'), 'DTEND', `DTEND:${icalUtc(endMs)}`);
+    },
+  };
 }
 
 /** Whether an occurrence is on during `window`, so that the server's expansion of it would hold the occurrence. */
@@ -10843,17 +10861,35 @@ export class CalDAVCalendarClient {
     client: DAVClient, match: CalendarObjectMatch, keys: OccurrenceKey[], seriesStart: OccurrenceKey, configuredZone: string,
     record = match.object.data ?? '', target?: string,
   ): Promise<{ shown: Map<string, string> } | { unusable: string }> {
-    return this.expandWindows(client, match, occurrenceWindows(keys), seriesStart, configuredZone, record, target);
+    return this.expandWindows(client, match, occurrenceWindows(keys), seriesStart, configuredZone, { record }, target);
+  }
+
+  /**
+   * `expandWindows` after a write, by the record the server now holds where the answer depends on
+   * it; `record` is then the one read. `written` is what was sent, undefined where some occurrence
+   * can be hidden and so only the record shows it.
+   */
+  private async expandAfter(
+    client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, written: string | undefined, target?: string,
+  ): Promise<{ shown: Map<string, string>; record: string } | { unusable: string }> {
+    const reread = async (what: string): Promise<HeldRecord> => {
+      const held = (await this.readRecord(client, match)).held?.data;
+      return typeof held === 'string' ? { record: held } : { unusable: `the read that would show ${what} did not return the event` };
+    };
+    const of: HeldRecord = written === undefined ? await reread('every occurrence at a shared start') : { record: written };
+    if ('unusable' in of) return of;
+    return this.expandWindows(client, match, windows, seriesStart, configuredZone, { ...of, ...(written === undefined ? {} : { reread: () => reread('the end as it is stored') }) }, target);
   }
 
   /**
    * `expandAround` for windows already worked out. Two occurrences of one name make the answer
    * unusable, or, for a delete, which passes its `target`, only where they have that name: any
-   * other two are both kept, the second under a key of its own.
+   * other two are both kept, the second under a key of its own. The record is read again
+   * only where one shown ends in an hour that comes twice.
    */
   private async expandWindows(
-    client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, record: string, target?: string,
-  ): Promise<{ shown: Map<string, string> } | { unusable: string }> {
+    client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, { record, reread }: RecordBeside, target?: string,
+  ): Promise<{ shown: Map<string, string>; record: string } | { unusable: string }> {
     const shown = new Map<string, string>();
     const daysAsClocks = new Set(extractVEventBlocks(match.object.data ?? '').filter(isDayStoredAsClock).map((block) => {
       const key = expandedOccurrenceKey(block);
@@ -10886,10 +10922,14 @@ export class CalDAVCalendarClient {
         shown.set(key, block);
       }
     }
-    for (const hidden of hiddenOccurrences(record, configuredZone)) {
+    const held = reread && [...shown.values()].some(endsAsStored(record, configuredZone).isUnsure) ? await reread() : { record };
+    if ('unusable' in held) return held;
+    const { withItsEnd } = endsAsStored(held.record, configuredZone);
+    for (const [key, block] of shown) shown.set(key, withItsEnd(block));
+    for (const hidden of hiddenOccurrences(held.record, configuredZone)) {
       if (!shown.has(hidden.key) && windows.some(window => isWithin(hidden, window))) shown.set(hidden.key, withItsClock(hidden.key, hidden.block));
     }
-    return { shown };
+    return { shown, ...held };
   }
 
   /**
@@ -11107,12 +11147,8 @@ export class CalDAVCalendarClient {
     const mayUncover = editedAt !== undefined && !steppableSeries(stored, configuredZone) ? occurrenceMapKey(currentStart) : undefined;
     const hides = [previousICalendar, data].some(record => hiddenOccurrences(record, configuredZone).length > 0);
     const isShown = !sameContent(was, wanted) && !changesUnseen(proven.block, block);
-    const end = endJudge(block, wanted, resolved.target, previousICalendar, contentOf);
-    const readsFor = hides ? 'every occurrence at a shared start' : end.readsFor;
     const check = async (): Promise<OccurrenceCheck> => {
-      const record = readsFor ? (await this.readRecord(client, match)).held?.data : data;
-      if (typeof record !== 'string') return { unusable: `the read that would show ${readsFor} did not return the event` };
-      const after = await this.expandAround(client, match, checked, proven.series.start, configuredZone, record);
+      const after = await this.expandAfter(client, match, occurrenceWindows(checked), proven.series.start, configuredZone, hides ? undefined : data);
       if ('unusable' in after) return after;
       // Only what the answer is judged by: `isUnchanged` compares it as it was given.
       const judged = new Map(after.shown);
@@ -11120,14 +11156,14 @@ export class CalDAVCalendarClient {
       if (leavesClock && shown !== undefined && !hasICalProperty(shown, 'X-JMAP-USEDEFAULTALERTS')) {
         judged.set(targetKey, withLinesOf(shown, block, 'X-JMAP-USEDEFAULTALERTS'));
       }
-      const mismatch = occurrenceMismatch(before, judged, targetKey, mayUncover, end.asked(judged.get(targetKey)), contentOf) ?? end.mismatch(record);
+      const mismatch = occurrenceMismatch(before, judged, targetKey, mayUncover, wanted, contentOf);
       if (!isShown && mismatch === undefined) {
         const held = (await this.readRecord(client, match)).held?.data;
         if (typeof held === 'string' && storesSeriesAs(held, data, username)) return { isUnchanged: false };
         if (textAsStored(held) === textAsStored(previousICalendar)) return { mismatch: 'does not show the change on it', isUnchanged: true };
         return { unusable: 'what the calendar server now holds is neither the series as it was nor what was asked for' };
       }
-      return { mismatch, isUnchanged: isSameListing(before, after.shown) && end.isKept(record) };
+      return { mismatch, isUnchanged: isSameListing(before, after.shown) };
     };
     const settled = await this.settleOccurrenceWrite(client, match, data, 'change', mail, check);
     const failed = (message: string) => new SeriesWriteError(message, wholeRecord(previousICalendar));
@@ -12023,10 +12059,9 @@ export class CalDAVCalendarClient {
     const hides = [previousICalendar, data].some(record => hiddenOccurrences(record, configuredZone).length > 0);
     const contentOf = (shown: string) => occurrenceContent(shown, configuredZone, this.config.username, series.frame === 'floating');
     const check = async (): Promise<OccurrenceCheck> => {
-      const record = hides ? (await this.readRecord(client, match)).held?.data : data;
-      if (typeof record !== 'string') return { unusable: 'the read that would show every occurrence at a shared start did not return the event' };
-      const after = await this.expandWindows(client, match, before.windows, series.start, configuredZone, record, targetKey);
+      const after = await this.expandAfter(client, match, before.windows, series.start, configuredZone, hides ? undefined : data, targetKey);
       if ('unusable' in after) return after;
+      const { record } = after;
       // An occurrence `expandWindows` adds from `record` is not in the server's answer, so the record must say this one is gone.
       const held = assessOccurrenceSeries(record);
       const holds = (keys: OccurrenceKey[]) => keys.some(key => sameOccurrence(key, resolved.target));
@@ -12098,13 +12133,13 @@ export class CalDAVCalendarClient {
       const [first, last] = [Math.max(from ?? -Infinity, at - width), Math.min(to ?? Infinity, at + width)].map(inRange);
       const [window] = occurrenceWindows([{ kind: 'instant', ms: first }]);
       window.end = occurrenceWindow({ kind: 'instant', ms: last }).end;
-      const found = await this.expandWindows(client, match, [window], series.start, configuredZone, record, targetKey);
+      const found = await this.expandWindows(client, match, [window], series.start, configuredZone, { record }, targetKey);
       if ('unusable' in found) throw unusableExpansion('delete', title, named, found.unusable);
       const others = [...found.shown].flatMap(([key, block]) => { const start = key === targetKey ? undefined : startOf(block); return start && isInReach(expandedMs(start), at, reach) ? [start] : []; })
         .sort((a, b) => Math.abs(expandedMs(a) - at) - Math.abs(expandedMs(b) - at));
       if (others.length > 0) {
         const windows = occurrenceWindows([...around, others[0]]);
-        const all = await this.expandWindows(client, match, windows, series.start, configuredZone, record, targetKey);
+        const all = await this.expandWindows(client, match, windows, series.start, configuredZone, { record }, targetKey);
         if ('unusable' in all) throw unusableExpansion('delete', title, named, all.unusable);
         return { shown: all.shown, windows };
       }
