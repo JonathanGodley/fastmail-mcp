@@ -154,6 +154,23 @@ describe('a repeat rule given to an event', () => {
     }
   });
 
+  it('is refused for the time zone of the stored start where that cannot be resolved, and taken as that refusal says', async () => {
+    const start = '2027-01-07T08:00:00';
+    const end = '2027-01-07T09:30:00';
+    for (const zone of ['Nowhere/Z', 'AUS Eastern Standard Time']) {
+      const lines = [`DTSTART;TZID=${zone}:20270107T090000`, `DTEND;TZID=${zone}:20270107T100000`];
+      const message = `The stored start is in time zone "${zone}", which this server cannot resolve, so the new start cannot be converted into it. `
+        + 'Pass both start and end with no Z or offset and with timeZone, which writes the event in that zone instead, or both as date-only values.';
+      for (const zoned of [{}, { timeZone: SYDNEY }]) await assert.rejects(change(lines, { recurrenceRule, start, ...zoned }), { name: 'InvalidInputError', message });
+      assert.deepEqual(timesOf(await change(lines, { recurrenceRule, start, end, timeZone: SYDNEY })), [at('DTSTART', '20270107T080000'), 'DURATION:PT1H30M']);
+      await assert.rejects(change(lines, { recurrenceRule, start: '2027-01-07' }), refusal(/^start "2027-01-07" is a date and the event is timed, so its length cannot be kept\. Pass end as well\. Nothing was changed\.$/));
+      assert.deepEqual(timesOf(await change(lines, { recurrenceRule, start: '2027-01-07', end: '2027-01-09' })), ['DTSTART;VALUE=DATE:20270107', 'DURATION:P2D']);
+      for (const value of ['SOON', '20270107T250000']) {
+        await assert.rejects(change([`DTSTART;TZID=${zone}:${value}`, lines[1]], { recurrenceRule, start }), refusal(/^The stored start cannot be read, so the length cannot be kept\. Pass end as well\. Nothing was changed\.$/), value);
+      }
+    }
+  });
+
   it('takes a start in the first pass of a repeated hour and an end in the second, beside a length that cannot be read', async () => {
     // Sydney's clocks go from 3:00 back to 2:00 on 4 April 2027, so this end is half an hour after the start.
     const data = await change([at('DTSTART', '20270404T024500'), 'DURATION:SOON'], { recurrenceRule, start: '2027-04-04T02:45:00', end: '2027-04-04T02:15:00+10:00' });

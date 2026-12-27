@@ -5442,6 +5442,12 @@ function refuseEndBeforeSkippedStart(vevent: string): void {
     + `"${describeUntrustedAt(skipped.zone, ZONE_ECHO_LIMIT)}", so the event really starts at ${plainClockIn(skipped.ms, skipped.zone)} there, and that end is not after it. Pass end too. Nothing was changed.`);
 }
 
+/** Whether a stored line is a time that can be read, in a time zone this server cannot resolve. */
+function isTimeInUnknownZone(line: string | undefined): boolean {
+  const { frame, value, tzid } = describeDateProperty(line ?? 'DTSTART:');
+  return frame === 'zoned' && isStoredTime(value) && !isUsableTimezone(normalizeZoneForComparison(tzid!));
+}
+
 /**
  * New times on a block of a repeating event (#146), which is stored as a start and a length, the
  * time that really passes between the start and the end given. A start alone keeps the length, or
@@ -5471,8 +5477,8 @@ function writeSeriesTimes(
   if (givesNone) return asItWas;
   if (end === undefined && storedEnd !== undefined && !switches) {
     inheritableStoredTzid('DTEND', storedEnd);
-    // An end that cannot be read is refused above.
-    if (storedLength === undefined) throw new InvalidInputError('The stored start cannot be read, so the length cannot be kept. Pass end as well. Nothing was changed.');
+    // An end that cannot be read is refused above, and a start in an unknown zone below, by that zone.
+    if (storedLength === undefined && !isTimeInUnknownZone(storedStart)) throw new InvalidInputError('The stored start cannot be read, so the length cannot be kept. Pass end as well. Nothing was changed.');
   }
 
   const bare = removeAllICalProperties(removeAllICalProperties(vevent, 'DTEND'), 'DURATION');
