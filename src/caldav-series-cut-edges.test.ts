@@ -103,6 +103,12 @@ describe('the two series a cut leaves', () => {
     assert.ok(earlier.includes(at('DTSTART', '22000114T100000')));
   });
 
+  it('end the earlier one on the day before the cut in a year before 100', async () => {
+    const days = series('DTSTART;VALUE=DATE:00500107', 'RRULE:FREQ=DAILY', 'DURATION:P1D');
+    const { earlier } = await cut([days], { from: '0050-01-10', starts: ['00500107', '00500108', '00500109', '00500110', '00500111'] });
+    assert.equal(line(earlier, 'RRULE'), 'RRULE:FREQ=DAILY;UNTIL=00500109T000000Z');
+  });
+
   it('end the earlier one on the day before where the occurrence before the cut was deleted, whatever zone this machine is in', async () => {
     const hostZone = process.env.TZ;
     process.env.TZ = 'Asia/Tokyo';
@@ -160,7 +166,7 @@ describe('a cut that is refused', () => {
 
   it('offers occurrence for a date the rule does not give only where that would be taken', async () => {
     await refused([weekly(), extra], { remove: EXTRA }, OTHERS);
-    // One is left after two deleted ones.
+    // The rule gives six, five of them deleted, so one is left.
     await refused([weekly('RRULE:FREQ=WEEKLY;COUNT=6', ...without(0, 1, 2, 3, 4)), extra], { remove: EXTRA }, OTHERS, NINE.slice(0, 6));
     const allGone = weekly(FOUR, ...without(0, 1, 2, 3));
     await refused([allGone, extra], { remove: EXTRA }, ALONE, NINE.slice(0, 4));

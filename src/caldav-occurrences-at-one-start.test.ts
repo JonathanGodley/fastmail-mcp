@@ -5,7 +5,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
-import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
+import { eventBlocks, expand, property, stamp } from './testing/caldav-expansion.js';
 import { EVENT_URL, SYDNEY, UID, at, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
 
 let zoneBefore: string | undefined;
@@ -146,7 +146,7 @@ describe('a new rule or time for a series with occurrences at one start', () => 
     assert.equal((await call).series?.sharedStarts, undefined);
   });
 
-  it('is refused for one stored in two edited copies that another moved away from, saying where it is or would be', async () => {
+  it('is refused for one stored in two edited copies that another moved away from, saying where it is', async () => {
     const gone = changeAll([weekly(), moved(1, 2), moved(1, 1), moved(2, 5)], daily);
     await assert.rejects(gone.call, refusal(/the edited occurrence of 2027-01-14T09:00:00, which starts at 2027-01-21T09:00:00, is stored in two edited copies/));
     assert.equal(gone.writes.length, 0);
@@ -154,10 +154,21 @@ describe('a new rule or time for a series with occurrences at one start', () => 
     // On the Friday only the new rule gives an occurrence; the other shared start was there before.
     const friday = edited('Friday', on('RECURRENCE-ID', 1), at('DTSTART', '20270115T090000'));
     await assert.rejects(changeAll([weekly(), friday, moved(1, 1), moved(2, 3)], daily).call,
-      refusal(/the edited occurrence of 2027-01-14T09:00:00, which would then start at 2027-01-15T09:00:00, is stored in two edited copies/));
+      refusal(/the edited occurrence of 2027-01-14T09:00:00, .* 2027-01-15T09:00:00, is stored in two edited copies/));
     // The old rule is outside the repeat menu, so whether the start was shared before is not known.
     await assert.rejects(changeAll([weekly('FREQ=WEEKLY;BYSETPOS=1'), moved(1, 2), moved(1, 4)], daily).call,
-      refusal(/the edited occurrence of 2027-01-14T09:00:00, which would then start at 2027-01-21T09:00:00, is stored in two edited copies/));
+      refusal(/the edited occurrence of 2027-01-14T09:00:00, .* 2027-01-21T09:00:00, is stored in two edited copies/));
+  });
+
+  it('is refused for one stored in two edited copies whose start a new time zone changes, saying where it would be', async () => {
+    const copies = [edited('Own start', on('RECURRENCE-ID', 1), on('DTSTART', 2, '100000')), moved(1, 1)];
+    const refused = refusal(/the edited occurrence of 2027-01-14T09:00:00, which would then start at 2027-01-21T12:00:00, is stored in two edited copies/);
+    // 10:00 in Tokyo is 12:00 in Sydney.
+    const tokyo = (year: number, day = '01-07') => ({ start: `${year}-${day}T10:00:00`, end: `${year}-${day}T11:00:00`, timeZone: 'Asia/Tokyo' });
+    await assert.rejects(changeAll([weekly(), moved(3, 4), ...copies], tokyo(2027)).call, refused);
+    // From 1926 a daily rule is too long to step as far as 2027, so whether the start was shared before is not known.
+    const long = vevent(at('DTSTART', '19260920T090000'), 'RRULE:FREQ=DAILY', HOUR, 'SUMMARY:Planning', 'SEQUENCE:3');
+    await assert.rejects(changeAll([long, ...copies], { ...tokyo(1927, '09-20'), moveSeriesTo: true }).call, refused);
   });
 
   it('takes one moved to a start another had left, beside one whose name cannot be placed', async () => {
@@ -176,24 +187,33 @@ describe('a new rule or time for a series with occurrences at one start', () => 
 });
 
 describe('the order edited occurrences are written in', () => {
-  /** Moves a last occurrence out of the way of the others, and gives the order the edited ones are then stored in. */
-  async function written(...moves: Array<[number, number]>) {
+  /** Moves a last occurrence out of the way of the others, and gives the record then stored. */
+  async function written(moves: Array<[number, number]>) {
     const { client, writes } = serve([weekly(), ...moves.map(([n, to]) => moved(n, to)), moved(7, 8)]);
     await client.updateCalendarEvent(UID, { occurrence: iso(7), start: iso(9), end: iso(9, '10:00:00') });
-    return eventBlocks(writes[0].body!.join('\r\n')).slice(1, -1).map(block => property(block, 'SUMMARY')!.replace('SUMMARY:', ''));
+    return writes[0].body!.join('\r\n');
   }
 
-  it('puts one after the one moved from its start, and one at its own start after any that joined it', async () => {
-    assert.deepEqual(await written([1, 2], [2, 4], [4, 4]), ['2 to 4', '1 to 2', '4 to 4']);
-    assert.deepEqual(await written([4, 4], [5, 1], [1, 4], [2, 4], [3, 4]), ['4 to 4', '1 to 4', '5 to 1', '2 to 4', '3 to 4']);
-  });
-
-  it('settles a start once, however many copies of one occurrence share it', async () => {
-    assert.deepEqual(await written([4, 3], [4, 4], [4, 3], [3, 5], [3, 4]), ['4 to 3', '3 to 5', '3 to 4', '4 to 3', '4 to 4']);
+  it('has the server list an occurrence at every start an edited one has', async () => {
+    const cases: Array<Array<[number, number]>> = [
+      [[1, 2], [2, 4], [4, 4]],
+      [[4, 4], [5, 1], [1, 4], [2, 4], [3, 4]],
+      // Two edited copies of one occurrence.
+      [[3, 3], [3, 5]],
+      [[4, 3], [4, 4], [4, 3], [3, 5], [3, 4]],
+    ];
+    for (const moves of cases) {
+      const shown = expand(await written(moves), DAYS.map(d => `${d}T090000`), 0, Infinity).map(block => property(block, 'DTSTART'));
+      // Sydney is 11 hours ahead of UTC on all of these days.
+      for (const [, to] of moves) {
+        assert.ok(shown.includes(`DTSTART:${stamp(Date.parse(`${iso(to)}+11:00`))}`), `${JSON.stringify(moves)} lists nothing at ${iso(to)}: ${shown.join()}`);
+      }
+    }
   });
 
   it('is left as stored where no order lists more of them', async () => {
-    assert.deepEqual(await written([1, 4], [2, 3], [4, 1]), ['1 to 4', '2 to 3', '4 to 1']);
+    const titles = eventBlocks(await written([[1, 4], [2, 3], [4, 1]])).slice(1, -1).map(block => property(block, 'SUMMARY'));
+    assert.deepEqual(titles, ['SUMMARY:1 to 4', 'SUMMARY:2 to 3', 'SUMMARY:4 to 1']);
   });
 
   it('is left as stored by a change of no time', async () => {

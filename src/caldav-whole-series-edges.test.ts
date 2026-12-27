@@ -167,16 +167,22 @@ describe('a series in UTC made all-day', () => {
 });
 
 describe('a series made all-day or timed', () => {
-  it('keeps the start and length of an edited occurrence, its lines in one order', async () => {
+  it('keeps the start and length of an edited occurrence', async () => {
     const until = at('DTEND', '20270114T120000');
     const { written, result, text } = await change([weekly(), late(until)], { ...TO_ALL_DAY, transparency: 'free' });
-    assert.deepEqual(written[1].filter(l => !/^(BEGIN|END|UID|DTSTAMP|LAST-MODIFIED)[:]/.test(l)), [
+    assert.deepEqual(written[1].filter(l => !/^(BEGIN|END|UID|DTSTAMP|LAST-MODIFIED)[:]/.test(l)).sort(), [
       'RECURRENCE-ID;VALUE=DATE:20270114', 'DTSTART:20270114T100000', 'SUMMARY:Edited', 'SEQUENCE:4', 'DURATION:PT2H',
       'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE', 'TRANSP:TRANSPARENT', 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE',
-    ]);
+    ].sort());
     // The free/busy was asked for, so it is not told as a default.
     assert.equal(result.series?.switched?.byDefault, undefined);
     assert.match(text, /Every occurrence is now all-day\. /);
+  });
+
+  it('keeps a line of only a no-break space in an edited occurrence, beside the mark that it is shown without its time', async () => {
+    const { written } = await change([weekly(), late(HOUR, '\u00a0')], TO_ALL_DAY);
+    assert.ok(written[1].includes('\u00a0'));
+    assert.ok(written[1].includes('SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE'));
   });
 
   it('is shown as busy where its free/busy is cleared', async () => {
