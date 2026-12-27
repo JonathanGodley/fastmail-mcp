@@ -150,6 +150,15 @@ describe('an edited occurrence that starts in the first pass of a repeated hour'
     }
   });
 
+  it('is reported as unchanged where a refused write found another change in the record', async () => {
+    const others = [(sent: string) => sent.replace('VERSION:2.0', 'VERSION:2.0\r\nPRODID:-//Other//EN'), (sent: string) => sent.replace('SUMMARY:Planning', 'SUMMARY:Planning\r\nX-OTHER:1')];
+    for (const other of others) {
+      const edited = own(at('DTSTART', '20270404T021500'), 'PT30M');
+      const { client } = serve(edited, [], { onWrite: (land) => { land(other(record([SERIES, edited]))); return { status: 412 }; } });
+      await assert.rejects(change({ end: '2027-04-04T02:15:00+10:00' })(client), { message: 'Failed to change one occurrence: server returned 412. Nothing was changed: the series read as unchanged just afterwards.' });
+    }
+  });
+
   it('is not reported as unchanged either where the listing reads the same after it', async () => {
     // The second occurrence to be edited raises no number, so all that differs is the length.
     const sundays = vevent(at('DTSTART', '20270321T023000'), 'DURATION:PT0S', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
