@@ -103,6 +103,27 @@ describe('what the occurrence a change starts at keeps, where it was edited by i
       { lists: record([SERIES, fourth(later, 'DURATION:PT1H', 'SUMMARY:Planning')]) }), { what: ['start'] });
   });
 
+  it('is its start where the first occurrence of the series now ends after the year 9999', async () => {
+    const own = fourth(at('DTSTART', '20270128T091500'), 'DURATION:PT10M', 'SUMMARY:Planning');
+    assert.deepEqual(await keeps([SERIES, own], { start: '9999-12-31T23:30:00' }), { what: ['start'] });
+  });
+
+  it('is nothing where it is named by a day its zone skipped, and a move takes the start of the series to another', async () => {
+    // Samoa had no 30 December 2011, so the occurrence of that day is at 9:00 on the 31st.
+    const apia = (name: string, clock: string) => `${name};TZID=Pacific/Apia:${clock}`;
+    const starts = ['20111216', '20111223', '20111230', '20120106'].map(day => `${day}T090000`);
+    const weekly = with_(with_(SERIES, 'DTSTART', apia('DTSTART', starts[0])), 'EXDATE');
+    const own = vevent(apia('RECURRENCE-ID', starts[2]), apia('DTSTART', starts[2]), 'DURATION:PT1H', 'SUMMARY:Offsite', 'SEQUENCE:3');
+    setDefaultTimezone('Pacific/Apia');
+    try {
+      const told = async (start: string) => (await plan(record([weekly, own], []), { title, start }, { starts, from: '2011-12-31T09:00:00' })).from!.keeps;
+      assert.deepEqual(await told('2011-12-31T10:00:00'), { what: ['title'], under: '2011-12-31T10:00:00' });
+      assert.equal(await told('2012-01-01T09:00:00'), undefined);
+    } finally {
+      setDefaultTimezone(SYDNEY);
+    }
+  });
+
   it('is nothing where it goes with the series to another time zone, and is listed among those with a new start', async () => {
     const { from, zone } = await plan(record([SERIES, fourth(AT_ITS_OWN, 'DURATION:PT1H', 'SUMMARY:Planning', 'LOCATION:Room 2')]),
       { start: '2027-01-28T09:00:00', end: '2027-01-28T10:00:00', timeZone: 'Australia/Brisbane' });
