@@ -2406,7 +2406,9 @@ function planWholeSeries(
   if (rule && !moves && isStoredRule(master, rule, configuredZone)) rule = undefined;
   if (rule) {
     refuseUnreadableLength(block, 'start and end');
-    if (hasSpareLengths(block)) block = withLength(block, blockTimes(block)!.lengthMs);
+    // With a start that cannot be read there is no length to work out, and the rule's own check refuses that start.
+    const times = hasSpareLengths(block) ? blockTimes(block) : undefined;
+    if (times) block = withLength(block, times.lengthMs);
   }
 
   let dropped: DroppedParts | undefined;

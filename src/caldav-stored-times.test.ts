@@ -355,6 +355,33 @@ describe('a stored end or length that cannot be kept', () => {
     assert.deepEqual(timesOf(ruled.held.get(EVENT_URL)!.data), [START, 'DURATION:PT2H']);
     for (const start of [undefined, '2027-01-07T09:00:00']) assert.deepEqual(timesOf(await change([START, ...twice], { recurrenceRule, start })), [START, 'DURATION:PT2H']);
   });
+
+  it('refuses a new rule by the start where that cannot be read, with one length or two', async () => {
+    const [NO_ZONE, NO_DATE] = ['start is in a time zone this server cannot read.', 'start must be a real date, or a date and time with no Z or offset.'];
+    for (const [start, message] of [
+      ['DTSTART;TZID=Nowhere/Land:20270107T090000', NO_ZONE], [at('DTSTART', '20270107T250000'), NO_DATE], [at('DTSTART', '20271307T090000'), NO_DATE],
+      [at('DTSTART', 'soon'), NO_DATE], ['DTSTART:', NO_DATE], ['DTSTART;VALUE=DATE:20270230', NO_DATE], ['X-NO-START:', NO_DATE],
+    ]) {
+      for (const lengths of [['DURATION:PT2H'], ['DURATION:PT2H', 'DURATION:PT5H']]) {
+        const stored = record([with_(with_(SERIES, 'DURATION', ...lengths), 'DTSTART', start)]);
+        const { client, held } = serverOf(stored);
+        await assert.rejects(client.updateCalendarEvent(UID, daily), { name: 'InvalidInputError', message }, start);
+        assert.equal(held.get(EVENT_URL)!.data, stored);
+      }
+    }
+  });
+
+  it('refuses new times for a series with an edited occurrence stored with no start', async () => {
+    const edited = vevent(at('RECURRENCE-ID', '20270128T090000'), 'DURATION:PT1H', 'SUMMARY:Planning', 'SEQUENCE:3');
+    for (const [fields, why] of [
+      [{ start: '2027-01-07', end: '2027-01-08' }, /: the start of the edited occurrence of 2027-01-28T09:00:00 cannot be read\. Nothing was changed\.$/],
+      [{ start: '2027-01-07T09:00:00', end: '2027-01-07T12:00:00' }, /: the start of the edited occurrence of 2027-01-28T09:00:00 cannot be read\. Nothing was changed\.$/],
+      [{ start: '2027-01-07T10:30:00' }, /: the start of the edited occurrence of 2027-01-28T09:00:00 cannot be placed among the series' occurrences, /],
+    ] as const) {
+      const { client } = serverOf(record([SERIES, edited]));
+      await assert.rejects(client.updateCalendarEvent(UID, { series: true, ...fields }), refusal(why));
+    }
+  });
 });
 
 describe('a series with no time zone, cut in two', () => {
