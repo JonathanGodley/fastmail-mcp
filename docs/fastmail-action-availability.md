@@ -1584,21 +1584,21 @@ date in none of these: the edited occurrence replaced it.
 | `20270114T240000` | `20270114T130000Z` | 15 January 0:00 | start `2027-01-14T24:00:00` |
 | `20271002T263000`, on to 2:30 on 3 October, which is skipped | `20271002T163000Z` | 3 October 3:30 to 4:30 | start `2027-10-02T26:30:00`, end 3 October 4:30 |
 | `20270403T263000`, on to 2:30 on 4 April, which comes twice | `20270403T153000Z`, the first of the two, `DURATION:PT0S` | 4 April 2:30 to 2:30 | start `2027-04-03T26:30:00`, end `2027-04-04T02:30:00+10:00`, the second |
-| In UTC, `20270113T350000Z` | `00000000T000000`, `DURATION:PT1799928000S` | no row | start `2027-01-13T35:00:00Z`, end 14 January 23:00 |
-| Series with no zone, `20270128T250000` | `00000000T000000`, `DURATION:PT1801188000S` | no row | start `2027-01-28T25:00:00`, end 29 January 2:00, both with no zone |
-| All-day series, `VALUE=DATE:20270230` | `VALUE=DATE:20270230`, unchanged | `2027-02-30` to `2027-03-03` | refused: its own start cannot be read |
+| In UTC, `20270113T350000Z` | `00000000T000000`, `DURATION:PT1799928000S` | no row | refused: its own start cannot be read |
+| In a zone named UTC, `TZID=UTC:20270128T250000` | `00000000T000000`, `DURATION:PT1801188000S` | no row | start `2027-01-28T25:00:00`, end 29 January 13:00 |
+| Series with no zone, `20270128T250000` | `00000000T000000`, `DURATION:PT1801188000S` | no row | refused: its own start cannot be read |
+| All-day series, `VALUE=DATE:20270230` | `VALUE=DATE:20270230`, unchanged | `2027-02-30` to `2027-03-03` | refused, the same |
 | All-day series, untimed, `20271330T000000` | `00000000T000000`, `DURATION:PT1832889600S` | `2027-13-30`, no end | refused, the same |
 | All-day series, untimed, `20270129T240000` | `00000000T000000`, `DURATION:PT1801353600S` | `2027-01-29` to `2027-01-30` | refused, the same |
 
-- **A start in a named zone rolls over** to the time it would be if counted on, or back: 30 February to
+- **A start in `Australia/Sydney` rolls over** to the time it would be if counted on, or back: 30 February to
   2 March, 25:00 to 1:00 the next day, month 13 to the next January, day 00 to the last day of the month
   before. One that lands in a skipped hour is listed an hour later. `get_calendar_event` gives such a
   start as stored, beside an end counted from where it rolls to.
-- **A clock with no named zone loses its date**, whether untimed, in UTC or with no zone. Each length,
+- **A clock in UTC, in a zone named UTC, or with no zone loses its date**, untimed or not. Each length,
   counted from 1 January 1970, ends where the occurrence would if its start did roll over.
-  `get_calendar_event` now refuses all of them: the rows in UTC and with no zone were read before it did.
-- **An hour from the first pass of a repeated hour is listed with no length.** That was measured on the
-  start of 3 April only.
+- **The start of 3 April is listed with no length** because it lands in
+  [an hour that comes twice](#an-occurrence-in-an-hour-that-comes-twice).
 - **A rolled-over start hides the series' own at that moment.** On a series of every weekday, whose own
   occurrence falls at 9:00 on 2 March, the expansion listed only the one stored at `20270230T090000`
   there. `list_calendar_events` gave both.
@@ -1624,6 +1624,28 @@ was accepted with two `TZOFFSETTO` lines in its only definition part:
 The Sydney two, though single events, came back with a `RECURRENCE-ID` equal to their start, and so with
 a `recurrenceId` in `list_calendar_events`. For the table's first row, `list_calendar_events` gave 11:00, that moment
 in Sydney, and `get_calendar_event` the stored 9:00.
+
+### An occurrence in an hour that comes twice
+
+Measured by probe on 2026-12-27 (`raw7`). In Sydney 2:00 to 3:00 comes twice on 4 April 2027: the first
+pass starts at `20270403T150000Z`, the second at `20270403T160000Z`. Each record was accepted and stored
+as sent. The first four rows are edited occurrences of a series at 9:00, the last two unedited ones of a
+weekly series at 2:30 from 28 March.
+
+| Stored start on 4 April, and length or end | Listed by the expansion | `list_calendar_events` | `get_calendar_event` with `occurrence` |
+| --- | --- | --- | --- |
+| 2:30, `DURATION:PT1H` | `20270403T153000Z`, `DURATION:PT0S` | 2:30 to 2:30 | 2:30 to `02:30:00+10:00` |
+| 2:45, `DURATION:PT30M` | `20270403T154500Z`, `DURATION:-PT1800S` | 2:45 to 2:15 | 2:45 to `02:15:00+10:00` |
+| 2:30, `DTEND` at 3:30 | `20270403T153000Z` to `20270403T173000Z` | 2:30 to 3:30 | 2:30 to 3:30 |
+| 1:30, `DURATION:PT90M` | `20270403T143000Z`, `DURATION:PT1800S` | 1:30 to 2:00 | 1:30 to `02:00:00+10:00` |
+| 2:30 by the rule, `DURATION:PT1H` | `20270403T153000Z`, `DURATION:PT0S` | 2:30 to 2:30 | 2:30 to `02:30:00+10:00` |
+| 2:30 by the rule, the series' `DTEND` at 3:30 on 28 March | `20270403T153000Z` to `20270403T153000Z` | 2:30 to 2:30 | 2:30 to 2:30 |
+
+- **A start in the repeated hour is taken as the first pass**, edited or not.
+- **A length that ends in the second pass is listed an hour short**, below zero for the 30 minutes. The
+  end written out at 3:30 on 4 April, after both passes, is listed at its real time.
+- **`+10:00` marks an end in the second pass.** `list_calendar_events` gave none.
+- The other occurrences of the series at 2:30 were listed an hour long.
 
 ### A rule that ends before the series starts
 

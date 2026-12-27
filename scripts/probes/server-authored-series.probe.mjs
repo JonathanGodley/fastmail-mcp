@@ -2315,11 +2315,11 @@ const editedAt = (name, start, rule = 'RRULE:FREQ=WEEKLY;COUNT=6') => ({
   blocks: [[START, 'DURATION:PT1H', rule], [clockLine('DTSTART', start), 'DURATION:PT1H', clockLine('RECURRENCE-ID', '20270128T090000')]],
 });
 /** The same in a series at 9:00 from another date, its third occurrence the edited one. */
-const editedNear = (name, first, start) => {
+const editedNear = (name, first, start, length = 'DURATION:PT1H') => {
   const [begins, named] = [0, 14].map(days => `${addDays(first, days).replaceAll('-', '')}T090000`);
   return {
     name, occurrence: isoOf(keyOf(clockLine('RECURRENCE-ID', named))),
-    blocks: [[clockLine('DTSTART', begins), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=6'], [clockLine('DTSTART', start), 'DURATION:PT1H', clockLine('RECURRENCE-ID', named)]],
+    blocks: [[clockLine('DTSTART', begins), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=6'], [clockLine('DTSTART', start), length, clockLine('RECURRENCE-ID', named)]],
   };
 };
 const editedDay = (name, ...start) => ({
@@ -2366,6 +2366,21 @@ const IMPOSSIBLE = [
   ['a series with no zone, the occurrence of 28 January at 25:00', {
     name: 'S13', definition: [], occurrence: '2027-01-28T09:00:00',
     blocks: [['DTSTART:20270107T090000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=6'], ['DTSTART:20270128T250000', 'DURATION:PT1H', 'RECURRENCE-ID:20270128T090000']],
+  }],
+  // Sydney's clocks give 2:00 to 3:00 twice on 4 April 2027.
+  ['as S7, stored at 2:30 on 4 April itself', editedNear('S14', '2027-03-18', '20270404T023000')],
+  ['as S14, at 2:45 for 30 minutes, ending at 2:15 in the second pass', editedNear('S15', '2027-03-18', '20270404T024500', 'DURATION:PT30M')],
+  ['as S14, with an end of 3:30 in place of the length', editedNear('S16', '2027-03-18', '20270404T023000', clockLine('DTEND', '20270404T033000'))],
+  ['as S14, at 1:30 for 90 minutes, ending at 2:00 in the second pass', editedNear('S17', '2027-03-18', '20270404T013000', 'DURATION:PT90M')],
+  ['the occurrence of 28 January at 25:00 in a zone named UTC', {
+    name: 'S18', occurrence: '2027-01-27T22:00:00Z',
+    blocks: [[START, 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=6'], ['DTSTART;TZID=UTC:20270128T250000', 'DURATION:PT1H', clockLine('RECURRENCE-ID', '20270128T090000')]],
+  }],
+  ['an unedited series at 2:30, whose second occurrence is on 4 April', {
+    ...single('S19', clockLine('DTSTART', '20270328T023000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=4'), occurrence: '2027-04-03T15:30:00Z',
+  }],
+  ['the same, with an end of 3:30 in place of the length', {
+    ...single('S20', clockLine('DTSTART', '20270328T023000'), clockLine('DTEND', '20270328T033000'), 'RRULE:FREQ=WEEKLY;COUNT=4'), occurrence: '2027-04-03T15:30:00Z',
   }],
   ['an all-day series, the occurrence of 28 January on 30 February', editedDay('A1', 'DTSTART;VALUE=DATE:20270230')],
   ['the same, untimed at midnight on day 30 of month 13', editedDay('A2', 'DTSTART:20271330T000000', UNTIMED)],
