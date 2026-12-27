@@ -273,6 +273,29 @@ describe('an unedited occurrence that starts in the first pass of a repeated hou
     }
   });
 
+  it('may be gone from the record as an edited one where it is changed back to what the series gives, and only then', async () => {
+    const edited = (length: string, title: string, start = PLAIN) => vevent(at('RECURRENCE-ID', '20270404T023000'), start, `DURATION:${length}`, `SUMMARY:${title}`, 'SEQUENCE:3', ...GUEST);
+    const back = { title: 'Planning' };
+    for (const series of BOTH) {
+      const withGuests = inserted(series, ...GUEST);
+      for (const [stored, fields, says] of [
+        [edited('PT1H', 'Offsite'), back, /^Calendar event updated\./],
+        [edited('PT1H', 'Offsite'), { title: 'New' }, /^Not confirmed: /],
+        [edited('PT1H', 'Offsite'), { ...back, transparency: 'free' }, /^Not confirmed: /],
+        [inserted(edited('PT1H', 'Offsite'), 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:bob@example.com'), back, /^Not confirmed: /],
+        [edited('PT45M', 'Offsite'), back, /^Not as asked: /],
+        [edited('PT1H', 'Offsite', at('DTSTART', '20270404T021500')), back, /^Not confirmed: /],
+      ] as Array<[string[], UpdateEventFields, RegExp]>) {
+        const { client, writes } = makeSeriesServer(record([withGuests, stored]), {
+          starts: SUNDAYS,
+          onRead: (sent, urls) => (sent.length === 0 ? undefined : { body: multistatus(resp(new URL(urls[0]).pathname, dataProp(record([withGuests])))) }),
+        });
+        assert.match(await update({ occurrence: SUNDAY, notify: true, ...fields })(client), says, JSON.stringify([property(stored, 'DTSTART'), property(stored, 'DURATION'), fields]));
+        assert.equal(writes.length, 1);
+      }
+    }
+  });
+
   it('is reported as unchanged where a move of it to a zone that repeats no hour was refused, or gave an error', async () => {
     const toTokyo = { start: '2027-04-05T10:00:00', end: '2027-04-05T11:00:00', timeZone: 'Asia/Tokyo' };
     const tokyo = (name: string, clock: string) => `${name};TZID=Asia/Tokyo:${clock}`;

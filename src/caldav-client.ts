@@ -8572,6 +8572,12 @@ function receivedDeleteMail(
   return { isOn: outcome.notify, outcome, isReceived: true, plan: receivedPlan(blocks, isOwn, outcome, end) };
 }
 
+/** Whether an edited block says only what `series` gives its occurrence: its start, the length, and what `contentOf` reads. */
+function saysAsSeries(block: string, series: string, contentOf: (block: string) => string): boolean {
+  const [start, name] = ['DTSTART', 'RECURRENCE-ID'].map(property => parseAllICalProperties(block, property)[0]);
+  return isWrittenAlike(start, name) && sameLength(block, series) && contentOf(block) === contentOf(series);
+}
+
 /**
  * Whether a record read back holds what a write to an invitation changed, and the rest of the
  * event. Judged by this account's answer and not by the whole of its line: the server and the web
@@ -8589,9 +8595,7 @@ const holdsInvitation = (isOwn: IsOwn) => (held: string, written: string, login:
   const series = byName.get(undefined);
   return series !== undefined && extractVEventBlocks(written).every((block) => {
     const is = byName.get(nameOf(block));
-    if (is !== undefined) return state(is) === state(block);
-    const [start, name] = ['DTSTART', 'RECURRENCE-ID'].map(property => parseAllICalProperties(block, property)[0]);
-    return isWrittenAlike(start, name) && sameLength(block, series) && ownPart(block) === ownPart(series);
+    return is !== undefined ? state(is) === state(block) : saysAsSeries(block, series, ownPart);
   });
 };
 
@@ -9447,10 +9451,18 @@ const isSameListing = (before: Map<string, string>, after: Map<string, string>) 
 /** What a reading after a write to one occurrence found: how it differs from what was asked for, and whether it is the reading from before. */
 type OccurrenceCheck = { mismatch?: string; isUnchanged?: boolean } | { unusable: string };
 
-/** `seen` of an occurrence just written, but where nothing differs and `record` has no block for it: its end was then taken from the series. */
-const heldAsEdited = (record: string, target: OccurrenceKey, seen: { mismatch?: string; isUnchanged: boolean }): OccurrenceCheck =>
-  (seen.mismatch !== undefined || extractVEventBlocks(record).some(block => hasRecurrenceId(block) && isNamed(block, expandedMs(target))) ? seen
-    : { unusable: 'the record read back does not hold that occurrence as an edited one' });
+/**
+ * `seen` of an occurrence just written as `block`, but where nothing differs and `record` has no
+ * block for it: its end was then taken from the series, which stands only where `block` says what
+ * the series does, since such a block may be gone (see `holdsInvitation`).
+ */
+function heldAsEdited(record: string, target: OccurrenceKey, block: string, login: string, seen: { mismatch?: string; isUnchanged: boolean }): OccurrenceCheck {
+  const content = (of: string) => [...['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(of, name)), ...peopleState(of), quietState(of, login)].join('\n');
+  const held = extractVEventBlocks(record);
+  const series = held.find(of => !hasRecurrenceId(of));
+  const isHeld = held.some(of => hasRecurrenceId(of) && isNamed(of, expandedMs(target))) || (series !== undefined && saysAsSeries(block, series, content));
+  return seen.mismatch !== undefined || isHeld ? seen : { unusable: 'the record read back does not hold that occurrence as an edited one' };
+}
 
 /** What became of a write to one occurrence. `unchanged` is only for one that gave an error; `now` says how an undone one left the series. */
 type SettledOccurrence =
@@ -11179,7 +11191,7 @@ export class CalDAVCalendarClient {
         if (textAsStored(held) === textAsStored(previousICalendar)) return { mismatch: 'does not show the change on it', isUnchanged: true };
         return { unusable: 'what the calendar server now holds is neither the series as it was nor what was asked for' };
       }
-      return heldAsEdited(after.record, resolved.target, { mismatch, isUnchanged: isSameListing(before, after.shown) });
+      return heldAsEdited(after.record, resolved.target, block, username, { mismatch, isUnchanged: isSameListing(before, after.shown) });
     };
     const settled = await this.settleOccurrenceWrite(client, match, data, 'change', mail, check);
     const failed = (message: string) => new SeriesWriteError(message, wholeRecord(previousICalendar));
