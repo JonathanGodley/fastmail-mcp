@@ -297,7 +297,7 @@ describe('deleting a whole repeating invitation', () => {
   it('a rule this server cannot step has ended once its end date is past, and otherwise its end cannot be told', async () => {
     const ruled = (rule: string, ...more: string[]) => [invited('ACCEPTED', ...more).map(line => line.replace('RRULE:FREQ=WEEKLY', `RRULE:${rule}`).replace('20270107', '20260930')).filter(line => !line.startsWith('EXDATE'))];
     const past = ruled('FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20261115T000000Z');
-    for (const ended of [past, ruled(' UNTIL=20261115T000000Z;FREQ=MONTHLY;BYMONTHDAY=-1'), ruled('FREQ=MONTHLY;BYMONTHDAY=-1; UNTIL=20261115T000000Z')]) {
+    for (const ended of [past, ruled(' UNTIL=20261115T000000Z;FREQ=MONTHLY;BYMONTHDAY=-1'), ruled('FREQ=MONTHLY;BYMONTHDAY=-1; UNTIL=20261115T000000Z'), ruled('FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL= 20261115T000000Z')]) {
       assert.deepEqual(await mailsBy(ended).then(r => [r.mails, r.reason]), [false, 'series-ended']);
     }
     await assert.rejects(server(past).client.respondToCalendarEvent(UID, 'declined', { series: true }), /has already ended/);

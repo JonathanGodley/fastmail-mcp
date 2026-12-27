@@ -576,6 +576,11 @@ describe('update_calendar_event series: a move', () => {
     await assert.rejects(client.updateCalendarEvent(UID, { title, timeZone: 'floating' }), /timeZone was supplied \('floating'\) but neither start nor end was/);
   });
 
+  it('an exclusion in UTC with the digits of the series\' own clock moves as the moment it is', async () => {
+    const { blocks } = await changeAll(record([swapped(SERIES, { EXDATE: 'EXDATE:20270121T090000Z' })]), { start: '2027-01-07T10:00:00' });
+    assert.ok(blocks[0].some(line => /^EXDATE.*:20270121T(100000Z|210000)$/.test(line)), blocks[0].join('\n'));
+  });
+
   it('a zone change keeps an exclusion and an edited occurrence on a day the old zone skipped on their own date', async () => {
     // Samoa had no 30 December 2011.
     const apia = (name: string, value: string) => `${name};TZID=Pacific/Apia:${value}`;
