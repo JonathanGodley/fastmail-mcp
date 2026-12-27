@@ -1,13 +1,13 @@
-// An edited occurrence stored at a time that does not exist, such as 30 February or 25:00: the
-// calendar server lists it at the time that counts on to, and so do the calls that read, change,
-// delete and answer it (#146). One whose start the server does not count on cannot be read.
+// An edited occurrence stored at a time that does not exist, such as 30 February or 25:00: in a
+// named time zone the calendar server lists it at the time that counts on to, and so do the calls
+// that read, change, delete and answer it (#146). In any other form its start cannot be read.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { approvalPreview, type PreviewSources } from './approval-preview.js';
 import { deleteCalendarEventContent, updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
-import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
+import { eventBlocks, expand, instant, property } from './testing/caldav-expansion.js';
 import { LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
 import { FOURTH, SERIES, THURSDAYS } from './testing/series-calls.js';
 
@@ -36,12 +36,18 @@ const COUNTED: Array<[stored: string, listed: string]> = [
   [at('DTSTART', '20270128T106000'), '2027-01-28T11:00:00'],
   [at('DTSTART', '20270128T095960'), '2027-01-28T10:00:00'],
   [at('DTSTART', '20271307T090000'), '2028-01-07T09:00:00'],
-  ['DTSTART:20270230T090000Z', '2027-03-02T20:00:00'],
+  [at('DTSTART', '20270014T090000'), '2026-12-14T09:00:00'],
+  [at('DTSTART', '20270200T090000'), '2027-01-31T09:00:00'],
+  [at('DTSTART', '20270114T090060'), '2027-01-14T09:01:00'],
+  [at('DTSTART', '20270114T240000'), '2027-01-15T00:00:00'],
+  [at('DTSTART', '20271002T263000'), '2027-10-03T03:30:00'],
 ];
 
 /** Gives the text of the result, where the tool words one from it. */
 type Call = (client: ReturnType<typeof makeSeriesServer>['client']) => Promise<string>;
-const serve = (blocks: string[][], starts = NINES) => makeSeriesServer(record(blocks), { starts });
+/** Before the first of the times in `COUNTED`, since an event that has ended is not answered. */
+const NOW = Date.parse('2026-12-01T00:00:00Z');
+const serve = (blocks: string[][], starts = NINES) => makeSeriesServer(record(blocks), { starts, now: NOW });
 const messageOf = (call: Promise<unknown>) => call.then(() => assert.fail('the call was not refused'), (err: Error) => err.message);
 /** A call that is accepted and confirmed: the text of its result, and the blocks of its one write. */
 async function done(blocks: string[][], call: Call, starts?: string[]) {
@@ -78,20 +84,15 @@ describe('an edited occurrence stored at a time that does not exist', () => {
   });
 
   it('is read, with its start as stored and its end counted from the time it is listed at', async () => {
-    const floating = weekly('DTSTART:20270107T090000');
-    for (const [clock, ends, inUtc] of [
-      ['20270230T090000', '2027-03-02T10:00:00', '2027-03-02T21:00:00'], ['20270128T250000', '2027-01-29T02:00:00', '2027-01-29T13:00:00'],
-      ['20270128T106000', '2027-01-28T12:00:00', '2027-01-28T23:00:00'], ['20271307T090000', '2028-01-07T10:00:00', '2028-01-07T21:00:00'],
+    for (const [clock, start, end] of [
+      ['20270230T090000', '2027-02-30T09:00:00', '2027-03-02T10:00:00'], ['20270128T250000', '2027-01-28T25:00:00', '2027-01-29T02:00:00'],
+      ['20270128T106000', '2027-01-28T10:60:00', '2027-01-28T12:00:00'], ['20271307T090000', '2027-13-07T09:00:00', '2028-01-07T10:00:00'],
+      ['20270014T090000', '2027-00-14T09:00:00', '2026-12-14T10:00:00'], ['20270200T090000', '2027-02-00T09:00:00', '2027-01-31T10:00:00'],
+      ['20270114T090060', '2027-01-14T09:00:60', '2027-01-14T10:01:00'], ['20270114T240000', '2027-01-14T24:00:00', '2027-01-15T01:00:00'],
+      ['20271002T263000', '2027-10-02T26:30:00', '2027-10-03T04:30:00'],
     ]) {
-      const start = clock.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)$/, '$1-$2-$3T$4:$5:$6');
-      for (const [blocks, shown, end] of [
-        [[NINE, own(NAME, at('DTSTART', clock))], start, ends],
-        [[NINE, own(NAME, `DTSTART:${clock}Z`)], `${start}Z`, inUtc],
-        [[floating, own('RECURRENCE-ID:20270128T090000', `DTSTART:${clock}`)], start, ends],
-      ] as const) {
-        const { event } = await serve([...blocks]).client.getCalendarEventById(UID, FOURTH);
-        assert.deepEqual([event.title, event.start, event.end], ['Offsite', shown, end]);
-      }
+      const { event } = await serve([NINE, own(NAME, at('DTSTART', clock))]).client.getCalendarEventById(UID, FOURTH);
+      assert.deepEqual([event.title, event.start, event.end], ['Offsite', start, end]);
     }
   });
 
@@ -117,20 +118,14 @@ describe('an edited occurrence stored at a time that does not exist', () => {
   });
 
   it('is refused an end that is not after the time it is listed at, in a dry run too', async () => {
-    const floating = weekly('DTSTART:20270107T090000', 'FREQ=WEEKLY', ...GUEST);
-    const name = 'RECURRENCE-ID:20270128T090000';
-    const cases: Array<[master: string[], own: string[], ends: string[], says: string]> = [
-      [NINE, own(NAME, 'DTSTART:20270127T350000Z'), ['2027-01-28T13:00:00', '2027-01-28T22:00:00'], '"2027-01-28T22:00:00" (stored as 2027-01-27T35:00:00Z)'],
-      [NINE, own(NAME, 'DTSTART:20270128T250000Z'), ['2027-01-29T11:30:00'], '"2027-01-29T12:00:00" (stored as 2027-01-28T25:00:00Z)'],
-      [floating, own(name, 'DTSTART:20261414T090000'), ['2027-01-28T13:00:00', '2027-02-14T09:00:00'], '"2027-02-14T09:00:00" (stored as 2026-14-14T09:00:00)'],
-      [floating, own(name, 'DTSTART:20270128T250000'), ['2027-01-29T00:30:00'], '"2027-01-29T01:00:00" (stored as 2027-01-28T25:00:00)'],
-      [floating, own(name, 'DTSTART:20270230T090000'), ['2027-03-01T09:00:00'], '"2027-03-02T09:00:00" (stored as 2027-02-30T09:00:00)'],
-      [NINE, own(NAME, at('DTSTART', '20270230T090000')), ['2027-03-01T09:00:00'], '"2027-03-02T09:00:00" (stored as 2027-02-30T09:00:00 in time zone "Australia/Sydney")'],
+    const cases: Array<[clock: string, ends: string[], says: string]> = [
+      ['20270230T090000', ['2027-03-01T09:00:00', '2027-03-02T09:00:00'], '"2027-03-02T09:00:00" (stored as 2027-02-30T09:00:00 in time zone "Australia/Sydney")'],
+      ['20270128T250000', ['2027-01-29T00:30:00'], '"2027-01-29T01:00:00" (stored as 2027-01-28T25:00:00 in time zone "Australia/Sydney")'],
     ];
-    for (const [master, block, ends, says] of cases) {
+    for (const [clock, ends, says] of cases) {
       for (const end of ends) {
         for (const dryRun of [false, true]) {
-          const { client, writes } = serve([master, block]);
+          const { client, writes } = serve([NINE, own(NAME, at('DTSTART', clock))]);
           const message = await messageOf(client.updateCalendarEvent(UID, { occurrence: FOURTH, end }, { dryRun }));
           assert.ok(message.startsWith(`end must be later than start \u2014 the stored start ${says} is not before end "${end}"`), message);
           assert.equal(writes.length, 0);
@@ -203,16 +198,6 @@ describe('an edited occurrence stored at a time that does not exist', () => {
     const { sent } = await done([NINE, own(NAME, at('DTSTART', '20270230T090000'))], update({ series: true, start: '2027-01-07', end: '2027-01-08' }));
     assert.equal(property(sent[1], 'DTSTART'), 'DTSTART:20270302T090000');
   });
-
-  it('is counted on in a series with no time zone too', async () => {
-    const blocks = [weekly('DTSTART:20270107T090000'), own('RECURRENCE-ID:20270128T090000', 'DTSTART:20270128T250000')];
-    assert.equal((await serve(blocks).client.planCalendarDelete(UID, undefined, undefined, FOURTH)).occurrence!.now, '2027-01-29T01:00:00');
-    await done(blocks, remove());
-    const longer = await done(blocks, update({ occurrence: FOURTH, end: '2027-01-29T04:00:00' }));
-    assert.deepEqual(timesOf(longer.sent[1]), ['DTSTART:20270128T250000', 'DURATION:PT3H']);
-    const { sent } = await done(blocks, update({ series: true, end: '2027-01-07T12:00:00' }));
-    assert.equal(property(sent[1], 'DURATION'), 'DURATION:PT3H');
-  });
 });
 
 describe('an edited occurrence whose own start the calendar server does not count on', () => {
@@ -220,7 +205,8 @@ describe('an edited occurrence whose own start the calendar server does not coun
   const DAYS = THURSDAYS.map(start => start.slice(0, 8));
   const onDay = (start: string, ...lines: string[]) => vevent('RECURRENCE-ID;VALUE=DATE:20270128', start, 'DURATION:P1D', 'SUMMARY:Offsite', 'SEQUENCE:3', ...lines);
   const UNTIMED = 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE';
-  /** Each with a start the stand-in server can place, to list it at. */
+  const FLOATING = weekly('DTSTART:20270107T090000');
+  /** Each with a start the stand-in server can place, to list it at. One in UTC gets no date, and a length counted from 1970 to its end (measured). */
   const UNREAD: Array<[blocks: string[][], start: string, listed: string, occurrence: string]> = [
     [[CAMP, onDay('DTSTART;VALUE=DATE:20270230')], 'DTSTART;VALUE=DATE:20270230', 'DTSTART;VALUE=DATE:20270128', '2027-01-28'],
     [[CAMP, onDay('DTSTART;VALUE=DATE:20270128T250000')], 'DTSTART;VALUE=DATE:20270128T250000', 'DTSTART;VALUE=DATE:20270128', '2027-01-28'],
@@ -228,6 +214,8 @@ describe('an edited occurrence whose own start the calendar server does not coun
       [[CAMP, onDay(`DTSTART:${clock}`, UNTIMED)], `DTSTART:${clock}`, 'DTSTART:20270128T000000', '2027-01-28']),
     ...[at('DTSTART', 'SOON'), 'DTSTART:', 'DTSTART:20270128T093000', 'DTSTART;TZID=Nowhere/Land:20270128T093000'].map((start): [string[][], string, string, string] =>
       [[SERIES, own(NAME, start)], start, at('DTSTART', '20270128T093000'), FOURTH]),
+    ...[['DTSTART:20270113T350000Z', '20270114T110000Z'], ['DTSTART:20270230T090000Z', '20270302T090000Z'], ['DTSTART:20270128T250000', '20270129T010000Z']].flatMap(([start, listed]) =>
+      [[SERIES, own(NAME, start)], [FLOATING, own('RECURRENCE-ID:20270128T090000', start)]].map((blocks): [string[][], string, string, string] => [blocks, start, `DTSTART:${listed}`, FOURTH])),
   ];
   const starts = (occurrence: string) => (occurrence.length === 10 ? DAYS : THURSDAYS);
   function listing(blocks: string[][], start: string, listed: string, occurrence: string) {
@@ -237,29 +225,37 @@ describe('an edited occurrence whose own start the calendar server does not coun
     dav.fetchCalendarObjects = async (p: any) => {
       if (!p.expand) return plain(p);
       const [{ data, url, etag }] = await plain({});
-      const shown = expand(data.replace(`\r\n${start}\r\n`, `\r\n${listed}\r\n`), starts(occurrence), Date.parse(p.timeRange.start), Date.parse(p.timeRange.end));
+      const placed = expand(data.replace(`\r\n${start}\r\n`, `\r\n${listed}\r\n`), starts(occurrence), Date.parse(p.timeRange.start), Date.parse(p.timeRange.end));
+      const shown = !listed.endsWith('Z') ? placed : placed.map(block => (!block.includes(listed) ? block
+        : block.map(line => (line.startsWith('DTSTART') ? 'DTSTART:00000000T000000' : line.startsWith('DTEND') ? `DURATION:PT${instant(line) / 1000}S` : line))));
       return shown.length === 0 ? [] : [{ data: record(shown, []), url, etag }];
     };
     return made;
   }
 
   it('is refused for a read, a change, a delete and an answer, saying what is wrong', async () => {
+    const WHY = 'that occurrence has been edited, and its own start cannot be read.';
+    const [told, expected]: string[][] = [[], []];
     for (const [blocks, start, listed, occurrence] of UNREAD) {
-      const calls: Array<[Call, string]> = [
-        [async client => JSON.stringify(await client.getCalendarEventById(UID, occurrence)), 'read here: that occurrence has been edited, and its own start cannot be read.'],
-        [remove(occurrence), 'deleted here: that occurrence has been edited, and its own start cannot be read. Nothing was deleted.'],
-        [update({ occurrence, title: 'New' }), 'changed here: that occurrence has been edited, and its own start cannot be read. Nothing was changed.'],
-        [update({ occurrence, ...(occurrence.length === 10 ? { start: '2027-01-29', end: '2027-01-30' } : AT_TWO) }), 'changed here: that occurrence has been edited, and its own start cannot be read. Nothing was changed.'],
+      const calls: Array<[name: string, call: Call, message: string, stored?: string[][]]> = [
+        ['read', async client => JSON.stringify(await client.getCalendarEventById(UID, occurrence)), ` cannot be read here: ${WHY}`],
+        ['delete', remove(occurrence), ` cannot be deleted here: ${WHY} Nothing was deleted.`],
+        ['title', update({ occurrence, title: 'New' }), ` cannot be changed here: ${WHY} Nothing was changed.`],
+        ['times', update({ occurrence, ...(occurrence.length === 10 ? { start: '2027-01-29', end: '2027-01-30' } : AT_TWO) }), ` cannot be changed here: ${WHY} Nothing was changed.`],
+        ['title from it on', update({ fromOccurrence: occurrence, title: 'New' }), ` and every later one cannot be changed here: ${WHY} Nothing was changed.`],
+        ['delete from it on', async client => JSON.stringify(await client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: occurrence })),
+          ` and every later one cannot be deleted here: ${WHY} Nothing was deleted.`],
+        ['answer', async client => JSON.stringify(await client.respondToCalendarEvent(UID, 'accepted', { occurrence })), ` cannot be answered here: ${WHY} Nothing was answered.`,
+          blocks.map(block => inserted(block, ...INVITED))],
       ];
-      for (const [call, message] of calls) {
-        const { client, writes } = listing(blocks, start, listed, occurrence);
-        assert.equal(await messageOf(call(client)), `"Planning" is a repeating event, but one occurrence of it cannot be ${message}`, start);
-        assert.equal(writes.length, 0);
+      for (const [name, call, message, stored = blocks] of calls) {
+        const { client, writes } = listing(stored, start, listed, occurrence);
+        const answer = await call(client).then(() => 'accepted', (err: Error) => err.message);
+        told.push(`${start}, ${name}, ${writes.length} writes: ${answer}`);
+        expected.push(`${start}, ${name}, 0 writes: "Planning" is a repeating event, but one occurrence of it${message}`);
       }
-      const invited = listing(blocks.map(block => inserted(block, ...INVITED)), start, listed, occurrence);
-      assert.equal(await messageOf(invited.client.respondToCalendarEvent(UID, 'accepted', { occurrence })),
-        '"Planning" is a repeating event, but one occurrence of it cannot be answered here: that occurrence has been edited, and its own start cannot be read. Nothing was answered.', start);
     }
+    assert.deepEqual(told, expected);
   });
 
   it('is told by how it is stored, and not by the kind of series alone', async () => {
@@ -269,11 +265,11 @@ describe('an edited occurrence whose own start the calendar server does not coun
     const daily: UpdateEventFields = { recurrenceRule: { frequency: 'daily' } };
     for (const [blocks, start, occurrence, isRead, stops] of [
       [allDay(at('DTSTART', '20270230T090000')), at('DTSTART', '20270230T090000'), '2027-01-28', true, false],
-      [allDay('DTSTART:20270230T090000Z'), 'DTSTART:20270230T090000Z', '2027-01-28', true, false],
+      [allDay('DTSTART:20270230T090000Z'), 'DTSTART:20270230T090000Z', '2027-01-28', false, true],
       [timed('DTSTART;VALUE=DATE:20270230'), 'DTSTART;VALUE=DATE:20270230', FOURTH, false, true],
       [allDay('DTSTART:20270130T100000'), 'DTSTART:20270130T100000', '2027-01-28', false, false],
-      [allDay('DTSTART:20270230T100000'), 'DTSTART:20270230T100000', '2027-01-28', false, false],
-      [allDay('DTSTART:20270128T250000'), 'DTSTART:20270128T250000', '2027-01-28', false, false],
+      [allDay('DTSTART:20270230T100000'), 'DTSTART:20270230T100000', '2027-01-28', false, true],
+      [allDay('DTSTART:20270128T250000'), 'DTSTART:20270128T250000', '2027-01-28', false, true],
     ] as Array<[string[][], string, string, boolean, boolean]>) {
       const server = () => (isRead ? serve(blocks, starts(occurrence)) : listing(blocks, start, occurrence.length === 10 ? 'DTSTART;VALUE=DATE:20270129' : at('DTSTART', '20270128T093000'), occurrence));
       const calls: Call[] = [async client => JSON.stringify(await client.getCalendarEventById(UID, occurrence)), update({ occurrence, title: 'New' }), remove(occurrence)];
@@ -284,7 +280,7 @@ describe('an edited occurrence whose own start the calendar server does not coun
       for (const fields of [occurrence.length === 10 ? DATED : { start: '2027-01-07T10:30:00' }, daily]) {
         const { client, writes } = server();
         const call = update({ series: true, ...fields })(client);
-        if (stops) assert.match(await messageOf(call), /: the start of the edited occurrence of 2027-01-28T09:00:00 cannot be placed among the series' occurrences, /);
+        if (stops) assert.match(await messageOf(call), /: the start of the edited occurrence of 2027-01-28(T09:00:00)? cannot be placed among the series' occurrences, /);
         else await call;
         assert.equal(writes.length, stops ? 0 : 1, start);
       }
@@ -319,8 +315,14 @@ describe('an edited occurrence whose own start the calendar server does not coun
     assert.equal(JSON.parse(item.text).hookSpecificOutput.updatedInput['2_when'], '2027-01-28T25:00:00');
   });
 
+  it('has an end where it is in a zone this server cannot resolve and is stored without its series', async () => {
+    const block = vevent(NAME, 'DTSTART;TZID=Nowhere/Land:20270128T250000', 'DURATION:PT1H', 'SUMMARY:Offsite');
+    const { event } = await serve([block]).client.getCalendarEventById(UID);
+    assert.deepEqual([event.start, event.end], ['2027-01-28T25:00:00', '2027-01-29T02:00:00']);
+  });
+
   it('is what a series is refused a switch between all-day and timed for', async () => {
-    for (const [blocks, start, listed, occurrence] of UNREAD.filter(([, start]) => start !== 'DTSTART:20270128T093000')) {
+    for (const [blocks, start, listed, occurrence] of UNREAD.filter(([[series], start]) => series !== FLOATING && start !== 'DTSTART:20270128T093000')) {
       const fields = occurrence.length === 10 ? { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' } : { start: '2027-01-07', end: '2027-01-08' };
       assert.match(await messageOf(update({ series: true, ...fields })(listing(blocks, start, listed, occurrence).client)),
         /: the start of the edited occurrence of 2027-01-28(T09:00:00)? cannot be read\. Nothing was changed\.$/, start);

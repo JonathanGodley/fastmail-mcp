@@ -1002,16 +1002,16 @@ function expandedStart(block: string, isFloating: boolean): OccurrenceKey | unde
 /**
  * A block's DTSTART line, with the time of an edited occurrence that does not exist (30 February,
  * 25:00) written as the one it counts on to, which is where the server lists it (measured). The
- * server does not count on a date, a clock an all-day occurrence is stored as, or a series' own
- * start, so those are as stored.
+ * server counts on only a time in a named zone, and not a series' own start, so any other is as
+ * stored.
  */
 function startLineOf(block: string): string | undefined {
   const line = parseAllICalProperties(block, 'DTSTART')[0];
   if (line === undefined || !hasRecurrenceId(block)) return line;
   const value = lineValue(line);
-  if (!/^\d{8}T\d{6}Z?$/.test(value) || isStoredTime(value) || describeDateProperty(line).frame === 'date' || isDayStoredAsClock(block)) return line;
+  if (!/^\d{8}T\d{6}$/.test(value) || isStoredTime(value) || describeDateProperty(line).frame !== 'zoned') return line;
   const real = formatWallClockIso(msFromICalDateTime(value)).replace(/[-:]/g, '');
-  return `${line.slice(0, findValueBoundary(line) + 1)}${real}${value.slice(15)}`;
+  return `${line.slice(0, findValueBoundary(line) + 1)}${real}`;
 }
 
 /**

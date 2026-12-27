@@ -1596,6 +1596,7 @@ date in none of these: the edited occurrence replaced it.
   start as stored, beside an end counted from where it rolls to.
 - **A clock with no named zone loses its date**, whether untimed, in UTC or with no zone. Each length,
   counted from 1 January 1970, ends where the occurrence would if its start did roll over.
+  `get_calendar_event` now refuses all of them: the rows in UTC and with no zone were read before it did.
 - **An hour from the first pass of a repeated hour is listed with no length.** That was measured on the
   start of 3 April only.
 - **A rolled-over start hides the series' own at that moment.** On a series of every weekday, whose own
