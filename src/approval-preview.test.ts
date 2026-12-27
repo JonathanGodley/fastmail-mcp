@@ -107,6 +107,7 @@ function sources(stub: Stub = {}): PreviewSources {
       getCalendars: async () => ({
         calendars: [{ id: 'https://cal.example.com/home/', displayName: 'Work' }, { id: 'https://cal.example.com/work/', displayName: 'Home' }],
       }),
+      findCalendarObjectByUID: async () => ({ matches: [], addressed: false, unreadable: [], brokenCollections: [] }),
       getCalendarEventById: async () => ({
         event: stub.event
           ?? { id: 'e1', url: 'u', title: 'Lunch', start: '2026-01-15T12:00', end: '2026-01-15T13:00', participants: [SAM] },

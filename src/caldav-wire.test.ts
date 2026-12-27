@@ -83,8 +83,8 @@ describe('CalDAV reads through tsdav\'s own parse (#239)', () => {
     assert.equal(result.event.title, 'Solo');
     assert.deepEqual(server.requests.map(r => [r.kind, r.url]), [
       ['query', PERSONAL],
-      ['multiget', PERSONAL],
       ['query', WORK],
+      ['multiget', PERSONAL],
     ]);
   });
 });
