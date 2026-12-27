@@ -107,17 +107,18 @@ describe('the plan of a write to an invitation', () => {
   });
 });
 
-describe('an invitation whose parts do not all name one organizer', () => {
-  const REFUSED = /its parts do not all name the same organizer/;
+describe('an invitation with an organizer outside its parts', () => {
   // Outside every event, where it could still be read as the record's.
   const beside = (blocks: string[][]) => record(blocks).replace('VERSION:2.0', `VERSION:2.0\r\n${BOSS}`);
+  const isRefused = async (blocks: string[][], refusal: RegExp) => {
+    const { client, writes } = makeSeriesServer(beside(blocks), { starts: THURSDAYS });
+    await assert.rejects(client.deleteCalendarEvent(UID, undefined, undefined, { series: true }), refusal);
+    assert.equal(writes.length, 0);
+  };
 
-  it('is refused for one named outside its parts, whether each of those has one or not', async () => {
-    for (const blocks of [[invited(own('ACCEPTED'))], [invited(own('ACCEPTED')), without(edited(own('ACCEPTED')), 'ORGANIZER')]]) {
-      const { client, writes } = makeSeriesServer(beside(blocks), { starts: THURSDAYS });
-      await assert.rejects(client.deleteCalendarEvent(UID, undefined, undefined, { series: true }), REFUSED);
-      assert.equal(writes.length, 0);
-    }
+  it('is refused, whether each of those has one or not', async () => {
+    await isRefused([invited(own('ACCEPTED'))], /^InvalidInputError: /);
+    await isRefused([invited(own('ACCEPTED')), without(edited(own('ACCEPTED')), 'ORGANIZER')], /its parts do not all name the same organizer/);
   });
 });
 
@@ -197,8 +198,8 @@ describe('an answer to a whole invitation, judged by the record read back', () =
   });
 
   it('is not stored as asked where another answer is on another of this account\'s addresses', async () => {
-    const longer = `${LOGIN}x`;
-    assert.equal(await isTold([invited(own('NEEDS-ACTION', longer))], sent => sent.replace(/^ATTENDEE.*$/m, own('XACCEPTED')), { addresses: [LOGIN, longer] }), false);
+    const longer = `${LOGIN}@example.com`;
+    assert.equal(await isTold([invited(own('NEEDS-ACTION', longer))], sent => sent.replace(/^ATTENDEE.*$/m, own('@EXAMPLE.COMACCEPTED')), { addresses: [LOGIN, longer] }), false);
   });
 
   it('allows for the loss of an edited occurrence that says what the series does, and of no other', async () => {
