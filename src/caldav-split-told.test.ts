@@ -80,6 +80,7 @@ describe('a cut that would leave the first occurrence of the new series ending a
   const START = at('DTSTART', '20270107T090000');
   const FORMS: Array<{ what: string; start?: string; end: string; starts?: string[]; from?: string }> = [
     { what: 'an end in UTC', end: 'DTEND:99991231T230000Z' },
+    { what: 'an end in UTC that falls at the first moment past it', end: 'DTEND:99991211T000000Z' },
     { what: 'an end in the series\' zone', end: at('DTEND', '99991231T230000') },
     { what: 'an end in another zone', end: 'DTEND;TZID=America/New_York:99991231T060000' },
     { what: 'a length in days', end: 'DURATION:P2912060D' },
@@ -89,6 +90,7 @@ describe('a cut that would leave the first occurrence of the new series ending a
     { what: 'an all-day series', start: 'DTSTART;VALUE=DATE:20270107', end: 'DTEND;VALUE=DATE:99991231', starts: DATES, from: '2027-01-28' },
     { what: 'an all-day series with a length', start: 'DTSTART;VALUE=DATE:20270107', end: 'DURATION:P2912060D', starts: DATES, from: '2027-01-28' },
   ];
+  const ALL_DAY = FORMS.find(({ what }) => what === 'an all-day series')!;
   const far = ({ start = START, end, starts = THURSDAYS, from = FOURTH }: Omit<typeof FORMS[number], 'what'>) => {
     const listed = with_(ending(start, start.includes('VALUE=DATE') ? 'DURATION:P1D' : 'DURATION:PT1H'), 'RRULE', 'RRULE:FREQ=WEEKLY');
     const { client, writes } = serverOf(record([ending(start, end)]), { starts, lists: record([listed]) });
@@ -163,7 +165,7 @@ describe('a cut that would leave the first occurrence of the new series ending a
   it('takes both a start and an end, and tells of the length there was', async () => {
     for (const [form, given, times, before] of [
       [{ end: 'DTEND:99991231T120000Z' }, { start: '2027-01-28T10:00:00', end: '2027-01-28T11:00:00' }, [at('DTSTART', '20270128T100000'), 'DURATION:PT1H'], '2912071 days 14 hours'],
-      [FORMS[7], { start: '2027-01-28', end: '2027-01-30' }, ['DTSTART;VALUE=DATE:20270128', 'DURATION:P2D'], '2912071 days'],
+      [ALL_DAY, { start: '2027-01-28', end: '2027-01-30' }, ['DTSTART;VALUE=DATE:20270128', 'DURATION:P2D'], '2912071 days'],
     ] as const) {
       const { update, writes } = far(form);
       assert.equal((await update(given)).series!.length!.before, before);
@@ -175,6 +177,9 @@ describe('a cut that would leave the first occurrence of the new series ending a
     const { update, writes } = far({ end: 'DTEND:99991231T120000Z' });
     await update({ start: '2027-01-01T09:00:00' });
     assert.deepEqual(timesIn(writes[0].body), [at('DTSTART', '20270101T090000'), 'DURATION:PT69889718H']);
+    const allDay = far(ALL_DAY);
+    await allDay.update({ start: '2027-01-01' });
+    assert.deepEqual(timesIn(allDay.writes[0].body), ['DTSTART;VALUE=DATE:20270101', 'DURATION:P2912071D']);
   });
 
   it('goes on with an end that is still in the year 9999, in the form it was stored in', async () => {
@@ -196,6 +201,11 @@ describe('a cut that would leave the first occurrence of the new series ending a
     const { update, writes } = far({ end: 'DTEND:99991231T120000Z' });
     assert.deepEqual((await update({ title: 'Planning' })).unchanged, { of: 'series' });
     assert.deepEqual(writes, []);
+    // Its first occurrence was renamed by itself.
+    const own = fourth(AT_ITS_OWN, 'DURATION:PT1H', 'SUMMARY:Offsite');
+    const lists = record([with_(ending(START, 'DURATION:PT1H'), 'RRULE', 'RRULE:FREQ=WEEKLY'), own]);
+    const { unchanged } = await serverOf(record([ending(START, 'DTEND:99991231T120000Z'), own]), { lists }).client.planCalendarUpdate(UID, { fromOccurrence: FOURTH, start: '2027-01-28T09:00:00' });
+    assert.deepEqual(unchanged, { of: 'series' });
   });
 });
 
