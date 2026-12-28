@@ -419,6 +419,15 @@ describe('edit_draft advertises the clearFields enum on its array elements', () 
       assert.deepEqual(schema.properties.sortBy?.enum, [...EMAIL_SORT_VALUES]);
     });
   }
+
+  it('names isFlagged in the isPinned description of list_emails and search_emails', async () => {
+    const silent: string[] = [];
+    for (const tool of ['list_emails', 'search_emails']) {
+      const schema = await toolSchema(tool);
+      if (!schema.properties.isPinned.description.includes('isFlagged')) silent.push(tool);
+    }
+    assert.deepEqual(silent, [], `isPinned does not say which row field shows the mark on: ${silent.join(', ')}`);
+  });
 });
 
 // ---------------------------------------------------------------------------
