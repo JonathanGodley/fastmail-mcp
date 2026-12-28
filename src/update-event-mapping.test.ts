@@ -1,0 +1,132 @@
+// The approval prompt for update_calendar_event plans the write from its own copy of the
+// handler's argument mapping (updateEventFields in approval-preview.ts). If the two differ, a
+// person approves a different write from the one that runs. The copy is observed through a fake
+// calendar; the handler in index.ts cannot be called from a test, so it is read as text, as is
+// the tool's inputSchema, which decides the parameters checked.
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { approvalPreview } from './approval-preview.js';
+import type { PreviewSources } from './approval-preview.js';
+import * as coerce from './coerce.js';
+
+const TOOL = 'update_calendar_event';
+const INDEX_LINES = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'index.ts'), 'utf8').split(/\r?\n/);
+
+/** The parameters the tool's inputSchema declares, without eventId, which names the event and is not a field. */
+function schemaFields(): string[] {
+  const start = INDEX_LINES.findIndex(l => l.trim() === `name: '${TOOL}',`);
+  assert.ok(start >= 0, `found no ${TOOL} entry in the tool list in src/index.ts`);
+  const open = INDEX_LINES.findIndex((l, i) => i > start && l.trim() === 'properties: {');
+  const indentOf = (line: string) => line.search(/\S/);
+  const close = INDEX_LINES.findIndex((l, i) => i > open && l.trim() !== '' && indentOf(l) <= indentOf(INDEX_LINES[open]));
+  const members = INDEX_LINES.slice(open + 1, close)
+    .filter(l => indentOf(l) === indentOf(INDEX_LINES[open]) + 2 && !/^\s*(\/\/|[})])/.test(l));
+  const names = members.map(l => {
+    const name = /^\s*(\w+): /.exec(l)?.[1];
+    assert.ok(name, `cannot read a property name from the ${TOOL} inputSchema line: ${l.trim()}`);
+    return name;
+  }).filter(name => name !== 'eventId');
+  assert.ok(names.length > 0, `read no properties from the ${TOOL} inputSchema`);
+  return names;
+}
+
+/** Each field the handler passes to updateCalendarEvent, with the function it is read through, or null for one passed on as it came. */
+function handlerFields(): Map<string, string | null> {
+  const start = INDEX_LINES.findIndex(l => l.trim().startsWith(`case '${TOOL}':`));
+  assert.ok(start >= 0, `found no ${TOOL} case in src/index.ts`);
+  const end = INDEX_LINES.findIndex((l, i) => i > start && /^\s*case '/.test(l));
+  const code = INDEX_LINES.slice(start, end).filter(l => !l.trimStart().startsWith('//')).join('\n');
+  const names = (list: string | undefined) => (list ?? '').split(',').map(n => n.trim()).filter(Boolean);
+  // Adjacent, so nothing can change `fields` between the two.
+  const passed = names(/const fields = \{([^}]*)\};\s*const result = await davClient\.updateCalendarEvent\(eventId, fields\);/.exec(code)?.[1]);
+  assert.ok(passed.length > 0, `found no \`fields\` object handed to updateCalendarEvent in the ${TOOL} case`);
+  const asPassed = names(/const \{([^}]*)\} = args as any;/.exec(code)?.[1]);
+  const coerced = new Map([...code.matchAll(/const (\w+) = (\w+)\(\(args as any\)\.\1\b/g)].map(m => [m[1], m[2]]));
+  return new Map(passed.map(name => {
+    const reader = asPassed.includes(name) ? null : coerced.get(name);
+    assert.notEqual(reader, undefined, `cannot tell how the ${TOOL} case reads \`${name}\``);
+    return [name, reader!];
+  }));
+}
+
+/** The fields the preview plans a call from, or undefined when it refused the call before planning. */
+async function previewFields(args: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+  let planned: Record<string, unknown> | undefined;
+  const calendar: Partial<ReturnType<PreviewSources['calendar']>> = {
+    findCalendarObjectByUID: async () => ({ matches: [], addressed: false, unreadable: [], brokenCollections: [] }),
+    getCalendarEventById: async () => ({
+      event: { id: 'e1', url: 'u', title: 'Lunch', start: '2026-01-15T12:00', end: '2026-01-15T13:00' },
+      scheduling: { role: 'none', mailed: [], silent: [], ended: false },
+    }),
+    planCalendarUpdate: async (_id, fields) => {
+      planned = { ...fields };
+      return { notify: false, role: 'none', ended: false, endKnown: false, guests: [], unreadableGuests: 0 };
+    },
+  };
+  const unused = () => { throw new Error('not used'); };
+  await approvalPreview(
+    { tool: TOOL, input: JSON.stringify({ eventId: 'e1', ...args }) },
+    { mail: unused, contacts: unused, calendar: () => calendar as ReturnType<PreviewSources['calendar']> },
+  );
+  return planned;
+}
+
+// For each coerced parameter, a value its coercion visibly changes, then one it refuses, which
+// a more lenient reader would let through.
+const COERCED: Record<string, { changed: unknown; refused: unknown }> = {
+  participants: { changed: ['sam@example.com'], refused: [{ email: 'sam@example.com', unknownKey: 'x' }] },
+  clearFields: { changed: 'description,location', refused: [5] },
+};
+
+/** A value of its own for every declared parameter. The preview itself also reads `series` as a boolean. */
+const probeArgs = () => Object.fromEntries(schemaFields().map(name =>
+  [name, COERCED[name]?.changed ?? (name === 'series' ? 'TRUE' : `probe ${name}`)]));
+
+async function plannedFromEveryParameter(): Promise<Record<string, unknown>> {
+  const planned = await previewFields(probeArgs());
+  assert.ok(planned, 'the preview never called planCalendarUpdate, so nothing below was compared');
+  return planned;
+}
+
+describe('update_calendar_event\'s approval prompt plans from the fields its handler writes', () => {
+  it('passes the same field names', async () => {
+    assert.deepEqual(Object.keys(await plannedFromEveryParameter()).sort(), [...handlerFields().keys()].sort(),
+      'the preview (actual) and the handler (expected) pass different fields: bring updateEventFields and the handler into step');
+  });
+
+  it('passes every parameter the inputSchema declares, and no other', async () => {
+    const mapped = new Set([...Object.keys(await plannedFromEveryParameter()), ...handlerFields().keys()]);
+    assert.deepEqual([...mapped].sort(), schemaFields().sort(),
+      'the fields passed (actual) are not the parameters declared (expected)');
+  });
+
+  it('passes an uncoerced parameter on as it came', async () => {
+    const args = probeArgs();
+    const planned = await plannedFromEveryParameter();
+    const plain = [...handlerFields()].filter(([, reader]) => reader === null).map(([name]) => name);
+    const pick = (from: Record<string, unknown>) => Object.fromEntries(plain.map(name => [name, from[name]]));
+    assert.deepEqual(pick(planned), pick(args), 'the preview changes a value the handler passes on as it came');
+  });
+
+  it('reads a coerced parameter as the handler does', async () => {
+    const readers = new Map([...handlerFields()].filter(([, reader]) => reader !== null));
+    assert.deepEqual([...readers.keys()].sort(), Object.keys(COERCED).sort(),
+      'the handler coerces other parameters (actual) than COERCED holds values for (expected)');
+    for (const [name, reader] of readers) {
+      const read = (coerce as Record<string, unknown>)[reader!];
+      assert.ok(typeof read === 'function', `${reader}, which the handler reads ${name} through, is not in coerce.ts`);
+      const { changed, refused } = COERCED[name];
+      for (const value of [changed, refused]) {
+        let expected: unknown = 'refused';
+        try { expected = read(value, name); } catch { /* stays refused */ }
+        const planned = await previewFields({ [name]: value });
+        assert.deepEqual(planned ? planned[name] : 'refused', expected,
+          `the preview (actual) reads ${name} ${JSON.stringify(value)} otherwise than the handler's ${reader} (expected)`);
+      }
+    }
+  });
+});
