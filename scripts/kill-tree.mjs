@@ -8,10 +8,12 @@ import { spawnSync } from 'node:child_process';
 
 export const DETACHED = process.platform !== 'win32';
 
-// Returns why the kill failed, or null. A tree that is already gone is not a failure.
-export function killTree(child) {
+// Returns why the kill failed, or null. A tree that is already gone is not a failure. On Windows
+// only the root is checked after the kill: descendants are not verified, because listing the
+// process tree takes seconds, and far longer on a loaded machine.
+export function killTree(child, { platform = process.platform, taskkill = runTaskkill, isRunning = probe } = {}) {
   if (child.exitCode !== null || child.signalCode !== null) return null;
-  if (DETACHED) {
+  if (platform !== 'win32') {
     try {
       process.kill(-child.pid, 'SIGKILL');
     } catch (e) {
@@ -19,9 +21,22 @@ export function killTree(child) {
     }
     return null;
   }
-  const r = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { encoding: 'utf8' });
-  // taskkill exits 128 when the process is not found.
+  const r = taskkill(child.pid);
+  // taskkill also exits non-zero when a process it was about to kill had already gone.
+  if (r.status === 0 || !isRunning(child.pid)) return null;
   if (r.error) return `taskkill failed: ${r.error.message}`;
-  if (r.status !== 0 && r.status !== 128) return `taskkill /pid ${child.pid} exited ${r.status}: ${(r.stderr || r.stdout).trim()}`;
-  return null;
+  return `taskkill /pid ${child.pid} exited ${r.status}: ${(r.stderr || r.stdout).trim()}`;
+}
+
+function runTaskkill(pid) {
+  return spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { encoding: 'utf8' });
+}
+
+function probe(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code !== 'ESRCH';
+  }
 }
