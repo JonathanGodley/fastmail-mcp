@@ -116,6 +116,7 @@ function compactRow(spec: RowSpec) {
     subject: spec.subject,
     preview: spec.preview,
     hasAttachment: spec.hasAttachment ?? false,
+    'header:List-Unsubscribe': spec.listUnsubscribe ? ` <${spec.listUnsubscribe.join('>, <')}>` : null,
     'header:List-Unsubscribe:asURLs': spec.listUnsubscribe ?? null,
     textBody: [textPart('1', spec.textSize)],
   };
@@ -311,6 +312,7 @@ const SINGLE_EMAIL = {
   subject: 'Community garden: information pack',
   preview: 'Hi Robin, Thanks for coming along to the open day on Saturday. As promised, I’ve attached the information pack for the community garden plots, including the fee schedule and the waiting-list form. A few things that came up on the day:',
   hasAttachment: true,
+  'header:List-Unsubscribe': null,
   'header:List-Unsubscribe:asURLs': null,
   textBody: [{ partId: '1', blobId: 'Gc20a7f1', type: 'text/plain', size: 1312, name: null, disposition: null, cid: null }],
   htmlBody: [{ partId: '2', blobId: 'Gc20a7f2', type: 'text/html', size: 1478, name: null, disposition: null, cid: null }],
