@@ -407,7 +407,8 @@ calendar's default reminders, changed three times in turn:
 | "All day", "This and all future occurrences" from 27 June | A new record: `DTSTART;VALUE=DATE:20120627`, `DURATION:P1D`, `RRULE:FREQ=DAILY`, `TRANSP:TRANSPARENT`, on the all-day default reminders. The original stayed floating and timed, with `RRULE:FREQ=DAILY;UNTIL=20120626T090000Z`: the start of the last occurrence it keeps, on the series' own clock, with a `Z`. The app described it as occurring 114 times |
 | "All day", "All occurrences", on that original | `DTSTART;VALUE=DATE:20120305`, `DURATION:P1D`, `TRANSP:TRANSPARENT`, `RRULE:FREQ=DAILY;UNTIL=20120626T000000Z`, on the all-day default reminders |
 
-Each raised `SEQUENCE` by one on every block of the record changed. In the last of them:
+Each of the two all-day changes raised `SEQUENCE` by one on every block of the record changed. In the last
+of them:
 
 - An occurrence edited in its title alone became `DTSTART;VALUE=DATE:20120310` under
   `RECURRENCE-ID;VALUE=DATE:20120310`, with `P1D`, free, and the all-day default alarm.
@@ -1053,8 +1054,21 @@ delivery status, and a guest who stays on a repeating event.
 **A new time resets the answers** (2026-12-28). On another such event with two `.invalid` guests, one stored
 `…RSVP=FALSE;…;PARTSTAT=ACCEPTED…`, moving the start an hour later in the web app stored both guests as
 `…RSVP=TRUE;…;PARTSTAT=NEEDS-ACTION…` and raised `SEQUENCE` by one. Switching the event to floating time at
-the same clock, which stored a `DTSTART` with no `TZID`, reset them the same way. Whether the app or the
-server does it was not determined; what a time change sent by CalDAV does is still to be measured
+the same clock, which stored a `DTSTART` with no `TZID`, reset them the same way.
+
+**The server does not reset them; the web app's client does.** Measured by probe on 2026-12-29 (`answers`),
+by CalDAV writes as the organiser, with one invented `.invalid` guest stored
+`RSVP=FALSE;PARTSTAT=ACCEPTED`, which the first write stored as sent. Every write was accepted, and read back
+as sent with the answer kept:
+
+- `SEQUENCE` alone raised;
+- start and end an hour later, with the guest lines as read back, and with them as first written;
+- only the end an hour later;
+- only the title;
+- a weekly series moved whole by an hour;
+- one occurrence of a weekly series moved by an hour as a new edited block, the answer kept on both blocks.
+
+So a time change by this server leaves the answers as stored
 ([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)).
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
