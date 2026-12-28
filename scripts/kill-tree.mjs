@@ -9,8 +9,9 @@ import { spawnSync } from 'node:child_process';
 export const DETACHED = process.platform !== 'win32';
 
 // Returns why the kill failed, or null. A tree that is already gone is not a failure. On Windows
-// only the root is checked after the kill: descendants are not verified, because listing the
-// process tree takes seconds, and far longer on a loaded machine.
+// a kill that exits non-zero is checked: the root, and the processes taskkill's output names, must
+// be gone. A descendant it did not name is not checked, because listing the process tree takes
+// seconds, and far longer on a loaded machine.
 export function killTree(child, { platform = process.platform, taskkill = runTaskkill, isRunning = probe } = {}) {
   if (child.exitCode !== null || child.signalCode !== null) return null;
   if (platform !== 'win32') {
@@ -21,11 +22,17 @@ export function killTree(child, { platform = process.platform, taskkill = runTas
     }
     return null;
   }
+  if (child.pid === undefined) return null; // never started
   const r = taskkill(child.pid);
   // taskkill also exits non-zero when a process it was about to kill had already gone.
-  if (r.status === 0 || !isRunning(child.pid)) return null;
+  if (r.status === 0 || ![child.pid, ...namedPids(r)].some((pid) => isRunning(pid))) return null;
   if (r.error) return `taskkill failed: ${r.error.message}`;
   return `taskkill /pid ${child.pid} exited ${r.status}: ${(r.stderr || r.stdout).trim()}`;
+}
+
+// taskkill names each process with its parent, so the root's line names this process.
+function namedPids({ stdout, stderr }) {
+  return [...`${stdout}\n${stderr}`.matchAll(/PID (\d+)/g)].map((m) => Number(m[1])).filter((pid) => pid !== process.pid);
 }
 
 function runTaskkill(pid) {
