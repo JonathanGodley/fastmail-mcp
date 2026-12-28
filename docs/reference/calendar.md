@@ -330,7 +330,7 @@ At most 20 reminders are accepted in one call. Any other key in an entry is refu
 - A call that only adds needs nothing else.
 - A call that would **remove** a stored reminder is refused unless `replaceReminders: true` is passed. The refusal lists the reminders that would go, in the shape above, and changes nothing. With the flag, the response carries a second item, `{"removedReminders": [...]}`, holding each removed reminder as it was stored.
 - `reminders: []` with the flag removes every reminder this server can write.
-- A reminder shown as `unsupported` is never removed here and need not be passed; the response says how many were kept. Remove one in Fastmail.
+- A reminder shown as `unsupported` is never removed here and need not be passed; when the update removes other reminders, the response says how many were kept. Remove one in Fastmail.
 - Leaving `reminders` out leaves the stored reminders alone. `replaceReminders` without `reminders` is refused.
 
 **Changing the reminders of an event that follows its calendar's defaults ends that.** The server stops supplying the defaults to that event, its reminders become the ones stored on it, and the response says so. Nothing here puts an event back on its calendar's defaults except [making a whole series all-day or timed](#making-a-series-all-day-or-timed); otherwise do that in Fastmail. On a repeating event this is judged for each event block by itself: a change to one occurrence ends the defaults for that occurrence alone, and one with `series: true` for the series and for each edited occurrence that takes the new reminders. A list equal to the reminders already there changes nothing, and neither does a change to other fields.
