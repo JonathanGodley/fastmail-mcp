@@ -8688,7 +8688,7 @@ function unsilencedLine(line: string, isSelf: (key: string) => boolean): { key: 
 
 function withCommonName(line: string, name: string): string {
   const split = splitPropertyLine(line)!;
-  return `${[split.head[0], `CN=${quoteParamValue(name)}`, ...split.head.slice(1).filter(p => paramName(p) !== 'CN')].join(';')}:${split.value}`;
+  return `${[split.head[0], ...(name ? [`CN=${quoteParamValue(name)}`] : []), ...split.head.slice(1).filter(p => paramName(p) !== 'CN')].join(';')}:${split.value}`;
 }
 
 /** Whether `notify: true` by itself is a change to `blocks`: it invites a guest marked silent. */
