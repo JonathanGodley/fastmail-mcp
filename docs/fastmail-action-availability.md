@@ -412,7 +412,8 @@ Each raised `SEQUENCE` by one on every block of the record changed. In the last 
   `RECURRENCE-ID;VALUE=DATE:20120310`, with `P1D`, free, and the all-day default alarm.
 - One moved to another time, or to another day at the same time, kept its own start as a floating time:
   `DTSTART:20120306T140000` under `RECURRENCE-ID;VALUE=DATE:20120307`, with `P1D` and free. Its flag was
-  `TRUE`, and its alarm was still the timed default.
+  `TRUE`, and its alarm was still the timed default. The four stored so had
+  `SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE`, and no other block had it.
 - Two edited occurrences that shared the start `20120306T140000` still did. The server's expansion listed
   such a one with `DTSTART:20120306T140000Z` and `DURATION:PT86400S`.
 
