@@ -32,8 +32,7 @@
 //   raw6 <calendarName> watch
 //   guests i-know-this-sends-mail [calendarName], and the same for guests2 and received
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
-//   dump <calendarName> <fromISO> <toISO>, which prints every record titled "MCP-146 app..." in full,
-//   as stored and expanded over that window
+//   dump <calendarName> <fromISO> <toISO>
 //   cleanup
 //   mail <sinceISO> [titlePrefix], which needs neither the calendar nor a build
 //
@@ -3155,7 +3154,7 @@ async function runReceived(client, calendarUrl) {
 
 // --- dump: the records a person made in the web app, in full. Read-only.
 
-/** Every line of a record in stored order, unfolded. A line that names a person can hold a real name. */
+/** A line that names a person can hold a real name, so it is not only redacted. */
 const dumpLines = data => unfold(data).split('\n').map(line => (/^(ORGANIZER|ATTENDEE)[;:]/i.test(line) ? shownPerson(line) : redact(line))).join('\n');
 
 async function runDump(calendarUrl) {
