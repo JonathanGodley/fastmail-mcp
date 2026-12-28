@@ -124,7 +124,7 @@ describe('create_calendar_event notify', () => {
     assert.deepEqual((await create(guests, false)).lines,
       [asked(';CN=Alice', 'alice@example.com', ';SCHEDULE-AGENT=NONE'), asked('', 'bob@example.com', ';SCHEDULE-AGENT=NONE')]);
     const added = await update(ical('e1', organised([MAILED_ALICE])), { participants: guests });
-    assert.deepEqual(added.lines, ['ATTENDEE;CN=Alice:mailto:alice@example.com', asked('', 'bob@example.com')]);
+    assert.deepEqual(added.lines, [MAILED_ALICE, asked('', 'bob@example.com')]);
   });
 
   it('with notify: true writes the same as the default', async () => {
@@ -331,10 +331,24 @@ describe('update_calendar_event participants under notify', () => {
       participants: [{ email: 'alice@example.com', name: 'Alice' }, { email: 'BOB@example.com', name: 'Bob' }, { email: 'carol@example.com' }],
     });
     assert.deepEqual(lines, [
-      'ATTENDEE;CN=Alice:mailto:alice@example.com',
-      'ATTENDEE;CN=Bob;SCHEDULE-AGENT=NONE:mailto:BOB@example.com',
+      MAILED_ALICE,
+      SILENT_BOB,
       'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.com',
     ]);
+  });
+
+  it('a guest who stays keeps their stored line whole, answer included, and only a name passed or an invitation changes it (#325)', async () => {
+    const ann = 'ATTENDEE;CN=Ann;RSVP=TRUE;PARTSTAT=ACCEPTED;ROLE=REQ-PARTICIPANT:mailto:ann@example.com';
+    const bob = 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com';
+    const participants = [{ email: 'ANN@example.com' }, { email: 'bob@example.com' }];
+    const stored = ical('e1', organised([ann]));
+    assert.deepEqual((await update(stored, { participants })).lines, [ann, bob]);
+    assert.deepEqual((await update(stored, { participants, recurrenceRule: { frequency: 'weekly', count: 2 }, start: '2027-01-10T19:00:00', end: '2027-01-10T20:00:00' })).lines, [ann, bob]);
+    const renamed = await update(stored, { participants: [{ email: 'ann@example.com', name: 'Anna' }] });
+    assert.deepEqual(renamed.lines, [ann.replace('CN=Ann', 'CN=Anna')]);
+    const invited = await update(ical('e1', organised([ann.replace(':mailto', ';SCHEDULE-AGENT=NONE:mailto')])), { participants, notify: true });
+    assert.deepEqual(invited.lines, [ann, bob]);
+    assert.equal(invited.result.scheduling?.unsilenced, 1);
   });
 
   it('a retained guest keeps an agent other than NONE verbatim', async () => {
@@ -349,7 +363,7 @@ describe('update_calendar_event participants under notify', () => {
       participants: [{ email: 'bob@example.com' }, { email: 'carol@example.com' }],
     });
     assert.deepEqual(lines, [
-      'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:bob@example.com',
+      SILENT_BOB,
       'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE:mailto:carol@example.com',
     ]);
     assert.deepEqual(params.headers, SUPPRESS);
@@ -359,7 +373,7 @@ describe('update_calendar_event participants under notify', () => {
     const { lines, params } = await update(ical('e1', organised([MAILED_ALICE])), {
       participants: [{ email: 'alice@example.com' }, { email: 'carol@example.com' }], notify: false,
     });
-    assert.deepEqual(lines, ['ATTENDEE:mailto:alice@example.com', 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE:mailto:carol@example.com']);
+    assert.deepEqual(lines, [MAILED_ALICE, 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE:mailto:carol@example.com']);
     assert.deepEqual(params.headers, SUPPRESS);
   });
 
@@ -367,7 +381,7 @@ describe('update_calendar_event participants under notify', () => {
     const { lines } = await update(ical('e1', organised([SILENT_BOB])), {
       participants: [{ email: 'bob@example.com' }, { email: 'carol@example.com' }], notify: true,
     });
-    assert.deepEqual(lines, ['ATTENDEE:mailto:bob@example.com', 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.com']);
+    assert.deepEqual(lines, ['ATTENDEE;CN=Bob:mailto:bob@example.com', 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.com']);
   });
 
   it('adding guests to an event with none invites them by default, as create does', async () => {
@@ -567,14 +581,18 @@ describe('notify: how agents, organizers and the address set are read', () => {
       participants: [{ email: line.slice(line.lastIndexOf(':mailto:') + ':mailto:'.length) }],
     }));
     // A NONE inside a quoted CN is text, so the guest is mailed and stays plain.
-    const hiddenNone = await kept('ATTENDEE;CN="x;SCHEDULE-AGENT=NONE;y";PARTSTAT=ACCEPTED:mailto:alice@example.com');
-    assert.deepEqual(hiddenNone.lines, ['ATTENDEE:mailto:alice@example.com']);
+    const quoted = 'ATTENDEE;CN="x;SCHEDULE-AGENT=NONE;y";PARTSTAT=ACCEPTED:mailto:alice@example.com';
+    const hiddenNone = await kept(quoted);
+    assert.deepEqual(hiddenNone.lines, [quoted]);
     assert.equal(hiddenNone.params.headers, undefined);
     // The same with no parameter after the quoted value.
-    assert.deepEqual((await kept('ATTENDEE;CN="x;SCHEDULE-AGENT=NONE":mailto:alice@example.com')).lines, ['ATTENDEE:mailto:alice@example.com']);
+    const last = await kept('ATTENDEE;CN="x;SCHEDULE-AGENT=NONE":mailto:alice@example.com');
+    assert.deepEqual(last.lines, ['ATTENDEE;CN="x;SCHEDULE-AGENT=NONE":mailto:alice@example.com']);
+    assert.equal(last.params.headers, undefined);
     // A SERVER inside a quoted CN does not hide the real NONE after it.
-    assert.deepEqual((await kept('ATTENDEE;CN="a;SCHEDULE-AGENT=SERVER;b";SCHEDULE-AGENT=NONE:mailto:bob@example.com')).lines,
-      ['ATTENDEE;SCHEDULE-AGENT=NONE:mailto:bob@example.com']);
+    const silent = await kept('ATTENDEE;CN="a;SCHEDULE-AGENT=SERVER;b";SCHEDULE-AGENT=NONE:mailto:bob@example.com');
+    assert.deepEqual(silent.lines, ['ATTENDEE;CN="a;SCHEDULE-AGENT=SERVER;b";SCHEDULE-AGENT=NONE:mailto:bob@example.com']);
+    assert.deepEqual(silent.params.headers, SUPPRESS);
   });
 
   it('keeps a guest invited by create plain on a later update, whatever their name holds', async () => {
@@ -583,7 +601,7 @@ describe('notify: how agents, organizers and the address set are read', () => {
     const { lines, params } = await update(created.params.iCalString.replace(/UID:[^\r\n]+/, 'UID:e1'), {
       participants: [{ email: 'ann@example.com', name }, { email: 'carol@example.com' }],
     });
-    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE;CN="Ann;SCHEDULE-AGENT=NONE;y":mailto:ann@example.com', 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.com']);
+    assert.deepEqual(lines, [ORGANIZER_ACCEPTED, 'ATTENDEE;CN="Ann;SCHEDULE-AGENT=NONE;y";RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com', 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.com']);
     assert.equal(params.headers, undefined);
   });
 
@@ -593,7 +611,7 @@ describe('notify: how agents, organizers and the address set are read', () => {
     assert.equal(parseAttendee('ATTENDEE;SCHEDULE-AGENT=NONE;SCHEDULE-AGENT=SERVER:mailto:c@example.com').silent, true);
     const { params, lines } = await update(ical('e1', organised([line])), { participants: [{ email: 'c@example.com' }] });
     assert.equal(params.headers, undefined);
-    assert.deepEqual(lines, ['ATTENDEE;SCHEDULE-AGENT=SERVER:mailto:c@example.com']);
+    assert.deepEqual(lines, [line]);
   });
 
   it('on an event organised from an alias, notify: true alone invites its silent guests', async () => {
@@ -1045,7 +1063,7 @@ describe('notify: how attendee and organizer lines are read', () => {
 
   it('keeps the first of several lines for one address unless a later one is mailed', async () => {
     const plain = ical('e1', organised(['ATTENDEE;CN=First:mailto:alice@example.com', 'ATTENDEE;CN=Second;SCHEDULE-AGENT=SERVER:mailto:alice@example.com']));
-    assert.deepEqual((await update(plain, { participants: [{ email: 'alice@example.com' }] })).lines, ['ATTENDEE:mailto:alice@example.com']);
+    assert.deepEqual((await update(plain, { participants: [{ email: 'alice@example.com' }] })).lines, ['ATTENDEE;CN=First:mailto:alice@example.com']);
     const silent = ical('e1', organised(['ATTENDEE;SCHEDULE-AGENT=NONE:mailto:alice@example.com', 'ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:alice@example.com']));
     assert.deepEqual((await update(silent, { participants: [{ email: 'alice@example.com' }] })).lines, ['ATTENDEE;SCHEDULE-AGENT=NONE:mailto:alice@example.com']);
   });
@@ -1558,7 +1576,7 @@ describe('guests added to an event with none of its own, your addresses and repe
     const { lines, result } = await update(stored, {
       participants: [{ email: 'alias@example.com' }, { email: 'alice@example.com' }, { email: 'bob@example.com' }], notify: false,
     });
-    assert.deepEqual(lines, ['ATTENDEE:mailto:alice@example.com', 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE:mailto:bob@example.com']);
+    assert.deepEqual(lines, [MAILED_ALICE, 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE:mailto:bob@example.com']);
     assert.equal(result.scheduling?.silentGuests, 1);
     const fresh = await update(ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]), {
       participants: [{ email: 'alias@example.com' }, { email: 'carol@example.com' }],

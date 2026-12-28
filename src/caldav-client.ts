@@ -8489,17 +8489,16 @@ function changeSeriesPeople(
       after = [...own, ...accepted, ...wanted.map((guest) => {
         const key = calendarAddressKey(guest.email);
         const held = byAddress.get(key);
-        if (held) return guest.name === undefined || guest.name === held.guest.name ? held.line : withCommonName(held.line, guest.name);
+        if (held) return keptGuestLine(held, guest.name);
         if (!decided.notify) silenced.add(key);
         return newGuestLine(guest, !decided.notify);
       })];
     }
     if (notifyArg === true) {
       after = after.map((line) => {
-        const split = splitPropertyLine(line);
-        if (!split || !parseAttendee(line).silent || isSelf(calendarAddressKey(split.value))) return line;
-        unsilenced.add(calendarAddressKey(split.value));
-        return withoutScheduleAgent(split);
+        const invited = unsilencedLine(line, isSelf);
+        if (invited) unsilenced.add(invited.key);
+        return invited?.line ?? line;
       });
     }
     if (after.join('\n') === lines.join('\n')) return block;
@@ -8675,6 +8674,17 @@ function changeOwnCopy(blocks: string[], fields: UpdateEventFields, asked: Pick<
 const newGuestLine = (guest: { email: string; name?: string }, isSilent: boolean) =>
   `ATTENDEE${guest.name ? `;CN=${quoteParamValue(guest.name)}` : ''};RSVP=TRUE;PARTSTAT=NEEDS-ACTION${isSilent ? ';SCHEDULE-AGENT=NONE' : ''}:mailto:${guest.email}`;
 
+/** The line of a guest who stays on an event: as stored, answer included, but for a name that is new. */
+const keptGuestLine = (held: { line: string; guest: Participant }, name: string | undefined) =>
+  (name === undefined || name === held.guest.name ? held.line : withCommonName(held.line, name));
+
+/** A silent guest's line with the mark off, or undefined for any other line, one that cannot be read included. */
+function unsilencedLine(line: string, isSelf: (key: string) => boolean): { key: string; line: string } | undefined {
+  const split = splitPropertyLine(line);
+  const key = split && calendarAddressKey(split.value);
+  return split && key !== undefined && parseAttendee(line).silent && !isSelf(key) ? { key, line: withoutScheduleAgent(split) } : undefined;
+}
+
 function withCommonName(line: string, name: string): string {
   const split = splitPropertyLine(line)!;
   return `${[split.head[0], `CN=${quoteParamValue(name)}`, ...split.head.slice(1).filter(p => paramName(p) !== 'CN')].join(';')}:${split.value}`;
@@ -8779,13 +8789,6 @@ function lastYearlyChange(rule: string, startMs: number, fromMs: number, ms: num
 
 function withoutScheduleAgent(split: { head: string[]; value: string }): string {
   return `${split.head.filter((p, i) => i === 0 || paramName(p) !== 'SCHEDULE-AGENT').join(';')}:${split.value}`;
-}
-
-/** The raw value of an ATTENDEE line's first SCHEDULE-AGENT, read outside quoted values. */
-function scheduleAgentParam(line: string): string | undefined {
-  const split = splitPropertyLine(line);
-  const param = split && firstScheduleAgent(split.head);
-  return param?.slice(param.indexOf('=') + 1);
 }
 
 export interface RespondToCalendarEventResult {
@@ -10434,7 +10437,7 @@ export class CalDAVCalendarClient {
     let unsilenced = 0;
 
     if (guestsIn !== undefined) {
-      // A guest who stays keeps their stored agent: marking an invited guest NONE sends them a
+      // A guest who stays keeps their stored line, its agent included: marking an invited guest NONE sends them a
       // cancel, and dropping a NONE invites them.
       const storedGuests = attendeesByAddress(originalVevent);
       // A replacement keeps every attendee line at one of this account's addresses, the organizer's
@@ -10471,10 +10474,10 @@ export class CalDAVCalendarClient {
             if (!notify) silentGuests++;
             return fold(newGuestLine(p, !notify));
           }
-          const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
-          if (inviteSilent && stored.guest.silent && !storedFacts.isSelf(key)) unsilenced++;
-          const agent = inviteSilent ? undefined : scheduleAgentParam(stored.line);
-          return fold(`ATTENDEE${cnParam}${agent === undefined ? '' : `;SCHEDULE-AGENT=${agent}`}:mailto:${p.email}`);
+          const kept = keptGuestLine(stored, p.name);
+          const invited = inviteSilent ? unsilencedLine(kept, storedFacts.isSelf) : undefined;
+          if (invited) unsilenced++;
+          return fold(invited?.line ?? kept);
         })].join(lineEnding);
         data = insertBeforeEndVEvent(data, attendeeLines);
       }
@@ -10482,11 +10485,9 @@ export class CalDAVCalendarClient {
       if (organizerLine) data = replaceICalProperty(data, 'ORGANIZER', organizerLine);
     } else if (inviteSilent && storedFacts.silent.length > 0) {
       const lines = parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').map(line => {
-        const split = splitPropertyLine(line);
-        // A line with no readable value (an unclosed quote) is left alone and not counted.
-        if (!split || !parseAttendee(line).silent || storedFacts.isSelf(calendarAddressKey(split.value))) return fold(line);
-        unsilenced++;
-        return fold(withoutScheduleAgent(split));
+        const invited = unsilencedLine(line, storedFacts.isSelf);
+        if (invited) unsilenced++;
+        return fold(invited?.line ?? line);
       });
       data = removeAllICalProperties(data, 'ATTENDEE');
       data = insertBeforeEndVEvent(data, lines.join(lineEnding));
