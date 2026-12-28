@@ -1561,7 +1561,7 @@ block had four reminders as sent, as stored and as listed, and the results were 
 | Pop-up at a set time | `ACTION:DISPLAY`, `TRIGGER;VALUE=DATE-TIME:20360130T220000Z`, `DESCRIPTION` | as sent | as stored |
 | Audio | `ACTION:AUDIO`, `TRIGGER:-PT20M`, `ATTACH;VALUE=URI:https://probe.invalid/sound.wav` | `ATTACH:https://probe.invalid/sound.wav`, the rest as sent | as stored |
 
-This covers the lines sent; whether the server added others was not checked. Whether any of these
+The server added no line to any of them, an id included: none was sent with one. Whether any of these
 reminders goes off or mails was not measured.
 
 ### What a write answers, and what is then stored
