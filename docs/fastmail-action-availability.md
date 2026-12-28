@@ -698,6 +698,34 @@ series' at that moment. That a value once its own is lost this way was seen for 
 default alarm on a switch to all day does not fit the reading: an edited occurrence kept the one it had
 shared with the series (see the floating occurrence, below).
 
+**An edited occurrence on a day the zone skipped went with the series while it was still on that day,
+and kept its start once it had been moved to the next.** Measured in the app on 2026-12-28, on a series
+weekly on Fridays at 09:00 in `Pacific/Apia` from 23 December 2011; Samoa skipped 30 December. The
+changes were made in this order, the first and third with "This event only", and the edited
+occurrence's title and reminder did not change after the first:
+
+| Change | Series `DTSTART` | Edited `DTSTART` | Edited `RECURRENCE-ID` |
+| --- | --- | --- | --- |
+| The 30 December occurrence retitled | `20111223T090000` | `20111230T090000` | `20111230T090000` |
+| Whole series an hour later | `20111223T100000` | `20111230T100000` | `20111230T100000` |
+| That occurrence moved to 31 December, 10:00 | `20111223T100000` | `20111231T100000` | `20111230T100000` |
+| Whole series an hour later | `20111223T110000` | `20111231T100000` | `20111230T110000` |
+
+The server's expansion listed the edited occurrence at `20111230T190000Z` after the first change. After
+the last it gave `DTSTART:20111230T200000Z` and `RECURRENCE-ID:20111230T210000Z`.
+
+A move of the whole series to the day before did the same, measured in the app on the same day. The
+start date of that series, then at 11:00, was changed from 23 to 22 December, which stored
+`20111222T110000` and left the rule `FREQ=WEEKLY`. `SEQUENCE` went up by one on both blocks.
+
+| Edited occurrence | `DTSTART` before | `DTSTART` after | `RECURRENCE-ID` before | `RECURRENCE-ID` after |
+| --- | --- | --- | --- | --- |
+| Still at its own start, with its own title | `20111230T110000` | `20111229T110000` | `20111230T110000` | `20111229T110000` |
+| At a time of its own | `20111231T100000` | `20111231T100000` | `20111230T110000` | `20111229T110000` |
+
+The app's form accepts the skipped day for one occurrence: "30 Dec 2011, 11:00 AM", in Samoa time, was
+stored as `20111230T110000`.
+
 **Turning repeat off left the series' own first occurrence in every case tried.** Three weekly series
 from 11 January 2027 were each changed this way, with no warning †:
 
@@ -1028,6 +1056,10 @@ minutes later.
 - How the monthly "last weekday" option is stored.
 - Deleting the only occurrence a series has left.
 - What is stored for a start in the hour Sydney skips; only New York's was read.
+- A whole-series move to a later date, or by more than a day, where an edited occurrence is on a day
+  the zone skipped; only moves an hour later and a day earlier were read. Nor was the move a day
+  earlier read where that occurrence is stored on the next day at the same moment as its original
+  start (`DTSTART` `20111231T110000`, `RECURRENCE-ID` `20111230T110000`).
 - `SEQUENCE` after changing one occurrence's description, location or length once the first
   such change has been made, except a location on an occurrence already edited.
 - Removing a guest from one occurrence as the first change to a series.
@@ -1484,6 +1516,17 @@ Sydney on these dates. Each record was accepted and stored as sent.
 | The same, Y stored before X | X, and Y at 14:00 | X at 12:00 |
 
 So an edited occurrence leaves its old start free only to one stored after it in the record.
+
+**The web app stores edited occurrences in the order they were edited, and shows those the server does
+not list.** Measured in the app on 2026-12-28, on a daily series, each change with "This event only":
+
+- **Two occurrences moved onto one start** were stored in the order they were edited. The app's month
+  view showed both; the server's expansion listed only the one stored later.
+- **A later edit of a third occurrence** left those two in their stored order, and its block was stored
+  last.
+- **An occurrence with an earlier date, edited after ones with later dates**, was stored last too.
+- **One occurrence moved onto another's start, and that other then moved away**: the first stayed
+  stored before the other, and the expansion listed nothing for it. The app showed both.
 
 ### A start the clocks skip, and a start with no zone
 

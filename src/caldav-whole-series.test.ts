@@ -596,6 +596,41 @@ describe('update_calendar_event series: a move', () => {
     }
   });
 
+  describe('a series moved, with an edited occurrence of a day its zone skipped', () => {
+    // Samoa had no 30 December 2011. Each record, and what the move leaves, is as the web app stores it.
+    const apia = (name: string, clock: string) => `${name};TZID=Pacific/Apia:${clock}`;
+    async function timesAfter(seriesClock: string, [start, name]: [string, string], to: UpdateEventFields) {
+      const alarm = (text: string) => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT1H', 'UID:alarm-apia', `DESCRIPTION:${text}`, 'END:VALARM'];
+      const block = (title: string, startsAt: string, ...lines: string[]) => vevent(apia('DTSTART', startsAt), 'DURATION:PT1H', ...lines,
+        'DESCRIPTION:', 'TRANSP:OPAQUE', 'STATUS:CONFIRMED', 'SEQUENCE:3', `SUMMARY:${title}`, ...alarm(title));
+      const stored = [block('Planning', `20111223T${seriesClock}`, 'RRULE:FREQ=WEEKLY'), block('Planning edited', start, apia('RECURRENCE-ID', name))];
+      const { blocks } = await changeAll(record(stored, []), { ...to, timeZone: 'Pacific/Apia' });
+      return blocks.map(lines => lines.filter(line => /^(DTSTART|RECURRENCE-ID)[;:]/.test(line)).sort());
+    }
+
+    it('takes one still at its own start along', async () => {
+      assert.deepEqual(await timesAfter('090000', ['20111230T090000', '20111230T090000'], { start: '2011-12-23T10:00:00', end: '2011-12-23T11:00:00' }),
+        [[apia('DTSTART', '20111223T100000')], [apia('DTSTART', '20111230T100000'), apia('RECURRENCE-ID', '20111230T100000')]]);
+    });
+
+    it('leaves one moved to the next day, at the same moment, where it was put', async () => {
+      assert.deepEqual(await timesAfter('100000', ['20111231T100000', '20111230T100000'], { start: '2011-12-23T11:00:00', end: '2011-12-23T12:00:00' }),
+        [[apia('DTSTART', '20111223T110000')], [apia('DTSTART', '20111231T100000'), apia('RECURRENCE-ID', '20111230T110000')]]);
+    });
+
+    const dayEarlier = { start: '2011-12-22T11:00:00', end: '2011-12-22T12:00:00', moveSeriesTo: true };
+
+    it('takes one still at its own start to the day before with it', async () => {
+      assert.deepEqual(await timesAfter('110000', ['20111230T110000', '20111230T110000'], dayEarlier),
+        [[apia('DTSTART', '20111222T110000')], [apia('DTSTART', '20111229T110000'), apia('RECURRENCE-ID', '20111229T110000')]]);
+    });
+
+    it('leaves one at a time of its own where it was put, when the series goes to the day before', async () => {
+      assert.deepEqual(await timesAfter('110000', ['20111231T100000', '20111230T110000'], dayEarlier),
+        [[apia('DTSTART', '20111222T110000')], [apia('DTSTART', '20111231T100000'), apia('RECURRENCE-ID', '20111229T110000')]]);
+    });
+  });
+
   it('timeZone naming the series\' own zone only says how to read the times, and the stored spelling stays', async () => {
     const auckland = (block: string[]) => block.map(l => l.replace(SYDNEY, 'NZ'));
     const { blocks } = await changeAll(record([auckland(SERIES)], []), { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00', timeZone: 'Pacific/Auckland' });

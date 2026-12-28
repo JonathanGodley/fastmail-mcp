@@ -2266,9 +2266,10 @@ const atLeftStarts = (expansion: ReturnType<typeof expansionOf>) =>
  * The order of a series' blocks that leaves the fewest starts with nothing in the server's
  * expansion (`expansionOf`), where the stored one leaves more. A start is listed where any one of
  * the edited occurrences there is stored after the one moved from there, so the order is made from
- * its end: a block can come last once the start it was moved from has one stored after it, or has
- * none at all. Where none can, what remains is occurrences that took each other's starts, one of
- * which no order lists; the one left out stays the one it was.
+ * its end: a block can come next once the start it was moved from has one stored after it, or has
+ * none at all, and of those that can, the latest stored does. Where none can, what remains is
+ * occurrences that took each other's starts, one of which no order lists, and the latest stored
+ * comes next. With two edited copies of one occurrence, another order can leave fewer.
  */
 function listedOrder(blocks: string[], configuredZone: string): number[] | undefined {
   const expansion = expansionOf(blocks, configuredZone);
@@ -2276,17 +2277,13 @@ function listedOrder(blocks: string[], configuredZone: string): number[] | undef
   if (!expansion || asStored.length === 0) return undefined;
   const { edited } = expansion;
   const unsettled = new Set(edited.map(({ start }) => start));
-  const movedFrom = new Map<number | undefined, typeof edited>(edited.map(({ name }) => [name, []]));
-  for (const entry of edited) if (entry.name !== entry.start) movedFrom.get(entry.name)?.push(entry);
-  const waiting = new Set(edited);
+  const waiting = [...edited];
   const fromEnd: number[] = [];
-  const ready = edited.filter(({ name, start }) => name === start || name === undefined || !unsettled.has(name));
-  for (let last = edited.length - 1; waiting.size > 0;) {
-    while (!waiting.has(edited[last])) last--;
-    const entry = ready.pop() ?? edited[last];
-    if (!waiting.delete(entry)) continue;
+  while (waiting.length > 0) {
+    const latest = waiting.map(({ name, start }) => name === start || !unsettled.has(name)).lastIndexOf(true);
+    const [entry] = waiting.splice(latest === -1 ? waiting.length - 1 : latest, 1);
     fromEnd.push(entry.at);
-    if (unsettled.delete(entry.start)) ready.push(...movedFrom.get(entry.start) ?? []);
+    unsettled.delete(entry.start);
   }
   const slots = new Map(edited.map(({ at }, i) => [at, fromEnd[edited.length - 1 - i]]));
   const order = blocks.map((_, at) => slots.get(at) ?? at);
