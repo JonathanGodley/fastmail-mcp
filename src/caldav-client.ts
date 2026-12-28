@@ -10511,12 +10511,14 @@ export class CalDAVCalendarClient {
     const schedulingSignificant = fields.start !== undefined || fields.end !== undefined ||
       fields.participants !== undefined || fields.location !== undefined;
 
-    if (rule) {
-      // Making an event repeat raises it, as in the web app (#146).
-      data = withSequence(data, raisedSequence([originalVevent])!, lineEnding);
-    } else if (hasAttendees && schedulingSignificant) {
-      const existingSeq = parseInt(parseICalValue(originalVevent, 'SEQUENCE') || '0', 10) || 0;
-      data = replaceICalProperty(data, 'SEQUENCE', `SEQUENCE:${existingSeq + 1}`);
+    // Making an event repeat raises it with or without guests, as in the web app (#146).
+    if (rule || (hasAttendees && schedulingSignificant)) {
+      const sequence = raisedSequence([originalVevent]);
+      if (sequence === undefined) {
+        throw new InvalidInputError(`"${echoCallerText(calendarObjectTitle(obj.data, eventId))}" cannot be changed here: the revision number stored on it is not one this server can raise. Nothing was changed.`);
+      }
+      // By block: withSequence finds no stored line, and so no parameters, in a whole record.
+      data = editVEvents(data, block => withSequence(block, sequence, lineEnding));
     }
 
     // The web app's save of an own-copy edit leaves DTSTAMP alone, and LAST-MODIFIED too once the
