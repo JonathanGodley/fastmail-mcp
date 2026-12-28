@@ -1368,6 +1368,12 @@ describe('listUnsubscribe from an encoded List-Unsubscribe header (#293)', () =>
       expected: ['https://lists.example.com/u/a_bc'],
     },
     {
+      name: 'two base64 words, the last sent without its padding',
+      raw: ' =?UTF-8?B?PGh0dHBzOi8vbGlzdHMu?= =?UTF-8?B?ZXhhbXBsZS5jb20vdS9hX2JjPg?=',
+      asUrls: null,
+      expected: ['https://lists.example.com/u/a_bc'],
+    },
+    {
       name: 'a charset that carries a language',
       raw: ' =?UTF-8*en?Q?<https://lists.example.com/a=5Fb>?=',
       asUrls: ['https://lists.example.com/a=5Fb'],
@@ -1418,6 +1424,11 @@ describe('listUnsubscribe from an encoded List-Unsubscribe header (#293)', () =>
     ['an = is not followed by two hex digits', ' =?UTF-8?Q?<https://lists.example.com/a=5/b>?='],
     ['a Q word holds a character outside ASCII', ' =?ISO-8859-1?Q?<https://lists.example.com/caf\u00e9>?='],
     ['base64 text has one character too many', ` ${word('UTF-8', Buffer.from(ONE_URL)).replace(/\?=$/, 'A?=')}`],
+    ...[46, 47].map((cut): [string, unknown] => {
+      const text = Buffer.from('<https://lists.example.com/a_b>, <https://lists.example.com/c_d>').toString('base64');
+      return [`base64 text is cut ${cut % 4} characters past a multiple of four and goes on in the next word`,
+        ` =?ISO-8859-1?B?${text.slice(0, cut)}?= =?ISO-8859-1?B?${text.slice(cut)}?=`];
+    }),
     ['plain folded URLs together look like an encoded word', ' <https://lists.example.com/?x=?utf-8?q?>,\r\n <https://lists.example.com/?=1>'],
     ['plain unfolded URLs together look like an encoded word', ' <https://lists.example.com/?x=?utf-8?q?>,<https://lists.example.com/?=1>'],
     ['a plain comment and URL together look like an encoded word', ' (=?utf-8?q?)\r\n <https://lists.example.com/?=1>'],

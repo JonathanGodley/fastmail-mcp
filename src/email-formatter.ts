@@ -366,7 +366,7 @@ function decodeEncodedWords(header: string): HeaderPart[] | null {
   const literal = (from: number, to?: number) => unfolded.slice(from, to).replace(/[ \t\r\n]+/g, '');
   // Adjacent words of one charset and encoding are decoded together: a sender may split a
   // multi-byte character across two.
-  const runs: Array<{ key: string; charset: string; bytes: Buffer[] } | string> = [];
+  const runs: Array<{ key: string; charset: string; bytes: Buffer[]; unpadded: boolean } | string> = [];
   let end = 0;
   for (const match of unfolded.matchAll(ENCODED_WORD)) {
     const [word, label, encoding, text] = match;
@@ -379,8 +379,15 @@ function decodeEncodedWords(header: string): HeaderPart[] | null {
     const charset = label.split('*')[0];
     const key = `${charset}?${encoding}`.toLowerCase();
     const previous = runs.at(-1);
-    if (typeof previous === 'object' && previous.key === key) previous.bytes.push(bytes);
-    else runs.push({ key, charset, bytes: [bytes] });
+    const unpadded = encoding.toUpperCase() === 'B' && text.length % 4 !== 0;
+    if (typeof previous === 'object' && previous.key === key) {
+      // A sender that cut the base64 text itself, not the bytes, leaves both words misread.
+      if (previous.unpadded) return null;
+      previous.bytes.push(bytes);
+      previous.unpadded = unpadded;
+    } else {
+      runs.push({ key, charset, bytes: [bytes], unpadded });
+    }
   }
   runs.push(literal(end));
   try {
