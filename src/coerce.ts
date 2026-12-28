@@ -256,10 +256,7 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
       const label = `${paramName}[${i}]`;
       refuseTextAfterAngle(entry, label);
       if (!SINGLE_ADDR_SPEC.test(parseAddress(entry).email)) {
-        throw new InvalidInputError(
-          `${label} "${describeUntrusted(entry.trim())}" is not one email address. Give each ` +
-          'recipient its own entry.',
-        );
+        throw new InvalidInputError(`${label} "${describeUntrusted(entry.trim())}" ${notOneAddress(entry)}`);
       }
       refuseSeveralAngleAddrs(entry, label);
     });
@@ -269,6 +266,12 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
   for (const piece of pieces) {
     refuseTextAfterAngle(piece, paramName);
     if (!SINGLE_ADDR_SPEC.test(parseAddress(piece).email)) {
+      if (maskQuoted(piece).split(/[\s;<>]+/).filter((t) => SINGLE_ADDR_SPEC.test(t)).length > 1) {
+        throw new InvalidInputError(
+          `${paramName} "${describeUntrusted(piece)}" holds more than one email address. Separate ` +
+          'recipients with a comma, or pass an array.',
+        );
+      }
       throw new InvalidInputError(
         `${paramName} "${describeUntrusted(piece)}" names no email address. A comma separates ` +
         'recipients unless it is inside double quotes or <…>, so quote a display name that ' +
@@ -278,6 +281,26 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
     refuseSeveralAngleAddrs(piece, paramName);
   }
   return pieces;
+}
+
+// Separators and "<" inside a quoted display name are the name's. The stand-in character keeps
+// a quoted local part ("odd"@example.com) an address.
+function maskQuoted(text: string): string {
+  return text.replace(/"(?:[^"\\]|\\.)*"/g, '_');
+}
+
+// What to tell the caller about an array entry already known not to be one address. Several
+// recipients is asked first: mending only the "<" or the bad address of "a@x.example; Bob <b@x.example"
+// gives an entry that parses as Bob alone.
+function notOneAddress(entry: string): string {
+  const several = 'is not one email address. Give each recipient its own entry.';
+  const text = maskQuoted(entry);
+  if (text.split(/[\s;,<>]+/).filter((t) => t.includes('@')).length > 1) return several;
+  if (text.lastIndexOf('<') > text.lastIndexOf('>')) {
+    return 'is not one email address. It has an unclosed "<": put a ">" after the address.';
+  }
+  if (parseAddress(text).email.split(/[;,]/).filter((t) => t.trim()).length > 1) return several;
+  return 'is not a valid email address. Write one address, alone or as Name <user@example.com>.';
 }
 
 // An unquoted "<" or ">" in the display-name half means a second angle-addr, which

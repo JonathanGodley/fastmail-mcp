@@ -193,11 +193,46 @@ describe('coerceRecipients', () => {
 
   it('refuses a comma-split piece whose address half is not a single addr-spec', () => {
     for (const piece of [
-      '@', 'Smith@', '@example.com', 'a@b@example.com', 'x@example.com; y@example.com',
+      '@', 'Smith@', '@example.com', 'a@b@example.com',
       'A <<a@example.com>>', 'Bob <bob@example.com>>', 'Ops <"odd,local"@example.com>', 'a b@example.com',
     ]) {
       assert.throws(
         () => coerceRecipients({ to: `ada@example.com, ${piece}` }),
+        (e: any) => e instanceof InvalidInputError && / names no email address\./.test(e.message),
+        piece,
+      );
+    }
+  });
+
+  it('tells a comma-split piece holding several complete addresses to use a comma or an array', () => {
+    for (const piece of [
+      'a@example.com; b@example.com', 'a@example.com b@example.com', 'a@example.com;b@example.com',
+      'a@example.com; b@example.com; c@example.com', 'a@example.com; b@example.com c@example.com',
+      'Ann a@example.com; b@example.com', '"odd"@example.com; b@example.com',
+      'Team <a@example.com; b@example.com>',
+    ]) {
+      for (const value of [piece, `ada@example.com, ${piece}`]) {
+        assert.throws(
+          () => coerceRecipients({ to: value }),
+          (e: any) => e instanceof InvalidInputError
+            && e.message === `to "${piece.replaceAll('"', "'")}" holds more than one email address. Separate recipients with a comma, or pass an array.`,
+          value,
+        );
+      }
+    }
+    // A display-name form first is refused earlier, for the text after its ">".
+    assert.throws(
+      () => coerceRecipients({ to: 'Ann <a@example.com>; b@example.com' }),
+      (e: any) => e instanceof InvalidInputError
+        && e.message === 'to "Ann <a@example.com>; b@example.com" has text after its closing ">", which would be '
+          + 'dropped. Give each recipient its own entry (or separate them with a comma).',
+    );
+  });
+
+  it('does not count an address inside a quoted name, or inside one list written in <…>, as another recipient', () => {
+    for (const piece of ['"a@example.com b@example.com"', '"Ann a@example.com" b@example.com', '<a@example.com, b@example.com>']) {
+      assert.throws(
+        () => coerceRecipients({ to: piece }),
         (e: any) => e instanceof InvalidInputError && / names no email address\./.test(e.message),
         piece,
       );
@@ -295,10 +330,12 @@ describe('coerceRecipients', () => {
     assert.deepEqual(coerceRecipients({ to: ['"Bob <x>" <bob@example.com>'] }).to, ['"Bob <x>" <bob@example.com>']);
   });
 
-  it('refuses an array entry whose address half is not a single addr-spec', () => {
+  it('refuses an array entry holding several recipients', () => {
     for (const to of [
-      ['@'], ['a@example.com, b@example.com'], ['x@example.com; y@example.com'],
-      '["a@example.com, b@example.com"]', ['Bob <bob@example.com>>'],
+      ['a@example.com, b@example.com'], ['x@example.com; y@example.com'], ['x@example.com y@example.com'],
+      '["a@example.com, b@example.com"]', ['a, b'], ['x; y'], ['Team <a, b>'],
+      // Told only to mend the "<" or the bad address, these would then be read as the last recipient alone.
+      ['a@example.com, John <b@example.com'], ['a@example.com; Bob <b@@example.com>'],
     ]) {
       assert.throws(
         () => coerceRecipients({ to }),
@@ -306,6 +343,43 @@ describe('coerceRecipients', () => {
         JSON.stringify(to),
       );
     }
+  });
+
+  it('says what is wrong with one malformed array entry', () => {
+    const unclosed = 'It has an unclosed "<": put a ">" after the address.';
+    const invalid = 'Write one address, alone or as Name <user@example.com>.';
+    for (const [entry, message] of [
+      ['John <a@example.com', `is not one email address. ${unclosed}`],
+      ['Smith, John <a@example.com', `is not one email address. ${unclosed}`],
+      ['a>b <c@example.com', `is not one email address. ${unclosed}`],
+      ['a@@example.com', `is not a valid email address. ${invalid}`],
+      ['a@b@example.com', `is not a valid email address. ${invalid}`],
+      ['a b@example.com', `is not a valid email address. ${invalid}`],
+      ['a@example.com;', `is not a valid email address. ${invalid}`],
+      ['Smith, John <a@@example.com>', `is not a valid email address. ${invalid}`],
+      ['"Smith, John"', `is not a valid email address. ${invalid}`],
+      ['"x<y" a@@example.com', `is not a valid email address. ${invalid}`],
+      ['@', `is not a valid email address. ${invalid}`],
+      ['Bob <bob@example.com>>', `is not a valid email address. ${invalid}`],
+    ]) {
+      assert.throws(
+        () => coerceRecipients({ cc: ['ada@example.com', entry] }),
+        (e: any) => e instanceof InvalidInputError && e.message === `cc[1] "${entry.replaceAll('"', "'")}" ${message}`,
+        entry,
+      );
+    }
+  });
+
+  it('accepts one recipient whose name or local part resembles a refused form', () => {
+    for (const entry of [
+      '"a@example.com; b@example.com" <c@example.com>', '"x<y" <a@example.com>', '"odd"@example.com',
+      'Ann Lee <a@example.com>', '< a@example.com >',
+    ]) {
+      assert.deepEqual(coerceRecipients({ to: entry, cc: [entry] }), {
+        to: [entry], cc: [entry], bcc: undefined, replyTo: undefined,
+      });
+    }
+    assert.deepEqual(coerceRecipients({ to: ['Smith, John <a@example.com>'] }).to, ['Smith, John <a@example.com>']);
   });
 
   it('reads a JSON array string with surrounding whitespace as the array', () => {
