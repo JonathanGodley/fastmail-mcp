@@ -1430,8 +1430,12 @@ sent, and gained no default alarm:
 | e | the series' own | no flag line, one alarm of its own |
 | f | the series' own | no flag line, no alarm |
 | g | the series' own | the flag `FALSE`, no alarm |
+| h | an edited occurrence | no flag line, the default alarm as stored, one alarm of its own |
+| i | the series' own | no flag line, the default alarm as stored, one alarm of its own |
 
-In a to d the series' block stayed `TRUE` with its default alarm.
+In a to d, and in h, the series' block stayed `TRUE` with its default alarm. In h and i the default
+alarm kept its mark as the calendar's default; whether it later follows a change to the calendar's
+defaults has not been measured.
 
 **With that header, a write can put a series back on the defaults** (`raw4`, 2026-12-26). A series
 with a reminder of its own was written back with the flag `TRUE`:
