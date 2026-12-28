@@ -52,6 +52,8 @@ describe('a change to a whole series is taken as stored', () => {
     'with an equals sign on a part of a rule that has no value': [[rule(SERIES, 'FREQ=WEEKLY;X-NOTE')], replacing('X-NOTE', 'X-NOTE=')],
     'with a property name in capitals': [[with_(PEOPLED, ANN, ANN.replace('ATTENDEE', 'attendee'))], replacing('attendee;', 'ATTENDEE;'), { title: 'New', notify: false }],
     'with a reminder this server cannot write folded elsewhere': [[inserted(SERIES, ...EMAILED)], replacing('DESCRIPTION:Bring notes', 'DESCRIPTION:Bring\r\n  notes')],
+    'with such a reminder dismissed since': [[inserted(SERIES, ...EMAILED)], replacing('SUMMARY:Soon', 'ACKNOWLEDGED:20270106T000000Z\r\nSUMMARY:Soon')],
+    'with such a reminder under another id': [[inserted(SERIES, ...EMAILED)], replacing('UID:mail-1', 'UID:mail-2')],
     'with such a reminder written anew where the server supplies it': [[DEFAULTED], replacing('DESCRIPTION:Bring notes', 'DESCRIPTION:New')],
     'with its edited occurrence first': [[SERIES, OWN], (sent) => {
       const [head, series, own] = sent.split('BEGIN:VEVENT\r\n');

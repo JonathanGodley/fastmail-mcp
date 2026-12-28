@@ -586,7 +586,7 @@ The write sends `If-Match` with the etag the lookup read, so a server that honou
 - The record is as it was, or a deleted one is still there, changed or not: an error, even where the answer was a success. The write may still land, and the error says so. A write the server refused (a 4xx) is an error without the read, unless it was sent with mail on: one sent twice on its way can be stored, and mailed, the first time.
 - Anything else, a read that failed or did not return this record included: the result starts `Not confirmed:`.
 
-The error and the `Not confirmed:` result both carry `previousICalendar`, the whole record from before, in a second content item. The comparison covers each block's times, title, description, location, free/busy, exclusions, extra dates, rules, organizer, attendees and reminders (but for the default alarms the server supplies). A reminder this server cannot write is compared by its whole stored text, so one that came back with, say, another recipient does not count as stored. Neither `SEQUENCE` nor a timestamp counts. An update of a series is never undone.
+The error and the `Not confirmed:` result both carry `previousICalendar`, the whole record from before, in a second content item. The comparison covers each block's times, title, description, location, free/busy, exclusions, extra dates, rules, organizer, attendees and reminders (but for the default alarms the server supplies). A reminder this server cannot write is compared by its whole stored text, but for its id and its being dismissed, so one that came back with, say, another recipient does not count as stored. Neither `SEQUENCE` nor a timestamp counts. An update of a series is never undone.
 
 Single (non-repeating) events are unaffected.
 

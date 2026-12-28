@@ -1631,7 +1631,7 @@ const fieldValue = (block: string, property: string) => (property === 'TRANSP' ?
  * A block's reminders in a form two blocks are compared on. `ownOnly` leaves out the alarms the
  * server supplies to a block that follows the calendar's defaults, which it rewrites by itself.
  * One of the block's own that this server cannot write is its whole text, so a change to a part no
- * read shows counts.
+ * read shows counts. Its id and its being dismissed do not, as they do not on one it can write.
  */
 const reminderState = (block: string, login: string, ownOnly = false) => {
   const { stored, followsDefaults, allDay } = storedReminders(block, login);
@@ -1639,7 +1639,8 @@ const reminderState = (block: string, login: string, ownOnly = false) => {
   const text = textAsStored(block)!;
   const lines = text.split(/\r?\n/);
   const spans = scanAlarmBlocks(lines).blocks;
-  const own = storedReminders(text, login).stored.map(({ key, reminder }, i) => (key === undefined ? lines.slice(spans[i].start, spans[i].end + 1) : reminder));
+  const own = storedReminders(text, login).stored.map(({ key, reminder }, i) =>
+    (key === undefined ? lines.slice(spans[i].start, spans[i].end + 1).filter(line => !/^(UID|ACKNOWLEDGED)[;:]/i.test(line)) : reminder));
   return [...[...supplied, ...own].map(kept => JSON.stringify(kept)).sort(), followsDefaults, allDay].join('\n');
 };
 

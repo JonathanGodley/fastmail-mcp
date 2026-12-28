@@ -219,6 +219,19 @@ describe('update_calendar_event series: a field change', () => {
     assert.deepEqual(blocks.map(b => b.filter(l => l.startsWith('TRIGGER'))), [series, own, series]);
   });
 
+  it('new reminders reach an edited occurrence whose own copy of the series\' reminder was dismissed, or has another id', async () => {
+    const mail = (...own: string[]) => ['BEGIN:VALARM', 'TRIGGER;RELATED=START:-P1D', 'ACTION:EMAIL', 'ATTENDEE:mailto:ann@example.com', ...own, 'END:VALARM'];
+    const popup = (...own: string[]) => ['BEGIN:VALARM', 'TRIGGER;RELATED=START:-P1D', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', ...own, 'END:VALARM'];
+    const bare = (block: string[]) => block.filter(l => !ALARM.includes(l));
+    for (const alarm of [mail, popup]) {
+      for (const own of [['UID:one', 'ACKNOWLEDGED:20270127T000000Z'], ['UID:two']]) {
+        const stored = record([inserted(bare(SERIES), ...alarm('UID:one')), inserted(bare(OWN), ...alarm(...own))]);
+        const { blocks } = await changeAll(stored, { reminders: [{ amount: 2, unit: 'hours' }], replaceReminders: true });
+        assert.deepEqual(blocks.map(b => b.includes('TRIGGER;RELATED=START:-PT2H')), [true, true], `${alarm()[2]} ${own.join()}`);
+      }
+    }
+  });
+
   it('new reminders end the calendar\'s defaults on the blocks that take them, and on no other', async () => {
     const FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
     const flags = (blocks: string[][]) => blocks.map(b => b.find(l => l.startsWith('X-JMAP-USEDEFAULTALERTS'))?.split(':')[1]);
