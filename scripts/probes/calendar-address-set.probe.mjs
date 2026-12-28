@@ -44,6 +44,8 @@ for (const r of responses) {
 }
 // (b) scan events for an ORGANIZER not in the principal set
 const mine = new Set(principalSet.filter(h => /^mailto:/i.test(h)).map(h => decodeURIComponent(h.slice(7)).toLowerCase()));
+// Anything not shaped like a parameter name or a value the format defines could be the event's own text.
+const token = s => (/^[A-Z0-9-]+$/i.test(s ?? '') ? s : '<other>');
 const shapes = new Map();
 let invites = 0;
 for (const cal of calHrefs) {
@@ -56,10 +58,10 @@ for (const cal of calHrefs) {
     const orgAddr = (org.match(/mailto:([^;:\s]+)\s*$/i)?.[1] ?? '').toLowerCase();
     if (mine.has(orgAddr)) continue;
     invites++;
-    const params = l => l.split(/:(?=[^"]*(?:"[^"]*"[^"]*)*$)/)[0].split(';').slice(1).map(p => { const [k, v] = p.split('='); return /^SCHEDULE-AGENT$/i.test(k) ? `${k}=${v}` : k.toUpperCase(); }).sort().join(',');
+    const params = l => l.replace(/"[^"]*"/g, '').split(':')[0].split(';').slice(1).map(p => { const [k, v] = p.split('='); return /^SCHEDULE-AGENT$/i.test(k) ? `${k}=${token(v)}` : token(k).toUpperCase(); }).sort().join(',');
     const own = lines.filter(l => /^ATTENDEE[;:]/i.test(l) && mine.has((l.match(/mailto:([^;:\s]+)\s*$/i)?.[1] ?? '').toLowerCase()));
     const distinct = new Set(own.map(l => (l.match(/mailto:([^;:\s]+)\s*$/i)?.[1] ?? "").toLowerCase())).size;
-    const key = `DISTINCT${distinct} ORG[${params(org)}] OWN-ATT x${own.length}[${own.map(params).join(' | ')}] STATUS:${lines.find(l => /^STATUS:/i.test(l))?.slice(7) ?? '-'}`;
+    const key = `DISTINCT${distinct} ORG[${params(org)}] OWN-ATT x${own.length}[${own.map(params).join(' | ')}] STATUS:${token(lines.find(l => /^STATUS:/i.test(l))?.slice(7) ?? '-')}`;
     shapes.set(key, (shapes.get(key) ?? 0) + 1);
   }
 }

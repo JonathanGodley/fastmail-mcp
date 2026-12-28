@@ -28,9 +28,11 @@
 //  - on ORGANIZER and ATTENDEE, the PARTSTAT, ROLE, RSVP, CUTYPE and SCHEDULE-* parameters. The
 //    address prints as <this account> or <guest N>, numbered by first appearance in the run;
 //  - on other properties, the parameters in SHOWN_PARAMETERS.
-// Everything else prints as <masked>. The account name and email-shaped strings are redacted even
-// in what is shown. A line with anything masked prints unfolded; the rest are the bytes stored.
+// Everything else prints as <masked>. The account name, email-shaped strings, urls and `/dav/` paths
+// are redacted even in what is shown. A line with anything masked prints unfolded; the rest are the bytes stored.
 // Calendars print as a count and a number, never a name, and no URL or href is printed.
+
+import { makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -47,11 +49,7 @@ process.on('uncaughtException', err => {
   process.exit(1);
 });
 
-// An address can be percent-encoded.
-const redact = s => String(s)
-  .split(USERNAME).join('<account>')
-  .split(encodeURIComponent(USERNAME)).join('<account>')
-  .replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<email>');
+const redact = makeRedact(USERNAME);
 
 // --- printing a record: the allow-list of the header
 

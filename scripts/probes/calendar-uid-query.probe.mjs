@@ -27,7 +27,7 @@
 // Run: python scripts/probes/run-probe.py calendar-uid-query.probe.mjs
 
 import { DAVClient } from 'tsdav';
-import { makeChecker } from './probelib.mjs';
+import { makeChecker, makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -47,16 +47,7 @@ const { check, failures } = makeChecker();
 // Every account-derived string that must never reach the log, filled in as they are read.
 // Server error text echoes the request back on some failures.
 const secrets = [];
-// The extra passes catch the username on its own and any address-shaped string the exact
-// pass over `secrets` misses.
-const redact = s => {
-  const substringPass = secrets
-    .filter(Boolean)
-    .reduce((acc, v) => acc.split(v).join('<redacted>'), String(s ?? ''));
-  return substringPass
-    .split(USERNAME).join('<account>')
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>');
-};
+const redact = makeRedact(USERNAME, { gathered: secrets });
 
 /** Unfold RFC 5545 continuation lines, so a wrapped UID reads as one value. */
 const unfold = data => String(data ?? '').replace(/\r?\n[ \t]/g, '');

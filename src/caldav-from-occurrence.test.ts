@@ -337,9 +337,9 @@ describe('fromOccurrence: where the original series ends', () => {
     await refuses(mixed, THURSDAYS, FOURTH, /has no length for a repeating event to keep\. Change the series first/, 'update', { expands: record([PLAIN]) });
   });
 
-  it('a floating series ends at the end of the day', async () => {
-    assert.deepEqual((await cutAt(floating, THURSDAYS, FOURTH, [])).slice(0, 2), ['FREQ=WEEKLY;UNTIL=20270127T235959Z', { until: '2027-01-27T23:59:59' }]);
-    assert.equal((await cutAt(rule(floating, 'FREQ=WEEKLY;UNTIL=20270225T235959Z'), THURSDAYS, FOURTH, []))[0], 'FREQ=WEEKLY;UNTIL=20270121T235959Z');
+  it('a floating series ends at the same clock time as one in a zone, on its own clock', async () => {
+    assert.deepEqual((await cutAt(floating, THURSDAYS, FOURTH, [])).slice(0, 2), ['FREQ=WEEKLY;UNTIL=20270127T090000Z', { until: '2027-01-27T09:00:00' }]);
+    assert.equal((await cutAt(rule(floating, 'FREQ=WEEKLY;UNTIL=20270225T235959Z'), THURSDAYS, FOURTH, []))[0], 'FREQ=WEEKLY;UNTIL=20270121T090000Z');
     assert.equal((await cutAt(rule(floating, 'FREQ=WEEKLY;COUNT=8'), THURSDAYS, FOURTH, []))[0], 'FREQ=WEEKLY;COUNT=3');
   });
 
@@ -434,6 +434,10 @@ describe('fromOccurrence: the change on the new series', () => {
     const { later, earlier } = await split(record([SERIES]), THURSDAYS, { fromOccurrence: FOURTH, start: '2027-01-28' });
     assert.ok(later[0].includes('DTSTART;VALUE=DATE:20270128'), later[0].join('|'));
     assert.ok(earlier[0].includes(at('DTSTART', '20270107T090000')));
+    const floating = record([swapped(SERIES, { DTSTART: 'DTSTART:20270107T090000', EXDATE: undefined })], []);
+    const floated = await split(floating, THURSDAYS, { fromOccurrence: FOURTH, start: '2027-01-28' });
+    assert.ok(floated.later[0].includes('DTSTART;VALUE=DATE:20270128'), floated.later[0].join('|'));
+    assert.ok(floated.earlier[0].includes('DTSTART:20270107T090000'));
   });
 
   it('reminders and cleared fields reach the new series alone', async () => {
