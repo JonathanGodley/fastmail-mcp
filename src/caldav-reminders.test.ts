@@ -318,6 +318,17 @@ describe('update_calendar_event changes reminders (#200)', () => {
     assert.deepEqual(JSON.parse(content[1].text), { removedReminders: [block(POPUP_1H), block(EMAIL_1D)] });
   });
 
+  for (const flag of [{}, { replaceReminders: true }]) {
+    it(`keeps an alarm with whitespace beside a name as stored, given ${JSON.stringify(flag)} (#289)`, async () => {
+      const PADDED = ['BEGIN:VALARM', 'TRIGGER ; RELATED=END :PT0S', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+      const { client, dav } = clientOver(eventWith(PADDED));
+      const result = await client.updateCalendarEvent(UID, { reminders: [{ amount: 30, unit: 'minutes' }], ...flag });
+      assert.ok(written(dav).includes(block(PADDED)));
+      assert.equal(written(dav).split('BEGIN:VALARM').length, 3);
+      assert.deepEqual(result.reminders, { removed: [], leftDefaults: false, unsupportedKept: 0 });
+    });
+  }
+
   it('changes no alarm and reports nothing when the list passed back is the one stored', async () => {
     const { client, dav } = clientOver(eventWith([FLAG], DEFAULT_1H));
     const { event } = await client.getCalendarEventById(UID);
