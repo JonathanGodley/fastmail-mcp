@@ -35,8 +35,7 @@
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   cleanup
-//   mail <sinceISO> [titlePrefix], which needs neither the calendar nor a build; set
-//   PROBE_GUEST_ADDRESSES as for the `guests2` run it reads, or its guests show as `other`
+//   mail <sinceISO> [titlePrefix], which needs neither the calendar nor a build
 //
 // `calendarName` defaults to "MCP series probe calendar" and must be the SAME in every phase.
 // `sinceISO` ends in Z or an offset (2026-12-25T22:15:00+11:00); `titlePrefix` defaults to "mcp-146 ",
@@ -2470,8 +2469,7 @@ const withSeriesReminders = (stored, more) => unfold(stored)
   .replace(/^X-JMAP-USEDEFAULTALERTS[;:].*\n/gm, '').replace(/^BEGIN:VALARM\n[\s\S]*?^END:VALARM\n/gm, '')
   .replace(/^END:VEVENT$/m, () => [...more, 'END:VEVENT'].join('\n')).replaceAll('\n', '\r\n');
 
-/** False, having said so, when the new series does not follow the calendar's default reminders.
- *  `change` makes the text of the second write from the stored one and `more`. */
+/** False, having said so, when the new series does not follow the calendar's default reminders. */
 async function measureUnflagged(raw, letter, change, more) {
   const record = await raw.store(`raw8-${letter}`, RAW_ZONE_DEFINITION, [[...seriesLines(FRAMES[0], `8 ${letter}`), DEFAULTS_FLAG]], KEEP_FLAG);
   check(`${letter}: the new series was stored`, record !== undefined);
