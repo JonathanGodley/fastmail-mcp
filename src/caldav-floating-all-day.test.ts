@@ -35,14 +35,12 @@ const daily = (rule: string) => vevent('DTSTART:20120305T090000', `RRULE:${rule}
 const edited = (named: string, start: string, title: string) => vevent(`RECURRENCE-ID:${named}`, `DTSTART:${start}`, `SUMMARY:${title}`);
 const EDITED = [
   edited('20120307T090000', '20120306T140000', 'Moved'),
-  // At the start the one above has.
   edited('20120308T090000', '20120306T140000', 'Moved too'),
   edited('20120310T090000', '20120310T090000', 'Own title'),
   edited('20120314T090000', '20120316T090000', 'Another day'),
 ];
 const STARTS = Array.from({ length: 130 }, (_, i) => `${new Date(Date.UTC(2012, 2, 5 + i)).toISOString().slice(0, 10).replaceAll('-', '')}T090000`);
 
-/** Make the change and give the records sent, by url. */
 async function change(stored: string, fields: UpdateEventFields) {
   const held = new Map([[EVENT_URL, { data: stored, etag: '"v0"' }]]);
   const store = (url: string, data: string) => { held.set(url, { data, etag: `"v${held.size}-${data.length}"` }); return { status: 204 }; };
@@ -79,7 +77,7 @@ describe('a floating series made all-day, as the web app stores it', () => {
     assert.deepEqual(result.split?.ends, { until: '2012-06-26T09:00:00' });
   });
 
-  // No alarm is sent: the server supplies the default to a block with this line, the timed one where the start is a time (read from the Cyrus source).
+  // No alarm is sent: the server supplies it (see `ReminderChanges.keptTimed`).
   it('as a whole: each edited occurrence at the series\' start is a day, and one with a start of its own keeps that clock', async () => {
     const { updated, result } = await change(record([daily('FREQ=DAILY;UNTIL=20120626T090000Z'), ...EDITED]), { series: true, start: '2012-03-05' });
     const rest = ['SEQUENCE:4', 'TRANSP:TRANSPARENT', DEFAULTS];

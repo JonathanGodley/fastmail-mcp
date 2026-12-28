@@ -387,8 +387,9 @@ Measured on 2026-12-25, with "Floating time" chosen in the zone picker.
 None of the floating records carries a `VTIMEZONE`. The one given a zone gained Sydney's.
 
 **A series can be switched to floating** (2026-12-28). A monthly series with
-`RRULE:FREQ=MONTHLY;BYDAY=-1MO` and no edited or deleted occurrence, switched to "Floating time" with "All occurrences", was stored with a
-start that has no `TZID`, the rule unchanged and `X-JMAP-USEDEFAULTALERTS` still `TRUE`.
+`RRULE:FREQ=MONTHLY;BYDAY=-1MO` and no edited or deleted occurrence, switched to "Floating time" with
+"All occurrences", was stored with a start that has no `TZID`, the rule unchanged and
+`X-JMAP-USEDEFAULTALERTS` still `TRUE`.
 
 **A floating series can be made all-day** (2026-12-28). That rule on a floating series at 9:00 for an
 hour, following the calendar's default reminders and with no edited or deleted occurrence, had "All day"
