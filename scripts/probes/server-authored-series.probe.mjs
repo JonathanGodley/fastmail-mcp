@@ -17,8 +17,8 @@
 //   split   Whether the server rewrites a property the tool compares, which would make the tool undo
 //           every change of one occurrence and every later one.
 //   delete1 Whether the server applies an exclusion with no zone.
-//   raw8    Whether an edited occurrence taken off the default reminders can be written with no flag
-//           line, as the web app leaves one, or needs the flag FALSE.
+//   raw8    Whether an edited occurrence, or a series' own block, taken off the default reminders can be
+//           written with no flag line, as the web app leaves one, or needs the flag FALSE.
 //   raw9    Whether a reminder's lines come back unchanged from the store and from the expansion.
 //   guests2 Whether the invitation mailed differs for a guest stored with the web app's parameters.
 //
@@ -2463,10 +2463,16 @@ async function runRaw7(calendarUrl) {
   }
 }
 
-// --- raw8: an edited occurrence taken off the default reminders with no flag line, beside the flag FALSE
+// --- raw8: one block of a series taken off the default reminders with no flag line, beside the flag FALSE
 
-/** False, having said so, when the new series does not follow the calendar's default reminders. */
-async function measureUnflagged(raw, letter, more) {
+/** A stored series' text, its one block without its flag and alarms, and with `more` lines. */
+const withSeriesReminders = (stored, more) => unfold(stored)
+  .replace(/^X-JMAP-USEDEFAULTALERTS[;:].*\n/gm, '').replace(/^BEGIN:VALARM\n[\s\S]*?^END:VALARM\n/gm, '')
+  .replace(/^END:VEVENT$/m, () => [...more, 'END:VEVENT'].join('\n')).replaceAll('\n', '\r\n');
+
+/** False, having said so, when the new series does not follow the calendar's default reminders.
+ *  `change` makes the text of the second write from the stored one and `more`. */
+async function measureUnflagged(raw, letter, change, more) {
   const record = await raw.store(`raw8-${letter}`, RAW_ZONE_DEFINITION, [[...seriesLines(FRAMES[0], `8 ${letter}`), DEFAULTS_FLAG]], KEEP_FLAG);
   check(`${letter}: the new series was stored`, record !== undefined);
   if (!record) return undefined;
@@ -2476,8 +2482,8 @@ async function measureUnflagged(raw, letter, more) {
     followsDefaults(series) ? '' : `${remindersOn(series, 47)}: the calendar needs a default reminder, so no further case is run`);
   if (!followsDefaults(series)) return false;
 
-  const edited = keyOf(shiftLine(prop(series, 'DTSTART'), 7 * DAY));
-  const sent = withEditedOccurrence(stored.text, more);
+  const sent = change(stored.text, more);
+  const edited = recordBlocks(sent).map(editedKey).find(Boolean);
   for (const block of recordBlocks(sent)) {
     measured(`${letter}: sent`, `${editedKey(block) ? 'the edited occurrence' : 'the series\' own'}: ${remindersOn(block, 47)}`);
   }
@@ -2491,12 +2497,16 @@ async function measureUnflagged(raw, letter, more) {
 
 async function runRaw8(calendarUrl) {
   await withRawRecords(calendarUrl, async (raw) => {
-    for (const [letter, what, more] of [
-      ['a', 'an alarm of its own and no flag line', popUp(47, 'raw8-a')],
-      ['b', 'no alarm and no flag line', []],
-      ['c', 'control: an alarm of its own and the flag FALSE', [FLAG_OFF, ...popUp(47, 'raw8-c')]],
-      ['d', 'control: no alarm and the flag FALSE', [FLAG_OFF]],
-    ]) if (await section(`${letter}. The edited occurrence sent with ${what}`, () => measureUnflagged(raw, letter, more)) === false) break;
+    const [occurrence, series] = [['The edited occurrence', withEditedOccurrence], ['The series\' own block', withSeriesReminders]];
+    for (const [letter, [which, change], what, more] of [
+      ['a', occurrence, 'an alarm of its own and no flag line', popUp(47, 'raw8-a')],
+      ['b', occurrence, 'no alarm and no flag line', []],
+      ['c', occurrence, 'an alarm of its own and the flag FALSE, as a control', [FLAG_OFF, ...popUp(47, 'raw8-c')]],
+      ['d', occurrence, 'no alarm and the flag FALSE, as a control', [FLAG_OFF]],
+      ['e', series, 'an alarm of its own and no flag line', popUp(47, 'raw8-e')],
+      ['f', series, 'no alarm and no flag line', []],
+      ['g', series, 'no alarm and the flag FALSE, as a control', [FLAG_OFF]],
+    ]) if (await section(`${letter}. ${which} sent with ${what}`, () => measureUnflagged(raw, letter, change, more)) === false) break;
   });
 }
 
