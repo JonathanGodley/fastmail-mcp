@@ -1096,10 +1096,32 @@ read back as sent with the answer kept:
 - a weekly series moved whole by an hour;
 - one occurrence of a weekly series moved by an hour as a new edited block, the answer kept on both blocks.
 
-So a time change by this server leaves the answers as stored
-([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)). That the web app's client makes the
-reset above is *inferred* from the two measurements together. The client speaks JMAP, and a reset by the
-server on a JMAP write would fit both as well; that has not been measured.
+That the web app's client makes the reset above is *inferred* from the two measurements together. The
+client speaks JMAP, and a reset by the server on a JMAP write would fit both as well; that has not been
+measured.
+
+**Which changes reset them** (web app, 2026-12-28 and 2026-12-29). Each case had two invented guests stored
+`PARTSTAT=ACCEPTED`, every event was years in the past when edited, and each record was read back over CalDAV
+after its save. "Reset" is a line stored `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`, and "kept" one still `ACCEPTED`.
+
+| Event | Change | Answers |
+| --- | --- | --- |
+| Single | start an hour later; switched to floating time at the same clock; made all-day | reset |
+| Single | title only; place only; length only, the start unchanged; a guest added | kept |
+| Weekly series in a named zone | one occurrence moved an hour, "This event only" | reset on the new edited block, kept on the series' own |
+| Weekly series in a named zone | moved two hours, "All occurrences" | reset on the series' own block and on its edited block, whose own start did not change |
+| Weekly series in a named zone | moved two hours, "This and all future occurrences" | kept on the new record and on the cut original |
+
+The organiser's own line stayed accepted in every case on a single event, and each save of one raised
+`SEQUENCE` by one.
+
+`update_calendar_event` does the same ([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)).
+Not measured in the app, with what this server does:
+
+- the same moment given in another time zone: on a single event or one occurrence it keeps the answers, and
+  on a whole series it resets them, since later occurrences can then fall at other moments;
+- a guest stored declined, or as maybe: reset like one who accepted;
+- the start moved to another date at the same time of day: reset.
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |

@@ -502,6 +502,8 @@ input. `src/approval-preview.ts` puts them there
   (measured). A delete of one occurrence lists the guests of the series too. With `participants`, a guest
   is headed added, kept or removed by the list the call names, and one who is on another occurrence
   alone goes under `4_on_other_occurrences`.
+  A change of start that takes back guests' answers (#329) shows how many guests as `4_answers_reset`, a
+  number the result repeats; guests who had not answered are not counted.
   A write with `series: true` (#146) says "every occurrence" there, with the first one's start and
   where a move puts it, and always gets an `ask`, whether or not it mails anyone: it reaches every
   occurrence, past ones included. One whose every value the series already has says so as

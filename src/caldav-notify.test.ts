@@ -343,7 +343,7 @@ describe('update_calendar_event participants under notify', () => {
     const participants = [{ email: 'ANN@example.com' }, { email: 'bob@example.com' }];
     const stored = ical('e1', organised([ann]));
     assert.deepEqual((await update(stored, { participants })).lines, [ann, bob]);
-    assert.deepEqual((await update(stored, { participants, recurrenceRule: { frequency: 'weekly', count: 2 }, start: '2027-01-10T19:00:00', end: '2027-01-10T20:00:00' })).lines, [ann, bob]);
+    assert.deepEqual((await update(stored, { participants, recurrenceRule: { frequency: 'weekly', count: 2 }, start: '2027-01-10T19:00:00', end: '2027-01-10T20:00:00' })).lines, [ann.replace('ACCEPTED', 'NEEDS-ACTION'), bob]);
     const renamed = await update(stored, { participants: [{ email: 'ann@example.com', name: 'Anna' }] });
     assert.deepEqual(renamed.lines, [ann.replace('CN=Ann', 'CN=Anna')]);
     const unnamed = await update(stored, { participants: [{ email: 'ann@example.com', name: '' }] });

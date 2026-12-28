@@ -25,6 +25,8 @@
 //           whether a guest stored with them and SCHEDULE-AGENT=NONE is mailed one.
 //   answers Whether the server itself resets a guest's stored answer when the organiser's write moves or
 //           renames the event (#329).
+//   reset   Whether a guest's answer the organiser's write takes back to "not answered", with the start
+//           moved, is stored as sent (#329).
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -36,6 +38,7 @@
 //   tool, app and raw, in that order; raw2 to raw9, split, delete1, invite and invite3, in any;
 //   raw6 <calendarName> watch
 //   guests i-know-this-sends-mail [calendarName], and the same for guests2, answers and received
+//   reset i-know-this-sends-mail, which needs no calendar: it makes its own and deletes it
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   cleanup
@@ -57,14 +60,15 @@
 // mints a fresh collection on every run, with no fallback, and addresses its writes by that URL.
 // Anything else is refused, non-zero.
 //
-// `guests`, `guests2`, `answers` AND `received` SEND MAIL ON PURPOSE, to invented addresses or, for `guests2`, to
+// `guests`, `guests2`, `answers`, `reset` AND `received` SEND MAIL ON PURPOSE, to invented addresses or, for `guests2`, to
 // the one or two that PROBE_GUEST_ADDRESSES gives, which its operator must own. In code, before any
 // request that could mail, every person it writes, and every one on the record a tool is about to
 // change, is at `.invalid`, is one of those, or is this account (the organiser, but never for
 // `received`), or the phase ends there. Every other PUT and delete of theirs turns scheduling off, so
-// only the call under test, or the PUTs of `guests2` and `answers`, can mail. `answers` makes 14, each of
+// only the call under test, or the PUTs of `guests2`, `answers` and `reset`, can mail. `answers` makes 14, each of
 // an event with two guests: 7 invitations and 7 changes, so up to 28 messages. By Cyrus's source, a change
-// of `SEQUENCE` alone mails nobody, which leaves 26.
+// of `SEQUENCE` alone mails nobody, which leaves 26. `reset` makes 4, each of an event with one guest: up
+// to 4 messages.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
 // `invite` and `invite3` write participants, always with an organiser at `.invalid`, never this
@@ -88,8 +92,8 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'invite', 'invite3', 'received', 'dump', 'cleanup', 'mail'];
-const MAILING_MODES = ['guests', 'guests2', 'answers', 'received'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'invite', 'invite3', 'received', 'dump', 'cleanup', 'mail'];
+const MAILING_MODES = ['guests', 'guests2', 'answers', 'reset', 'received'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 
 if (!USERNAME || !PASSWORD) {
@@ -489,6 +493,19 @@ const calendarIsListed = (body, url) => {
   }
 };
 
+async function mintCollection(homeUrl, name) {
+  const calendarUrl = new URL(`${mintedSegment()}/`, homeUrl).href;
+  const mk = await dav('MKCALENDAR', calendarUrl, {
+    body: `<?xml version="1.0" encoding="utf-8"?>\n` +
+      `<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop>` +
+      `<d:displayname>${escapeXml(name)}</d:displayname>` +
+      `<c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>` +
+      `</d:prop></d:set></c:mkcalendar>`,
+  });
+  check('MKCALENDAR created the temporary collection', succeeded(mk), outcomeOf(mk));
+  return { calendarUrl, isMade: succeeded(mk) };
+}
+
 async function runCreate() {
   const client = createClient({ env: process.env });
   try {
@@ -518,17 +535,9 @@ async function runCreate() {
       console.log('and `cleanup` will delete them all.');
     }
 
-    const calendarUrl = new URL(`${mintedSegment()}/`, homeUrl).href;
     minting = true;
-    const mk = await dav('MKCALENDAR', calendarUrl, {
-      body: `<?xml version="1.0" encoding="utf-8"?>\n` +
-        `<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop>` +
-        `<d:displayname>${escapeXml(CAL_NAME)}</d:displayname>` +
-        `<c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>` +
-        `</d:prop></d:set></c:mkcalendar>`,
-    });
-    check('MKCALENDAR created the temporary collection', succeeded(mk), outcomeOf(mk));
-    if (!succeeded(mk)) {
+    const { calendarUrl, isMade } = await mintCollection(homeUrl, CAL_NAME);
+    if (!isMade) {
       // Terminal: any existing calendar used instead would be one `cleanup` must not delete.
       console.error('\nStopping: this probe never writes into a calendar it did not mint. No event was written.');
       return;
@@ -613,7 +622,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but those of
-// `guests2` and `answers` goes through `writeRaw`, which refuses a URL outside a minted collection and turns
+// `guests2`, `answers` and `reset` goes through `writeRaw`, which refuses a URL outside a minted collection and turns
 // scheduling off. The raw records are the probe's own and, but for the invitations, go at the end of
 // the phase, so each phase can be run again; `tool` and `app` then take the next occurrence that has
 // not been edited.
@@ -2956,7 +2965,7 @@ function guardPeople(data) {
 
 /** Refuse arguments that name an address: any for `received`, one other than the run's guests for the others. */
 function guardArguments({ eventId, calendarId, ...args }) {
-  const allowed = { guests: GUESTS, guests2: [...GUESTS2, UNMAILED_GUEST], answers: GUESTS }[MODE] ?? [];
+  const allowed = { guests: GUESTS, guests2: [...GUESTS2, UNMAILED_GUEST], answers: GUESTS, reset: GUESTS }[MODE] ?? [];
   const named = [...(args.participants ?? []).map(({ email }) => email), ...(JSON.stringify(args).match(ADDRESSES) ?? [])];
   if (!named.every(address => allowed.includes(address) && mayBeInvited(address))) throw new MailGuardError('a tool would be given an address that is not one of the run\'s guests');
 }
@@ -3116,7 +3125,7 @@ const shownPerson = line => shownLine(line, new Map([[addressOf(line), shownAddr
 /** The only raw write made with scheduling on, with everyone it names checked first: a new record, or
  *  given the `etag` of the stored one, a change to it. */
 async function putThatMails(url, body, etag) {
-  if (!['guests2', 'answers'].includes(MODE)) throw new MailGuardError('not a phase that makes this write');
+  if (!['guests2', 'answers', 'reset'].includes(MODE)) throw new MailGuardError('not a phase that makes this write');
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
   guardPeople(body);
   const invited = recordBlocks(body).flatMap(({ lines }) => linesNamed(lines, 'ATTENDEE')).map(addressOf)
@@ -3217,12 +3226,12 @@ function answerVerdicts(before, sent, after) {
 }
 
 /** The times, title and SEQUENCE of each block, all of them the probe's own, and its guests' lines. */
-function printAnswerBlocks(when, text) {
+function printAnswerBlocks(when, text, guests = GUESTS) {
   const blocks = recordBlocks(text);
   for (const block of blocks) {
     const which = blocks.length === 1 ? '' : `, ${partOf(block)}`;
     console.log(`  ${when}${which}: ${timesOf(block)}  ${titleLine(block)}  ${shownLine(prop(block, 'SEQUENCE') ?? 'SEQUENCE:(none)')}`);
-    for (const [i, address] of GUESTS.entries()) {
+    for (const [i, address] of guests.entries()) {
       const line = guestLine(block, address);
       const shown = line === undefined ? 'no line' : redact(shownLine(line, new Map([[address, `mailto:${address}`]])));
       console.log(`  ${when}${which}, guest ${'ab'[i]}: ${shown}`);
@@ -3317,6 +3326,74 @@ async function runAnswers(calendarUrl) {
   for (const line of summary) console.log(`  ${line}`);
   console.log('\nEvery invitation and update bounces, and a bounce can lag. To read what was mailed, with this prefix as spelled:');
   console.log(`  ${SCRIPT} mail ${startedAt} "mcp-146 answers "`);
+}
+
+// --- reset: a guest's answer the organiser's write takes back as it moves the start. SENDS MAIL.
+
+async function resetCase(calendarUrl, raw, login, letter, word, rule) {
+  // Six weeks out: the server can send nothing for an event that has ended.
+  const day = addDays(msDate(Date.now()), 42);
+  const at = (from, to) => [onDay('DTSTART', day, from), onDay('DTEND', day, to)];
+  const uid = `mcp-146-raw-reset-${letter}-${RUN}`.toLowerCase();
+  const { url } = raw.adopt(new URL(`${uid}.ics`, calendarUrl).href);
+  const writeAndRead = async (which, body, etag) => {
+    printAnswerBlocks(`${which}, sent`, body, GUESTS.slice(0, 1));
+    const put = await putThatMails(url, body, etag);
+    check(`${letter}, ${which}: the PUT was accepted`, succeeded(put), outcomeOf(put));
+    if (!succeeded(put)) return undefined;
+    const got = await raw.read({ url });
+    printAnswerBlocks(`${which}, stored`, got.text, GUESTS.slice(0, 1));
+    return got;
+  };
+  const made = await writeAndRead('first write', recordText(uid, RAW_ZONE_DEFINITION, [[
+    ...at('09:00', '10:00'), ...rule, `SUMMARY:mcp-146 reset ${letter} ${word} ${RUN}`, 'SEQUENCE:0',
+    `ORGANIZER:mailto:${login}`, `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${login}`, ANSWERED_LINES[0],
+  ]]));
+  if (!made) return;
+  const [block] = recordBlocks(made.text);
+  const accepted = guestLine(block, GUESTS[0]);
+  check(`${letter}: the guest is stored accepted before the change`, answerOf(accepted) === 'ACCEPTED', answerOf(accepted));
+  if (answerOf(accepted) !== 'ACCEPTED') return;
+  const asked = accepted.replace(/;RSVP=[^;:]*/i, '').replace(/;PARTSTAT=[^;:]*/i, ';RSVP=TRUE;PARTSTAT=NEEDS-ACTION');
+  const body = withLinesReplaced(made.text, [`SEQUENCE:${numberIn(block) + 1}`, ...at('10:00', '11:00'), asked]);
+  const changed = await writeAndRead('second write', body, made.etag ?? '*');
+  if (!changed) return;
+  const [[sent], [stored]] = [body, changed.text].map(recordBlocks);
+  measured(`${letter}: the start is stored as sent`, yesNo(STORED_FIELDS.start(stored) === STORED_FIELDS.start(sent)));
+  for (const [who, address] of [['the guest', GUESTS[0]], ['the organiser', login.toLowerCase()]]) {
+    measured(`${letter}: the line of ${who} is stored exactly as sent`, yesNo(guestLine(stored, address) === guestLine(sent, address)));
+  }
+  measured(`${letter}: the guest's answer stored`, answerOf(guestLine(stored, GUESTS[0])));
+  measured(`${letter}: SEQUENCE before, sent and after`, [block, sent, stored].map(STORED_FIELDS.SEQUENCE).join(', '));
+}
+
+async function runReset() {
+  const name = `MCP answer reset probe ${RUN}`;
+  const homeUrl = await discoverHome();
+  const startedAt = new Date().toISOString();
+  const { calendarUrl, isMade } = await mintCollection(homeUrl, name);
+  const removal = `${SCRIPT} cleanup ${JSON.stringify(name)}`;
+  let isGone = false;
+  try {
+    if (!isMade) return;
+    console.log(`Should this run be killed, this removes its temporary calendar:\n  ${removal}`);
+    const login = await organiserLogin(calendarUrl);
+    if (login === undefined) return;
+    await withCases(calendarUrl, async (raw, runCase) => {
+      for (const [letter, word, rule] of [['a', 'single', []], ['b', 'series', ['RRULE:FREQ=WEEKLY;COUNT=4']]]) {
+        await runCase(`${letter}. ${word}: the start an hour later, the guest sent as not answered`, undefined, undefined, undefined, () => resetCase(calendarUrl, raw, login, letter, word, rule));
+      }
+    });
+    console.log('\nEvery invitation and update bounces, and a bounce can lag. To read what was mailed, with this prefix as spelled:');
+    console.log(`  ${SCRIPT} mail ${startedAt} "mcp-146 reset "`);
+  } finally {
+    if (isMade) {
+      const del = await emptyCollection(calendarUrl) ? await writeRaw('DELETE', calendarUrl).catch(() => undefined) : undefined;
+      isGone = del !== undefined && succeeded(del);
+      check('DELETE of the temporary collection succeeded', isGone, del && outcomeOf(del));
+    }
+    if (isMade && !isGone) console.error(`The temporary calendar is still there. To remove it:\n  ${removal}`);
+  }
 }
 
 // --- received: this server's own answers, edits and deletes of a repeating invitation. SENDS MAIL.
@@ -3805,7 +3882,7 @@ async function runCleanup() {
 try {
   // Imported here alone: jmaplib ends the process when there is no API token.
   if (MODE === 'mail') await runMail(await import('./jmaplib.mjs'));
-  else await (MODE === 'create' ? runCreate() : MODE === 'cleanup' ? runCleanup() : runWrites());
+  else await ({ create: runCreate, cleanup: runCleanup, reset: runReset }[MODE] ?? runWrites)();
 } catch (err) {
   const message = MODE === 'mail' ? mailErrorText(err) : err?.message ?? String(err);
   // The write phases print no id or href, and a failed read's message holds one.

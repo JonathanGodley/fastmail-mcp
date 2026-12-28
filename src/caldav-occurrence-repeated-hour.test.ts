@@ -170,9 +170,11 @@ describe('an edited occurrence that starts in the first pass of a repeated hour'
 
   it('is not confirmed where the record read back no longer holds it as an edited one', async () => {
     const edited = own(at('DTSTART', '20270404T001500'), 'PT2H');
-    const { client, writes } = serve(edited, GUEST, {
+    // One with no answer to reset, which the listing could not show.
+    const asked = [GUEST[0], 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com'];
+    const { client, writes } = serve(edited, asked, {
       onWrite: storesLength('DURATION:PT0S'),
-      onRead: (sent, urls) => (sent.length === 0 ? undefined : { body: multistatus(resp(new URL(urls[0]).pathname, dataProp(record([inserted(SERIES, ...GUEST)])))) }),
+      onRead: (sent, urls) => (sent.length === 0 ? undefined : { body: multistatus(resp(new URL(urls[0]).pathname, dataProp(record([inserted(SERIES, ...asked)])))) }),
     });
     const text = await change({ start: '2027-04-04T02:15:00+11:00', end: SECOND_PASS.replace('30', '15'), title: 'N', notify: true })(client);
     assert.match(text, /^Not confirmed: the change to occurrence "2027-04-01T09:00:00" of "Planning" was written, but the record read back does not hold that occurrence as an edited one, /);
