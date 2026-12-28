@@ -1143,7 +1143,7 @@ function raisedSequence(blocks: string[]): number | undefined {
   const stored = blocks.map((block) => {
     const lines = parseAllICalProperties(block, 'SEQUENCE');
     const value = parseICalValue(block, 'SEQUENCE')?.trim() ?? '';
-    return lines.length === 0 ? 0 : lines.length === 1 && /^\d+$/.test(value) ? Number(value) : NaN;
+    return lines.length === 0 ? 0 : lines.length === 1 && /^\+?\d+$/.test(value) ? Number(value) : NaN;
   });
   const next = 1 + Math.max(...stored);
   return next <= MAX_ICAL_INTEGER ? next : undefined;
@@ -10514,8 +10514,10 @@ export class CalDAVCalendarClient {
     // Making an event repeat raises it with or without guests, as in the web app (#146).
     if (rule || (hasAttendees && schedulingSignificant)) {
       const sequence = raisedSequence([originalVevent]);
+      // Never for a rule: seriesPeopleRefusal has refused such a number by here.
       if (sequence === undefined) {
-        throw new InvalidInputError(`"${echoCallerText(calendarObjectTitle(obj.data, eventId))}" cannot be changed here: the revision number stored on it is not one this server can raise. Nothing was changed.`);
+        throw new InvalidInputError(`"${echoCallerText(calendarObjectTitle(obj.data, eventId))}" cannot be given a new start, end, location or participants here: the revision number stored on it is not one this server can raise. Nothing was changed. `
+          + 'Its title, description, free/busy and reminders can still be changed, in a call without those.');
       }
       // By block: withSequence finds no stored line, and so no parameters, in a whole record.
       data = editVEvents(data, block => withSequence(block, sequence, lineEnding));
