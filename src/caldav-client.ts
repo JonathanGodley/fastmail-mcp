@@ -1630,11 +1630,17 @@ const fieldValue = (block: string, property: string) => (property === 'TRANSP' ?
 /**
  * A block's reminders in a form two blocks are compared on. `ownOnly` leaves out the alarms the
  * server supplies to a block that follows the calendar's defaults, which it rewrites by itself.
+ * One of the block's own that this server cannot write is its whole text, so a change to a part no
+ * read shows counts.
  */
 const reminderState = (block: string, login: string, ownOnly = false) => {
   const { stored, followsDefaults, allDay } = storedReminders(block, login);
-  const kept = stored.filter(s => !ownOnly || !s.reminder.default);
-  return [...kept.map(s => JSON.stringify(s.reminder)).sort(), followsDefaults, allDay].join('\n');
+  const supplied = ownOnly ? [] : stored.filter(s => s.reminder.default).map(s => s.reminder);
+  const text = textAsStored(block)!;
+  const lines = text.split(/\r?\n/);
+  const spans = scanAlarmBlocks(lines).blocks;
+  const own = storedReminders(text, login).stored.map(({ key, reminder }, i) => (key === undefined ? lines.slice(spans[i].start, spans[i].end + 1) : reminder));
+  return [...[...supplied, ...own].map(kept => JSON.stringify(kept)).sort(), followsDefaults, allDay].join('\n');
 };
 
 /** A rule whose occurrences keep the start's own time of day, so that moving it moves them all. */
