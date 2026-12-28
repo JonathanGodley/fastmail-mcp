@@ -229,6 +229,24 @@ describe('coerceRecipients', () => {
     );
   });
 
+  it('counts an address directly before "<" as a recipient when the <…> holds no address', () => {
+    for (const to of [
+      'a@example.com; bob@example.com <bob@@example.com>', 'a@example.com; bob@example.com <>',
+      ['a@example.com; bob@example.com <bob'], ['a@example.com; b@example.com <'],
+      // The second address is after the ">", not inside the <…>.
+      'a@example.com <>; b@example.com>', ['a@example.com <>; b@example.com>'],
+    ]) {
+      const advice = Array.isArray(to)
+        ? ' is not one email address. Give each recipient its own entry.'
+        : ' holds more than one email address. Separate recipients with a comma, or pass an array.';
+      assert.throws(
+        () => coerceRecipients({ to }),
+        (e: any) => e instanceof InvalidInputError && e.message.endsWith(advice),
+        JSON.stringify(to),
+      );
+    }
+  });
+
   it('reads an address directly before "<" as the display name, not another recipient', () => {
     assert.throws(
       () => coerceRecipients({ to: 'ann@example.com <ann@example.com>>' }),
@@ -352,7 +370,7 @@ describe('coerceRecipients', () => {
       ['a@example.com, b@example.com'], ['x@example.com; y@example.com'], ['x@example.com y@example.com'],
       '["a@example.com, b@example.com"]', ['a, b'], ['x; y'], ['Team <a, b>'],
       // Told only to mend the "<" or the bad address, these would then be read as the last recipient alone.
-      ['a@example.com, John <b@example.com'], ['a@example.com; Bob <b@@example.com>'],
+      ['a@example.com, John <b@example.com'], ['a@example.com,John <b@example.com'], ['a@example.com; Bob <b@@example.com>'],
       ['a@example.com John <b@example.com'], ['a@example.com; <b@example.com'], ['bob@; Ann <a@example.com'],
       ['a@example.com b@example.com <c@example.com'],
     ]) {
@@ -381,6 +399,7 @@ describe('coerceRecipients', () => {
       ['John <a@@example.com', `is not a valid email address. ${invalid}`],
       ['Smith, John <a@@example.com', `is not a valid email address. ${invalid}`],
       ['John <', `is not a valid email address. ${invalid}`],
+      ['ann@example.com <ann', `is not a valid email address. ${invalid}`],
       ['ann@example.com <ann@example.com>>', `is not a valid email address. ${invalid}`],
       ['a@@example.com', `is not a valid email address. ${invalid}`],
       ['a@b@example.com', `is not a valid email address. ${invalid}`],

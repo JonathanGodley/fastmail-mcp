@@ -299,10 +299,19 @@ function maskQuoted(text: string): string {
 const NOT_VALID_ADDRESS =
   'is not a valid email address. Write one address, alone or as Name <user@example.com>.';
 
-// How many recipients a refused text names. An address directly before "<" is a display name.
+// How many recipients a refused text names. An address directly before a <…> that holds an
+// address is a display name; before one that holds none, it is a recipient itself.
 function countRecipients(masked: string, isAddress: (token: string) => boolean): number {
-  const tokens = masked.match(/[^\s;<>]+|[;<>]/g) ?? [];
-  return tokens.filter((token, i) => isAddress(token) && tokens[i + 1] !== '<').length;
+  let count = 0;
+  let nextHoldsAddress = false;
+  for (const part of masked.split('<').reverse()) {
+    const tokens: string[] = part.match(/[^\s;>]+|[;>]/g) ?? [];
+    count += tokens.filter(isAddress).length;
+    if (nextHoldsAddress && isAddress(tokens.at(-1) ?? '')) count--;
+    const close = tokens.indexOf('>');
+    nextHoldsAddress = (close === -1 ? tokens : tokens.slice(0, close)).some(isAddress);
+  }
+  return count;
 }
 
 // What to tell the caller about an array entry already known not to be one address. Several
