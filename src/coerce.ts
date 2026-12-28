@@ -299,8 +299,8 @@ function maskQuoted(text: string): string {
 const NOT_VALID_ADDRESS =
   'is not a valid email address. Write one address, alone or as Name <user@example.com>.';
 
-// How many recipients a refused text names. An address directly before a <…> that holds an
-// address is a display name; before one that holds none, it is a recipient itself.
+// How many recipients a refused text names. An address directly before "<" is a display name if
+// another follows the "<" before any ">" or ";"; otherwise it is a recipient itself.
 function countRecipients(masked: string, isAddress: (token: string) => boolean): number {
   let count = 0;
   let nextHoldsAddress = false;
@@ -308,8 +308,8 @@ function countRecipients(masked: string, isAddress: (token: string) => boolean):
     const tokens: string[] = part.match(/[^\s;>]+|[;>]/g) ?? [];
     count += tokens.filter(isAddress).length;
     if (nextHoldsAddress && isAddress(tokens.at(-1) ?? '')) count--;
-    const close = tokens.indexOf('>');
-    nextHoldsAddress = (close === -1 ? tokens : tokens.slice(0, close)).some(isAddress);
+    const end = tokens.findIndex((token) => token === '>' || token === ';');
+    nextHoldsAddress = (end === -1 ? tokens : tokens.slice(0, end)).some(isAddress);
   }
   return count;
 }
