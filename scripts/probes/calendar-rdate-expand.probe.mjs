@@ -75,7 +75,7 @@
 //
 // Run: python scripts/probes/run-probe.py calendar-rdate-expand.probe.mjs
 
-import { makeChecker } from './probelib.mjs';
+import { makeChecker, makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -89,12 +89,10 @@ if (!USERNAME || !PASSWORD) {
 const ROOT = 'https://caldav.fastmail.com/dav/';
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
 
-// Every CalDAV href embeds the account's own address, and probe output gets pasted into issues.
 // The email rule also redacts the fixtures' own `@probe.invalid` UIDs; each blob is printed
 // under a label naming its fixture instead.
-const redact = s => String(s)
-  .split(USERNAME).join('<account>')
-  .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>');
+const redact = makeRedact(USERNAME);
+const unfold = data => data.replace(/\r\n/g, '\n').replace(/\n[ \t]/g, '');
 
 // Hard-coded rather than read from the environment: the fixtures' VTIMEZONE has to match it.
 const ZONE = 'Australia/Sydney';
@@ -169,6 +167,7 @@ const calendarQueryXml = (startIso, endIso, expand) =>
   `</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>`;
 
 const STAMP = Date.now();
+const SEGMENT = `probe-165-${STAMP}`;
 const uid = kind => `probe-165-${kind}-${STAMP}@probe.invalid`;
 
 const ics = lines => lines.join('\r\n') + '\r\n';
@@ -420,7 +419,7 @@ async function query(calendarUrl, win, expand) {
 function dumpIfEmpty(label, q) {
   if (q.seen.size > 0) return;
   console.log(`  (${label} matched no fixture; raw multistatus, HTTP ${q.status})`);
-  console.log(redact(q.raw.trim()).split('\n').map(l => `    ${l}`).join('\n'));
+  console.log(redact(unfold(q.raw).trim()).split('\n').map(l => `    ${l}`).join('\n'));
 }
 
 /** One printed account of what an expanded (or plain) blob carries. */
@@ -450,7 +449,7 @@ try {
   }
 
   // --- MKCALENDAR. No fallback: these are writes into a live personal account. ----------
-  const candidateUrl = new URL(`probe-165-${STAMP}/`, homeUrl).href;
+  const candidateUrl = new URL(`${SEGMENT}/`, homeUrl).href;
   const mk = await dav('MKCALENDAR', candidateUrl, {
     body: `<?xml version="1.0" encoding="utf-8"?>\n` +
       `<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop>` +
@@ -466,9 +465,9 @@ try {
   }
   tempCalendarUrl = candidateUrl;
   const calendarUrl = candidateUrl;
-  // The URL is printed on success too, not only on a cleanup failure: if the process is killed
-  // between here and the finally, this line is the only record of what to remove.
-  console.log(`\nMKCALENDAR ${mk.status}: temporary collection created at ${redact(calendarUrl)} (deleted in finally).`);
+  // The last segment of its path is printed on success too, not only on a cleanup failure: if the
+  // process is killed between here and the finally, this line is the only record of what to remove.
+  console.log(`\nMKCALENDAR ${mk.status}: temporary collection ${SEGMENT} created in the calendar home (deleted in finally).`);
 
   // --- PUT the fixtures ------------------------------------------------------------------
   console.log('\n--- fixtures ---');
@@ -655,17 +654,17 @@ try {
   );
 
   // --- The bytes, so the report carries them ----------------------------------------------
-  console.log('\n--- expanded calendar-data blobs, verbatim (redacted) ---');
+  console.log('\n--- expanded calendar-data blobs, unfolded and redacted ---');
   for (const f of FIXTURES) {
     const blob = q2.seen.get(f.kind);
     console.log(`\n[Q2 expanded] ${f.label}`);
-    console.log(blob ? redact(blob.replace(/\r\n/g, '\n').trim()) : '(not returned)');
+    console.log(blob ? redact(unfold(blob).trim()) : '(not returned)');
   }
   for (const f of FIXTURES) {
     for (const [label, q] of [['Q3 expanded', q3], ['Q4 unexpanded', q4]]) {
       const blob = q.seen.get(f.kind);
       console.log(`\n[${label}, narrow window over an RDATE occurrence] ${f.label}`);
-      console.log(blob ? redact(blob.replace(/\r\n/g, '\n').trim()) : '(not returned)');
+      console.log(blob ? redact(unfold(blob).trim()) : '(not returned)');
     }
   }
 } catch (err) {
@@ -685,13 +684,13 @@ try {
         `DELETE ${del.status}, PROPFIND ${after.status} ${after.statusText}`,
       );
       if (after.status !== 404 && after.status !== 410) {
-        console.log(`  ⚠ DELETE MANUALLY: ${redact(tempCalendarUrl)} — the temporary collection may still exist`);
+        console.log(`  ⚠ DELETE MANUALLY: the collection ${SEGMENT} in the calendar home may still exist`);
       }
     }
   } catch (err) {
     // Reaching here means tempCalendarUrl was set: nothing in the try block runs until it is.
     console.log(`\nCleanup FAILED: ${redact(err?.message ?? String(err))}`);
-    console.log(`  ⚠ DELETE MANUALLY: ${redact(tempCalendarUrl)}`);
+    console.log(`  ⚠ DELETE MANUALLY: the collection ${SEGMENT} in the calendar home`);
     process.exit(1);
   }
 }

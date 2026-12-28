@@ -81,7 +81,7 @@
 //
 // Run: python scripts/probes/run-probe.py calendar-window-frames.probe.mjs
 
-import { makeChecker } from './probelib.mjs';
+import { makeChecker, makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -95,8 +95,7 @@ if (!USERNAME || !PASSWORD) {
 const ROOT = 'https://caldav.fastmail.com/dav/';
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
 
-// Every CalDAV href embeds the account's own address, and probe output gets pasted into issues.
-const redact = s => String(s).split(USERNAME).join('<account>');
+const redact = makeRedact(USERNAME);
 
 // Hard-coded: the fixture's VTIMEZONE has to match it, and the windows only discriminate in a
 // zone whose offset is far enough from UTC to separate the frames.

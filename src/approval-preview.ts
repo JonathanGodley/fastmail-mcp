@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarObjectLookup, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -213,7 +213,7 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
 }
 
 const reminderFields = (plan: WritePlan): Record<string, string | undefined> => ({
-  '5_reminders_added': plan.reminders?.defaultsFor ? `the calendar's default reminders for ${plan.reminders.defaultsFor} events` : plan.reminders && reminderList(plan.reminders.added),
+  '5_reminders_added': plan.reminders && (describeDefaults(plan.reminders) ?? reminderList(plan.reminders.added)),
   '5_reminders_removed': plan.reminders && reminderList(plan.reminders.removed),
 });
 
