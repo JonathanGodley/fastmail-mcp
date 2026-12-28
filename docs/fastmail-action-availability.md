@@ -387,8 +387,9 @@ Measured on 2026-12-25, with "Floating time" chosen in the zone picker.
 None of the floating records carries a `VTIMEZONE`. The one given a zone gained Sydney's.
 
 **A series can be switched to floating** (2026-12-28). A monthly series with
-`RRULE:FREQ=MONTHLY;BYDAY=-1MO` and no edited or deleted occurrence, switched to "Floating time" with "All occurrences", was stored with a
-start that has no `TZID`, the rule unchanged and `X-JMAP-USEDEFAULTALERTS` still `TRUE`.
+`RRULE:FREQ=MONTHLY;BYDAY=-1MO` and no edited or deleted occurrence, switched to "Floating time" with
+"All occurrences", was stored with a start that has no `TZID`, the rule unchanged and
+`X-JMAP-USEDEFAULTALERTS` still `TRUE`.
 
 **A floating series can be made all-day** (2026-12-28). That rule on a floating series at 9:00 for an
 hour, following the calendar's default reminders and with no edited or deleted occurrence, had "All day"
@@ -396,6 +397,27 @@ ticked with "All occurrences". `DTSTART:20120625T090000` became `DTSTART;VALUE=D
 own date, with `DURATION:P1D` and the rule unchanged. The form switched "Show as" to Free, stored as
 `TRANSP:TRANSPARENT`. `X-JMAP-USEDEFAULTALERTS` was still `TRUE`, with the all-day default alarm in place
 of the timed one, and `SEQUENCE` went up by one.
+
+**With edited occurrences** (2026-12-28), on one daily series at 9:00 for an hour from 5 March 2012, on the
+calendar's default reminders, changed three times in turn:
+
+| Change | What was stored |
+| --- | --- |
+| "Floating time", "All occurrences", from a Sydney zone | The series' start and every edited occurrence's `DTSTART` and `RECURRENCE-ID` with no `TZID`; the rule unchanged |
+| "All day", "This and all future occurrences" from 27 June | A new record: `DTSTART;VALUE=DATE:20120627`, `DURATION:P1D`, `RRULE:FREQ=DAILY`, `TRANSP:TRANSPARENT`, on the all-day default reminders. The original stayed floating and timed, with `RRULE:FREQ=DAILY;UNTIL=20120626T090000Z`: the start of the last occurrence it keeps, on the series' own clock, with a `Z`. The app described it as occurring 114 times |
+| "All day", "All occurrences", on that original | `DTSTART;VALUE=DATE:20120305`, `DURATION:P1D`, `TRANSP:TRANSPARENT`, `RRULE:FREQ=DAILY;UNTIL=20120626T000000Z`, on the all-day default reminders |
+
+Each of the two all-day changes raised `SEQUENCE` by one on every block of the record changed. In the last
+of them:
+
+- An occurrence edited in its title alone became `DTSTART;VALUE=DATE:20120310` under
+  `RECURRENCE-ID;VALUE=DATE:20120310`, with `P1D`, free, and the all-day default alarm.
+- One moved to another time, or to another day at the same time, kept its own start as a floating time:
+  `DTSTART:20120306T140000` under `RECURRENCE-ID;VALUE=DATE:20120307`, with `P1D` and free. Its flag was
+  `TRUE`, and its alarm was still the timed default. The four stored so had
+  `SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE`, and no other block had it.
+- Two edited occurrences that shared the start `20120306T140000` still did. The server's expansion listed
+  such a one with `DTSTART:20120306T140000Z` and `DURATION:PT86400S`.
 
 ### The stored time zone definition
 
@@ -1057,6 +1079,26 @@ neither line had a `SCHEDULE-STATUS`. Nobody typed the `EMAIL`, `CUTYPE` or `JSI
 server adds them was not determined. Not measured: a guest who stays and has a stored name, role or
 delivery status, and a guest who stays on a repeating event.
 
+**A new time resets the answers** (2026-12-28). On another such event with two `.invalid` guests, one stored
+`…RSVP=FALSE;…;PARTSTAT=ACCEPTED…`, moving the start an hour later in the web app stored both guests as
+`…RSVP=TRUE;…;PARTSTAT=NEEDS-ACTION…` and raised `SEQUENCE` by one. Switching the event to floating time at
+the same clock, which stored a `DTSTART` with no `TZID`, reset them the same way.
+
+**The server does not reset them; the web app's client does.** Measured by probe on 2026-12-29 (`answers`),
+by CalDAV writes as the organiser, with one invented `.invalid` guest stored
+`RSVP=FALSE;PARTSTAT=ACCEPTED`, which the first write stored as sent. Every write was accepted, and read back
+as sent with the answer kept:
+
+- `SEQUENCE` alone raised;
+- start and end an hour later, with the guest lines as read back, and with them as first written;
+- only the end an hour later;
+- only the title;
+- a weekly series moved whole by an hour;
+- one occurrence of a weekly series moved by an hour as a new edited block, the answer kept on both blocks.
+
+So a time change by this server leaves the answers as stored
+([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)).
+
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
 | Create | the series | 0 | to each guest: `REQUEST`, the series |
@@ -1103,8 +1145,8 @@ minutes later.
   the rule does not give.
 - A whole-series length change where an edited occurrence has a length of its own.
 - A whole-series zone change where an edited occurrence has only its own title.
-- A series with an edited or deleted occurrence switched to "Floating time".
-- A floating series with an edited or deleted occurrence turned all-day.
+- A series with a deleted occurrence switched to "Floating time".
+- A floating series with a deleted occurrence turned all-day.
 - Turning all day on where an edited occurrence is in another zone than the series.
 - A reminder chosen in the same save that turns all day on or off.
 - How the monthly "last weekday" option is stored.

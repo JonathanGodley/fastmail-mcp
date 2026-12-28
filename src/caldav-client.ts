@@ -2626,10 +2626,12 @@ function planWholeSeries(
     const reset = next.map((b, i) => switchedReminders(blocks[i], b, reminders, login, lineEnding));
     next = reset.map(r => r.data);
     const replaced = [...new Map(reset.flatMap(r => r.replaced).map(r => [describeReminder(r), r])).values()];
-    reminderChanges = { added: reminders ? reminders.map(specReminder) : [], removed: replaced, ...(reminders ? {} : { defaultsFor: to }) };
+    const keptTimed = next.filter(isDayStoredAsClock).length;
+    const defaults = reminders ? {} : { defaultsFor: to, ...(keptTimed ? { keptTimed } : {}) };
+    reminderChanges = { added: reminders ? reminders.map(specReminder) : [], removed: replaced, ...defaults };
     reminderOutcome = {
       removed: [...new Set(reset.flatMap(r => r.removed))], leftDefaults: reminders !== undefined && followsDefaultReminders(master), unsupportedKept: 0, of: 'series',
-      replaced, ...(reminders ? {} : { defaultsFor: to }),
+      replaced, ...defaults,
     };
     const edited = blocks.flatMap((b, i) => {
       if (!hasRecurrenceId(b)) return [];
@@ -2877,7 +2879,7 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, { resolve
   const endMs = rule.until !== undefined && !deleted.has(instantOf(previousMs)) ? previousMs : Date.parse(chosenClock.length === 10 ? chosenClock : `${chosenClock}Z`) - DAY_MS;
   const endDay = formatWallClockIso(endMs).slice(0, 10).replace(/-/g, '');
   const end = rule.count !== undefined ? `COUNT=${position - 1}`
-    : `UNTIL=${frame === 'date' ? `${endDay}T000000Z` : frame === 'floating' ? `${endDay}T235959Z` : icalUtc(instantOf(endMs))}`;
+    : `UNTIL=${frame === 'date' ? `${endDay}T000000Z` : icalUtc(instantOf(endMs))}`;
   const remaining = rule.count === undefined ? undefined : rule.count - position + 1;
 
   const lineEnding = detectLineEnding(stored);
@@ -3892,6 +3894,8 @@ export interface ReminderChanges {
   removed: CalendarReminder[];
   /** A series becoming all-day or timed goes on the calendar's default reminders for that kind of event (#146). */
   defaultsFor?: KindSwitch['to'];
+  /** How many edited occurrences of one made all-day are stored with a time, to which the server gives its timed defaults (read from the Cyrus source). */
+  keptTimed?: number;
 }
 
 /** What a `reminders` write did, for the response (#200). */
@@ -3904,9 +3908,10 @@ export interface ReminderOutcome {
   unsupportedKept: number;
   /** What was changed, where the event repeats. */
   of?: 'occurrence' | 'series';
-  /** Set where a series became all-day or timed (#146): the reminders that replaced, and as `ReminderChanges.defaultsFor`. */
+  /** Set where a series became all-day or timed (#146): the reminders that replaced, and the rest as in `ReminderChanges`. */
   replaced?: CalendarReminder[];
   defaultsFor?: KindSwitch['to'];
+  keptTimed?: number;
 }
 
 /**
@@ -9102,16 +9107,23 @@ function describeSeriesShift(shift: SeriesShift = {}, oneLeft: boolean): string 
 /** Longer than any reminder in words but for the stored text of one this server cannot write. */
 const REMINDER_ECHO_LIMIT = 120;
 
+export function describeDefaults({ defaultsFor, keptTimed }: Pick<ReminderChanges, 'defaultsFor' | 'keptTimed'>): string | undefined {
+  if (!defaultsFor) return undefined;
+  const but = keptTimed ? ` (for timed events on ${counted(keptTimed, 'edited occurrence')} stored with a time)` : '';
+  return `the calendar's default reminders for ${defaultsFor} events${but}`;
+}
+
 // Only what the caller could not work out: that the calendar's defaults stopped applying, and
 // what a removal left behind.
 function describeReminderOutcome(outcome: ReminderOutcome | undefined): string {
   if (!outcome) return '';
-  const { replaced = [], defaultsFor } = outcome;
+  const { replaced = [] } = outcome;
+  const defaults = describeDefaults(outcome);
   // A reminder this server cannot write is shown with its stored text, which whoever made the event chose.
   const old = joinCapped(replaced.map(reminder => describeUntrustedAt(describeReminder(reminder), REMINDER_ECHO_LIMIT)), '; ');
   return [
-    defaultsFor && `Every occurrence now has the calendar's default reminders for ${defaultsFor} events${old && `, in place of: ${old}`}.`,
-    !defaultsFor && old && `The reminders replaced were: ${old}.`,
+    defaults && `Every occurrence now has ${defaults}${old && `, in place of: ${old}`}.`,
+    !defaults && old && `The reminders replaced were: ${old}.`,
     !outcome.leftDefaults ? ''
       : `${outcome.of ? { occurrence: 'This occurrence', series: 'The series' }[outcome.of] : 'The event'} no longer follows its calendar\'s default reminders: its reminders are now the ones stored on it.`,
     outcome.unsupportedKept > 0
