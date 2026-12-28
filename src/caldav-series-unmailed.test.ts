@@ -1,6 +1,5 @@
-// A write to a repeating event that mails no one is sent exactly as it was before series with
-// guests were taken (#146): `src/testing/series-requests.json` holds the requests recorded then.
-// Rewrite that file with `npx tsx scripts/series-requests-gen.mts`.
+// The requests of a write to a repeating event that mails no one, whatever `notify` is (#146):
+// `src/testing/series-requests.json` pins the ones sent now. Rewrite that file with `npx tsx scripts/series-requests-gen.mts`.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +14,7 @@ after(() => setDefaultTimezone(zoneBefore));
 
 const recorded = JSON.parse(readFileSync(new URL('./testing/series-requests.json', import.meta.url), 'utf8'));
 
-describe('a series with no guests: every request is the one sent before guests were taken', () => {
+describe('a series with no guests: every request is the one pinned', () => {
   for (const [name, call] of Object.entries({ ...CALLS, ...RECOVERIES })) {
     it(name, async () => {
       for (const notify of [undefined, true, false]) {
