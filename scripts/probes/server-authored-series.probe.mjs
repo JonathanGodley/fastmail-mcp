@@ -3424,10 +3424,10 @@ async function readMail({ read, download }, email, prefix) {
   return { at: Date.parse(email.receivedAt), bounce, readable: calendars.length > 0, to: mailRoles(recipients), event };
 }
 
-/** Under the bounce of an invitation, the guests as the invitation gives them. */
-function printInvited(bounce, method, to, blocks) {
-  if (!bounce || method !== 'REQUEST') return;
-  for (const line of blocks.flatMap(({ lines }) => linesNamed(lines, 'ATTENDEE'))) console.log(`    METHOD ${method}, to ${to}: ${shownPerson(line)}`);
+/** Under an invitation, bounced or delivered here, the guests as it gives them. */
+function printInvited(way, method, to, blocks) {
+  if (method !== 'REQUEST') return;
+  for (const line of blocks.flatMap(({ lines }) => linesNamed(lines, 'ATTENDEE'))) console.log(`    ${way} | METHOD ${method}, to ${to}: ${shownPerson(line)}`);
 }
 
 async function runMail({ getSession, jmap, downloadBlob }) {
@@ -3501,7 +3501,7 @@ async function runMail({ getSession, jmap, downloadBlob }) {
         `${occurrences} single-occurrence block(s)${cut ? ', and the calendar part is cut off' : ''}`;
       console.log(`${seconds(at)} (${clockIn(at, zone)} local) | ${way} | to ${to} | METHOD ${method} | ${holds} | ` +
         blocks.map(block => describeMailBlock(block, prefix)).join(' '));
-      printInvited(bounce, method, to, blocks);
+      printInvited(way, method, to, blocks);
     } catch (err) {
       undescribed.push(mailErrorText(err));
       continue;
