@@ -18,7 +18,8 @@
 //           every change of one occurrence and every later one.
 //   delete1 Whether the server applies an exclusion with no zone.
 //   raw8    Whether an edited occurrence, or a series' own block, taken off the default reminders can be
-//           written with no flag line, as the web app leaves one, or needs the flag FALSE.
+//           written with no flag line, as the web app leaves one, or needs the flag FALSE; and whether
+//           one can keep the calendar's default alarm beside its own.
 //   raw9    Whether a reminder's lines come back unchanged from the store and from the expansion.
 //   guests2 Whether the invitation mailed differs for a guest stored with the web app's parameters.
 //
@@ -2469,8 +2470,12 @@ const withSeriesReminders = (stored, more) => unfold(stored)
   .replace(/^X-JMAP-USEDEFAULTALERTS[;:].*\n/gm, '').replace(/^BEGIN:VALARM\n[\s\S]*?^END:VALARM\n/gm, '')
   .replace(/^END:VEVENT$/m, () => [...more, 'END:VEVENT'].join('\n')).replaceAll('\n', '\r\n');
 
+/** The alarms the server marked as the calendar's default, as a block stores them. */
+const markedAlarms = block => block.alarms.filter(alarm => linesNamed(alarm, 'X-JMAP-DEFAULT-ALARM').length)
+  .flatMap(alarm => ['BEGIN:VALARM', ...alarm, 'END:VALARM']);
+
 /** False, having said so, when the new series does not follow the calendar's default reminders. */
-async function measureUnflagged(raw, letter, change, more) {
+async function measureUnflagged(raw, letter, change, own, keepsMarked = false) {
   const record = await raw.store(`raw8-${letter}`, RAW_ZONE_DEFINITION, [[...seriesLines(FRAMES[0], `8 ${letter}`), DEFAULTS_FLAG]], KEEP_FLAG);
   check(`${letter}: the new series was stored`, record !== undefined);
   if (!record) return undefined;
@@ -2480,7 +2485,7 @@ async function measureUnflagged(raw, letter, change, more) {
     followsDefaults(series) ? '' : `${remindersOn(series, 47)}: the calendar needs a default reminder, so no further case is run`);
   if (!followsDefaults(series)) return false;
 
-  const sent = change(stored.text, more);
+  const sent = change(stored.text, [...(keepsMarked ? markedAlarms(series) : []), ...own]);
   const edited = recordBlocks(sent).map(editedKey).find(Boolean);
   for (const block of recordBlocks(sent)) {
     measured(`${letter}: sent`, `${editedKey(block) ? 'the edited occurrence' : 'the series\' own'}: ${remindersOn(block, 47)}`);
@@ -2496,7 +2501,7 @@ async function measureUnflagged(raw, letter, change, more) {
 async function runRaw8(calendarUrl) {
   await withRawRecords(calendarUrl, async (raw) => {
     const [occurrence, series] = [['The edited occurrence', withEditedOccurrence], ['The series\' own block', withSeriesReminders]];
-    for (const [letter, [which, change], what, more] of [
+    for (const [letter, [which, change], what, own, keepsMarked] of [
       ['a', occurrence, 'an alarm of its own and no flag line', popUp(47, 'raw8-a')],
       ['b', occurrence, 'no alarm and no flag line', []],
       ['c', occurrence, 'an alarm of its own and the flag FALSE, as a control', [FLAG_OFF, ...popUp(47, 'raw8-c')]],
@@ -2504,7 +2509,9 @@ async function runRaw8(calendarUrl) {
       ['e', series, 'an alarm of its own and no flag line', popUp(47, 'raw8-e')],
       ['f', series, 'no alarm and no flag line', []],
       ['g', series, 'no alarm and the flag FALSE, as a control', [FLAG_OFF]],
-    ]) if (await section(`${letter}. ${which} sent with ${what}`, () => measureUnflagged(raw, letter, change, more)) === false) break;
+      ['h', occurrence, 'the calendar\'s default alarm as stored, one of its own and no flag line', popUp(47, 'raw8-h'), true],
+      ['i', series, 'the calendar\'s default alarm as stored, one of its own and no flag line', popUp(47, 'raw8-i'), true],
+    ]) if (await section(`${letter}. ${which} sent with ${what}`, () => measureUnflagged(raw, letter, change, own, keepsMarked)) === false) break;
   });
 }
 
