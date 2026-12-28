@@ -1006,6 +1006,22 @@ On a second event, one guest was sent as `RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDU
 was stored exactly as sent, and no message for that guest was found two minutes later, though a bounce
 can take longer.
 
+**A guest who stays keeps their answer when the app changes the guest list** (2026-12-28). One event that
+does not repeat was made and edited in the web app, with invented `.invalid` guests, and read back after
+each save. `…` marks what is left out.
+
+| Save | The first guest's line | `SEQUENCE` |
+| --- | --- | --- |
+| Made with one guest | `ATTENDEE;EMAIL=…;RSVP=TRUE;CUTYPE=INDIVIDUAL;PARTSTAT=NEEDS-ACTION;JSID=…:mailto:…` | 0 |
+| That guest set to "Going" in the status picker the edit form has beside each guest | `…RSVP=FALSE;CUTYPE=INDIVIDUAL;PARTSTAT=ACCEPTED…` | 0 to 1 |
+| A second guest added | `…CUTYPE=INDIVIDUAL;PARTSTAT=ACCEPTED…`, with no `RSVP` | 1 to 2 |
+
+The second guest was stored `…RSVP=TRUE;CUTYPE=INDIVIDUAL;PARTSTAT=NEEDS-ACTION…`. The organiser's own line
+was made as `…RSVP=FALSE;CUTYPE=INDIVIDUAL;CN=…;PARTSTAT=ACCEPTED…`. Read seconds after the event was made,
+neither line had a `SCHEDULE-STATUS`. Nobody typed the `EMAIL`, `CUTYPE` or `JSID`; whether the app or the
+server adds them was not determined. Not measured: a guest who stays and has a stored name, role or
+delivery status, and a guest who stays on a repeating event.
+
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
 | Create | the series | 0 | to each guest: `REQUEST`, the series |
