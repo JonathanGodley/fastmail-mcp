@@ -23,6 +23,8 @@
 //   raw9    Whether a reminder's lines come back unchanged from the store and from the expansion.
 //   guests2 Whether the invitation mailed differs for a guest stored with the web app's parameters, and
 //           whether a guest stored with them and SCHEDULE-AGENT=NONE is mailed one.
+//   answers Whether the server itself resets a guest's stored answer when the organiser's write moves or
+//           renames the event (#329).
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -33,7 +35,7 @@
 //   (five times, the first occurrence then deleted with "This event only") in the same calendar;
 //   tool, app and raw, in that order; raw2 to raw9, split, delete1, invite and invite3, in any;
 //   raw6 <calendarName> watch
-//   guests i-know-this-sends-mail [calendarName], and the same for guests2 and received
+//   guests i-know-this-sends-mail [calendarName], and the same for guests2, answers and received
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   cleanup
@@ -55,12 +57,14 @@
 // mints a fresh collection on every run, with no fallback, and addresses its writes by that URL.
 // Anything else is refused, non-zero.
 //
-// `guests`, `guests2` AND `received` SEND MAIL ON PURPOSE, to invented addresses or, for `guests2`, to
+// `guests`, `guests2`, `answers` AND `received` SEND MAIL ON PURPOSE, to invented addresses or, for `guests2`, to
 // the one or two that PROBE_GUEST_ADDRESSES gives, which its operator must own. In code, before any
 // request that could mail, every person it writes, and every one on the record a tool is about to
 // change, is at `.invalid`, is one of those, or is this account (the organiser, but never for
 // `received`), or the phase ends there. Every other PUT and delete of theirs turns scheduling off, so
-// only the call under test, or the two PUTs of `guests2`, can mail.
+// only the call under test, or the PUTs of `guests2` and `answers`, can mail. `answers` makes 14, each of
+// an event with two guests: 7 invitations and 7 changes, so up to 28 messages. By Cyrus's source, a change
+// of `SEQUENCE` alone mails nobody, which leaves 26.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
 // `invite` and `invite3` write participants, always with an organiser at `.invalid`, never this
@@ -84,8 +88,8 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'invite', 'invite3', 'received', 'dump', 'cleanup', 'mail'];
-const MAILING_MODES = ['guests', 'guests2', 'received'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'invite', 'invite3', 'received', 'dump', 'cleanup', 'mail'];
+const MAILING_MODES = ['guests', 'guests2', 'answers', 'received'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 
 if (!USERNAME || !PASSWORD) {
@@ -608,8 +612,8 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
 // --- the phases between create and cleanup, but dump: what a write to a stored series does
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
-// Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but the two of
-// `guests2` goes through `writeRaw`, which refuses a URL outside a minted collection and turns
+// Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but those of
+// `guests2` and `answers` goes through `writeRaw`, which refuses a URL outside a minted collection and turns
 // scheduling off. The raw records are the probe's own and, but for the invitations, go at the end of
 // the phase, so each phase can be run again; `tool` and `app` then take the next occurrence that has
 // not been edited.
@@ -2952,7 +2956,7 @@ function guardPeople(data) {
 
 /** Refuse arguments that name an address: any for `received`, one other than the run's guests for the others. */
 function guardArguments({ eventId, calendarId, ...args }) {
-  const allowed = { guests: GUESTS, guests2: [...GUESTS2, UNMAILED_GUEST] }[MODE] ?? [];
+  const allowed = { guests: GUESTS, guests2: [...GUESTS2, UNMAILED_GUEST], answers: GUESTS }[MODE] ?? [];
   const named = [...(args.participants ?? []).map(({ email }) => email), ...(JSON.stringify(args).match(ADDRESSES) ?? [])];
   if (!named.every(address => allowed.includes(address) && mayBeInvited(address))) throw new MailGuardError('a tool would be given an address that is not one of the run\'s guests');
 }
@@ -3109,15 +3113,16 @@ function shownAddress(address) {
 }
 const shownPerson = line => shownLine(line, new Map([[addressOf(line), shownAddress(addressOf(line))]]));
 
-/** The only raw write made with scheduling on: a new record, with everyone it names checked first. */
-async function putThatMails(url, body) {
-  if (MODE !== 'guests2') throw new MailGuardError('not a phase that makes this write');
+/** The only raw write made with scheduling on, with everyone it names checked first: a new record, or
+ *  given the `etag` of the stored one, a change to it. */
+async function putThatMails(url, body, etag) {
+  if (!['guests2', 'answers'].includes(MODE)) throw new MailGuardError('not a phase that makes this write');
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
   guardPeople(body);
   const invited = recordBlocks(body).flatMap(({ lines }) => linesNamed(lines, 'ATTENDEE')).map(addressOf)
     .filter(address => address !== USERNAME.toLowerCase());
   guardArguments({ participants: invited.map(email => ({ email })) });
-  return dav('PUT', url, { body, headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'If-None-Match': '*' } });
+  return dav('PUT', url, { body, headers: { 'Content-Type': 'text/calendar; charset=utf-8', ...(etag === undefined ? { 'If-None-Match': '*' } : { 'If-Match': etag }) } });
 }
 
 async function runGuests2(calendarUrl) {
@@ -3173,6 +3178,145 @@ async function runGuests2(calendarUrl) {
   console.log('\nAn invitation to `.invalid` bounces, and a bounce can lag. To read what reached this account, with this prefix as spelled:');
   console.log(`  ${SCRIPT} mail ${startedAt} "mcp-146 guests2 "`);
   if (GIVEN_GUESTS.length) console.log('Set PROBE_GUEST_ADDRESSES for it as for this run, so that it can say which guest is which.');
+}
+
+// --- answers: a guest's stored answer after the organiser's next write of the event. SENDS MAIL.
+
+const ANSWERED_LINES = [`ATTENDEE;RSVP=FALSE;PARTSTAT=ACCEPTED:mailto:${GUESTS[0]}`, `ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:${GUESTS[1]}`];
+const guestLine = (block, address) => linesNamed(block.lines, 'ATTENDEE').find(line => addressOf(line) === address);
+const answerOf = line => (line === undefined ? 'no line' : /;PARTSTAT=([\w-]+)/i.exec(line)?.[1].toUpperCase() ?? 'no PARTSTAT');
+const STORED_FIELDS = {
+  start: block => keyOf(prop(block, 'DTSTART')),
+  end: block => endKeyOf(block.lines),
+  title: block => wholeValue(prop(block, 'SUMMARY')),
+  SEQUENCE: block => valueOf(prop(block, 'SEQUENCE')),
+};
+const partOf = block => (isOccurrence(block) ? 'the edited occurrence' : 'the series\' own block');
+
+/** What became of the first guest's ACCEPTED in each block a second write sent, given the record
+ *  before it and after it. An answer kept says something only when the change itself was stored. */
+function answerVerdicts(before, sent, after) {
+  const [was, asked, is] = [before, sent, after].map(recordBlocks);
+  return asked.map((block) => {
+    const label = asked.length > 1 ? `${partOf(block)}: ` : '';
+    const [old, stored] = [was, is].map(blocks => blocks.find(other => editedKey(other) === editedKey(block)));
+    const given = answerOf(guestLine(block, GUESTS[0]));
+    if (given !== 'ACCEPTED') return `${label}not measured, since the second write sent it as ${given}`;
+    if (!stored) return `${label}not measured, since the change was not stored: no such block came back`;
+    const differing = other => Object.keys(STORED_FIELDS).filter(name => STORED_FIELDS[name](block) !== STORED_FIELDS[name](other));
+    const raised = old ? differing(old) : ['start', 'end'];
+    const changed = raised.length > 1 ? raised.filter(name => name !== 'SEQUENCE') : raised;
+    const lost = differing(stored);
+    const answer = answerOf(guestLine(stored, GUESTS[0]));
+    const said = answer === 'ACCEPTED' ? 'answer kept' : `answer ${['NEEDS-ACTION', 'no PARTSTAT'].includes(answer) ? 'reset' : 'changed'} (${answer})`;
+    if (changed.some(name => lost.includes(name))) return `${label}not measured, since the change was not stored as sent (${lost.join(', ')}); ${said}`;
+    const change = changed.includes('start') ? 'the event moved' : changed.includes('end') ? 'the event got longer'
+      : changed.includes('title') ? 'the title changed' : 'only SEQUENCE rose';
+    return `${label}${said} ${answer === 'ACCEPTED' ? 'although' : 'when'} ${change}${lost.length ? `; not stored as sent: ${lost.join(', ')}` : ''}`;
+  }).join('; ');
+}
+
+/** The times, title and SEQUENCE of each block, all of them the probe's own, and its guests' lines. */
+function printAnswerBlocks(when, text) {
+  const blocks = recordBlocks(text);
+  for (const block of blocks) {
+    const which = blocks.length === 1 ? '' : `, ${partOf(block)}`;
+    console.log(`  ${when}${which}: ${timesOf(block)}  ${titleLine(block)}  ${shownLine(prop(block, 'SEQUENCE') ?? 'SEQUENCE:(none)')}`);
+    for (const [i, address] of GUESTS.entries()) {
+      const line = guestLine(block, address);
+      const shown = line === undefined ? 'no line' : redact(shownLine(line, new Map([[address, `mailto:${address}`]])));
+      console.log(`  ${when}${which}, guest ${'ab'[i]}: ${shown}`);
+    }
+  }
+}
+
+/** A stored one-block record with each of `lines` in place of its line of that name (for a person, of
+ *  that address), and with `added` after the block. */
+function withLinesReplaced(stored, lines, added = []) {
+  const keyOfLine = line => (nameOf(line) === 'ATTENDEE' ? addressOf(line) : nameOf(line));
+  const left = new Map(lines.map(line => [keyOfLine(line), line]));
+  const text = unfold(stored).replace(/^BEGIN:VEVENT\n[\s\S]*?^END:VEVENT\n/m, block => block.split('\n').map((line) => {
+    const put = left.get(keyOfLine(line));
+    left.delete(keyOfLine(line));
+    return put ?? line;
+  }).join('\n') + added.map(line => `${line}\n`).join(''));
+  if (left.size) throw new Error(`the stored record has no line to put ${[...left.values()].map(nameOf).join(' and ')} in place of`);
+  return text.replaceAll('\n', '\r\n');
+}
+
+async function runAnswers(calendarUrl) {
+  const login = await organiserLogin(calendarUrl);
+  if (login === undefined) return;
+  // Six weeks out: the server can send nothing for an event that has ended.
+  const first = addDays(msDate(Date.now()), 42);
+  const second = addDays(first, 7);
+  const at = (date, from, to) => [onDay('DTSTART', date, from), onDay('DTEND', date, to)];
+  const titled = (letter, word) => `mcp-146 answers ${letter} ${word} ${RUN}`;
+  const own = `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${login}`;
+  const occurrenceOf = (block, sequence) => ['BEGIN:VEVENT', ...block.lines.filter(line => !['DTSTART', 'DTEND', 'RRULE', 'SEQUENCE'].includes(nameOf(line))),
+    onDay('RECURRENCE-ID', second), ...at(second, '10:00', '11:00'), sequence, 'END:VEVENT'];
+
+  /** Letter, title word, what the second write changes, its lines, then the first write's rule and the
+   *  blocks the second adds. */
+  const cases = [
+    ['a', 'control', 'nothing but SEQUENCE', []],
+    ['b', 'moved', 'start and end an hour later and SEQUENCE raised, guests as read back', at(first, '10:00', '11:00')],
+    ['c', 'moved', 'start and end an hour later and SEQUENCE raised, guests as first written', [...at(first, '10:00', '11:00'), own, ...ANSWERED_LINES]],
+    ['d', 'longer', 'only the end, an hour later, and SEQUENCE raised', [onDay('DTEND', first, '11:00')]],
+    ['e', 'title', 'only the title, and SEQUENCE raised', [`SUMMARY:${titled('e', 'title changed')}`]],
+    ['f', 'series', 'a weekly series moved whole, an hour later, and SEQUENCE raised', at(first, '10:00', '11:00'), ['RRULE:FREQ=WEEKLY;COUNT=4']],
+    ['g', 'occurrence', 'one occurrence of a weekly series moved an hour, as a new block, and SEQUENCE raised on both', [], ['RRULE:FREQ=WEEKLY;COUNT=4'], occurrenceOf],
+  ];
+  const startedAt = new Date().toISOString();
+  const summary = [];
+  let isRefusedByGuard = false;
+  await withCases(calendarUrl, async (raw, runCase) => {
+    for (const [letter, word, what, lines, rule = [], addedTo] of cases) {
+      if (isRefusedByGuard) break;
+      let said = 'not measured, since the case ended before its first write';
+      await runCase(`${letter}. ${what}`, undefined, undefined, undefined, async () => {
+        const uid = `mcp-146-raw-answers-${letter}-${RUN}`.toLowerCase();
+        const { url } = raw.adopt(new URL(`${uid}.ics`, calendarUrl).href);
+        /** The record as a GET returns it after the write; undefined when either was refused. */
+        const writeAndRead = async (which, body, etag) => {
+          printAnswerBlocks(`${which}, sent`, body);
+          said = `not measured, since the ${which} got no answer`;
+          const put = await putThatMails(url, body, etag).catch((err) => {
+            isRefusedByGuard = err instanceof MailGuardError;
+            if (isRefusedByGuard) said = `not measured, since the address guard stopped the ${which}`;
+            throw err;
+          });
+          measured(`${letter}, ${which}: the PUT`, outcomeOf(put));
+          said = `not measured, since the ${which} was ${succeeded(put) ? 'accepted but not read back' : `refused (${outcomeOf(put)})`}`;
+          const got = succeeded(put) ? await dav('GET', url) : undefined;
+          const isRead = got !== undefined && succeeded(got);
+          check(`${letter}, ${which}: the write was accepted and read back`, isRead, got && !isRead ? `GET: ${outcomeOf(got)}` : '');
+          if (!isRead) return undefined;
+          printAnswerBlocks(`${which}, stored`, got.text);
+          return got;
+        };
+        const made = await writeAndRead('first write', recordText(uid, RAW_ZONE_DEFINITION, [[
+          ...at(first, '09:00', '10:00'), ...rule, `SUMMARY:${titled(letter, word)}`, 'SEQUENCE:0', `ORGANIZER:mailto:${login}`, own, ...ANSWERED_LINES,
+        ]]));
+        if (!made) return;
+        said = 'not measured, since the second write could not be built from what was stored';
+        const block = recordBlocks(made.text)[0];
+        const sequence = `SEQUENCE:${numberIn(block) + 1}`;
+        const body = withLinesReplaced(made.text, [sequence, ...lines], addedTo?.(block, sequence));
+        const changed = await writeAndRead('second write', body, made.etag ?? '*');
+        if (!changed) return;
+        said = 'not measured, since what came back could not be compared with what was sent';
+        const verdicts = answerVerdicts(made.text, body, changed.text);
+        said = letter === 'a' ? `the first write stored it as ${answerOf(guestLine(block, GUESTS[0]))}; second write: ${verdicts}` : verdicts;
+      });
+      summary.push(`${letter}. ${what}: ${said}`);
+    }
+  });
+  for (const [letter, , what] of cases.slice(summary.length)) summary.push(`${letter}. ${what}: not reached`);
+  console.log('\nWhat became of the ACCEPTED of guest a:');
+  for (const line of summary) console.log(`  ${line}`);
+  console.log('\nEvery invitation and update bounces, and a bounce can lag. To read what was mailed, with this prefix as spelled:');
+  console.log(`  ${SCRIPT} mail ${startedAt} "mcp-146 answers "`);
 }
 
 // --- received: this server's own answers, edits and deletes of a repeating invitation. SENDS MAIL.
@@ -3352,6 +3496,7 @@ async function runWrites() {
   if (MODE === 'raw8') return runRaw8(calendarUrl);
   if (MODE === 'raw9') return runRaw9(calendarUrl);
   if (MODE === 'guests2') return runGuests2(calendarUrl);
+  if (MODE === 'answers') return runAnswers(calendarUrl);
   if (MODE === 'dump') return runDump(calendarUrl);
   if (MODE === 'invite') return runInvite(calendarUrl);
   if (MODE === 'invite3') return runInvite3(calendarUrl);
