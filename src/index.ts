@@ -2029,7 +2029,7 @@ const TOOLS = [
       },
       {
         name: 'download_attachment',
-        description: 'Download an email attachment. With path, saves it to disk and returns the path and size; a file already there is overwritten without asking, and the result says it replaced an existing file. Without path, returns a download URL.',
+        description: 'Download an email attachment. With path, saves it to disk and returns the path and size; a file already there is overwritten without asking, and the result says it replaced an existing file. Without path, returns a download URL, which must be fetched with the account\'s API token in an "Authorization: Bearer" header.',
         inputSchema: {
           type: 'object',
           properties: {
