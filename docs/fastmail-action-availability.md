@@ -387,7 +387,7 @@ Measured on 2026-12-25, with "Floating time" chosen in the zone picker.
 None of the floating records carries a `VTIMEZONE`. The one given a zone gained Sydney's.
 
 **A series can be switched to floating** (2026-12-28). A monthly series with
-`RRULE:FREQ=MONTHLY;BYDAY=-1MO`, switched to "Floating time" with "All occurrences", was stored with a
+`RRULE:FREQ=MONTHLY;BYDAY=-1MO` and no edited or deleted occurrence, switched to "Floating time" with "All occurrences", was stored with a
 start that has no `TZID`, the rule unchanged and `X-JMAP-USEDEFAULTALERTS` still `TRUE`.
 
 ### The stored time zone definition
@@ -999,8 +999,8 @@ A second run that day (`guests2`, then `mail`) sent one event with two invented 
 lines written the same two ways, and could tell which invitation went to which. Both lines were again
 stored as sent, each gaining `SCHEDULE-STATUS=1.1`, and one invitation went to each guest. In the one to
 the guest stored bare, that guest's own line reads `PARTSTAT=NEEDS-ACTION` with no `RSVP=TRUE`; in the
-one to the other, that guest's own line reads `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`. So only a guest stored
-with `RSVP=TRUE` is asked for an answer.
+one to the other, that guest's own line reads `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`. What a recipient's mail
+program then asks was not looked at.
 
 On a second event, one guest was sent as `RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE`. The line
 was stored exactly as sent, and no message for that guest was found two minutes later, though a bounce
@@ -1052,6 +1052,7 @@ minutes later.
   the rule does not give.
 - A whole-series length change where an edited occurrence has a length of its own.
 - A whole-series zone change where an edited occurrence has only its own title.
+- A series with an edited or deleted occurrence switched to "Floating time".
 - A floating series turned all-day.
 - Turning all day on where an edited occurrence is in another zone than the series.
 - A reminder chosen in the same save that turns all day on or off.
