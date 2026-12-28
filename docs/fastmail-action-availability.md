@@ -699,10 +699,10 @@ default alarm on a switch to all day does not fit the reading: an edited occurre
 shared with the series (see the floating occurrence, below).
 
 **An edited occurrence on a day the zone skipped went with the series while it was still on that day,
-and kept its start once it had been moved to the next.** Measured in the app on 2026-12-28, on a series weekly on Fridays at 09:00 in
-`Pacific/Apia` from 23 December 2011; Samoa skipped 30 December. The changes were made in this order,
-the first and third with "This event only", and the edited occurrence's title and reminder did not
-change after the first:
+and kept its start once it had been moved to the next.** Measured in the app on 2026-12-28, on a series
+weekly on Fridays at 09:00 in `Pacific/Apia` from 23 December 2011; Samoa skipped 30 December. The
+changes were made in this order, the first and third with "This event only", and the edited
+occurrence's title and reminder did not change after the first:
 
 | Change | Series `DTSTART` | Edited `DTSTART` | Edited `RECURRENCE-ID` |
 | --- | --- | --- | --- |
@@ -713,6 +713,18 @@ change after the first:
 
 The server's expansion listed the edited occurrence at `20111230T190000Z` after the first change. After
 the last it gave `DTSTART:20111230T200000Z` and `RECURRENCE-ID:20111230T210000Z`.
+
+A move of the whole series to the day before did the same, measured in the app on the same day. The
+start date of that series, then at 11:00, was changed from 23 to 22 December, which stored
+`20111222T110000` and left the rule `FREQ=WEEKLY`. `SEQUENCE` went up by one on both blocks.
+
+| Edited occurrence | `DTSTART` before | `DTSTART` after | `RECURRENCE-ID` before | `RECURRENCE-ID` after |
+| --- | --- | --- | --- | --- |
+| Still at its own start, with its own title | `20111230T110000` | `20111229T110000` | `20111230T110000` | `20111229T110000` |
+| At a time of its own | `20111231T100000` | `20111231T100000` | `20111230T110000` | `20111229T110000` |
+
+The app's form accepts the skipped day for one occurrence: "30 Dec 2011, 11:00 AM", in Samoa time, was
+stored as `20111230T110000`.
 
 **Turning repeat off left the series' own first occurrence in every case tried.** Three weekly series
 from 11 January 2027 were each changed this way, with no warning †:
@@ -1044,8 +1056,8 @@ minutes later.
 - How the monthly "last weekday" option is stored.
 - Deleting the only occurrence a series has left.
 - What is stored for a start in the hour Sydney skips; only New York's was read.
-- A whole-series move by a day or more where an edited occurrence is on a day the zone skipped; only
-  a move of an hour was read.
+- A whole-series move to a later date, or by more than a day, where an edited occurrence is on a day
+  the zone skipped; only moves an hour later and a day earlier were read.
 - `SEQUENCE` after changing one occurrence's description, location or length once the first
   such change has been made, except a location on an occurrence already edited.
 - Removing a guest from one occurrence as the first change to a series.
