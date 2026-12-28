@@ -235,6 +235,7 @@ describe('coerceRecipients', () => {
       ['a@example.com; bob@example.com <bob'], ['a@example.com; b@example.com <'],
       // The second address is after the ">", not inside the <…>.
       'a@example.com <>; b@example.com>', ['a@example.com <>; b@example.com>'],
+      'a@example.com <> b@example.com>', ['a@example.com <> b@example.com>'],
       // The second address is after a separator, so it is another recipient's.
       ['bob@example.com <bob, ann@example.com <ann@example.com'], ['a@example.com <; b@example.com'],
       ['a@example.com <, b@example.com>'], 'a@example.com <; b@example.com>',
