@@ -254,8 +254,9 @@ describe('the order edited occurrences are written in', () => {
   const orderOf = async (moves: Array<[number, number]>) =>
     eventBlocks(await written(moves)).slice(1, -1).map(block => property(block, 'SUMMARY')!.slice('SUMMARY:'.length));
 
-  it('takes from the end the latest stored one whose old start no edited one has, or one after it has', async () => {
+  it('takes from the end the latest stored one still at its old start, or whose old start no edited one has, or one after it has', async () => {
     assert.deepEqual(await orderOf([[4, 0], [3, 0], [3, 4], [4, 3], [5, 3]]), ['4 to 0', '3 to 0', '4 to 3', '3 to 4', '5 to 3']);
+    assert.deepEqual(await orderOf([[1, 2], [2, 3], [3, 3]]), ['2 to 3', '1 to 2', '3 to 3']);
   });
 
   it('takes the latest stored one where those left took each other\'s starts', async () => {
