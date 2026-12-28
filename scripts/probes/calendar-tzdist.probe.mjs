@@ -56,7 +56,7 @@
 //
 // Run: python scripts/probes/run-probe.py calendar-tzdist.probe.mjs
 
-import { makeChecker } from './probelib.mjs';
+import { makeChecker, makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -95,14 +95,9 @@ const { check, failures } = makeChecker();
 
 // Every account-derived string that must never reach the log, pushed as it is read.
 const secrets = [];
-const redact = s => {
-  const substringPass = secrets
-    .filter(Boolean)
-    .reduce((acc, v) => acc.split(v).join('<redacted>'), String(s ?? ''));
-  return substringPass
-    .split(USERNAME).join('<account>')
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>');
-};
+// Their stand-in has no angle bracket, which would end a url early and leave the rest of it printed.
+const redactShared = makeRedact(USERNAME);
+const redact = s => redactShared(secrets.filter(Boolean).reduce((acc, v) => acc.split(v).join('REDACTED'), String(s ?? '')));
 
 /** One HTTP request. `redirect: manual` so a well-known 301 can be READ rather than followed. */
 async function http(method, url, { body, headers = {} } = {}) {

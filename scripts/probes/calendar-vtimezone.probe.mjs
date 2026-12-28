@@ -24,7 +24,7 @@
 // three from the local MCP client config. Build first: npm run build.
 
 import { createClient } from '../mcp-harness.mjs';
-import { makeChecker, text } from './probelib.mjs';
+import { makeChecker, makeRedact, text } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -39,7 +39,7 @@ const { check, failures } = makeChecker();
 
 const ROOT = 'https://caldav.fastmail.com/dav/';
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
-const redact = s => String(s).split(USERNAME).join('<account>');
+const redact = makeRedact(USERNAME);
 
 async function dav(method, url, { body, headers = {} } = {}) {
   const res = await fetch(url, {
