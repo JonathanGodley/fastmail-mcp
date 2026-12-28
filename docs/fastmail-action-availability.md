@@ -1049,6 +1049,13 @@ neither line had a `SCHEDULE-STATUS`. Nobody typed the `EMAIL`, `CUTYPE` or `JSI
 server adds them was not determined. Not measured: a guest who stays and has a stored name, role or
 delivery status, and a guest who stays on a repeating event.
 
+**A new time resets the answers** (2026-12-28). On another such event with two `.invalid` guests, one stored
+`…RSVP=FALSE;…;PARTSTAT=ACCEPTED…`, moving the start an hour later in the web app stored both guests as
+`…RSVP=TRUE;…;PARTSTAT=NEEDS-ACTION…` and raised `SEQUENCE` by one. Switching the event to floating time at
+the same clock, which stored a `DTSTART` with no `TZID`, reset them the same way. Whether the app or the
+server does it was not determined; what a time change sent by CalDAV does is still to be measured
+([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)).
+
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
 | Create | the series | 0 | to each guest: `REQUEST`, the series |
