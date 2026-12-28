@@ -75,7 +75,7 @@
 // and `mail`. `mail` never prints an id, a mailbox, a subject line, a name, any other address or body
 // text. `dump` prints all else a person typed into its records, and their UIDs.
 
-import { makeChecker, mintedPath, text, jsonOf } from './probelib.mjs';
+import { makeChecker, makeRedact, mintedPath, text, jsonOf } from './probelib.mjs';
 import { createClient } from '../mcp-harness.mjs';
 
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
@@ -138,14 +138,10 @@ const isMinted = url => calendarHome !== undefined && isMintedUnder(url, ROOT, c
 
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
 
-// URLs and hrefs go whole, since their path segments are the server's. An address can be
-// percent-encoded.
-const redact = s => GIVEN_GUESTS.flatMap(given => [given, encodeURIComponent(given)])
-  .reduce((said, given) => said.replaceAll(new RegExp(given.replace(/[.+]/g, String.raw`\$&`), 'gi'), '<given guest>'), String(s))
-  .replace(/https?:\/\/[^\s"'<>]+/g, '<url>').replace(/\/dav\/[^\s"'<>]*/g, '<path>')
-  .split(USERNAME).join('<account>')
-  .split(encodeURIComponent(USERNAME)).join('<account>')
-  .replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, '<email>');
+const redactShared = makeRedact(USERNAME);
+// The label has no angle bracket, which would end a url early and leave the rest of it printed.
+const redact = s => redactShared(GIVEN_GUESTS.flatMap(given => [given, encodeURIComponent(given)])
+  .reduce((said, given) => said.replaceAll(new RegExp(given.replace(/[.+]/g, String.raw`\$&`), 'gi'), 'GIVEN-GUEST'), String(s)));
 
 const { check, failures } = makeChecker();
 

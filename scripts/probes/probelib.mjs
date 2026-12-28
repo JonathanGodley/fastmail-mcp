@@ -15,6 +15,18 @@ export function makeChecker() {
   return { check, failures: () => fails };
 }
 
+/** A function that takes urls, `/dav/` paths, the login and every address out of what a probe prints.
+ *  With `keepInvalid`, an address at `.invalid` stays, but not a url that holds one. */
+export function makeRedact(login, { keepInvalid = false } = {}) {
+  // Urls and hrefs go whole, since their path segments are the server's. An address can be
+  // percent-encoded.
+  return s => String(s)
+    .replace(/https?:\/\/[^\s"'<>]+/g, '<url>').replace(/\/dav\/[^\s"'<>]*/g, '<path>')
+    .split(login).join('<account>')
+    .split(encodeURIComponent(login)).join('<account>')
+    .replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, address => (keepInvalid && /\.invalid$/i.test(address) ? address : '<email>'));
+}
+
 // PROVENANCE for a probe that deletes a whole calendar collection: only a collection whose last
 // path segment starts with the probe's own prefix is eligible to be written into or deleted.
 //

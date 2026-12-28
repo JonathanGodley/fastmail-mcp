@@ -187,5 +187,5 @@ and clear them by hand if you care.
 
 `jmaplib.mjs` is a minimal raw-JMAP helper (session, Email/set, blob upload,
 tiny PNG generator) used to build fixtures outside the server under test.
-`probelib.mjs` holds the shared check harness, response parsing, and the path test that decides
+`probelib.mjs` holds the shared check harness, response parsing, the redaction three of the probes print through, and the path test that decides
 which calendar collections the two `server-authored-*` probes may write into or delete.

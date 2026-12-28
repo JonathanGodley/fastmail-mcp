@@ -27,9 +27,9 @@
 // `server`. Never delete the event in the web app, which declines it; use `cleanup`.
 //
 // Run: python scripts/probes/run-probe.py calendar-received-copy.probe.mjs <setup|dump|server|cleanup>
-// Output redacts the login and every address outside .invalid; it prints test data and
+// Output redacts the login, urls, calendar paths and every address outside .invalid; it prints test data and
 // server-assigned ids, so quote from it only what CONTRIBUTING.md permits.
-import { makeChecker } from './probelib.mjs';
+import { makeChecker, makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME, PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
 if (!USERNAME || !PASSWORD) { console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set; run through run-probe.py'); process.exit(1); }
@@ -43,7 +43,7 @@ const MINTED_PREFIX = 'mcp-287-';
 const TITLE = 'MCP-287 received copy';
 const NO_SCHEDULING = { 'Schedule-Reply': 'F', 'Scheduling-Enabled': 'F' };
 
-const redact = s => String(s).split(USERNAME).join('<account>').replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, a => (/\.invalid$/i.test(a) ? a : '<email>'));
+const redact = makeRedact(USERNAME, { keepInvalid: true });
 const isMinted = url => (new URL(url).pathname.split('/').filter(Boolean).at(-1) ?? '').startsWith(MINTED_PREFIX);
 
 async function dav(method, url, { body, headers = {}, type = 'text/xml;charset=UTF-8' } = {}) {
