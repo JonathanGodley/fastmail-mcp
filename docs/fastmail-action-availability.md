@@ -1057,7 +1057,9 @@ minutes later.
 - Deleting the only occurrence a series has left.
 - What is stored for a start in the hour Sydney skips; only New York's was read.
 - A whole-series move to a later date, or by more than a day, where an edited occurrence is on a day
-  the zone skipped; only moves an hour later and a day earlier were read.
+  the zone skipped; only moves an hour later and a day earlier were read. Nor was the move a day
+  earlier read where that occurrence is stored on the next day at the same moment as its original
+  start (`DTSTART` `20111231T110000`, `RECURRENCE-ID` `20111230T110000`).
 - `SEQUENCE` after changing one occurrence's description, location or length once the first
   such change has been made, except a location on an occurrence already edited.
 - Removing a guest from one occurrence as the first change to a series.
