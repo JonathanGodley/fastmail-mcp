@@ -224,8 +224,8 @@ describe('update_calendar_event series: a field change', () => {
     const popup = (...own: string[]) => ['BEGIN:VALARM', 'TRIGGER;RELATED=START:-P1D', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', ...own, 'END:VALARM'];
     const bare = (block: string[]) => block.filter(l => !ALARM.includes(l));
     for (const alarm of [mail, popup]) {
-      for (const own of [['UID:one', 'ACKNOWLEDGED:20270127T000000Z'], ['UID:two']]) {
-        const stored = record([inserted(bare(SERIES), ...alarm('UID:one')), inserted(bare(OWN), ...alarm(...own))]);
+      for (const own of [['UID:one', 'X-JMAP-ID:one', 'ACKNOWLEDGED:20270127T000000Z'], ['UID:two', 'X-JMAP-ID:one'], ['UID:two', 'X-JMAP-ID:two']]) {
+        const stored = record([inserted(bare(SERIES), ...alarm('UID:one', 'X-JMAP-ID:one')), inserted(bare(OWN), ...alarm(...own))]);
         const { blocks } = await changeAll(stored, { reminders: [{ amount: 2, unit: 'hours' }], replaceReminders: true });
         assert.deepEqual(blocks.map(b => b.includes('TRIGGER;RELATED=START:-PT2H')), [true, true], `${alarm()[2]} ${own.join()}`);
       }

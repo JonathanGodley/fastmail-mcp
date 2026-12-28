@@ -14,7 +14,7 @@ import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './v
 import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt, walk } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
-import { assertReminderForms, classifyAlarm, coerceReminders, describeReminder, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
+import { assertReminderForms, classifyAlarm, coerceReminders, describeReminder, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, REMINDER_COPY_PROPERTIES, reminderLines, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder, WritableReminderSpec } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
 
@@ -1640,7 +1640,7 @@ const reminderState = (block: string, login: string, ownOnly = false) => {
   const lines = text.split(/\r?\n/);
   const spans = scanAlarmBlocks(lines).blocks;
   const own = storedReminders(text, login).stored.map(({ key, reminder }, i) =>
-    (key === undefined ? lines.slice(spans[i].start, spans[i].end + 1).filter(line => !/^(UID|ACKNOWLEDGED)[;:]/i.test(line)) : reminder));
+    (key === undefined ? lines.slice(spans[i].start, spans[i].end + 1).filter(line => !REMINDER_COPY_PROPERTIES.has(line.split(/[;:]/, 1)[0].trim().toUpperCase())) : reminder));
   return [...[...supplied, ...own].map(kept => JSON.stringify(kept)).sort(), followsDefaults, allDay].join('\n');
 };
 
