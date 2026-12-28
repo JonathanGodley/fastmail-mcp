@@ -19,6 +19,7 @@
 //   delete1 Whether the server applies an exclusion with no zone.
 //   raw8    Whether an edited occurrence taken off the default reminders can be written with no flag
 //           line, as the web app leaves one, or needs the flag FALSE.
+//   raw9    Whether a reminder's lines come back unchanged from the store and from the expansion.
 //   guests2 Whether the invitation mailed differs for a guest stored with the web app's parameters.
 //
 // Usage (via the token launcher; `npm run build` first):
@@ -28,7 +29,7 @@
 //   create, then the operator opens the Fastmail web app and looks at the nine series, and for `app`
 //   makes "MCP-146 app weekly" (timed, on the calendar's default reminders) and "MCP-146 app daily"
 //   (five times, the first occurrence then deleted with "This event only") in the same calendar;
-//   tool, app and raw, in that order; raw2 to raw8, split, delete1, invite and invite3, in any;
+//   tool, app and raw, in that order; raw2 to raw9, split, delete1, invite and invite3, in any;
 //   raw6 <calendarName> watch
 //   guests i-know-this-sends-mail [calendarName], and the same for guests2 and received
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
@@ -61,7 +62,7 @@
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
 // `invite` and `invite3` write participants, always with an organiser at `.invalid`, never this
-// account:
+// account, and `raw9` an email reminder to `.invalid`, dated years ahead:
 //  - The PUT of a single received invitation mailed nobody: README row of
 //    `calendar-schedule-agent.probe.mjs`, case A2, created with no scheduling header and deleted
 //    with `Schedule-Reply: F`. Both phases send `Scheduling-Enabled: F` as well, which Cyrus's
@@ -70,9 +71,9 @@
 //    empty: deleting a collection that still holds an invitation declines it by mail (#271).
 //
 // NOTHING PRINTED IDENTIFIES THE ACCOUNT. The account name, every email-shaped string, and every URL
-// and href are redacted, but for invented addresses at `.invalid` in `guests2`, `dump` and `mail`.
-// `mail` never prints an id, a mailbox, a subject line, a name, any other address or body text. `dump`
-// prints all else a person typed into its records, and their UIDs.
+// and href are redacted, but for invented addresses at `.invalid` in `guests2`, `raw9`, `dump`
+// and `mail`. `mail` never prints an id, a mailbox, a subject line, a name, any other address or body
+// text. `dump` prints all else a person typed into its records, and their UIDs.
 
 import { makeChecker, mintedPath, text, jsonOf } from './probelib.mjs';
 import { createClient } from '../mcp-harness.mjs';
@@ -80,7 +81,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'split', 'delete1', 'guests', 'guests2', 'invite', 'invite3', 'received', 'dump', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'invite', 'invite3', 'received', 'dump', 'cleanup', 'mail'];
 const MAILING_MODES = ['guests', 'guests2', 'received'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 
@@ -606,7 +607,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw to raw8, split, delete1, guests, guests2, invite, invite3, received: what a write to a stored series does
+// --- tool, app, raw to raw9, split, delete1, guests, guests2, invite, invite3, received: what a write to a stored series does
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but the one of
@@ -1267,7 +1268,7 @@ const DEFAULTS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
 
 async function writeRaw(method, url, body, headers = {}) {
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
-  if (SENDS_MAIL && body !== undefined) guardPeople(body);
+  if ((SENDS_MAIL || MODE === 'raw9') && body !== undefined) guardPeople(body);
   return dav(method, url, {
     body, headers: { ...(body === undefined ? {} : { 'Content-Type': 'text/calendar; charset=utf-8' }), ...headers, 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' },
   });
@@ -2501,6 +2502,109 @@ async function runRaw8(calendarUrl) {
   });
 }
 
+// --- raw9: a reminder's lines as sent, as stored, and as the expansion returns them
+
+const ALARM_DAY = '2036-02-06';
+/** None has a UID, so that one the server adds shows. No two share a trigger, which tells them apart. */
+const SENT_ALARMS = new Map([
+  ['email', ['ACTION:EMAIL', 'TRIGGER:-PT30M', 'SUMMARY:Probe email reminder', 'DESCRIPTION:Probe email text', `ATTENDEE:mailto:alarm@${INVITE_DOMAIN}`]],
+  ['repeating pop-up', ['ACTION:DISPLAY', 'TRIGGER;RELATED=START:-PT45M', 'REPEAT:2', 'DURATION:PT5M', 'DESCRIPTION:Probe repeating']],
+  ['absolute pop-up', ['ACTION:DISPLAY', 'TRIGGER;VALUE=DATE-TIME:20360130T220000Z', 'DESCRIPTION:Probe absolute']],
+  ['audio', ['ACTION:AUDIO', 'TRIGGER:-PT20M', `ATTACH;VALUE=URI:https://${INVITE_DOMAIN}/sound.wav`]],
+]);
+const SENT_LINES = new Set([...SENT_ALARMS.values()].flat());
+
+/** The alarm that shares most lines with `wanted`; the action is no evidence, since two share one. */
+function alarmLike(wanted, alarms) {
+  const shared = alarm => alarm.filter(line => nameOf(line) !== 'ACTION' && wanted.includes(line)).length;
+  const best = alarms.toSorted((a, b) => shared(b) - shared(a))[0];
+  return best && shared(best) > 0 ? best : undefined;
+}
+
+function changeOf(from, to) {
+  if (from === to) return from === undefined ? 'absent' : 'SAME';
+  if (from === undefined) return 'ADDED';
+  return to === undefined ? 'DROPPED' : 'DIFFERENT';
+}
+
+/** A line of a reminder fit to print: one the server wrote can name the account or hold an id. */
+function shownAlarmLine(line) {
+  if (line === undefined) return '(none)';
+  if (SENT_LINES.has(line)) return line;
+  if (nameOf(line) === 'ATTENDEE') return shownPerson(line);
+  return [...SENT_LINES].some(sent => nameOf(sent) === nameOf(line)) ? redact(line) : shownLine(line);
+}
+
+const sameLines = (from, to) => {
+  if (!from || !to) return 'no, one of them has no such reminder';
+  if (from.join('\n') === to.join('\n')) return 'yes';
+  return from.toSorted().join('\n') === to.toSorted().join('\n') ? 'yes, in another order' : 'no';
+};
+
+/** One reminder in three columns, then in one line. */
+function printAlarm(label, sent, stored, listed) {
+  const columns = [sent, stored, listed].map(alarm => alarm ?? []);
+  console.log(`  ${label}: as sent  |  as stored  |  as the expansion returns it`);
+  for (const name of new Set(columns.flat().map(nameOf))) {
+    const [was, is, shown] = columns.map(lines => lines.filter(line => nameOf(line) === name));
+    for (let i = 0; i < Math.max(was.length, is.length, shown.length); i++) {
+      console.log(`    ${[was[i], is[i], shown[i]].map(shownAlarmLine).join('  |  ')}` +
+        `  ->  stored ${changeOf(was[i], is[i])}, expansion ${changeOf(is[i], shown[i])}`);
+    }
+  }
+  measured(`${label}: stored equals sent`, sameLines(sent, stored));
+  measured(`${label}: expansion equals stored`, sameLines(stored, listed));
+}
+
+/** A weekly series of four whose second occurrence is edited, with the reminders named on both blocks. */
+function storeAlarms(raw, name, kinds) {
+  const alarms = kinds.flatMap(kind => ['BEGIN:VALARM', ...SENT_ALARMS.get(kind), 'END:VALARM']);
+  const second = addDays(ALARM_DAY, 7);
+  return raw.store(name, RAW_ZONE_DEFINITION, [
+    [onDay('DTSTART', ALARM_DAY), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=4', `SUMMARY:MCP-146 raw9 ${RUN}`, ...alarms],
+    [onDay('RECURRENCE-ID', second), onDay('DTSTART', second), 'DURATION:PT1H', `SUMMARY:MCP-146 raw9 edited ${RUN}`, ...alarms],
+  ]);
+}
+
+async function printAlarms(raw, record, kinds) {
+  const stored = recordBlocks((await raw.read(record)).text);
+  const { answer, blocks } = await raw.expand(record, { startMs: dateMs(ALARM_DAY) - 3 * DAY, endMs: dateMs(ALARM_DAY) + 45 * DAY });
+  measured('the expansion', answer);
+  const listed = byKey(blocks);
+  const [first, second] = [ALARM_DAY, addDays(ALARM_DAY, 7)].map(date => keyOf(onDay('DTSTART', date)));
+  for (const [where, storedBlock, key] of [
+    ['series block, listed as its first occurrence', seriesBlock(stored), first],
+    ['edited occurrence', stored.find(block => editedKey(block) === second), second],
+  ]) {
+    const [inStore, inList] = [storedBlock, listed.get(key)].map(block => block?.alarms ?? []);
+    measured(`${where}: reminders sent, stored, listed`, `${kinds.length}, ${inStore.length}, ${inList.length}`);
+    for (const kind of kinds) {
+      const sent = SENT_ALARMS.get(kind);
+      printAlarm(`${where}, ${kind}`, sent, alarmLike(sent, inStore), alarmLike(sent, inList));
+    }
+  }
+}
+
+async function runRaw9(calendarUrl) {
+  const kinds = [...SENT_ALARMS.keys()];
+  await withRawRecords(calendarUrl, async (raw) => {
+    const isStored = await section('Four reminders on a series and on its edited occurrence', async () => {
+      const record = await storeAlarms(raw, 'raw9-all', kinds);
+      if (record) await printAlarms(raw, record, kinds);
+      return record !== undefined;
+    });
+    if (isStored !== false) return;
+    for (const [i, kind] of kinds.entries()) {
+      await section(`The PUT of all four was refused. Alone: ${kind}`, async () => {
+        const record = await storeAlarms(raw, `raw9-${i + 1}`, [kind]);
+        if (!record) return;
+        measured(`${kind}, alone: the PUT`, accepted(record.put));
+        await printAlarms(raw, record, [kind]);
+      });
+    }
+  });
+}
+
 // --- split: one occurrence and every later one, changed or deleted through this server's tools
 
 /** The class of the tool's answer, by its leading words after what a thrown error is wrapped in. A
@@ -3186,6 +3290,7 @@ async function runWrites() {
   if (MODE === 'raw6') return runRaw6(calendarUrl);
   if (MODE === 'raw7') return runRaw7(calendarUrl);
   if (MODE === 'raw8') return runRaw8(calendarUrl);
+  if (MODE === 'raw9') return runRaw9(calendarUrl);
   if (MODE === 'guests2') return runGuests2(calendarUrl);
   if (MODE === 'dump') return runDump(calendarUrl);
   if (MODE === 'invite') return runInvite(calendarUrl);
