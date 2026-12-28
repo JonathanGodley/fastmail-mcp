@@ -1491,12 +1491,72 @@ describe('update_calendar_event series: between all-day and timed', () => {
     });
   });
 
-  it('is refused by the end alone, and on a floating series', async () => {
+  describe('a floating series', () => {
+    const floating = (start: string, rule: string, ...more: string[]) => vevent(`DTSTART:${start}`, 'DURATION:PT1H', `RRULE:${rule}`, 'SUMMARY:Stocktake', 'TRANSP:OPAQUE', 'SEQUENCE:3', ...more);
+    const edited = (named: string, start: string, length: string, ...more: string[]) => vevent(`RECURRENCE-ID:${named}T110000`, start, length, 'TRANSP:OPAQUE', 'SEQUENCE:3', ...more);
+
+    it('is made all-day as the web app makes it, on its own dates', async () => {
+      const lastMonday = floating('20120625T090000', 'FREQ=MONTHLY;BYDAY=-1MO', DEFAULTS, ...alarm('-PT10M', 'alarm-9', 'X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE'));
+      const { blocks, result } = await changeAll(record([lastMonday], []), { start: '2012-06-25' });
+      assert.deepEqual(times(blocks[0]), [day('DTSTART', '20120625'), 'DURATION:P1D', 'RRULE:FREQ=MONTHLY;BYDAY=-1MO', 'TRANSP:TRANSPARENT']);
+      assert.deepEqual(reminding(blocks[0]), [DEFAULTS]);
+      assert.ok(blocks[0].includes('SEQUENCE:4'));
+      const said = updateCalendarEventContent(result, '')[0].text;
+      assert.ok(said.includes(' Every occurrence is now all-day and shown as free. The first start was 2012-06-25T09:00:00. The series\' length changed from 1 hour to 1 day. '), said);
+      assert.doesNotMatch(said, /time zone|another date|in place of/);
+    });
+
+    it('has its deleted and edited occurrences go with it as a zoned series does', async () => {
+      const series = floating('20270118T110000', 'FREQ=WEEKLY;UNTIL=20270301T235959Z', 'EXDATE:20270201T110000', ...alarm('-PT40M'));
+      const { blocks, result } = await changeAll(record([
+        series,
+        edited('20270125', 'DTSTART:20270125T110000', 'DURATION:PT1H', 'SUMMARY:Own title'),
+        edited('20270208', 'DTSTART:20270209T123000', 'DURATION:PT1H', ...alarm('-PT5H', 'alarm-2')),
+        edited('20270215', 'DTSTART:20270215T110000', 'DURATION:PT2H'),
+        edited('20270222', 'DTSTART;TZID=America/New_York:20270222T200000', 'DURATION:PT1H'),
+      ]), toDays);
+      assert.deepEqual(blocks.map(times), [
+        [day('DTSTART', '20270118'), 'DURATION:P1D', day('EXDATE', '20270201'), 'RRULE:FREQ=WEEKLY;UNTIL=20270301T000000Z', 'TRANSP:TRANSPARENT'],
+        [day('DTSTART', '20270125'), 'DURATION:P1D', day('RECURRENCE-ID', '20270125'), 'TRANSP:TRANSPARENT'],
+        ['DTSTART:20270209T123000', 'DURATION:P1D', day('RECURRENCE-ID', '20270208'), MARK, 'TRANSP:TRANSPARENT'],
+        ['DTSTART:20270215T000000', 'DURATION:PT2H', day('RECURRENCE-ID', '20270215'), MARK, 'TRANSP:TRANSPARENT'],
+        ['DTSTART:20270222T200000', 'DURATION:P1D', day('RECURRENCE-ID', '20270222'), MARK, 'TRANSP:TRANSPARENT'],
+      ]);
+      assert.deepEqual(blocks.map(reminding), Array(5).fill([DEFAULTS]));
+      assert.deepEqual(result.series?.length, { before: '1 hour', after: '1 day', keepOwn: 1 });
+      assert.equal(result.series?.ruleEnd, undefined);
+      // The one in New York was listed on the next day, on the configured clock.
+      assert.deepEqual(result.series?.switched?.redated, [{ of: '2027-02-22T11:00:00', start: '2027-02-22' }]);
+      assert.match(updateCalendarEventContent(result, '')[0].text, / in place of: pop-up 40 minutes before; pop-up 5 hours before\./);
+    });
+
+    it('puts no occurrence on a neighbouring day, whatever the configured zone and its clocks do', async () => {
+      const late = record([floating('20270331T233000', 'FREQ=DAILY;COUNT=9', 'EXDATE:20270404T233000')], []);
+      for (const zone of [SYDNEY, 'America/Los_Angeles', 'Pacific/Kiritimati']) {
+        setDefaultTimezone(zone);
+        try {
+          const { blocks, result } = await changeAll(late, { start: '2027-03-31' });
+          assert.deepEqual(times(blocks[0]), [day('DTSTART', '20270331'), 'DURATION:P1D', day('EXDATE', '20270404'), 'RRULE:FREQ=DAILY;COUNT=9', 'TRANSP:TRANSPARENT'], zone);
+          assert.equal(result.series?.switched?.otherDates, undefined);
+        } finally { setDefaultTimezone(SYDNEY); }
+      }
+    });
+
+    it('goes to another date only with moveSeriesTo, and its refusal names no time zone', async () => {
+      const weekly = record([floating('20270118T110000', 'FREQ=WEEKLY;BYDAY=MO', 'EXDATE:20270201T110000')], []);
+      await refusesAll(weekly, { start: '2027-01-20' }, /its first occurrence starts at 2027-01-18T11:00:00, and the start passed is on another date\. start and end are/);
+      const { blocks, result } = await changeAll(weekly, { start: '2027-01-20', moveSeriesTo: true });
+      assert.deepEqual(times(blocks[0]), [day('DTSTART', '20270120'), 'DURATION:P1D', day('EXDATE', '20270203'), 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE', 'TRANSP:TRANSPARENT']);
+      assert.equal(result.series?.move?.from, '2027-01-18T11:00:00');
+    });
+  });
+
+  it('is refused by the end alone, and values passed back are no switch', async () => {
     await refusesAll(record([TIMED]), { end: '2027-01-19' }, /it is timed and the end passed is a date alone\. To make every occurrence all-day, pass start as well\. Nothing/);
     await refusesAll(record([DAYS], []), { end: '2027-01-18T10:00:00' }, /it is all-day and the end passed is a time\. To make every occurrence timed, pass start as well\. Nothing/);
     await refusesAll(record([TIMED]), { ...toDays, end: '2027-01-18T12:00:00' }, /all-day/);
     const floating = record([vevent('DTSTART:20270118T110000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3')], []);
-    await refusesAll(floating, toDays, /its times have no time zone, and this server does not make such a series all-day\. Make this change in Fastmail\. Nothing/);
+    await refusesAll(floating, { end: '2027-01-19' }, /it is timed and the end passed is a date alone\. To make every occurrence all-day, pass start as well\. Nothing/);
     const same = { start: '2027-01-18T11:00:00', end: '2027-01-18T12:00:00' };
     assert.deepEqual((await accepted(makeServer(floating).client.updateCalendarEvent(UID, { series: true, ...same }))).unchanged, { of: 'series' });
   });

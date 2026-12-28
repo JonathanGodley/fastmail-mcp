@@ -390,6 +390,13 @@ None of the floating records carries a `VTIMEZONE`. The one given a zone gained 
 `RRULE:FREQ=MONTHLY;BYDAY=-1MO` and no edited or deleted occurrence, switched to "Floating time" with "All occurrences", was stored with a
 start that has no `TZID`, the rule unchanged and `X-JMAP-USEDEFAULTALERTS` still `TRUE`.
 
+**A floating series can be made all-day** (2026-12-28). That rule on a floating series at 9:00 for an
+hour, following the calendar's default reminders and with no edited or deleted occurrence, had "All day"
+ticked with "All occurrences". `DTSTART:20120625T090000` became `DTSTART;VALUE=DATE:20120625`, the start's
+own date, with `DURATION:P1D` and the rule unchanged. The form switched "Show as" to Free, stored as
+`TRANSP:TRANSPARENT`. `X-JMAP-USEDEFAULTALERTS` was still `TRUE`, with the all-day default alarm in place
+of the timed one, and `SEQUENCE` went up by one.
+
 ### The stored time zone definition
 
 Measured on 2026-12-25: a weekly event with no end, starting at 9:00 on 11 January 2027, was made in
@@ -1069,7 +1076,7 @@ minutes later.
 - A whole-series length change where an edited occurrence has a length of its own.
 - A whole-series zone change where an edited occurrence has only its own title.
 - A series with an edited or deleted occurrence switched to "Floating time".
-- A floating series turned all-day.
+- A floating series with an edited or deleted occurrence turned all-day.
 - Turning all day on where an edited occurrence is in another zone than the series.
 - A reminder chosen in the same save that turns all day on or off.
 - How the monthly "last weekday" option is stored.

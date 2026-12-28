@@ -1873,9 +1873,6 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
     const [is, end, becomes] = d.frame === 'date' ? ['all-day', 'a time', 'timed'] : ['timed', 'a date alone', 'all-day'];
     throw refuse(`it is ${is} and the end passed is ${end}. To make every occurrence ${becomes}, pass start as well`);
   }
-  if (d.frame === 'floating' && switchesKind(master, fields.start)) {
-    throw refuse('its times have no time zone, and this server does not make such a series all-day. Make this change in Fastmail');
-  }
   for (const label of ['start', 'end'] as const) {
     const value = fields[label];
     if (value !== undefined) {
@@ -1915,7 +1912,7 @@ function refuseSeriesMove(
   const now = describeDateProperty(parseAllICalProperties(is, 'DTSTART')[0]);
   const zoneOf = (d: DatePropertyFrame) => (d.frame === 'utc' ? 'UTC' : `"${describeUntrustedAt(d.tzid, ZONE_ECHO_LIMIT)}"`);
   // The first start is shown on the configured clock, where the two dates can be one.
-  const clock = series.frame === 'date' || now.frame === 'date' ? (series.frame === now.frame ? '' : ` on the clock of ${zoneOf(series.frame === 'date' ? now : series)}`)
+  const clock = series.frame === 'date' || now.frame === 'date' ? (series.frame === now.frame || series.frame === 'floating' ? '' : ` on the clock of ${zoneOf(series.frame === 'date' ? now : series)}`)
     : !onOneClock(series, now) ? ` on the clock of ${zoneOf(now)} than that start ${series.frame === 'floating' ? 'is' : `has on the clock of ${zoneOf(series)}`}`
     : series.frame === 'floating' ? '' : ` on the clock of the series' zone, ${zoneOf(series)}`;
   const isMoved = sides.start && day(was) !== day(is);

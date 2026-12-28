@@ -434,6 +434,10 @@ describe('fromOccurrence: the change on the new series', () => {
     const { later, earlier } = await split(record([SERIES]), THURSDAYS, { fromOccurrence: FOURTH, start: '2027-01-28' });
     assert.ok(later[0].includes('DTSTART;VALUE=DATE:20270128'), later[0].join('|'));
     assert.ok(earlier[0].includes(at('DTSTART', '20270107T090000')));
+    const floating = record([swapped(SERIES, { DTSTART: 'DTSTART:20270107T090000', EXDATE: undefined })], []);
+    const floated = await split(floating, THURSDAYS, { fromOccurrence: FOURTH, start: '2027-01-28' });
+    assert.ok(floated.later[0].includes('DTSTART;VALUE=DATE:20270128'), floated.later[0].join('|'));
+    assert.ok(floated.earlier[0].includes('DTSTART:20270107T090000'));
   });
 
   it('reminders and cleared fields reach the new series alone', async () => {
