@@ -497,7 +497,7 @@ const ASCENDING_DESC =
 // Shared by list_emails and search_emails. Both tool descriptions must carry
 // KEYWORD_MARK_CAVEAT, because the isAnswered/isForwarded descriptions point to it.
 const IS_UNREAD_DESC = lenientBool('true = only unread; false = only read');
-const IS_PINNED_DESC = lenientBool('true = only pinned/flagged; false = only un-pinned');
+const IS_PINNED_DESC = lenientBool('true = only pinned/flagged; false = only un-pinned; a row\'s isFlagged is this same mark, the one pin_email sets');
 const IS_ANSWERED_DESC =
   lenientBool('true = only messages marked replied-to ($answered); false = only those without. false is not "awaiting my reply": it also matches your sent mail, drafts and newsletters, so pair it with mailbox:"inbox". The mark is per stored copy (see the tool description).');
 const IS_FORWARDED_DESC =

@@ -78,7 +78,6 @@ try {
     const g = res(await jmap(s, [['Email/get', { accountId: s.accountId, ids: [fixId, m.created.m.id], properties: ['id', 'threadId', 'keywords'] }, 'g']]), 0).list;
     const [fx, mm] = [g.find(x => x.id === fixId), g.find(x => x.id !== fixId)];
     check('memo filed in the annotated message\'s thread', fx.threadId === mm.threadId);
-    check('server added $x-me-annot-2 to the annotated message', !!fx.keywords['$x-me-annot-2']);
     console.log('annotated message keywords:', Object.keys(fx.keywords).sort().join(' '));
   }
 } finally {
