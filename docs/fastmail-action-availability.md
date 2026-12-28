@@ -1084,12 +1084,12 @@ delivery status, and a guest who stays on a repeating event.
 `…RSVP=TRUE;…;PARTSTAT=NEEDS-ACTION…` and raised `SEQUENCE` by one. Switching the event to floating time at
 the same clock, which stored a `DTSTART` with no `TZID`, reset them the same way.
 
-**The server does not reset them; the web app's client does.** Measured by probe on 2026-12-29 (`answers`),
-by CalDAV writes as the organiser, with one invented `.invalid` guest stored
-`RSVP=FALSE;PARTSTAT=ACCEPTED`, which the first write stored as sent. Every write was accepted, and read back
-as sent with the answer kept:
+**The server keeps them on an organiser's CalDAV write.** Measured by probe on 2026-12-29 (`answers`), with
+one invented `.invalid` guest stored `RSVP=FALSE;PARTSTAT=ACCEPTED`, which the first write of each case
+stored as sent. The second made the change below and raised `SEQUENCE` by one. Every write was accepted, and
+read back as sent with the answer kept:
 
-- `SEQUENCE` alone raised;
+- nothing but `SEQUENCE`;
 - start and end an hour later, with the guest lines as read back, and with them as first written;
 - only the end an hour later;
 - only the title;
@@ -1097,7 +1097,9 @@ as sent with the answer kept:
 - one occurrence of a weekly series moved by an hour as a new edited block, the answer kept on both blocks.
 
 So a time change by this server leaves the answers as stored
-([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)).
+([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)). That the web app's client makes the
+reset above is *inferred* from the two measurements together. The client speaks JMAP, and a reset by the
+server on a JMAP write would fit both as well; that has not been measured.
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
