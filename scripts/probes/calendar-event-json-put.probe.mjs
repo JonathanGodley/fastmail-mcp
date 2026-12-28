@@ -59,7 +59,7 @@
 //
 // Run: python scripts/probes/run-probe.py calendar-event-json-put.probe.mjs
 
-import { makeChecker } from './probelib.mjs';
+import { makeChecker, makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -74,9 +74,7 @@ const ROOT = 'https://caldav.fastmail.com/dav/';
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
 
 // Applied to every server-derived string that reaches stdout.
-const redact = s => String(s)
-  .split(USERNAME).join('<account>')
-  .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>');
+const redact = makeRedact(USERNAME);
 
 const ZONE = 'Australia/Sydney';
 const START_LOCAL = '2026-10-04T01:30:00';
@@ -251,7 +249,7 @@ try {
       const obs = lines(block).filter(l => /^BEGIN:(STANDARD|DAYLIGHT)$/.test(l)).map(l => l.slice(6));
       console.log(`  observances in the block: ${obs.length} [${obs.join(', ')}]`);
       const blockLines = lines(block);
-      console.log('  stored VTIMEZONE, verbatim (timezone data; capped at 30 lines):');
+      console.log('  stored VTIMEZONE (timezone data; urls redacted, capped at 30 lines):');
       for (const l of blockLines.slice(0, 30)) console.log(`    ${redact(l)}`);
       if (blockLines.length > 30) console.log(`    ... ${blockLines.length - 30} more line(s)`);
     }

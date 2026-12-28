@@ -37,13 +37,14 @@
 // NO PARTICIPANTS: an attendee makes the server send real iTIP mail (see the README).
 //
 // WHAT IS PRINTED. Each create_calendar_event response verbatim, then every stored resource
-// fetched back raw (REPORT, NO expand) — what the client is rendering — then a "Look for in
-// the client:" line per event. Output redacts the account name and every email-shaped string.
+// fetched back raw (REPORT, NO expand) and unfolded — what the client is rendering — then a "Look
+// for in the client:" line per event. Output redacts the account name, every email-shaped string, and
+// urls and calendar paths.
 //
 // The writes go through the BUILT server over the MCP harness; the collection plumbing and the
 // read-back are raw CalDAV, so none of our parsing sits between the store and the dump.
 
-import { makeChecker, mintedPath, text, jsonOf } from './probelib.mjs';
+import { makeChecker, makeRedact, mintedPath, text, jsonOf } from './probelib.mjs';
 import { createClient } from '../mcp-harness.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
@@ -67,10 +68,8 @@ const CAL_NAME = process.argv[3] || 'MCP probe calendar';
 const ROOT = 'https://caldav.fastmail.com/dav/';
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
 
-// CalDAV hrefs and an event's ORGANIZER carry the account's address; output gets pasted into issues.
-const redact = s => String(s)
-  .split(USERNAME).join('<account>')
-  .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>');
+const redact = makeRedact(USERNAME);
+const unfold = data => data.replace(/\r\n/g, '\n').replace(/\n[ \t]/g, '');
 
 // Every XML matcher tolerates any namespace prefix because Cyrus picks its own.
 async function dav(method, url, { body, headers = {} } = {}) {
@@ -368,7 +367,7 @@ async function runCreate() {
     console.log(`event:    ${redact(summaryOf(r.data))}`);
     console.log(`resource: ${redact(r.href)}`);
     console.log('-'.repeat(70));
-    console.log(redact(r.data));
+    console.log(redact(unfold(r.data)));
     console.log('');
   }
 

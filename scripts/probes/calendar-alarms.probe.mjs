@@ -41,9 +41,9 @@
 // `cleanup` removes it, so none fires unless the collection is left for two months.
 //
 // Run: python scripts/probes/run-probe.py calendar-alarms.probe.mjs <survey|create|update|server|dump|cleanup>
-// Output redacts the login and every email-shaped string; `create` and `dump` print test
+// Output redacts the login, every email-shaped string, and urls and calendar paths; `create` and `dump` print test
 // data and server-assigned ids, so quote from them only what CONTRIBUTING.md permits.
-import { makeChecker } from './probelib.mjs';
+import { makeChecker, makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME, PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
 if (!USERNAME || !PASSWORD) { console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set; run through run-probe.py'); process.exit(1); }
@@ -57,7 +57,7 @@ const CAL_NAME = 'MCP reminders probe';
 const MINTED_PREFIX = 'mcp-200-';
 const WRITES = MODE === 'create' || MODE === 'update' || MODE === 'server' || MODE === 'cleanup';
 
-const redact = s => String(s).split(USERNAME).join('<account>').replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>');
+const redact = makeRedact(USERNAME);
 const isMinted = url => (new URL(url).pathname.split('/').filter(Boolean).at(-1) ?? '').startsWith(MINTED_PREFIX);
 
 async function dav(method, url, { body, headers = {}, type = 'text/xml;charset=UTF-8' } = {}) {
@@ -187,7 +187,7 @@ const CASES = [
   ['P9', 'MCP-200 P9 flag dropped alarms replaced', [FLAG]],
 ];
 const stripAlarms = data => data.replace(/BEGIN:VALARM[\s\S]*?END:VALARM\r?\n/gi, '');
-const show = (label, data) => { console.log(`--- ${label}`); console.log(redact(data.replace(/\r\n/g, '\n').trim())); };
+const show = (label, data) => { console.log(`--- ${label}`); console.log(redact(unfold(data).join('\n').trim())); };
 const report = (label, data) => {
   const flag = unfold(data).filter(l => propName(l) === 'X-JMAP-USEDEFAULTALERTS').map(l => l.replace(/^[^;:]*/, 'flag')).join(',') || 'no flag';
   console.log(`RECORD ${label}: ${alarmsOf(data).length} alarm(s); ${flag}; triggers ${alarmsOf(data).map(a => valueOf(a.find(l => propName(l) === 'TRIGGER') ?? ':?')).join(',') || '-'}`);
