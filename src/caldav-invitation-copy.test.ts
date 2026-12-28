@@ -126,7 +126,7 @@ describe('an invitation with an organizer outside its parts', () => {
 
 describe('the block a declined occurrence is stored as', () => {
   it('answers for the number the series has, whatever its length, and 0 where it has none that is a whole number', async () => {
-    const numbers: Array<[string | undefined, string]> = [['SEQUENCE:12', '12'], ['SEQUENCE:3 ', '3'], [undefined, '0'], ['SEQUENCE:none', '0'], ['SEQUENCE:x3', '0'], ['SEQUENCE:3x', '0']];
+    const numbers: Array<[string | undefined, string]> = [['SEQUENCE:12', '12'], ['SEQUENCE:3 ', '3'], ['SEQUENCE:+3', '3'], ['SEQUENCE:99999999999999999999999', '99999999999999999999999'], [undefined, '0'], ['SEQUENCE:none', '0'], ['SEQUENCE:x3', '0'], ['SEQUENCE:3x', '0']];
     for (const [line, number] of numbers) {
       const { it } = await decline([[...without(invited(own('ACCEPTED')), 'SEQUENCE').slice(0, -1), ...(line ? [line] : []), 'END:VEVENT']]);
       assert.match(attendee(held(it)[1]), new RegExp(`;PARTSTAT=DECLINED;RSVP=FALSE;X-SEQUENCE=${number};X-DTSTAMP=`), line);

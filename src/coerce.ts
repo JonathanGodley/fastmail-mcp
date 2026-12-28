@@ -256,10 +256,7 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
       const label = `${paramName}[${i}]`;
       refuseTextAfterAngle(entry, label);
       if (!SINGLE_ADDR_SPEC.test(parseAddress(entry).email)) {
-        throw new InvalidInputError(
-          `${label} "${describeUntrusted(entry.trim())}" is not one email address. Give each ` +
-          'recipient its own entry.',
-        );
+        throw new InvalidInputError(`${label} "${describeUntrusted(entry.trim())}" ${notOneAddress(entry)}`);
       }
       refuseSeveralAngleAddrs(entry, label);
     });
@@ -269,6 +266,19 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
   for (const piece of pieces) {
     refuseTextAfterAngle(piece, paramName);
     if (!SINGLE_ADDR_SPEC.test(parseAddress(piece).email)) {
+      const text = maskQuoted(piece);
+      const complete = (token: string) => SINGLE_ADDR_SPEC.test(token);
+      if (countRecipients(text, complete) > 1) {
+        throw new InvalidInputError(
+          `${paramName} "${describeUntrusted(piece)}" holds more than one email address. Separate ` +
+          'recipients with a comma, or pass an array.',
+        );
+      }
+      // Two addresses but one recipient: the first is the display name, so the fault is in the <…>.
+      // A comma there is what the refusal below is about.
+      if (!text.includes(',') && text.split(/[\s;<>]+/).filter(complete).length > 1) {
+        throw new InvalidInputError(`${paramName} "${describeUntrusted(piece)}" ${NOT_VALID_ADDRESS}`);
+      }
       throw new InvalidInputError(
         `${paramName} "${describeUntrusted(piece)}" names no email address. A comma separates ` +
         'recipients unless it is inside double quotes or <…>, so quote a display name that ' +
@@ -278,6 +288,46 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
     refuseSeveralAngleAddrs(piece, paramName);
   }
   return pieces;
+}
+
+// Separators and "<" inside a quoted display name are the name's. The stand-in character keeps
+// a quoted local part ("odd"@example.com) an address.
+function maskQuoted(text: string): string {
+  return text.replace(/"(?:[^"\\]|\\.)*"/g, '_');
+}
+
+const NOT_VALID_ADDRESS =
+  'is not a valid email address. Write one address, alone or as Name <user@example.com>.';
+
+// How many recipients a refused text names. An address directly before "<" is a display name if
+// another follows the "<" before any ">" or ";"; otherwise it is a recipient itself.
+function countRecipients(masked: string, isAddress: (token: string) => boolean): number {
+  let count = 0;
+  let nextHoldsAddress = false;
+  for (const part of masked.split('<').reverse()) {
+    const tokens: string[] = part.match(/[^\s;>]+|[;>]/g) ?? [];
+    count += tokens.filter(isAddress).length;
+    if (nextHoldsAddress && isAddress(tokens.at(-1) ?? '')) count--;
+    const end = tokens.findIndex((token) => token === '>' || token === ';');
+    nextHoldsAddress = (end === -1 ? tokens : tokens.slice(0, end)).some(isAddress);
+  }
+  return count;
+}
+
+// What to tell the caller about an array entry already known not to be one address. Several
+// recipients is asked first: mending only the "<" or the bad address of "a@x.example; Bob <b@x.example"
+// gives an entry that parses as Bob alone. Closing the "<" is advised only where that is enough.
+function notOneAddress(entry: string): string {
+  const several = 'is not one email address. Give each recipient its own entry.';
+  const text = maskQuoted(entry);
+  if (countRecipients(text.replaceAll(',', ';'), (token) => /[^@]@/.test(token)) > 1) return several;
+  const name = maskQuoted(entry.slice(0, entry.lastIndexOf('<')));
+  if (!/[<>]/.test(name) && SINGLE_ADDR_SPEC.test(parseAddress(`${entry}>`).email)) {
+    return 'is not one email address. It has an unclosed "<": put a ">" after the address.';
+  }
+  const addressHalf = text.slice(text.lastIndexOf('<') + 1);
+  if (addressHalf.split(/[;,]/).filter((part) => /[^\s>]/.test(part)).length > 1) return several;
+  return NOT_VALID_ADDRESS;
 }
 
 // An unquoted "<" or ">" in the display-name half means a second angle-addr, which

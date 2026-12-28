@@ -16,7 +16,7 @@ const CITATION = /RFC[\s-]*(\d|$)/;
 
 // iCalendar's own names for what a caller passes as start, end, participants and the rest. A
 // literal holding whitespace is prose; one without is stored data, such as a line being written.
-const ICAL_NAME = /\b(UID|DTSTART|DTEND|DTSTAMP|DURATION|VEVENT|VALARM|VCALENDAR|VTIMEZONE|VTODO|VJOURNAL|VFREEBUSY|ORGANIZER|ATTENDEE|SCHEDULE-AGENT|SCHEDULE-STATUS|RRULE|RDATE|EXDATE|EXRULE|TZID|TZOFFSETFROM|TZOFFSETTO|TZNAME|PARTSTAT|RECURRENCE-ID|TRANSP|OPAQUE|TRANSPARENT|SEQUENCE|LAST-MODIFIED|SUMMARY|LOCATION|DESCRIPTION|RSVP|CUTYPE|PRODID|CALSCALE|TRIGGER)\b|\b(BEGIN|END):/;
+const ICAL_NAME = /\b(UID|DTSTART|DTEND|DTSTAMP|DURATION|VEVENT|VALARM|VCALENDAR|VTIMEZONE|VTODO|VJOURNAL|VFREEBUSY|ORGANIZER|ATTENDEE|SCHEDULE-AGENT|SCHEDULE-STATUS|RRULE|RDATE|EXDATE|EXRULE|TZID|TZOFFSETFROM|TZOFFSETTO|TZNAME|PARTSTAT|RECURRENCE-ID|TRANSP|OPAQUE|TRANSPARENT|SEQUENCE|LAST-MODIFIED|SUMMARY|LOCATION|DESCRIPTION|RSVP|CUTYPE|PRODID|CALSCALE|TRIGGER)s?\b|\b(BEGIN|END):/;
 const isProse = (text: string) => /\s/.test(text);
 
 // Capitals are not used for emphasis. Three all-caps words in a row are emphasis unless each is
@@ -201,6 +201,7 @@ describe('no caller-visible text cites an RFC or names an iCalendar property', (
   });
 
   it('finds no iCalendar name in any prose literal', () => {
+    assert.match('lists RDATEs here', ICAL_NAME);
     const offenders = literals.filter(l => isProse(l.text) && ICAL_NAME.test(l.text)).map(l => `src/${l.file}:${l.line}: ${l.text.slice(0, 120)}`);
     assert.deepEqual(offenders, []);
   });
