@@ -221,7 +221,8 @@ type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>
 
 /**
  * update_calendar_event's arguments as its handler in index.ts passes them to the client. Kept in
- * step by hand: tool-schema.test.ts reads that handler's own destructure as text.
+ * step by hand, which update-event-mapping.test.ts checks: tool-schema.test.ts reads that
+ * handler's own destructure as text.
  */
 function updateEventFields(args: any): UpdateEventFields {
   const {
