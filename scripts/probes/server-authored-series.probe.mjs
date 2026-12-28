@@ -629,7 +629,7 @@ async function section(title, run) {
 }
 
 /** A message without the ids and addresses in it: each is quoted or a URL, but for the id create gives. */
-const scrubbed = message => redact(message).replace(/[^\s"]+@fastmail-mcp\b/g, '<id>').replace(/"[^"]*"/g, '"..."').replace(/\s+/g, ' ');
+const scrubbed = message => redact(String(message).replace(/(?<![^\s"'(:])[\w-]+@fastmail-mcp\b/g, '<id>')).replace(/"[^"]*"/g, '"..."').replace(/\s+/g, ' ');
 const publishable = message => scrubbed(message).slice(0, 1000);
 
 /** The one collection `create` minted under this name. With several, nothing says which holds the
@@ -3281,7 +3281,9 @@ async function runReceived(client, calendarUrl) {
 // --- dump: the records a person made in the web app, in full. Read-only.
 
 /** A line that names a person can hold a real name, so it is not only redacted. */
-const dumpLines = data => unfold(data).split('\n').map(line => (/^(ORGANIZER|ATTENDEE)[;:]/i.test(line) ? shownPerson(line) : redact(line))).join('\n');
+// This server's own UIDs have the shape of an address, which the redaction would hide.
+const dumpLine = line => (/^UID:[\w-]+@fastmail-mcp$/.test(line) ? line : redact(line));
+const dumpLines = data => unfold(data).split('\n').map(line => (/^(ORGANIZER|ATTENDEE)[;:]/i.test(line) ? shownPerson(line) : dumpLine(line))).join('\n');
 
 async function runDump(calendarUrl) {
   ownAddresses = new Set((await calendarAddresses(calendarUrl)).map(address => address.toLowerCase()));

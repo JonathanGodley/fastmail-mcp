@@ -25,12 +25,22 @@ export function makeRedact(login, { keepInvalid = false, gathered = [] } = {}) {
   const mark = '\u{E000}';
   // With two signs, the part before the last can be a real address.
   const isInvalid = address => /\.invalid$/i.test(address) && address.split(/@|%40/i).length === 2;
+  // The whole run around a sign goes, but for closing punctuation: a cut or non-ASCII address does not
+  // look like one. `@type`, with nothing before its sign, stays.
+  const hideAddress = (run) => {
+    if (!/.(?:@|%40)/.test(run)) return run;
+    const rest = run.replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, address => (isInvalid(address) ? '' : address));
+    if (keepInvalid && !/@|%40/.test(rest)) return run;
+    let end = run.length;
+    while ('.,)]}!?'.includes(run[end - 1])) end--;
+    return `<email>${run.slice(end)}`;
+  };
   // Urls and hrefs go whole, since their path segments are the server's. An address can be
   // percent-encoded.
   const shared = s => String(s)
     .replace(anyLogin, mark)
     .replace(/https?:\/\/[^\s"'<>]+/gi, '<url>').replace(/\/dav\/[^\s"'<>]*/gi, '<path>')
-    .replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, address => (keepInvalid && isInvalid(address) ? address : '<email>'))
+    .replace(/[^\s<>"';:]+/g, hideAddress)
     .replaceAll(mark, '<account>');
   // After the shared pass: a path or url taken out first would leave its tail printed. That pass can
   // change part of a gathered value, so each is looked for in both forms, the longest first, except
