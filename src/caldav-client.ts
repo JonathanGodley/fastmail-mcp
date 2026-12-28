@@ -2580,7 +2580,7 @@ function planWholeSeries(
       out = replaceICalProperty(out, property, line === undefined ? null : fold(line));
     }
     if (!switches && reminders && reminderState(edited, login) === oldReminders) {
-      const { data, outcome } = patchBlockReminders(out, out, reminders, request.replaceReminders, login, lineEnding);
+      const { data, outcome } = patchEditedReminders(out, out, reminders, request.replaceReminders, login, lineEnding);
       out = data;
       if (outcome && reminderOutcome) reminderOutcome.removed = [...new Set([...reminderOutcome.removed, ...outcome.removed])];
     }
@@ -3815,7 +3815,7 @@ const OWN_REMINDERS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE';
 
 // Sent with every update of a stored series. Without it a changed alarm on one block makes the
 // server end the defaults on all of them (measured, docs/fastmail-action-availability.md), so
-// `patchBlockReminders` ends them on the changed block instead.
+// `patchBlockReminders` and `patchEditedReminders` end them on the changed block instead.
 const KEEP_DEFAULT_REMINDERS = { 'X-Cyrus-rewrite-usedefaultalerts': 'F' };
 
 function followsDefaultReminders(vevent: string): boolean {
@@ -9451,13 +9451,20 @@ function patchReminders(
 
 /**
  * `patchReminders` for a block of a stored series. A block whose alarms change stops following the
- * calendar's defaults; the flag is written `FALSE`, the form tested beside `KEEP_DEFAULT_REMINDERS`,
- * where the web app takes the line out. Left `TRUE`, the server would drop the new alarms.
+ * calendar's defaults; the flag is written `FALSE`, the form tested beside `KEEP_DEFAULT_REMINDERS`.
+ * Left `TRUE`, the server would drop the new alarms. An edited occurrence of an event this account
+ * owns goes through `patchEditedReminders`; what the web app stores on any other block is not measured.
  */
 function patchBlockReminders(...args: Parameters<typeof patchReminders>): ReturnType<typeof patchReminders> {
   const patched = patchReminders(...args);
   if (!patched.outcome) return patched;
   return { ...patched, data: replaceICalProperty(patched.data, 'X-JMAP-USEDEFAULTALERTS', OWN_REMINDERS_FLAG) };
+}
+
+/** `patchBlockReminders` for an edited occurrence of an event this account owns: the flag's line is taken out, as the web app does (measured). */
+function patchEditedReminders(...args: Parameters<typeof patchReminders>): ReturnType<typeof patchReminders> {
+  const patched = patchReminders(...args);
+  return patched.outcome ? { ...patched, data: removeAllICalProperties(patched.data, 'X-JMAP-USEDEFAULTALERTS') } : patched;
 }
 
 const STILL_LISTED = 'still lists that occurrence';
@@ -11108,7 +11115,7 @@ export class CalDAVCalendarClient {
     let reminderChanges: ReminderChanges | undefined;
     if (reminders !== undefined) {
       ({ data: block, outcome: reminderOutcome, changes: reminderChanges } =
-        patchBlockReminders(proven.block, block, reminders, parsed.replaceReminders ?? false, this.config.username, lineEnding));
+        patchEditedReminders(proven.block, block, reminders, parsed.replaceReminders ?? false, this.config.username, lineEnding));
       if (reminderOutcome) reminderOutcome.of = 'occurrence';
     }
     const stored = extractVEventBlocks(previousICalendar);

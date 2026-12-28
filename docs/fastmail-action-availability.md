@@ -1410,6 +1410,15 @@ series block's flag `TRUE` and the edited block's `FALSE`. Without the header th
 `FALSE`, as above; with it, the series block came back `TRUE`. Both kept every alarm as sent, and
 neither answer carried an `ETag`. One series was tried each way.
 
+**An edited occurrence needs no flag line to have its own reminders, or none** (2026-12-28). In the
+web app, an occurrence whose reminder was removed with "This event only" was stored with no
+`X-JMAP-USEDEFAULTALERTS` line and no `VALARM`, and the app shows no reminder on it. The series' block
+and every other edited block kept the flag `TRUE` and the default alarm. Written by probe with the
+header above (`raw8`), an edited occurrence with no flag line was stored and listed by the expansion as
+sent, both with one alarm of its own and with none. It gained no flag line and no default alarm, and the
+series' block stayed `TRUE` with its default alarm. With the line sent as `FALSE` the results were the
+same but for the line.
+
 **With that header, a write can put a series back on the defaults** (`raw4`, 2026-12-26). A series
 with a reminder of its own was written back with the flag `TRUE`:
 
