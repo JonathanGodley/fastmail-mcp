@@ -608,7 +608,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
 // --- the phases between create and cleanup, but dump: what a write to a stored series does
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
-// Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but the one of
+// Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but the two of
 // `guests2` goes through `writeRaw`, which refuses a URL outside a minted collection and turns
 // scheduling off. The raw records are the probe's own and, but for the invitations, go at the end of
 // the phase, so each phase can be run again; `tool` and `app` then take the next occurrence that has
