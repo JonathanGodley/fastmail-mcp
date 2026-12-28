@@ -1392,6 +1392,18 @@ describe('listUnsubscribe from an encoded List-Unsubscribe header (#293)', () =>
       expected: ['https://lists.example.com/a_b', 'https://lists.example.com/c_d'],
     },
     {
+      name: 'a word folded in the middle with a bare line feed',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/a=5F\n b>?=',
+      asUrls: ['https://lists.example.com/a=5Fb'],
+      expected: ['https://lists.example.com/a_b'],
+    },
+    {
+      name: 'two addresses with nothing between their brackets',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/a=5Fb><https://lists.example.com/c=5Fd>?=',
+      asUrls: ['https://lists.example.com/a=5Fb', 'https://lists.example.com/c=5Fd'],
+      expected: ['https://lists.example.com/a_b', 'https://lists.example.com/c_d'],
+    },
+    {
       name: 'the closed entry when another is never closed',
       raw: ' =?UTF-8?Q?<https://lists.example.com/a=5Fb>?=, <https://lists.example.com/unclosed',
       asUrls: ['https://lists.example.com/a=5Fb'],
@@ -1422,7 +1434,10 @@ describe('listUnsubscribe from an encoded List-Unsubscribe header (#293)', () =>
     ['nothing decoded is between brackets', ' =?UTF-8?Q?https://lists.example.com/a=5Fb?='],
     ['the brackets are empty', ' =?UTF-8?Q?<>?='],
     ['an = is not followed by two hex digits', ' =?UTF-8?Q?<https://lists.example.com/a=5/b>?='],
+    ['an = outside the brackets is not followed by two hex digits', ' =?UTF-8?Q?(a=5/b)<https://lists.example.com/a=5Fb>?='],
     ['a Q word holds a character outside ASCII', ' =?ISO-8859-1?Q?<https://lists.example.com/caf\u00e9>?='],
+    ['base64 text starts with a character outside its alphabet', ` ${word('UTF-8', Buffer.from(ONE_URL)).replace('?B?', '?B?-')}`],
+    ['base64 text is followed by a character outside its alphabet', ` ${word('UTF-8', Buffer.from(ONE_URL)).replace(/\?=$/, '-?=')}`],
     ['base64 text has one character too many', ` ${word('UTF-8', Buffer.from(ONE_URL)).replace(/\?=$/, 'A?=')}`],
     ...[46, 47].map((cut): [string, unknown] => {
       const text = Buffer.from('<https://lists.example.com/a_b>, <https://lists.example.com/c_d>').toString('base64');
