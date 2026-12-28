@@ -8553,7 +8553,7 @@ function answersOn(block: string, isOwn: IsOwn): Map<string, string> {
 
 /** A block with this account's answer on it, its line carrying what the web app writes with one (docs/fastmail-action-availability.md, "A repeating invitation"). */
 const answeredBlock = (block: string, isOwn: IsOwn, partstat: string, at: string) =>
-  setAttendeePartstat(block, isOwn, partstat, { 'RSVP': 'FALSE', 'X-SEQUENCE': parseICalValue(block, 'SEQUENCE')?.trim().match(/^\d+$/)?.[0] ?? '0', 'X-DTSTAMP': at });
+  setAttendeePartstat(block, isOwn, partstat, { 'RSVP': 'FALSE', 'X-SEQUENCE': /^\+?(\d+)$/.exec(parseICalValue(block, 'SEQUENCE')?.trim() ?? '')?.[1] ?? '0', 'X-DTSTAMP': at });
 
 /** A block with no reminder, the calendar's defaults included. */
 function withoutReminders(block: string): string {
