@@ -250,9 +250,25 @@ describe('the order edited occurrences are written in', () => {
     }
   });
 
+  /** The titles of the others, in the order then stored. */
+  const orderOf = async (moves: Array<[number, number]>) =>
+    eventBlocks(await written(moves)).slice(1, -1).map(block => property(block, 'SUMMARY')!.slice('SUMMARY:'.length));
+
+  it('takes from the end the latest stored one whose old start no edited one has, or one after it has', async () => {
+    assert.deepEqual(await orderOf([[4, 0], [3, 0], [3, 4], [4, 3], [5, 3]]), ['4 to 0', '3 to 0', '4 to 3', '3 to 4', '5 to 3']);
+  });
+
+  it('takes the latest stored one where those left took each other\'s starts', async () => {
+    assert.deepEqual(await orderOf([[1, 4], [4, 1], [2, 3], [3, 5]]), ['1 to 4', '4 to 1', '3 to 5', '2 to 3']);
+  });
+
+  it('is left as stored where it lists one at every start already', async () => {
+    const moves: Array<[number, number]> = [[2, 4], [6, 2], [3, 2], [5, 4], [1, 1]];
+    assert.deepEqual(await orderOf(moves), moves.map(([n, to]) => `${n} to ${to}`));
+  });
+
   it('is left as stored where no order lists more of them', async () => {
-    const titles = eventBlocks(await written([[1, 4], [2, 3], [4, 1]])).slice(1, -1).map(block => property(block, 'SUMMARY'));
-    assert.deepEqual(titles, ['SUMMARY:1 to 4', 'SUMMARY:2 to 3', 'SUMMARY:4 to 1']);
+    assert.deepEqual(await orderOf([[1, 4], [2, 3], [4, 1]]), ['1 to 4', '2 to 3', '4 to 1']);
   });
 
   it('is left as stored by a change of no time', async () => {

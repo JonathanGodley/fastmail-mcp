@@ -1503,6 +1503,17 @@ Sydney on these dates. Each record was accepted and stored as sent.
 
 So an edited occurrence leaves its old start free only to one stored after it in the record.
 
+**The web app stores edited occurrences in the order they were edited, and shows those the server does
+not list.** Measured in the app on 2026-12-28, on a daily series, each change with "This event only":
+
+- **Two occurrences moved onto one start** were stored in the order they were edited. The app's month
+  view showed both; the server's expansion listed only the one stored later.
+- **A later edit of a third occurrence** left those two in their stored order, and its block was stored
+  last.
+- **An occurrence with an earlier date, edited after ones with later dates**, was stored last too.
+- **One occurrence moved onto another's start, and that other then moved away**: the first stayed
+  stored before the other, and the expansion listed nothing for it. The app showed both.
+
 ### A start the clocks skip, and a start with no zone
 
 - **A start in a skipped hour is stored as sent, and listed an hour later that day only** (`raw3`).
