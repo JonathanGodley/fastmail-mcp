@@ -95,9 +95,7 @@ const { check, failures } = makeChecker();
 
 // Every account-derived string that must never reach the log, pushed as it is read.
 const secrets = [];
-// Their stand-in has no angle bracket, which would end a url early and leave the rest of it printed.
-const redactShared = makeRedact(USERNAME);
-const redact = s => redactShared(secrets.filter(Boolean).reduce((acc, v) => acc.split(v).join('REDACTED'), String(s ?? '')));
+const redact = makeRedact(USERNAME, { gathered: secrets });
 
 /** One HTTP request. `redirect: manual` so a well-known 301 can be READ rather than followed. */
 async function http(method, url, { body, headers = {} } = {}) {

@@ -16,8 +16,9 @@ export function makeChecker() {
 }
 
 /** A function that takes urls, `/dav/` paths, the login and every address out of what a probe prints.
- *  With `keepInvalid`, an address at `.invalid` stays, but not a url that holds one. */
-export function makeRedact(login, { keepInvalid = false } = {}) {
+ *  With `keepInvalid`, an address at `.invalid` stays, but not a url that holds one. `gathered` is
+ *  the caller's array of further values to take out; it may grow after this call. */
+export function makeRedact(login, { keepInvalid = false, gathered = [] } = {}) {
   const spellings = [login, encodeURIComponent(login)].map(spelling => spelling.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`));
   const anyLogin = new RegExp(spellings.join('|'), 'gi');
   // Stands for the login until the end: an apostrophe in it would end a url early.
@@ -26,11 +27,17 @@ export function makeRedact(login, { keepInvalid = false } = {}) {
   const isInvalid = address => /\.invalid$/i.test(address) && address.split(/@|%40/i).length === 2;
   // Urls and hrefs go whole, since their path segments are the server's. An address can be
   // percent-encoded.
-  return s => String(s)
+  const shared = s => String(s)
     .replace(anyLogin, mark)
     .replace(/https?:\/\/[^\s"'<>]+/gi, '<url>').replace(/\/dav\/[^\s"'<>]*/gi, '<path>')
     .replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, address => (keepInvalid && isInvalid(address) ? address : '<email>'))
     .replaceAll(mark, '<account>');
+  // After the shared pass: a path or url taken out first would leave its tail printed. That pass can
+  // change part of a gathered value, so each is looked for in both forms, the longest first, except
+  // one that is now a stand-in alone.
+  const values = () => [...new Set(gathered.filter(Boolean).flatMap(v => [String(v), shared(v)]))]
+    .filter(v => !/^<\w+>$/.test(v)).sort((a, b) => b.length - a.length);
+  return s => values().reduce((out, v) => out.replaceAll(v, 'REDACTED'), shared(s));
 }
 
 // PROVENANCE for a probe that deletes a whole calendar collection: only a collection whose last

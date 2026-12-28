@@ -47,11 +47,7 @@ const { check, failures } = makeChecker();
 // Every account-derived string that must never reach the log, filled in as they are read.
 // Server error text echoes the request back on some failures.
 const secrets = [];
-// The shared pass catches the username on its own and any address, url or path the exact pass over
-// `secrets` misses.
-// Their stand-in has no angle bracket, which would end a url early and leave the rest of it printed.
-const redactShared = makeRedact(USERNAME);
-const redact = s => redactShared(secrets.filter(Boolean).reduce((acc, v) => acc.split(v).join('REDACTED'), String(s ?? '')));
+const redact = makeRedact(USERNAME, { gathered: secrets });
 
 /** Unfold RFC 5545 continuation lines, so a wrapped UID reads as one value. */
 const unfold = data => String(data ?? '').replace(/\r?\n[ \t]/g, '');
