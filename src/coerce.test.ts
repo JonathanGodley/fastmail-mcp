@@ -229,6 +229,23 @@ describe('coerceRecipients', () => {
     );
   });
 
+  it('reads an address directly before "<" as the display name, not another recipient', () => {
+    assert.throws(
+      () => coerceRecipients({ to: 'ann@example.com <ann@example.com>>' }),
+      (e: any) => e instanceof InvalidInputError
+        && e.message === 'to "ann@example.com <ann@example.com>>" is not a valid email address. Write one address, alone or as Name <user@example.com>.',
+    );
+    // The comma inside <…> is the fault here.
+    assert.throws(
+      () => coerceRecipients({ to: 'team@example.com <a@example.com, b@example.com>' }),
+      (e: any) => e instanceof InvalidInputError && / names no email address\./.test(e.message),
+    );
+    assert.throws(
+      () => coerceRecipients({ to: 'a@example.com; b@example.com <b@example.com>>' }),
+      (e: any) => e instanceof InvalidInputError && / holds more than one email address\./.test(e.message),
+    );
+  });
+
   it('does not count an address inside a quoted name, or inside one list written in <…>, as another recipient', () => {
     for (const piece of ['"a@example.com b@example.com"', '"Ann a@example.com" b@example.com', '<a@example.com, b@example.com>']) {
       assert.throws(
@@ -300,7 +317,7 @@ describe('coerceRecipients', () => {
     );
   });
 
-  it('refuses text after a ">" that opens no address, and an entry whose last "<" follows it as not one address', () => {
+  it('refuses text after a ">" that opens no address, and an entry whose last "<" follows it as not a valid address', () => {
     assert.throws(
       () => coerceRecipients({ to: ['a>b@example.com'] }),
       (e: any) => e instanceof InvalidInputError && e.message.startsWith('to[0] "a>b@example.com" has text after its closing ">"'),
@@ -309,7 +326,7 @@ describe('coerceRecipients', () => {
     // and that address is not one addr-spec.
     assert.throws(
       () => coerceRecipients({ to: ['a>b <c@example.com'] }),
-      (e: any) => e instanceof InvalidInputError && e.message.startsWith('to[0] "a>b <c@example.com" is not one email address.'),
+      (e: any) => e instanceof InvalidInputError && e.message.startsWith('to[0] "a>b <c@example.com" is not a valid email address.'),
     );
   });
 
@@ -336,6 +353,8 @@ describe('coerceRecipients', () => {
       '["a@example.com, b@example.com"]', ['a, b'], ['x; y'], ['Team <a, b>'],
       // Told only to mend the "<" or the bad address, these would then be read as the last recipient alone.
       ['a@example.com, John <b@example.com'], ['a@example.com; Bob <b@@example.com>'],
+      ['a@example.com John <b@example.com'], ['a@example.com; <b@example.com'], ['bob@; Ann <a@example.com'],
+      ['a@example.com b@example.com <c@example.com'],
     ]) {
       assert.throws(
         () => coerceRecipients({ to }),
@@ -351,7 +370,18 @@ describe('coerceRecipients', () => {
     for (const [entry, message] of [
       ['John <a@example.com', `is not one email address. ${unclosed}`],
       ['Smith, John <a@example.com', `is not one email address. ${unclosed}`],
-      ['a>b <c@example.com', `is not one email address. ${unclosed}`],
+      // Closing the "<" of each of these gives an entry that is accepted.
+      ['Ann @ Acme <ann@example.com', `is not one email address. ${unclosed}`],
+      ['Ann @Acme <ann@example.com', `is not one email address. ${unclosed}`],
+      ['ann@example.com <ann@example.com', `is not one email address. ${unclosed}`],
+      ['"x<y" <a@example.com', `is not one email address. ${unclosed}`],
+      // Closing the "<" of each of these would be refused again.
+      ['a>b <c@example.com', `is not a valid email address. ${invalid}`],
+      ['John <<a@example.com', `is not a valid email address. ${invalid}`],
+      ['John <a@@example.com', `is not a valid email address. ${invalid}`],
+      ['Smith, John <a@@example.com', `is not a valid email address. ${invalid}`],
+      ['John <', `is not a valid email address. ${invalid}`],
+      ['ann@example.com <ann@example.com>>', `is not a valid email address. ${invalid}`],
       ['a@@example.com', `is not a valid email address. ${invalid}`],
       ['a@b@example.com', `is not a valid email address. ${invalid}`],
       ['a b@example.com', `is not a valid email address. ${invalid}`],

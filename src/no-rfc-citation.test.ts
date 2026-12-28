@@ -201,6 +201,7 @@ describe('no caller-visible text cites an RFC or names an iCalendar property', (
   });
 
   it('finds no iCalendar name in any prose literal', () => {
+    assert.match('lists RDATEs here', ICAL_NAME);
     const offenders = literals.filter(l => isProse(l.text) && ICAL_NAME.test(l.text)).map(l => `src/${l.file}:${l.line}: ${l.text.slice(0, 120)}`);
     assert.deepEqual(offenders, []);
   });

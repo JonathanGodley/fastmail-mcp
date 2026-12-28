@@ -266,11 +266,18 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
   for (const piece of pieces) {
     refuseTextAfterAngle(piece, paramName);
     if (!SINGLE_ADDR_SPEC.test(parseAddress(piece).email)) {
-      if (maskQuoted(piece).split(/[\s;<>]+/).filter((t) => SINGLE_ADDR_SPEC.test(t)).length > 1) {
+      const text = maskQuoted(piece);
+      const complete = (token: string) => SINGLE_ADDR_SPEC.test(token);
+      if (countRecipients(text, complete) > 1) {
         throw new InvalidInputError(
           `${paramName} "${describeUntrusted(piece)}" holds more than one email address. Separate ` +
           'recipients with a comma, or pass an array.',
         );
+      }
+      // Two addresses but one recipient: the first is the display name, so the fault is in the <…>.
+      // A comma there is what the refusal below is about.
+      if (!text.includes(',') && text.split(/[\s;<>]+/).filter(complete).length > 1) {
+        throw new InvalidInputError(`${paramName} "${describeUntrusted(piece)}" ${NOT_VALID_ADDRESS}`);
       }
       throw new InvalidInputError(
         `${paramName} "${describeUntrusted(piece)}" names no email address. A comma separates ` +
@@ -289,18 +296,29 @@ function maskQuoted(text: string): string {
   return text.replace(/"(?:[^"\\]|\\.)*"/g, '_');
 }
 
+const NOT_VALID_ADDRESS =
+  'is not a valid email address. Write one address, alone or as Name <user@example.com>.';
+
+// How many recipients a refused text names. An address directly before "<" is a display name.
+function countRecipients(masked: string, isAddress: (token: string) => boolean): number {
+  const tokens = masked.match(/[^\s;<>]+|[;<>]/g) ?? [];
+  return tokens.filter((token, i) => isAddress(token) && tokens[i + 1] !== '<').length;
+}
+
 // What to tell the caller about an array entry already known not to be one address. Several
 // recipients is asked first: mending only the "<" or the bad address of "a@x.example; Bob <b@x.example"
-// gives an entry that parses as Bob alone.
+// gives an entry that parses as Bob alone. Closing the "<" is advised only where that is enough.
 function notOneAddress(entry: string): string {
   const several = 'is not one email address. Give each recipient its own entry.';
   const text = maskQuoted(entry);
-  if (text.split(/[\s;,<>]+/).filter((t) => t.includes('@')).length > 1) return several;
-  if (text.lastIndexOf('<') > text.lastIndexOf('>')) {
+  if (countRecipients(text.replaceAll(',', ';'), (token) => /[^@]@/.test(token)) > 1) return several;
+  const name = maskQuoted(entry.slice(0, entry.lastIndexOf('<')));
+  if (!/[<>]/.test(name) && SINGLE_ADDR_SPEC.test(parseAddress(`${entry}>`).email)) {
     return 'is not one email address. It has an unclosed "<": put a ">" after the address.';
   }
-  if (parseAddress(text).email.split(/[;,]/).filter((t) => t.trim()).length > 1) return several;
-  return 'is not a valid email address. Write one address, alone or as Name <user@example.com>.';
+  const addressHalf = text.slice(text.lastIndexOf('<') + 1);
+  if (addressHalf.split(/[;,]/).filter((part) => /[^\s>]/.test(part)).length > 1) return several;
+  return NOT_VALID_ADDRESS;
 }
 
 // An unquoted "<" or ">" in the display-name half means a second angle-addr, which
