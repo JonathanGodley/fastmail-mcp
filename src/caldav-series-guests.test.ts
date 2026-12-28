@@ -1,5 +1,6 @@
 // Repeating events with guests that this account organises: who is on what is stored, which
 // requests go with scheduling on, and that nothing is written back once one of those has gone (#146).
+// Rewrite `src/testing/series-requests.json` with `npx tsx scripts/series-requests-gen.mts`.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';

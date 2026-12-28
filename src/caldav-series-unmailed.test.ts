@@ -1,5 +1,6 @@
 // A write to a repeating event that mails no one is sent exactly as it was before series with
 // guests were taken (#146): `src/testing/series-requests.json` holds the requests recorded then.
+// Rewrite that file with `npx tsx scripts/series-requests-gen.mts`.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
