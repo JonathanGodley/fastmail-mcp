@@ -17,6 +17,8 @@ const ME = `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`;
 const BOB = 'ATTENDEE:mailto:bob@example.com';
 const CAROL = 'ATTENDEE:mailto:carol@example.com';
 const silent = (line: string) => line.replace('ATTENDEE', 'ATTENDEE;SCHEDULE-AGENT=NONE');
+/** A guest's line as this server writes a new one. */
+const asNew = (line: string) => line.replace(/(;SCHEDULE-AGENT=NONE)?:mailto/, ';RSVP=TRUE;PARTSTAT=NEEDS-ACTION$1:mailto');
 /** A line whose quote is never closed, so that its address cannot be read. */
 const UNREAD = 'ATTENDEE;CN="Dan:mailto:dan@example.com';
 const [ann, bob, carol] = ['ann', 'bob', 'carol'].map(name => ({ email: `${name}@example.com` }));
@@ -67,18 +69,18 @@ describe('who counts as a guest', () => {
 describe('a new list of guests', () => {
   it('goes to an occurrence with the same guests in another order', async () => {
     const { blocks } = await update([series(ORGANIZER, ANN, BOB), edited(ORGANIZER, BOB, ANN)], { participants: [carol] });
-    assert.deepEqual(blocks.map(attendees), [[CAROL], [CAROL]]);
+    assert.deepEqual(blocks.map(attendees), [[asNew(CAROL)], [asNew(CAROL)]]);
   });
 
   it('goes to no occurrence with other guests', async () => {
     const { blocks } = await update([series(ORGANIZER, ANN), edited(ORGANIZER, BOB)], { participants: [carol] });
-    assert.deepEqual(blocks.map(attendees), [[CAROL], [BOB]]);
+    assert.deepEqual(blocks.map(attendees), [[asNew(CAROL)], [BOB]]);
   });
 
   it('goes to no occurrence whose one guest has an address that runs two of the series\' together', async () => {
     const joined = 'ATTENDEE:mailto:ann@invalidbob@example.com';
     const { blocks } = await update([series(ORGANIZER, 'ATTENDEE:mailto:ann@invalid', BOB), edited(ORGANIZER, joined)], { participants: [carol] });
-    assert.deepEqual(blocks.map(attendees), [[CAROL], [joined]]);
+    assert.deepEqual(blocks.map(attendees), [[asNew(CAROL)], [joined]]);
   });
 
   it('with no one on it takes the lines off and leaves none in their place', async () => {
@@ -94,21 +96,21 @@ describe('a new list of guests', () => {
     const stored = 'ATTENDEE;PARTSTAT=ACCEPTED;CN=Ann;ROLE=OPT-PARTICIPANT:mailto:ann@example.com';
     assert.deepEqual((await update([series(ORGANIZER, stored)], { participants: [{ ...ann, name: 'Ann' }] })).unchanged, { of: 'series' });
     const same = await update([series(ORGANIZER, stored)], { participants: [{ ...ann, name: 'Ann' }, bob] });
-    assert.deepEqual(attendees(same.blocks[0]), [stored, BOB]);
+    assert.deepEqual(attendees(same.blocks[0]), [stored, asNew(BOB)]);
     const { blocks } = await update([series(ORGANIZER, stored)], { participants: [{ ...ann, name: 'Anna' }] });
     assert.deepEqual(attendees(blocks[0]), ['ATTENDEE;CN=Anna;PARTSTAT=ACCEPTED;ROLE=OPT-PARTICIPANT:mailto:ann@example.com']);
   });
 
   it('that is the first has this account as accepted, under the organizer\'s name and no other parameter of it', async () => {
     const { blocks, scheduling } = await update([series(`ORGANIZER;SCHEDULE-AGENT=SERVER;CN=Owner:mailto:${LOGIN}`)], { participants: [ann] });
-    assert.deepEqual(attendees(blocks[0]), [`ATTENDEE;CN=Owner;PARTSTAT=ACCEPTED:mailto:${LOGIN}`, 'ATTENDEE:mailto:ann@example.com']);
+    assert.deepEqual(attendees(blocks[0]), [`ATTENDEE;CN=Owner;PARTSTAT=ACCEPTED:mailto:${LOGIN}`, asNew('ATTENDEE:mailto:ann@example.com')]);
     assert.deepEqual(scheduling, byDefault('create'));
   });
 
   it('that is the first goes by the notify passed', async () => {
     const quiet = await update([series(ORGANIZER)], { participants: [ann], notify: false });
     assert.deepEqual(quiet.scheduling, { notify: false, source: 'caller', role: 'organised', silentGuests: 1 });
-    assert.deepEqual(content(quiet.blocks[0]), content(series(ORGANIZER, 'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:ann@example.com')));
+    assert.deepEqual(content(quiet.blocks[0]), content(series(ORGANIZER, asNew('ATTENDEE;SCHEDULE-AGENT=NONE:mailto:ann@example.com'))));
     assert.deepEqual((await update([series(ORGANIZER)], { participants: [ann], notify: true })).scheduling, { notify: true, source: 'caller', role: 'organised' });
   });
 });

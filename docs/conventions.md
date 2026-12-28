@@ -2293,7 +2293,8 @@ at beside it where the two differ, since the frame named after it is the stored 
   — a caller who sends `null` meaning "make it floating" gets a rejection naming the word that
   does, `"floating"`, instead of a silent write that looks identical to the omitted-argument case.
 - **`timeZone: "floating"` on an update of an event that is not floating**
-  (`changedEventCallerZone`, #146) — what the web app stores for that change is not measured. On a
+  (`changedEventCallerZone`, #146) — what the web app stores for that change is
+  [measured on one series only](fastmail-action-availability.md#floating-time). On a
   floating event it says what the event already is, so it reads as omitted.
 - **Any other `timeZone`, or a `Z`/offset time, for one occurrence of a floating series**
   (`refuseZoneOnFloating`, #146) — the series' times name no instant for it to be converted to. A

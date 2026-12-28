@@ -63,7 +63,12 @@ export function expand(data: string, starts: string[], from: number, to: number)
     const { source, names } = shown;
     if (start >= to || start + length(source) <= from) return [];
     const ownDay = isDate(valueOf(property(source, 'DTSTART')!));
-    const rest = without(source, 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID').slice(1);
+    // A reminder's own lines come back as stored, a DURATION among them (measured).
+    let inReminder = false;
+    const rest = source.slice(1).filter((line) => {
+      if (/^(BEGIN|END):VALARM$/.test(line)) inReminder = line.startsWith('BEGIN');
+      return inReminder || without([line], 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID').length > 0;
+    });
     const zone = /TZID=([^:;]+)/.exec(property(source, 'DTSTART')!)?.[1];
     const endMs = start + length(source);
     const clock = stamp(endMs + (zone === undefined || ownDay ? 0 : zoneOffsetMsAt(endMs, zone))).slice(0, -1);

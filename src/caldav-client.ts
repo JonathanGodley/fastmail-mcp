@@ -14,7 +14,7 @@ import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './v
 import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt, walk } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
-import { assertReminderForms, classifyAlarm, coerceReminders, describeReminder, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, reminderLines, specReminder } from './calendar-reminders.js';
+import { assertReminderForms, classifyAlarm, coerceReminders, describeReminder, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, REMINDER_COPY_PROPERTIES, reminderLines, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder, WritableReminderSpec } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
 
@@ -1630,11 +1630,18 @@ const fieldValue = (block: string, property: string) => (property === 'TRANSP' ?
 /**
  * A block's reminders in a form two blocks are compared on. `ownOnly` leaves out the alarms the
  * server supplies to a block that follows the calendar's defaults, which it rewrites by itself.
+ * One of the block's own that this server cannot write is its whole text, so a change to a part no
+ * read shows counts. Its id and its being dismissed do not, as they do not on one it can write.
  */
 const reminderState = (block: string, login: string, ownOnly = false) => {
   const { stored, followsDefaults, allDay } = storedReminders(block, login);
-  const kept = stored.filter(s => !ownOnly || !s.reminder.default);
-  return [...kept.map(s => JSON.stringify(s.reminder)).sort(), followsDefaults, allDay].join('\n');
+  const supplied = ownOnly ? [] : stored.filter(s => s.reminder.default).map(s => s.reminder);
+  const text = textAsStored(block)!;
+  const lines = text.split(/\r?\n/);
+  const spans = scanAlarmBlocks(lines).blocks;
+  const own = storedReminders(text, login).stored.map(({ key, reminder }, i) =>
+    (key === undefined ? lines.slice(spans[i].start, spans[i].end + 1).filter(line => !REMINDER_COPY_PROPERTIES.has(line.split(/[;:]/, 1)[0].trim().toUpperCase())) : reminder));
+  return [...[...supplied, ...own].map(kept => JSON.stringify(kept)).sort(), followsDefaults, allDay].join('\n');
 };
 
 /** A rule whose occurrences keep the start's own time of day, so that moving it moves them all. */
@@ -1866,9 +1873,6 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
     const [is, end, becomes] = d.frame === 'date' ? ['all-day', 'a time', 'timed'] : ['timed', 'a date alone', 'all-day'];
     throw refuse(`it is ${is} and the end passed is ${end}. To make every occurrence ${becomes}, pass start as well`);
   }
-  if (d.frame === 'floating' && switchesKind(master, fields.start)) {
-    throw refuse('its times have no time zone, and this server does not make such a series all-day. Make this change in Fastmail');
-  }
   for (const label of ['start', 'end'] as const) {
     const value = fields[label];
     if (value !== undefined) {
@@ -1908,7 +1912,7 @@ function refuseSeriesMove(
   const now = describeDateProperty(parseAllICalProperties(is, 'DTSTART')[0]);
   const zoneOf = (d: DatePropertyFrame) => (d.frame === 'utc' ? 'UTC' : `"${describeUntrustedAt(d.tzid, ZONE_ECHO_LIMIT)}"`);
   // The first start is shown on the configured clock, where the two dates can be one.
-  const clock = series.frame === 'date' || now.frame === 'date' ? (series.frame === now.frame ? '' : ` on the clock of ${zoneOf(series.frame === 'date' ? now : series)}`)
+  const clock = series.frame === 'date' || now.frame === 'date' ? (series.frame === now.frame || series.frame === 'floating' ? '' : ` on the clock of ${zoneOf(series.frame === 'date' ? now : series)}`)
     : !onOneClock(series, now) ? ` on the clock of ${zoneOf(now)} than that start ${series.frame === 'floating' ? 'is' : `has on the clock of ${zoneOf(series)}`}`
     : series.frame === 'floating' ? '' : ` on the clock of the series' zone, ${zoneOf(series)}`;
   const isMoved = sides.start && day(was) !== day(is);
@@ -2539,7 +2543,8 @@ function planWholeSeries(
   let reminderChanges: ReminderChanges | undefined;
   const oldReminders = reminders && reminderState(master, login);
   if (reminders && !switches) {
-    ({ data: block, outcome: reminderOutcome, changes: reminderChanges } = patchBlockReminders(master, block, reminders, request.replaceReminders, login, lineEnding));
+    const patch = endsRepeat ? patchBlockReminders : patchSeriesReminders;
+    ({ data: block, outcome: reminderOutcome, changes: reminderChanges } = patch(master, block, reminders, request.replaceReminders, login, lineEnding));
     if (reminderOutcome && !endsRepeat) reminderOutcome.of = 'series';
   }
 
@@ -2571,7 +2576,7 @@ function planWholeSeries(
       out = replaceICalProperty(out, property, line === undefined ? null : fold(line));
     }
     if (!switches && reminders && reminderState(edited, login) === oldReminders) {
-      const { data, outcome } = patchBlockReminders(out, out, reminders, request.replaceReminders, login, lineEnding);
+      const { data, outcome } = patchSeriesReminders(out, out, reminders, request.replaceReminders, login, lineEnding);
       out = data;
       if (outcome && reminderOutcome) reminderOutcome.removed = [...new Set([...reminderOutcome.removed, ...outcome.removed])];
     }
@@ -3806,7 +3811,7 @@ const OWN_REMINDERS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE';
 
 // Sent with every update of a stored series. Without it a changed alarm on one block makes the
 // server end the defaults on all of them (measured, docs/fastmail-action-availability.md), so
-// `patchBlockReminders` ends them on the changed block instead.
+// `patchBlockReminders` and `patchSeriesReminders` end them on the changed block instead.
 const KEEP_DEFAULT_REMINDERS = { 'X-Cyrus-rewrite-usedefaultalerts': 'F' };
 
 function followsDefaultReminders(vevent: string): boolean {
@@ -8479,17 +8484,16 @@ function changeSeriesPeople(
       after = [...own, ...accepted, ...wanted.map((guest) => {
         const key = calendarAddressKey(guest.email);
         const held = byAddress.get(key);
-        if (held) return guest.name === undefined || guest.name === held.guest.name ? held.line : withCommonName(held.line, guest.name);
+        if (held) return keptGuestLine(held, guest.name);
         if (!decided.notify) silenced.add(key);
-        return `ATTENDEE${guest.name ? `;CN=${quoteParamValue(guest.name)}` : ''}${decided.notify ? '' : ';SCHEDULE-AGENT=NONE'}:mailto:${guest.email}`;
+        return newGuestLine(guest, !decided.notify);
       })];
     }
     if (notifyArg === true) {
       after = after.map((line) => {
-        const split = splitPropertyLine(line);
-        if (!split || !parseAttendee(line).silent || isSelf(calendarAddressKey(split.value))) return line;
-        unsilenced.add(calendarAddressKey(split.value));
-        return withoutScheduleAgent(split);
+        const invited = unsilencedLine(line, isSelf);
+        if (invited) unsilenced.add(invited.key);
+        return invited?.line ?? line;
       });
     }
     if (after.join('\n') === lines.join('\n')) return block;
@@ -8657,9 +8661,28 @@ function changeOwnCopy(blocks: string[], fields: UpdateEventFields, asked: Pick<
   return { next, outcome, changes: patched?.changes };
 }
 
+/**
+ * The line of a guest new to an event, as the web app stores one (docs/fastmail-action-availability.md,
+ * "The guest lines"). NONE keeps a silent one silent through every later write too, which the
+ * request header alone would not.
+ */
+const newGuestLine = (guest: { email: string; name?: string }, isSilent: boolean) =>
+  `ATTENDEE${guest.name ? `;CN=${quoteParamValue(guest.name)}` : ''};RSVP=TRUE;PARTSTAT=NEEDS-ACTION${isSilent ? ';SCHEDULE-AGENT=NONE' : ''}:mailto:${guest.email}`;
+
+/** The line of a guest who stays on an event: as stored, answer included, but for a name that is new. */
+const keptGuestLine = (held: { line: string; guest: Participant }, name: string | undefined) =>
+  (name === undefined || name === held.guest.name ? held.line : withCommonName(held.line, name));
+
+/** A silent guest's line with the mark off, or undefined for any other line, one that cannot be read included. */
+function unsilencedLine(line: string, isSelf: (key: string) => boolean): { key: string; line: string } | undefined {
+  const split = splitPropertyLine(line);
+  const key = split && calendarAddressKey(split.value);
+  return split && key !== undefined && parseAttendee(line).silent && !isSelf(key) ? { key, line: withoutScheduleAgent(split) } : undefined;
+}
+
 function withCommonName(line: string, name: string): string {
   const split = splitPropertyLine(line)!;
-  return `${[split.head[0], `CN=${quoteParamValue(name)}`, ...split.head.slice(1).filter(p => paramName(p) !== 'CN')].join(';')}:${split.value}`;
+  return `${[split.head[0], ...(name ? [`CN=${quoteParamValue(name)}`] : []), ...split.head.slice(1).filter(p => paramName(p) !== 'CN')].join(';')}:${split.value}`;
 }
 
 /** Whether `notify: true` by itself is a change to `blocks`: it invites a guest marked silent. */
@@ -8761,13 +8784,6 @@ function lastYearlyChange(rule: string, startMs: number, fromMs: number, ms: num
 
 function withoutScheduleAgent(split: { head: string[]; value: string }): string {
   return `${split.head.filter((p, i) => i === 0 || paramName(p) !== 'SCHEDULE-AGENT').join(';')}:${split.value}`;
-}
-
-/** The raw value of an ATTENDEE line's first SCHEDULE-AGENT, read outside quoted values. */
-function scheduleAgentParam(line: string): string | undefined {
-  const split = splitPropertyLine(line);
-  const param = split && firstScheduleAgent(split.head);
-  return param?.slice(param.indexOf('=') + 1);
 }
 
 export interface RespondToCalendarEventResult {
@@ -9434,13 +9450,21 @@ function patchReminders(
 
 /**
  * `patchReminders` for a block of a stored series. A block whose alarms change stops following the
- * calendar's defaults; the flag is written `FALSE`, the form tested beside `KEEP_DEFAULT_REMINDERS`,
- * where the web app takes the line out. Left `TRUE`, the server would drop the new alarms.
+ * calendar's defaults; the flag is written `FALSE`, the form tested beside `KEEP_DEFAULT_REMINDERS`.
+ * Left `TRUE`, the server would drop the new alarms. A block of a series this account owns goes
+ * through `patchSeriesReminders`; what the web app stores on the one event left when a repeat is
+ * taken off, or on a received invitation, is not measured.
  */
 function patchBlockReminders(...args: Parameters<typeof patchReminders>): ReturnType<typeof patchReminders> {
   const patched = patchReminders(...args);
   if (!patched.outcome) return patched;
   return { ...patched, data: replaceICalProperty(patched.data, 'X-JMAP-USEDEFAULTALERTS', OWN_REMINDERS_FLAG) };
+}
+
+/** `patchBlockReminders` for a block, the series' own or an edited occurrence's, of a series this account owns: the flag's line is taken out, as the web app does (measured). */
+function patchSeriesReminders(...args: Parameters<typeof patchReminders>): ReturnType<typeof patchReminders> {
+  const patched = patchReminders(...args);
+  return patched.outcome ? { ...patched, data: removeAllICalProperties(patched.data, 'X-JMAP-USEDEFAULTALERTS') } : patched;
 }
 
 const STILL_LISTED = 'still lists that occurrence';
@@ -10172,13 +10196,7 @@ export class CalDAVCalendarClient {
       // invites (#282).
       if (notify) icalLines.push(foldICalLine(`ATTENDEE${cnPart};PARTSTAT=ACCEPTED:mailto:${caldavUsername}`));
 
-      // No RSVP=TRUE by default (RFC 5545 §3.2.17 defaults to FALSE). NONE keeps a guest silent
-      // through every later write too, which the request header alone would not.
-      const agentParam = notify ? '' : ';SCHEDULE-AGENT=NONE';
-      for (const p of guests) {
-        const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
-        icalLines.push(foldICalLine(`ATTENDEE${cnParam}${agentParam}:mailto:${p.email}`));
-      }
+      for (const p of guests) icalLines.push(foldICalLine(newGuestLine(p, !notify)));
     }
     const hasGuests = guests.length > 0;
 
@@ -10414,7 +10432,7 @@ export class CalDAVCalendarClient {
     let unsilenced = 0;
 
     if (guestsIn !== undefined) {
-      // A guest who stays keeps their stored agent: marking an invited guest NONE sends them a
+      // A guest who stays keeps their stored line, its agent included: marking an invited guest NONE sends them a
       // cancel, and dropping a NONE invites them.
       const storedGuests = attendeesByAddress(originalVevent);
       // A replacement keeps every attendee line at one of this account's addresses, the organizer's
@@ -10445,18 +10463,16 @@ export class CalDAVCalendarClient {
       }
       if (guestsIn.length > 0) {
         const attendeeLines = [...(acceptedLine ? [acceptedLine] : []), ...guestsIn.map(p => {
-          const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
           const key = calendarAddressKey(p.email);
           const stored = storedGuests.get(key);
-          let agent: string | undefined;
-          if (inviteSilent) {
-            if (stored?.guest.silent && !storedFacts.isSelf(key)) unsilenced++;
-          } else if (stored) agent = scheduleAgentParam(stored.line);
-          else if (!notify) {
-            agent = 'NONE';
-            silentGuests++;
+          if (!stored) {
+            if (!notify) silentGuests++;
+            return fold(newGuestLine(p, !notify));
           }
-          return fold(`ATTENDEE${cnParam}${agent === undefined ? '' : `;SCHEDULE-AGENT=${agent}`}:mailto:${p.email}`);
+          const kept = keptGuestLine(stored, p.name);
+          const invited = inviteSilent ? unsilencedLine(kept, storedFacts.isSelf) : undefined;
+          if (invited) unsilenced++;
+          return fold(invited?.line ?? kept);
         })].join(lineEnding);
         data = insertBeforeEndVEvent(data, attendeeLines);
       }
@@ -10464,11 +10480,9 @@ export class CalDAVCalendarClient {
       if (organizerLine) data = replaceICalProperty(data, 'ORGANIZER', organizerLine);
     } else if (inviteSilent && storedFacts.silent.length > 0) {
       const lines = parseAllICalProperties(extractVEvent(data) ?? '', 'ATTENDEE').map(line => {
-        const split = splitPropertyLine(line);
-        // A line with no readable value (an unclosed quote) is left alone and not counted.
-        if (!split || !parseAttendee(line).silent || storedFacts.isSelf(calendarAddressKey(split.value))) return fold(line);
-        unsilenced++;
-        return fold(withoutScheduleAgent(split));
+        const invited = unsilencedLine(line, storedFacts.isSelf);
+        if (invited) unsilenced++;
+        return fold(invited?.line ?? line);
       });
       data = removeAllICalProperties(data, 'ATTENDEE');
       data = insertBeforeEndVEvent(data, lines.join(lineEnding));
@@ -11099,7 +11113,7 @@ export class CalDAVCalendarClient {
     let reminderChanges: ReminderChanges | undefined;
     if (reminders !== undefined) {
       ({ data: block, outcome: reminderOutcome, changes: reminderChanges } =
-        patchBlockReminders(proven.block, block, reminders, parsed.replaceReminders ?? false, this.config.username, lineEnding));
+        patchSeriesReminders(proven.block, block, reminders, parsed.replaceReminders ?? false, this.config.username, lineEnding));
       if (reminderOutcome) reminderOutcome.of = 'occurrence';
     }
     const stored = extractVEventBlocks(previousICalendar);
