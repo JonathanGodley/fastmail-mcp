@@ -3734,7 +3734,7 @@ function ownAttendeeLines(icalData: string, isOwn: (address: string) => boolean)
 const carriesPartstat = (line: OwnAttendeeLine, partstat: string) =>
   asciiLower(paramValue(line.head.slice(1).find(p => paramName(p) === 'PARTSTAT') ?? 'PARTSTAT=NEEDS-ACTION')) === asciiLower(partstat);
 
-/** A property line's head with each of `values` in place of the parameter of that name, or added after the last where it has none. */
+/** A property line's head with `values` set, each in place of its parameter or after the last. */
 const withParams = (head: string[], values: Record<string, string>): string[] => Object.entries(values).reduce(([property, ...params], [name, value]) => (
   params.some(p => paramName(p) === name)
     ? [property, ...params.map(p => (paramName(p) === name ? `${p.split('=', 1)[0]}=${value}` : p))]
@@ -8323,7 +8323,7 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'no-reply': ', as always where an invitation does not list you, or leaves your replies to another client',
 };
 
-/** `outcome` for a write whose record was not shown to be as sent, so that nothing says what became of the answers. */
+/** For a write not shown to be stored as sent, which cannot say what became of the answers. */
 const withoutReset = ({ answersReset: _, ...outcome }: SchedulingOutcome): SchedulingOutcome => outcome;
 
 /** The sentence a calendar write's result carries about scheduling; '' when it has nothing to say. */
@@ -8706,9 +8706,9 @@ function unsilencedLine(line: string, isSelf: (key: string) => boolean): { key: 
 }
 
 /**
- * Whether a write gives a block another start: another kind of time, or another moment, or, where
- * there is none to compare, another date or clock. A series' own block that `repeats` starts at
- * another time in another zone or at another clock too, since its later occurrences then do.
+ * Whether a write gives a block another kind of start, or another moment, or, where there is none
+ * to compare, another date or clock. On a block that `repeats` another zone or clock counts at the
+ * same moment too, since later occurrences then move.
  */
 function changesStart(was: string, is: string, repeats: boolean): boolean {
   const [from, to] = [was, is].map(block => startLineOf(withItsDates(block)));
@@ -8720,9 +8720,8 @@ function changesStart(was: string, is: string, repeats: boolean): boolean {
 }
 
 /**
- * The event in `data` with every guest's answer taken back to "not answered", as the web app stores
- * a change of start (docs/fastmail-action-availability.md, "Which changes reset
- * them"), and the addresses of those who had answered.
+ * The event with every guest set back to not answered, as the web app stores a change of start
+ * (docs/fastmail-action-availability.md, "Which changes reset them"), and who had answered.
  */
 function withAnswersReset(data: string, isSelf: (key: string) => boolean): { data: string; answered: Set<string> } {
   const answered = new Set<string>();
