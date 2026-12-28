@@ -1143,7 +1143,7 @@ function raisedSequence(blocks: string[]): number | undefined {
   const stored = blocks.map((block) => {
     const lines = parseAllICalProperties(block, 'SEQUENCE');
     const value = parseICalValue(block, 'SEQUENCE')?.trim() ?? '';
-    return lines.length === 0 ? 0 : lines.length === 1 && /^\d+$/.test(value) ? Number(value) : NaN;
+    return lines.length === 0 ? 0 : lines.length === 1 && /^\+?\d+$/.test(value) ? Number(value) : NaN;
   });
   const next = 1 + Math.max(...stored);
   return next <= MAX_ICAL_INTEGER ? next : undefined;
@@ -8590,7 +8590,7 @@ function answersOn(block: string, isOwn: IsOwn): Map<string, string> {
 
 /** A block with this account's answer on it, its line carrying what the web app writes with one (docs/fastmail-action-availability.md, "A repeating invitation"). */
 const answeredBlock = (block: string, isOwn: IsOwn, partstat: string, at: string) =>
-  setAttendeePartstat(block, isOwn, partstat, { 'RSVP': 'FALSE', 'X-SEQUENCE': parseICalValue(block, 'SEQUENCE')?.trim().match(/^\d+$/)?.[0] ?? '0', 'X-DTSTAMP': at });
+  setAttendeePartstat(block, isOwn, partstat, { 'RSVP': 'FALSE', 'X-SEQUENCE': /^\+?(\d+)$/.exec(parseICalValue(block, 'SEQUENCE')?.trim() ?? '')?.[1] ?? '0', 'X-DTSTAMP': at });
 
 /** A block with no reminder, the calendar's defaults included. */
 function withoutReminders(block: string): string {
@@ -10533,12 +10533,16 @@ export class CalDAVCalendarClient {
     const schedulingSignificant = fields.start !== undefined || fields.end !== undefined ||
       fields.participants !== undefined || fields.location !== undefined;
 
-    if (rule) {
-      // Making an event repeat raises it, as in the web app (#146).
-      data = withSequence(data, raisedSequence([originalVevent])!, lineEnding);
-    } else if (hasAttendees && schedulingSignificant) {
-      const existingSeq = parseInt(parseICalValue(originalVevent, 'SEQUENCE') || '0', 10) || 0;
-      data = replaceICalProperty(data, 'SEQUENCE', `SEQUENCE:${existingSeq + 1}`);
+    // Making an event repeat raises it with or without guests, as in the web app (#146).
+    if (rule || (hasAttendees && schedulingSignificant)) {
+      const sequence = raisedSequence([originalVevent]);
+      // Never for a rule: seriesPeopleRefusal has refused such a number by here.
+      if (sequence === undefined) {
+        throw new InvalidInputError(`"${echoCallerText(calendarObjectTitle(obj.data, eventId))}" cannot be given a new start, end, location or participants here: the revision number stored on it is not one this server can raise. Nothing was changed. `
+          + 'Its title, description, free/busy and reminders can still be changed, in a call without those.');
+      }
+      // By block: withSequence finds no stored line, and so no parameters, in a whole record.
+      data = editVEvents(data, block => withSequence(block, sequence, lineEnding));
     }
 
     // The web app's save of an own-copy edit leaves DTSTAMP alone, and LAST-MODIFIED too once the

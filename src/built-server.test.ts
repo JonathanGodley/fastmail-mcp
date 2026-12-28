@@ -594,6 +594,12 @@ describe('array-side schema drift guard (#98)', () => {
     });
   }
 
+  it('says the download_attachment URL needs the API token as a Bearer header', () => {
+    const { description } = tools.find((t: any) => t.name === 'download_attachment');
+    assert.match(description, /returns a download URL, which must be fetched with the account's API token in an "Authorization: Bearer" header/);
+    assert.ok(description.length <= 4096, `the description runs to ${description.length} characters`);
+  });
+
   it('never advertises array without also admitting string', () => {
     const params = walkedParams();
     // A floor on the ARRAY-ADMITTING set, not the total walked: re-spelling every array

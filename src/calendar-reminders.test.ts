@@ -430,8 +430,39 @@ describe('classifyAlarm', () => {
     assert.deepEqual(stored(['trigger;related=end:PT0S', 'action:DISPLAY']).reminder, { amount: 0, unit: 'minutes', action: 'display', relativeTo: 'end' });
   });
 
-  it('reads a name or parameter with whitespace beside it as the bare one', () => {
-    assert.deepEqual(stored(['TRIGGER ; RELATED=END :PT0S', 'ACTION:DISPLAY']).reminder, { amount: 0, unit: 'minutes', action: 'display', relativeTo: 'end' });
+  describe('whitespace on an alarm line (#289)', () => {
+    const end = { action: 'display', relativeTo: 'end' as const, unsupported: true as const, trigger: 'PT0S' };
+    const cases: Array<[string, string[], StoredReminder['reminder']]> = [
+      ['after the name', ['TRIGGER ;RELATED=END:PT0S', 'ACTION:DISPLAY'], end],
+      ['before the name', [' TRIGGER;RELATED=END:PT0S', 'ACTION:DISPLAY'], end],
+      ['before a parameter name', ['TRIGGER; RELATED=END:PT0S', 'ACTION:DISPLAY'], end],
+      ['after the last trigger parameter value', ['TRIGGER;RELATED=END :PT0S', 'ACTION:DISPLAY'], end],
+      ['after a trigger parameter value and before the next', ['TRIGGER;VALUE=DURATION ;RELATED=END:PT0S', 'ACTION:DISPLAY'], end],
+      ['in three places at once', ['TRIGGER ; RELATED=END :PT0S', 'ACTION:DISPLAY'], end],
+      ['after the name of the action', ['TRIGGER;RELATED=END:PT0S', 'ACTION :DISPLAY'], end],
+      ['before a parameter name on another line', ['TRIGGER;RELATED=END:PT0S', 'ACTION:DISPLAY', 'DESCRIPTION; LANGUAGE=en:Reminder'], end],
+      ['after a parameter name on another line', ['TRIGGER;RELATED=END:PT0S', 'ACTION:DISPLAY', 'DESCRIPTION;LANGUAGE =en:Reminder'], end],
+      // Neither is the exact parameter, so the edge is not read from it.
+      ['after a trigger parameter name', ['TRIGGER;RELATED =END:PT0S', 'ACTION:DISPLAY'], { action: 'display', unsupported: true, trigger: 'PT0S' }],
+      ['before a trigger parameter value', ['TRIGGER;RELATED= END:PT0S', 'ACTION:DISPLAY'], { action: 'display', unsupported: true, trigger: 'PT0S' }],
+    ];
+    for (const [where, lines, reminder] of cases) {
+      it(`marks the alarm unsupported: ${where}`, () => {
+        assert.deepEqual(stored(lines), { reminder });
+      });
+    }
+
+    it('reads whitespace in or beside another line\'s parameter value as before', () => {
+      for (const param of ['CN=Me ', 'CN= Me', 'CN=Me Too', 'CN=" Me = You "']) {
+        assert.deepEqual(stored(['TRIGGER:-P1D', 'ACTION:EMAIL', `ATTENDEE;${param}:mailto:${LOGIN}`]), {
+          reminder: { amount: 1, unit: 'days', when: 'before', action: 'email' }, key: 'email|start|-1d|0s',
+        }, param);
+      }
+    });
+
+    it('reads whitespace beside a line\'s value as before', () => {
+      assert.deepEqual(stored(['TRIGGER: PT0S ', 'ACTION: DISPLAY ']), { reminder: { amount: 0, unit: 'minutes', action: 'display' }, key: 'display|start|0d|0s' });
+    });
   });
 
   it('reads an email reminder to the login alone, in any case', () => {
