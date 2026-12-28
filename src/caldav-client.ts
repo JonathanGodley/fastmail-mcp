@@ -6604,24 +6604,31 @@ function readEtag(raw: unknown, etag: string | undefined): string | undefined {
  *
  * tsdav makes the objects from its last answer, one per entry in order. Only an expanded query
  * drops entries first, by the url filter on an absolute href as sent and on a relative one
- * resolved, so the same filter here leaves entry and object at the same index. Exported for tests.
+ * resolved, so the same filter here leaves entry and object at the same index. Where the counts
+ * differ, or an object's url is not its entry's, another tsdav has paired them some other way and
+ * the object gets no etag, which the writes refuse. Exported for tests.
  */
 export async function readCalendarObjects(
   client: DAVClient, calendar: DAVCalendar, options: Omit<Parameters<DAVClient['fetchCalendarObjects']>[0], 'calendar' | 'urlFilter' | 'fetch'>,
   onAnswer?: (entries: DAVResponse[]) => void,
 ): Promise<DAVCalendarObject[]> {
   const urlFilter = calendarResourceUrlFilter(calendar.url);
-  let entries: DAVResponse[] = [];
+  // Stays undefined only for a stubbed client that never calls the fetch.
+  let entries: DAVResponse[] | undefined;
   const objects = await client.fetchCalendarObjects({
     ...options,
     calendar,
     urlFilter,
     fetch: checkedReadFetch(client, calendar, (read) => { entries = read; onAnswer?.(read); }),
   });
-  if (options.expand && !options.objectUrls) {
-    entries = entries.filter(({ href = '' }) => urlFilter(href.startsWith('http') ? href : new URL(href, calendar.url).href));
-  }
-  return objects.map((obj, i) => ({ ...obj, etag: readEtag((entries[i]?.props as { getetag?: unknown } | undefined)?.getetag, obj.etag) }));
+  if (entries === undefined) return objects;
+  const kept = options.expand && !options.objectUrls
+    ? entries.filter(({ href = '' }) => urlFilter(href.startsWith('http') ? href : new URL(href, calendar.url).href))
+    : entries;
+  return objects.map((obj, i) => {
+    const isPaired = kept.length === objects.length && resolveResponseHref(kept[i].href ?? '', calendar.url) === obj.url;
+    return { ...obj, etag: isPaired ? readEtag((kept[i].props as { getetag?: unknown } | undefined)?.getetag, obj.etag) : undefined };
+  });
 }
 
 /**

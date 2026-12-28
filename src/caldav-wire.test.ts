@@ -623,14 +623,54 @@ describe('an empty getetag is a missing entity tag (#274)', () => {
     return (await readCalendarObjects(dav as any, CALENDARS[0], options)).map(o => [o.url, o.etag]);
   };
 
+  const expanded = { expand: true, timeRange: { start: '2026-03-01T00:00:00Z', end: '2026-05-30T00:00:00Z' } };
+
   it('gives no object of an expanded read the etag of an entry tsdav dropped', async () => {
-    const expanded = { expand: true, timeRange: { start: '2026-03-01T00:00:00Z', end: '2026-05-30T00:00:00Z' } };
     assert.deepEqual(await etagsRead(COLLECTION, ['<d:getetag/>', etagProp('"e1"')], expanded), [[PERSONAL, '"e1"']]);
     assert.deepEqual(await etagsRead(COLLECTION, [etagProp('"e1"'), '<d:getetag/>'], expanded), [[PERSONAL, undefined]]);
   });
 
   it('counts the collection\'s own entry in a read by url, where tsdav drops none', async () => {
     assert.deepEqual(await etagsRead([COLLECTION[0], path], ['<d:getetag/>', etagProp('"e1"')], { objectUrls: [url] }), [[PERSONAL, undefined], [url, '"e1"']]);
+  });
+
+  it('keeps every real etag however its href is spelled', async () => {
+    const hrefs = [path, url, 'solo.ics', './x/../solo.ics', `${path}/`, path.replace('solo', 's%6flo'), path.replace('solo', 's%6Flo'), path.replace('solo', 'SOLO'),
+      path.replace('solo', 'sö lo'), `${path}?a=1&amp;b=%20`, url.replace('https://caldav.', 'HTTPS://CALDAV.'), url.replace('.invalid/', '.invalid:443/'),
+      url.replace('.invalid/', '.invalid:8443/'), url.replace('caldav.', 'other.'), `//other.example.invalid${path}`, path];
+    const etags = hrefs.map((_, i) => `"e${i}"`);
+    for (const options of [expanded, { objectUrls: [url] }]) {
+      assert.deepEqual((await etagsRead(hrefs, etags.map(etagProp), options)).map(([, etag]) => etag), etags);
+    }
+  });
+
+  // What another version of tsdav could return for an answer holding a.ics, then b.ics.
+  const cdata = (etag: string) => `<d:getetag><![CDATA[${etag}]]></d:getetag>`;
+  type Objects = Array<{ url: string; etag?: string }>;
+  const mismatched = async (getetags: string[], change: (objects: Objects) => Objects) => {
+    const { dav } = setup({}, () => ({ body: multistatus(['a', 'b'].map((name, i) => resp(`${name}.ics`, getetags[i] + dataProp(ical(name)))).join('')) }));
+    const read = dav.fetchCalendarObjects;
+    (dav as any).fetchCalendarObjects = async (p: any) => change(await read(p) as Objects);
+    return (await readCalendarObjects(dav as any, CALENDARS[0], { objectUrls: [url] })).map(o => [o.url, o.etag]);
+  };
+
+  for (const [name, getetags] of [
+    ['two CDATA etags', [cdata('"A"'), cdata('"B"')]],
+    ['a CDATA etag, then a text one', [cdata('"A"'), etagProp('"B"')]],
+    ['an empty etag, then a text one', ['<d:getetag/>', etagProp('"B"')]],
+    ['a text etag, then an empty one', [etagProp('"A"'), '<d:getetag/>']],
+  ] as Array<[string, string[]]>) {
+    it(`gives no etag where an entry has no object: ${name}`, async () => {
+      assert.deepEqual(await mismatched(getetags, objects => objects.slice(1)), [[`${PERSONAL}b.ics`, undefined]]);
+    });
+  }
+
+  it('gives no etag where the counts differ, even to an object at its own entry\'s index', async () => {
+    assert.deepEqual(await mismatched([etagProp('"A"'), etagProp('"B"')], objects => objects.slice(0, 1)), [[`${PERSONAL}a.ics`, undefined]]);
+  });
+
+  it('gives no etag to an object whose url is not its entry\'s', async () => {
+    assert.deepEqual(await mismatched([cdata('"A"'), cdata('"B"')], objects => [...objects].reverse()), [[`${PERSONAL}b.ics`, undefined], [`${PERSONAL}a.ics`, undefined]]);
   });
 
   // The original's cut is refused, so the new series is to be removed again on the etag its read gave.
