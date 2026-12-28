@@ -21,7 +21,8 @@
 //           written with no flag line, as the web app leaves one, or needs the flag FALSE; and whether
 //           one can keep the calendar's default alarm beside its own.
 //   raw9    Whether a reminder's lines come back unchanged from the store and from the expansion.
-//   guests2 Whether the invitation mailed differs for a guest stored with the web app's parameters.
+//   guests2 Whether the invitation mailed differs for a guest stored with the web app's parameters, and
+//           whether a guest stored with them and SCHEDULE-AGENT=NONE is mailed one.
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -59,7 +60,7 @@
 // request that could mail, every person it writes, and every one on the record a tool is about to
 // change, is at `.invalid`, is one of those, or is this account (the organiser, but never for
 // `received`), or the phase ends there. Every other PUT and delete of theirs turns scheduling off, so
-// only the call under test, or the one PUT of `guests2`, can mail.
+// only the call under test, or the two PUTs of `guests2`, can mail.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
 // `invite` and `invite3` write participants, always with an organiser at `.invalid`, never this
@@ -2916,6 +2917,8 @@ const isUnreachable = address => /^[^@\s]+@([a-z0-9-]+\.)+invalid$/i.test(addres
 /** Who `guests2` invites: the guest stored bare, then the one stored with the web app's parameters. */
 const GUESTS2 = [GIVEN_GUESTS[0] ?? GUESTS[0], GIVEN_GUESTS[1] ?? GUESTS[1]];
 if (IS_SWAPPED) GUESTS2.reverse();
+/** Who the second event of `guests2` names, asking the server to send nothing. Always invented. */
+const UNMAILED_GUEST = `guest-c@${RUN.toLowerCase()}.${INVITE_DOMAIN}`;
 const mayBeInvited = address => isUnreachable(address) || GIVEN_GUESTS.includes(address.toLowerCase());
 /** Lower-case; set before the phase's first write, and until then no organiser passes the guard. */
 let ownAddresses = new Set();
@@ -2947,9 +2950,9 @@ function guardPeople(data) {
   if (!people.every(({ address }) => mayBeInvited(address) || organisers.includes(address))) throw new MailGuardError('a record has a guest that is not at .invalid or one given');
 }
 
-/** Refuse arguments that name an address: any for `received`, one other than the run's two guests for the others. */
+/** Refuse arguments that name an address: any for `received`, one other than the run's guests for the others. */
 function guardArguments({ eventId, calendarId, ...args }) {
-  const allowed = { guests: GUESTS, guests2: GUESTS2 }[MODE] ?? [];
+  const allowed = { guests: GUESTS, guests2: [...GUESTS2, UNMAILED_GUEST] }[MODE] ?? [];
   const named = [...(args.participants ?? []).map(({ email }) => email), ...(JSON.stringify(args).match(ADDRESSES) ?? [])];
   if (!named.every(address => allowed.includes(address) && mayBeInvited(address))) throw new MailGuardError('a tool would be given an address that is not one of the run\'s guests');
 }
@@ -3094,7 +3097,8 @@ async function runGuests(client, calendarUrl) {
   for (const { name, mail, outcome, titles } of called) console.log(`  ${name}  ${[...new Set(titles)].filter(Boolean).join('  then  ')}  (${mail}, ${outcome})`);
 }
 
-// --- guests2: one invitation to a guest stored bare and one stored as the web app does. SENDS MAIL.
+// --- guests2: one invitation to a guest stored bare and one stored as the web app does, and an event
+// whose guest is stored with SCHEDULE-AGENT=NONE. SENDS MAIL.
 
 const addressOf = line => (wholeValue(line) ?? '').replace(/^mailto:/i, '').toLowerCase();
 /** An address fit to print: only one at `.invalid` is shown. */
@@ -3105,7 +3109,7 @@ function shownAddress(address) {
 }
 const shownPerson = line => shownLine(line, new Map([[addressOf(line), shownAddress(addressOf(line))]]));
 
-/** The one raw write made with scheduling on: a new record, with everyone it names checked first. */
+/** The only raw write made with scheduling on: a new record, with everyone it names checked first. */
 async function putThatMails(url, body) {
   if (MODE !== 'guests2') throw new MailGuardError('not a phase that makes this write');
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
@@ -3124,7 +3128,8 @@ async function runGuests2(calendarUrl) {
   const isOwn = GUESTS2.some(address => ownAddresses.has(address));
   measured('a guest given is one of this calendar\'s own addresses, which the server may not mail as it would another', yesNo(isOwn));
   const startedAt = new Date().toISOString();
-  await withCases(calendarUrl, (raw, runCase) => runCase(title, undefined, undefined, undefined, async () => {
+  let isInvited = false;
+  const inviteBoth = (raw, runCase) => runCase(title, undefined, undefined, undefined, async () => {
     const uid = `mcp-146-raw-guests2-${RUN}`.toLowerCase();
     const { url } = raw.adopt(new URL(`${uid}.ics`, calendarUrl).href);
     // Six weeks out: the server can send nothing for an event that has ended.
@@ -3135,11 +3140,35 @@ async function runGuests2(calendarUrl) {
     ]]));
     check('the event was stored, scheduling on', succeeded(put), outcomeOf(put));
     if (!succeeded(put)) return;
+    isInvited = true;
     measured('the people stored', `${shownAddress(bare)} was sent bare, ${shownAddress(asTheApp)} with RSVP=TRUE;PARTSTAT=NEEDS-ACTION`);
     for (const { lines } of recordBlocks((await raw.read({ url })).text)) {
       for (const line of ['ORGANIZER', 'ATTENDEE'].flatMap(name => linesNamed(lines, name))) console.log(`  ${shownPerson(line)}`);
     }
-  }));
+  });
+  // An event of its own: an invitation names every guest, so a third on the first event would change it.
+  const unmailedTitle = `mcp-146 guests2 none ${RUN}`;
+  const askNoMail = (raw, runCase) => runCase(unmailedTitle, undefined, undefined, undefined, async () => {
+    const uid = `mcp-146-raw-guests2-none-${RUN}`.toLowerCase();
+    const { url } = raw.adopt(new URL(`${uid}.ics`, calendarUrl).href);
+    const guest = `ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE:mailto:${UNMAILED_GUEST}`;
+    const put = await putThatMails(url, recordText(uid, RAW_ZONE_DEFINITION, [[
+      onDay('DTSTART', addDays(msDate(Date.now()), 42)), 'DURATION:PT1H', `SUMMARY:${unmailedTitle}`, 'SEQUENCE:0',
+      `ORGANIZER:mailto:${login}`, `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${login}`, guest,
+    ]]));
+    check('the event was stored, scheduling on', succeeded(put), outcomeOf(put));
+    if (!succeeded(put)) return;
+    const people = recordBlocks((await raw.read({ url })).text).flatMap(({ lines }) => ['ORGANIZER', 'ATTENDEE'].flatMap(name => linesNamed(lines, name)));
+    measured('the guest\'s line is stored exactly as sent', yesNo(people.includes(guest)));
+    console.log(`  sent: ${shownPerson(guest)}`);
+    for (const line of people) console.log(`  stored: ${shownPerson(line)}`);
+  });
+  await withCases(calendarUrl, async (raw, runCase) => {
+    await inviteBoth(raw, runCase);
+    // The first event's mail is the control: with none sent, none for the second would show nothing.
+    if (isInvited) await askNoMail(raw, runCase);
+    else console.log('The second event was not written, since the first was not stored.');
+  });
   if (GIVEN_GUESTS.length) console.log('\nAn invitation to a given guest is in that guest\'s mailbox, and no cancellation follows it.');
   console.log('\nAn invitation to `.invalid` bounces, and a bounce can lag. To read what reached this account, with this prefix as spelled:');
   console.log(`  ${SCRIPT} mail ${startedAt} "mcp-146 guests2 "`);
@@ -3400,7 +3429,7 @@ function mailRole(address) {
   if (GIVEN_GUESTS.includes(bare)) return `<given guest ${GIVEN_GUESTS.indexOf(bare) + 1}>`;
   if (bare === `mcp146-a@${GUEST_DOMAIN}`) return 'a';
   if (bare === `mcp146-b@${GUEST_DOMAIN}`) return 'b';
-  const guest = /^guest-([ab])@\w+\.probe\.invalid$/.exec(bare)?.[1];
+  const guest = /^guest-([abc])@\w+\.probe\.invalid$/.exec(bare)?.[1];
   if (guest) return guest;
   return bare.startsWith('mcp146-org-') && bare.endsWith(`@${INVITE_DOMAIN}`) ? 'organiser(.invalid)' : 'other';
 }
