@@ -1459,11 +1459,13 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 ## The platform: writing and expanding a repeating event
 
 **Measured on 2026-12-25** by `scripts/probes/server-authored-series.probe.mjs`
-([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Only `invite`
-wrote events with guests. `raw4` and `raw5` ran on 2026-12-26, `raw6` on 2026-12-27, `raw7` on that day and the next. Its phases are named below: `create` and `tool`
+([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Of the
+phases named here, `invite`, `guests2` and `answers` wrote events with guests. `raw4` and `raw5` ran on
+2026-12-26, `raw6` on 2026-12-27, `raw7` on that day and the next, `raw8`, `raw9` and `guests2` on
+2026-12-28, and `answers` on 2026-12-29. Its phases are named beside their results: `create` and `tool`
 wrote through this server's own tools, `app` through them on two series made by hand in the web
 client, `raw` by the probe's own CalDAV requests, on invented series of four occurrences, and
-`raw2` to `raw7` and `invite` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
+`raw2` to `raw9`, `invite`, `guests2` and `answers` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
 
 ### Through this server's tools
 
