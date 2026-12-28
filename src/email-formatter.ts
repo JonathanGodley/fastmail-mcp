@@ -340,6 +340,109 @@ function addFlag(obj: Record<string, any>, key: string, value: boolean): void {
   obj[key] = value;
 }
 
+const ENCODED_WORD = /=\?([^?\s]+)\?([QB])\?([^?\s]*)\?=/gi;
+
+// The bytes one encoded word's text stands for, or null when the text is malformed. Base64
+// missing only its padding decodes whole; one character over a multiple of four is cut short.
+function encodedWordBytes(encoding: string, text: string): Buffer | null {
+  if (encoding === 'B') {
+    const body = /^([A-Za-z0-9+/]*)={0,2}$/.exec(text)?.[1];
+    return body === undefined || body.length % 4 === 1 ? null : Buffer.from(body, 'base64');
+  }
+  if (/=(?![0-9A-F]{2})|[^\x21-\x7e]/i.test(text)) return null;
+  const latin1 = text.replaceAll('_', ' ').replace(/=(..)/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)));
+  return Buffer.from(latin1, 'latin1');
+}
+
+interface HeaderPart {
+  text: string;
+  encoded: boolean;
+}
+
+// The header in order, its encoded words decoded, or null when one cannot be. Whitespace
+// outside the words is dropped, so any in the result came out of a word.
+function decodeEncodedWords(header: string): HeaderPart[] | null {
+  const unfolded = header.replace(/\r?\n[ \t]*/g, '');
+  const literal = (from: number, to?: number) => unfolded.slice(from, to).replace(/[ \t\r\n]+/g, '');
+  // Adjacent words of one charset and encoding are decoded together: a sender may split a
+  // multi-byte character across two.
+  const runs: Array<{ key: string; charset: string; bytes: Buffer[]; unpadded: boolean } | string> = [];
+  let end = 0;
+  for (const match of unfolded.matchAll(ENCODED_WORD)) {
+    const [word, label, encoding, text] = match;
+    const bytes = encodedWordBytes(encoding.toUpperCase(), text);
+    if (!bytes) return null;
+    const between = literal(end, match.index);
+    if (between) runs.push(between);
+    end = match.index + word.length;
+    // The label may name a language after the charset: `UTF-8*en`.
+    const charset = label.split('*')[0];
+    const key = `${charset}?${encoding}`.toLowerCase();
+    const previous = runs.at(-1);
+    const unpadded = encoding.toUpperCase() === 'B' && text.length % 4 !== 0;
+    if (typeof previous === 'object' && previous.key === key) {
+      // A sender that cut the base64 text itself, not the bytes, leaves both words misread.
+      if (previous.unpadded) return null;
+      previous.bytes.push(bytes);
+      previous.unpadded = unpadded;
+    } else {
+      runs.push({ key, charset, bytes: [bytes], unpadded });
+    }
+  }
+  runs.push(literal(end));
+  try {
+    return runs.map((run) => (typeof run === 'string'
+      ? { text: run, encoded: false }
+      : { text: new TextDecoder(run.charset, { fatal: true }).decode(Buffer.concat(run.bytes)), encoded: true }));
+  } catch {
+    return null;
+  }
+}
+
+// What each `<...>` holds, or null when the brackets do not pair up one after another. Both
+// brackets of a pair must come from encoded words or both from plain text: plain URLs holding
+// `=?` and `?=` can together look like a word that runs from one entry into the next.
+function bracketedEntries(parts: HeaderPart[]): string[] | null {
+  const tokens = parts.flatMap(({ text, encoded }) => text.split(/([<>])/).map((token) => ({ token, encoded })));
+  const entries: string[] = [];
+  let entry = '';
+  let openedInWord: boolean | null = null;
+  for (const { token, encoded } of tokens) {
+    if (token === '<') {
+      if (openedInWord !== null) return null;
+      openedInWord = encoded;
+      entry = '';
+    } else if (token === '>') {
+      if (openedInWord !== encoded) return null;
+      entries.push(entry);
+      openedInWord = null;
+    } else {
+      entry += token;
+    }
+  }
+  return entries;
+}
+
+/**
+ * The List-Unsubscribe URLs to show. `asUrls` is the server's own parse; upstream Cyrus
+ * builds it from the text between each `<` and `>` with encoded words left undecoded, so a
+ * raw header holding one is decoded and parsed here. When it does not decode cleanly,
+ * `asUrls` is returned unchanged.
+ */
+export function listUnsubscribeUrls(rawHeader: unknown, asUrls: string[] | null | undefined): string[] | null | undefined {
+  if (typeof rawHeader !== 'string' || !rawHeader.includes('=?')) return asUrls;
+  const parts = decodeEncodedWords(rawHeader);
+  if (!parts) return asUrls;
+  const decoded = parts.map((part) => part.text).join('');
+  // Text straight after a `>`, other than a separator or a comment, means the `>` belonged to
+  // the URL and cut it short.
+  if (decoded.includes('=?') || />[^\s,()<>]/.test(decoded)) return asUrls;
+  const urls = bracketedEntries(parts)?.filter((url) => url !== '') ?? [];
+  // Removing decoded whitespace, control or invisible characters would make a different URL.
+  if (urls.length === 0 || urls.some((url) => /[\s\p{Cc}\p{Cf}]/u.test(url))) return asUrls;
+  return urls;
+}
+
 export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEmail {
   const result: Record<string, any> = {
     id: raw.id,
@@ -376,7 +479,7 @@ export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEm
   addIf(result, 'roles', raw._mailboxRoles);
   addIf(result, 'unresolvedMailboxIds', raw._unresolvedMailboxIds);
   addIf(result, 'preview', raw.preview);
-  addIf(result, 'listUnsubscribe', raw['header:List-Unsubscribe:asURLs']);
+  addIf(result, 'listUnsubscribe', listUnsubscribeUrls(raw['header:List-Unsubscribe'], raw['header:List-Unsubscribe:asURLs']));
   // hasAttachment is suppressed whenever the read fetched `attachments` at all (an empty
   // array counts): the listing is authoritative. The two are NOT interchangeable, since
   // hasAttachment is a server content-or-decoration heuristic (docs/conventions.md): a

@@ -2610,6 +2610,11 @@ describe('JMAP property consistency', () => {
     assert.equal(EMAIL_PROPERTIES_VERBOSE.filter((p) => p === 'sentAt').length, 1);
   });
 
+  it('compact fetches List-Unsubscribe both raw and as URLs (#293)', () => {
+    assert.ok(EMAIL_PROPERTIES_COMPACT.includes('header:List-Unsubscribe'));
+    assert.ok(EMAIL_PROPERTIES_COMPACT.includes('header:List-Unsubscribe:asURLs'));
+  });
+
   it('body properties include required fields', () => {
     assert.ok(EMAIL_BODY_PROPERTIES.includes('partId'));
     assert.ok(EMAIL_BODY_PROPERTIES.includes('blobId'));
