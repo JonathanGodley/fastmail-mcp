@@ -342,20 +342,26 @@ function addFlag(obj: Record<string, any>, key: string, value: boolean): void {
 
 const ENCODED_WORD = /=\?([^?\s]+)\?([QB])\?([^?\s]*)\?=/gi;
 
-// The bytes one encoded word's text stands for, or null when the text is malformed. Unpadded
-// base64 is refused: Buffer would drop the leftover bits and return a shorter URL.
+// The bytes one encoded word's text stands for, or null when the text is malformed. Base64
+// missing only its padding decodes whole; one character over a multiple of four is cut short.
 function encodedWordBytes(encoding: string, text: string): Buffer | null {
   if (encoding === 'B') {
-    return text.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(text) ? Buffer.from(text, 'base64') : null;
+    const body = /^([A-Za-z0-9+/]*)={0,2}$/.exec(text)?.[1];
+    return body === undefined || body.length % 4 === 1 ? null : Buffer.from(body, 'base64');
   }
   if (/=(?![0-9A-F]{2})|[^\x21-\x7e]/i.test(text)) return null;
   const latin1 = text.replaceAll('_', ' ').replace(/=(..)/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)));
   return Buffer.from(latin1, 'latin1');
 }
 
-// The header with its encoded words decoded, or null when one cannot be. Whitespace outside
-// the words is dropped, so any in the result came out of a word.
-function decodeEncodedWords(header: string): string | null {
+interface HeaderPart {
+  text: string;
+  encoded: boolean;
+}
+
+// The header in order, its encoded words decoded, or null when one cannot be. Whitespace
+// outside the words is dropped, so any in the result came out of a word.
+function decodeEncodedWords(header: string): HeaderPart[] | null {
   const unfolded = header.replace(/\r?\n[ \t]*/g, '');
   const literal = (from: number, to?: number) => unfolded.slice(from, to).replace(/[ \t\r\n]+/g, '');
   // Adjacent words of one charset and encoding are decoded together: a sender may split a
@@ -363,12 +369,14 @@ function decodeEncodedWords(header: string): string | null {
   const runs: Array<{ key: string; charset: string; bytes: Buffer[] } | string> = [];
   let end = 0;
   for (const match of unfolded.matchAll(ENCODED_WORD)) {
-    const [word, charset, encoding, text] = match;
+    const [word, label, encoding, text] = match;
     const bytes = encodedWordBytes(encoding.toUpperCase(), text);
     if (!bytes) return null;
     const between = literal(end, match.index);
     if (between) runs.push(between);
     end = match.index + word.length;
+    // The label may name a language after the charset: `UTF-8*en`.
+    const charset = label.split('*')[0];
     const key = `${charset}?${encoding}`.toLowerCase();
     const previous = runs.at(-1);
     if (typeof previous === 'object' && previous.key === key) previous.bytes.push(bytes);
@@ -376,12 +384,36 @@ function decodeEncodedWords(header: string): string | null {
   }
   runs.push(literal(end));
   try {
-    return runs
-      .map((run) => (typeof run === 'string' ? run : new TextDecoder(run.charset, { fatal: true }).decode(Buffer.concat(run.bytes))))
-      .join('');
+    return runs.map((run) => (typeof run === 'string'
+      ? { text: run, encoded: false }
+      : { text: new TextDecoder(run.charset, { fatal: true }).decode(Buffer.concat(run.bytes)), encoded: true }));
   } catch {
     return null;
   }
+}
+
+// What each `<...>` holds, or null when the brackets do not pair up one after another. Both
+// brackets of a pair must come from encoded words or both from plain text: plain URLs holding
+// `=?` and `?=` can together look like a word that runs from one entry into the next.
+function bracketedEntries(parts: HeaderPart[]): string[] | null {
+  const tokens = parts.flatMap(({ text, encoded }) => text.split(/([<>])/).map((token) => ({ token, encoded })));
+  const entries: string[] = [];
+  let entry = '';
+  let openedInWord: boolean | null = null;
+  for (const { token, encoded } of tokens) {
+    if (token === '<') {
+      if (openedInWord !== null) return null;
+      openedInWord = encoded;
+      entry = '';
+    } else if (token === '>') {
+      if (openedInWord !== encoded) return null;
+      entries.push(entry);
+      openedInWord = null;
+    } else {
+      entry += token;
+    }
+  }
+  return entries;
 }
 
 /**
@@ -392,14 +424,15 @@ function decodeEncodedWords(header: string): string | null {
  */
 export function listUnsubscribeUrls(rawHeader: unknown, asUrls: string[] | null | undefined): string[] | null | undefined {
   if (typeof rawHeader !== 'string' || !rawHeader.includes('=?')) return asUrls;
-  const decoded = decodeEncodedWords(rawHeader);
-  if (decoded === null || decoded.includes('=?')) return asUrls;
-  const urls = decoded.split('>').slice(0, -1)
-    .filter((piece) => piece.includes('<'))
-    .map((piece) => piece.slice(piece.indexOf('<') + 1))
-    .filter((url) => url !== '');
-  // Removing decoded whitespace would make a different URL.
-  if (urls.length === 0 || urls.some((url) => /\s/.test(url))) return asUrls;
+  const parts = decodeEncodedWords(rawHeader);
+  if (!parts) return asUrls;
+  const decoded = parts.map((part) => part.text).join('');
+  // Text straight after a `>`, other than a separator or a comment, means the `>` belonged to
+  // the URL and cut it short.
+  if (decoded.includes('=?') || />[^\s,()<>]/.test(decoded)) return asUrls;
+  const urls = bracketedEntries(parts)?.filter((url) => url !== '') ?? [];
+  // Removing decoded whitespace, control or invisible characters would make a different URL.
+  if (urls.length === 0 || urls.some((url) => /[\s\p{Cc}\p{Cf}]/u.test(url))) return asUrls;
   return urls;
 }
 
