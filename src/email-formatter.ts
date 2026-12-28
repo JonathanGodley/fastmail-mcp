@@ -398,7 +398,7 @@ export function listUnsubscribeUrls(rawHeader: unknown, asUrls: string[] | null 
     .filter((piece) => piece.includes('<'))
     .map((piece) => piece.slice(piece.indexOf('<') + 1))
     .filter((url) => url !== '');
-  // Whitespace here was decoded from a word; removing it would make a different URL.
+  // Removing decoded whitespace would make a different URL.
   if (urls.length === 0 || urls.some((url) => /\s/.test(url))) return asUrls;
   return urls;
 }
