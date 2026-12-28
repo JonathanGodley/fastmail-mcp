@@ -1461,11 +1461,11 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 **Measured on 2026-12-25** by `scripts/probes/server-authored-series.probe.mjs`
 ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Of the
 phases named here, `invite`, `guests2` and `answers` wrote events with guests. `raw4` and `raw5` ran on
-2026-12-26, `raw6` on 2026-12-27, `raw7` on that day and the next, `raw8` and `guests2` on
+2026-12-26, `raw6` on 2026-12-27, `raw7` on that day and the next, `raw8`, `raw9` and `guests2` on
 2026-12-28, and `answers` on 2026-12-29. Its phases are named beside their results: `create` and `tool`
 wrote through this server's own tools, `app` through them on two series made by hand in the web
 client, `raw` by the probe's own CalDAV requests, on invented series of four occurrences, and
-`raw2` to `raw8`, `invite`, `guests2` and `answers` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
+`raw2` to `raw9`, `invite`, `guests2` and `answers` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
 
 ### Through this server's tools
 
@@ -1547,6 +1547,22 @@ header both were kept. Without it the edited occurrence was put on the defaults 
 default, and the flag and `SEQUENCE` were all that differed on them. Of the 28 other occurrences
 listed of the weekly series, and the 3 of the daily one, every one still had its reminder, at the same
 time; each did differ in some other property besides `SEQUENCE`, which the run did not name. What a later change to the calendar's defaults does to them was not tried.
+
+### A reminder's lines, as stored and as listed
+
+Measured by probe on 2026-12-28 (`raw9`): one series and one edited occurrence of it were written, each
+block with the four reminders below. The record was then read back, and the server's expansion asked for it. Each
+block had four reminders as sent, as stored and as listed, and the results were the same on both.
+
+| Reminder | Lines sent | Stored | Listed |
+| --- | --- | --- | --- |
+| Email | `ACTION:EMAIL`, `TRIGGER:-PT30M`, `SUMMARY`, `DESCRIPTION`, an `ATTENDEE` other than this account | as sent | as stored |
+| Pop-up that repeats | `ACTION:DISPLAY`, `TRIGGER;RELATED=START:-PT45M`, `REPEAT:2`, `DURATION:PT5M`, `DESCRIPTION` | as sent | as stored |
+| Pop-up at a set time | `ACTION:DISPLAY`, `TRIGGER;VALUE=DATE-TIME:20360130T220000Z`, `DESCRIPTION` | as sent | as stored |
+| Audio | `ACTION:AUDIO`, `TRIGGER:-PT20M`, `ATTACH;VALUE=URI:https://probe.invalid/sound.wav` | `ATTACH:https://probe.invalid/sound.wav`, the rest as sent | as stored |
+
+This covers the lines sent; whether the server added others was not checked. Whether any of these
+reminders goes off or mails was not measured.
 
 ### What a write answers, and what is then stored
 
