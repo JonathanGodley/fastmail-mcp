@@ -60,7 +60,7 @@ const REMINDER = ['BEGIN:VALARM', 'UID:a', 'TRIGGER;RELATED=START:-PT30M', 'ACTI
 const ORGANISED = [
   'ORGANIZER;CN=owner@example.com:mailto:owner@example.com',
   'ATTENDEE;CN=owner@example.com;PARTSTAT=ACCEPTED:mailto:owner@example.com',
-  'ATTENDEE;CN=Guest:mailto:guest@example.com',
+  'ATTENDEE;CN=Guest;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.com',
 ];
 const GUESTS = [{ email: 'guest@example.com', name: 'Guest' }];
 

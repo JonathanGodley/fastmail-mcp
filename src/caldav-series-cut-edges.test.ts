@@ -117,7 +117,7 @@ describe('the two series a cut leaves', () => {
       // 6:00 in Tokyo is the day before in UTC.
       const floating = series('DTSTART:20270107T060000', 'RRULE:FREQ=WEEKLY;UNTIL=20270218T060000Z', HOUR, 'EXDATE:20270121T060000');
       const { earlier } = await cut([floating], { from: '2027-01-28T06:00:00', starts: DAYS.map(day => `${day}T060000`) });
-      assert.equal(line(earlier, 'RRULE'), 'RRULE:FREQ=WEEKLY;UNTIL=20270127T235959Z');
+      assert.equal(line(earlier, 'RRULE'), 'RRULE:FREQ=WEEKLY;UNTIL=20270127T060000Z');
       const days = series('DTSTART;VALUE=DATE:20270107', 'RRULE:FREQ=WEEKLY;UNTIL=20270218', 'DURATION:P1D', 'EXDATE;VALUE=DATE:20270121');
       assert.equal(line((await cut([days], { from: '2027-01-28', starts: DAYS })).earlier, 'RRULE'), 'RRULE:FREQ=WEEKLY;UNTIL=20270127T000000Z');
     } finally {

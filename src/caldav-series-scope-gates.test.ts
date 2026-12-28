@@ -159,7 +159,7 @@ describe('guests put on a series', () => {
     const alias = 'alias@example.com';
     const { client, writes } = server([inserted(SERIES, `ORGANIZER:mailto:${alias}`, `ATTENDEE:mailto:${alias}`)], { addresses: [alias] });
     await client.updateCalendarEvent(UID, { series: true, participants });
-    assert.deepEqual(writes[0].body!.filter(line => line.startsWith('ATTENDEE')), [`ATTENDEE:mailto:${alias}`, 'ATTENDEE:mailto:ann@example.com']);
+    assert.deepEqual(writes[0].body!.filter(line => line.startsWith('ATTENDEE')), [`ATTENDEE:mailto:${alias}`, 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com']);
   });
 
   it('are refused where this account\'s addresses cannot be read, naming the change', async () => {

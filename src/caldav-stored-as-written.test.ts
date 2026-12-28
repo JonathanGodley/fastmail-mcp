@@ -38,6 +38,10 @@ const FLOATING = with_(UTC, 'DTSTART', 'DTSTART:20270107T090000');
 const PEOPLED = inserted(SERIES, ORGANIZER, ANN);
 const rule = (block: string[], value: string) => with_(block, 'RRULE:', `RRULE:${value}`);
 
+/** An email reminder to someone who is not the account holder, which this server cannot write. */
+const EMAILED = ['BEGIN:VALARM', 'UID:mail-1', 'TRIGGER;RELATED=START:-PT1H', 'ACTION:EMAIL', 'ATTENDEE:mailto:ann@example.com', 'SUMMARY:Soon', 'DESCRIPTION:Bring notes', 'END:VALARM'];
+const DEFAULTED = inserted(SERIES, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE', ...inserted(EMAILED, 'X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE').slice(0, -1), 'END:VALARM');
+
 describe('a change to a whole series is taken as stored', () => {
   const second = at('EXDATE', '20270204T090000');
   const same: Record<string, [string[][], Respell, UpdateEventFields?]> = {
@@ -47,6 +51,11 @@ describe('a change to a whole series is taken as stored', () => {
     'without the space after a rule': [[rule(SERIES, 'FREQ=WEEKLY ')], replacing('FREQ=WEEKLY ', 'FREQ=WEEKLY')],
     'with an equals sign on a part of a rule that has no value': [[rule(SERIES, 'FREQ=WEEKLY;X-NOTE')], replacing('X-NOTE', 'X-NOTE=')],
     'with a property name in capitals': [[with_(PEOPLED, ANN, ANN.replace('ATTENDEE', 'attendee'))], replacing('attendee;', 'ATTENDEE;'), { title: 'New', notify: false }],
+    'with a reminder this server cannot write folded elsewhere': [[inserted(SERIES, ...EMAILED)], replacing('DESCRIPTION:Bring notes', 'DESCRIPTION:Bring\r\n  notes')],
+    'with such a reminder dismissed since': [[inserted(SERIES, ...EMAILED)], replacing('SUMMARY:Soon', 'ACKNOWLEDGED:20270106T000000Z\r\nSUMMARY:Soon')],
+    'with such a reminder under another id': [[inserted(SERIES, ...EMAILED)], replacing('UID:mail-1', 'UID:mail-2')],
+    'with such a reminder under another id, a space after the name of its line': [[inserted(SERIES, ...with_(EMAILED, 'UID', 'UID :mail-1'))], replacing('UID :mail-1', 'UID :mail-2')],
+    'with such a reminder written anew where the server supplies it': [[DEFAULTED], replacing('DESCRIPTION:Bring notes', 'DESCRIPTION:New')],
     'with its edited occurrence first': [[SERIES, OWN], (sent) => {
       const [head, series, own] = sent.split('BEGIN:VEVENT\r\n');
       return [head, own.replace('END:VCALENDAR', ''), `${series}END:VCALENDAR`].join('BEGIN:VEVENT\r\n').replace('END:VEVENTBEGIN', 'END:VEVENT\r\nBEGIN');
@@ -61,6 +70,9 @@ describe('a change to a whole series is not confirmed', () => {
   const ending = (block: string[], line: string) => with_(block, 'DURATION', line);
   // 13,600,000 ms long in Etc/GMT+1, held as 3,600,000 ms in Etc/GMT+11: the digits run together are the same.
   const longEnd = ending(SERIES, 'DTEND;TZID=Etc/GMT+1:20270107T004640');
+  /** One edited occurrence, which repeats; its description reads as the end of its own state, `flags` and all, and the start of the series'. */
+  const seriesInDescription = (...flags: string[]) => record([inserted(OWN,
+    `DESCRIPTION:${['', '', 'busy', ...flags, `zoned:${SYDNEY}:20270107T090000`, `zoned:${SYDNEY}`, '3600000', 'New', ''].join('\\n')}`, 'RRULE:FREQ=WEEKLY', at('EXDATE', '20270121T090000'))]);
   const differs: Record<string, [string[][], Respell, UpdateEventFields?]> = {
     'where an edited occurrence stands for another one': [[SERIES, OWN], replacing(at('RECURRENCE-ID', '20270211'), at('RECURRENCE-ID', '20270204'))],
     'where an end is in another time zone, at the same moment': [[ending(SERIES, at('DTEND', '20270107T100000'))], replacing(at('DTEND', '20270107T100000'), 'DTEND;TZID=Australia/Brisbane:20270107T090000')],
@@ -74,8 +86,10 @@ describe('a change to a whole series is not confirmed', () => {
     'where the end of a rule had a stray character before it': [[rule(UTC, 'FREQ=WEEKLY;UNTIL=\r20270225T090000')], replacing('UNTIL=\r', 'UNTIL=')],
     'where a day of a rule that cannot be read is one that can': [[rule(SERIES, 'FREQ=MONTHLY;BYDAY=1+TH')], replacing('1+TH', '1TH')],
     'where one name that cannot be read is two': [[SERIES, with_(OWN, 'RECURRENCE-ID', 'RECURRENCE-ID:aRECURRENCE-ID RECURRENCE-ID:b')], replacing('RECURRENCE-ID:aRECURRENCE-ID RECURRENCE-ID:b', 'RECURRENCE-ID:a\r\nRECURRENCE-ID:b')],
-    'where the series is gone, and an edited occurrence repeats and has the times and title of the series in its description': [[SERIES, OWN], () => record([inserted(OWN,
-      `DESCRIPTION:${['', '', 'busy', 'false', 'falsefalse', `zoned:${SYDNEY}:20270107T090000`, `zoned:${SYDNEY}`, '3600000', 'New', ''].join('\\n')}`, 'RRULE:FREQ=WEEKLY', at('EXDATE', '20270121T090000'))])],
+    'where a reminder this server cannot write goes to someone else': [[inserted(SERIES, ...EMAILED)], replacing('mailto:ann@', 'mailto:bob@')],
+    'where a component inside such a reminder is another': [[inserted(SERIES, ...EMAILED.slice(0, -1), 'BEGIN:X-PART', 'X-A:1', 'END:X-PART', 'END:VALARM')], replacing('X-A:1', 'X-A:2')],
+    'where the series is gone, and an edited occurrence repeats and has the times and title of the series in its description': [[SERIES, OWN], () => seriesInDescription('false', 'falsefalse')],
+    'where that description runs the last two parts of its reminders together': [[SERIES, OWN], () => seriesInDescription('falsefalse', '', 'false')],
   };
   for (const [name, [blocks, respell, fields]] of Object.entries(differs)) {
     it(name, async () => assert.match(await unconfirmed(blocks, respell, fields) ?? 'confirmed', /neither the series as it was nor what was asked for/));

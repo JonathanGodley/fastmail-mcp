@@ -332,6 +332,8 @@ Every timed series in the table was made with the form's "1 hour" length and sto
 Every one whose full record was kept stores `TRANSP:OPAQUE`, with the busy/free control at its
 default †. The all-day one stores `DURATION:P1D` and `TRANSP:TRANSPARENT`.
 
+**Monthly "on the last Monday" is stored `RRULE:FREQ=MONTHLY;BYDAY=-1MO`** (2026-12-28).
+
 **An all-day series' `UNTIL` is the chosen date at `T000000Z`.**
 
 **The `VTIMEZONE` is bounded only when the event ends.** Every timed record carries one definition,
@@ -383,6 +385,39 @@ Measured on 2026-12-25, with "Floating time" chosen in the zone picker.
 | The first series, given the Sydney zone for all its occurrences | Every one of those values with `TZID=Australia/Sydney` at the same clock time |
 
 None of the floating records carries a `VTIMEZONE`. The one given a zone gained Sydney's.
+
+**A series can be switched to floating** (2026-12-28). A monthly series with
+`RRULE:FREQ=MONTHLY;BYDAY=-1MO` and no edited or deleted occurrence, switched to "Floating time" with
+"All occurrences", was stored with a start that has no `TZID`, the rule unchanged and
+`X-JMAP-USEDEFAULTALERTS` still `TRUE`.
+
+**A floating series can be made all-day** (2026-12-28). That rule on a floating series at 9:00 for an
+hour, following the calendar's default reminders and with no edited or deleted occurrence, had "All day"
+ticked with "All occurrences". `DTSTART:20120625T090000` became `DTSTART;VALUE=DATE:20120625`, the start's
+own date, with `DURATION:P1D` and the rule unchanged. The form switched "Show as" to Free, stored as
+`TRANSP:TRANSPARENT`. `X-JMAP-USEDEFAULTALERTS` was still `TRUE`, with the all-day default alarm in place
+of the timed one, and `SEQUENCE` went up by one.
+
+**With edited occurrences** (2026-12-28), on one daily series at 9:00 for an hour from 5 March 2012, on the
+calendar's default reminders, changed three times in turn:
+
+| Change | What was stored |
+| --- | --- |
+| "Floating time", "All occurrences", from a Sydney zone | The series' start and every edited occurrence's `DTSTART` and `RECURRENCE-ID` with no `TZID`; the rule unchanged |
+| "All day", "This and all future occurrences" from 27 June | A new record: `DTSTART;VALUE=DATE:20120627`, `DURATION:P1D`, `RRULE:FREQ=DAILY`, `TRANSP:TRANSPARENT`, on the all-day default reminders. The original stayed floating and timed, with `RRULE:FREQ=DAILY;UNTIL=20120626T090000Z`: the start of the last occurrence it keeps, on the series' own clock, with a `Z`. The app described it as occurring 114 times |
+| "All day", "All occurrences", on that original | `DTSTART;VALUE=DATE:20120305`, `DURATION:P1D`, `TRANSP:TRANSPARENT`, `RRULE:FREQ=DAILY;UNTIL=20120626T000000Z`, on the all-day default reminders |
+
+Each of the two all-day changes raised `SEQUENCE` by one on every block of the record changed. In the last
+of them:
+
+- An occurrence edited in its title alone became `DTSTART;VALUE=DATE:20120310` under
+  `RECURRENCE-ID;VALUE=DATE:20120310`, with `P1D`, free, and the all-day default alarm.
+- One moved to another time, or to another day at the same time, kept its own start as a floating time:
+  `DTSTART:20120306T140000` under `RECURRENCE-ID;VALUE=DATE:20120307`, with `P1D` and free. Its flag was
+  `TRUE`, and its alarm was still the timed default. The four stored so had
+  `SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE`, and no other block had it.
+- Two edited occurrences that shared the start `20120306T140000` still did. The server's expansion listed
+  such a one with `DTSTART:20120306T140000Z` and `DURATION:PT86400S`.
 
 ### The stored time zone definition
 
@@ -622,6 +657,12 @@ Measured on 2026-12-25, with "This event only":
   (the probe's `app` phase, below): `RRULE:FREQ=DAILY;COUNT=5` still, with one `TZID` exclusion at
   the start, and the server listed days 1 to 4 counted from it. **The app's popup says otherwise**:
   it describes that series as starting on the second day, with four occurrences. †
+- **The only occurrence left is shown, and deleted, as an event that does not repeat** (2026-12-28). On a
+  daily series set to occur twice, Delete on the first occurrence offered "This event only" and "All
+  occurrences"; "This event only" stored an `EXDATE` for it and left the rule unchanged. The app showed
+  the one left with no line about repeating, and its Delete had no menu: one click removed the whole
+  record. A series made to occur once, stored as `RRULE:FREQ=DAILY;COUNT=1`, was shown and deleted the
+  same way.
 - **An occurrence can be moved onto another's start**, and the app gives no warning †. On a daily
   series at 14:00, the second occurrence moved a day later became `RECURRENCE-ID` `20270309T140000`
   with `DTSTART` `20270310T140000`; on another, the third moved a day earlier became `RECURRENCE-ID`
@@ -697,6 +738,34 @@ rows above fit one reading: an edited occurrence takes a change to a field when 
 series' at that moment. That a value once its own is lost this way was seen for free/busy only, and the
 default alarm on a switch to all day does not fit the reading: an edited occurrence kept the one it had
 shared with the series (see the floating occurrence, below).
+
+**An edited occurrence on a day the zone skipped went with the series while it was still on that day,
+and kept its start once it had been moved to the next.** Measured in the app on 2026-12-28, on a series
+weekly on Fridays at 09:00 in `Pacific/Apia` from 23 December 2011; Samoa skipped 30 December. The
+changes were made in this order, the first and third with "This event only", and the edited
+occurrence's title and reminder did not change after the first:
+
+| Change | Series `DTSTART` | Edited `DTSTART` | Edited `RECURRENCE-ID` |
+| --- | --- | --- | --- |
+| The 30 December occurrence retitled | `20111223T090000` | `20111230T090000` | `20111230T090000` |
+| Whole series an hour later | `20111223T100000` | `20111230T100000` | `20111230T100000` |
+| That occurrence moved to 31 December, 10:00 | `20111223T100000` | `20111231T100000` | `20111230T100000` |
+| Whole series an hour later | `20111223T110000` | `20111231T100000` | `20111230T110000` |
+
+The server's expansion listed the edited occurrence at `20111230T190000Z` after the first change. After
+the last it gave `DTSTART:20111230T200000Z` and `RECURRENCE-ID:20111230T210000Z`.
+
+A move of the whole series to the day before did the same, measured in the app on the same day. The
+start date of that series, then at 11:00, was changed from 23 to 22 December, which stored
+`20111222T110000` and left the rule `FREQ=WEEKLY`. `SEQUENCE` went up by one on both blocks.
+
+| Edited occurrence | `DTSTART` before | `DTSTART` after | `RECURRENCE-ID` before | `RECURRENCE-ID` after |
+| --- | --- | --- | --- | --- |
+| Still at its own start, with its own title | `20111230T110000` | `20111229T110000` | `20111230T110000` | `20111229T110000` |
+| At a time of its own | `20111231T100000` | `20111231T100000` | `20111230T110000` | `20111229T110000` |
+
+The app's form accepts the skipped day for one occurrence: "30 Dec 2011, 11:00 AM", in Samoa time, was
+stored as `20111230T110000`.
 
 **Turning repeat off left the series' own first occurrence in every case tried.** Three weekly series
 from 11 January 2027 were each changed this way, with no warning †:
@@ -976,6 +1045,62 @@ no way to save without sending. The form says everyone you invite gets an email.
 `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`. The next write drops the `RSVP` from the account's own line. No
 line had a `ROLE` or a `SCHEDULE-` parameter, and every block was `STATUS:CONFIRMED`.
 
+Measured by probe on 2026-12-28 (`guests2`), on one event sent with two guests who have real
+mailboxes, one line bare (`ATTENDEE:mailto:…`) and one with `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`: both were
+stored as sent, each gaining `SCHEDULE-STATUS=1.1`, and two invitations were delivered. The guest whose
+line was stored with `RSVP=TRUE;PARTSTAT=NEEDS-ACTION` had both in each invitation. The other's line was
+bare in one and `PARTSTAT=NEEDS-ACTION` in the other, with `RSVP=TRUE` in neither. The organiser's own
+was `PARTSTAT=ACCEPTED` in both.
+
+A second run that day (`guests2`, then `mail`) sent one event with two invented `.invalid` guests, their
+lines written the same two ways, and could tell which invitation went to which. Both lines were again
+stored as sent, each gaining `SCHEDULE-STATUS=1.1`, and one invitation went to each guest. In the one to
+the guest stored bare, that guest's own line reads `PARTSTAT=NEEDS-ACTION` with no `RSVP=TRUE`; in the
+one to the other, that guest's own line reads `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`. What a recipient's mail
+program then asks was not looked at.
+
+On a second event, one guest was sent as `RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE`. The line
+was stored exactly as sent, and no message for that guest was found two minutes later, though a bounce
+can take longer.
+
+**A guest who stays keeps their answer when the app changes the guest list** (2026-12-28). One event that
+does not repeat was made and edited in the web app, with invented `.invalid` guests, and read back after
+each save. `…` marks what is left out.
+
+| Save | The first guest's line | `SEQUENCE` |
+| --- | --- | --- |
+| Made with one guest | `ATTENDEE;EMAIL=…;RSVP=TRUE;CUTYPE=INDIVIDUAL;PARTSTAT=NEEDS-ACTION;JSID=…:mailto:…` | 0 |
+| That guest set to "Going" in the status picker the edit form has beside each guest | `…RSVP=FALSE;CUTYPE=INDIVIDUAL;PARTSTAT=ACCEPTED…` | 0 to 1 |
+| A second guest added | `…CUTYPE=INDIVIDUAL;PARTSTAT=ACCEPTED…`, with no `RSVP` | 1 to 2 |
+
+The second guest was stored `…RSVP=TRUE;CUTYPE=INDIVIDUAL;PARTSTAT=NEEDS-ACTION…`. The organiser's own line
+was made as `…RSVP=FALSE;CUTYPE=INDIVIDUAL;CN=…;PARTSTAT=ACCEPTED…`. Read seconds after the event was made,
+neither line had a `SCHEDULE-STATUS`. Nobody typed the `EMAIL`, `CUTYPE` or `JSID`; whether the app or the
+server adds them was not determined. Not measured: a guest who stays and has a stored name, role or
+delivery status, and a guest who stays on a repeating event.
+
+**A new time resets the answers** (2026-12-28). On another such event with two `.invalid` guests, one stored
+`…RSVP=FALSE;…;PARTSTAT=ACCEPTED…`, moving the start an hour later in the web app stored both guests as
+`…RSVP=TRUE;…;PARTSTAT=NEEDS-ACTION…` and raised `SEQUENCE` by one. Switching the event to floating time at
+the same clock, which stored a `DTSTART` with no `TZID`, reset them the same way.
+
+**The server keeps them on an organiser's CalDAV write.** Measured by probe on 2026-12-29 (`answers`), with
+one invented `.invalid` guest stored `RSVP=FALSE;PARTSTAT=ACCEPTED`, which the first write of each case
+stored as sent. The second made the change below and raised `SEQUENCE` by one. Every write was accepted, and
+read back as sent with the answer kept:
+
+- nothing but `SEQUENCE`;
+- start and end an hour later, with the guest lines as read back, and with them as first written;
+- only the end an hour later;
+- only the title;
+- a weekly series moved whole by an hour;
+- one occurrence of a weekly series moved by an hour as a new edited block, the answer kept on both blocks.
+
+So a time change by this server leaves the answers as stored
+([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)). That the web app's client makes the
+reset above is *inferred* from the two measurements together. The client speaks JMAP, and a reset by the
+server on a JMAP write would fit both as well; that has not been measured.
+
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
 | Create | the series | 0 | to each guest: `REQUEST`, the series |
@@ -1022,12 +1147,16 @@ minutes later.
   the rule does not give.
 - A whole-series length change where an edited occurrence has a length of its own.
 - A whole-series zone change where an edited occurrence has only its own title.
-- A series changed from a zone to "Floating time", and a floating one turned all-day.
+- A series with a deleted occurrence switched to "Floating time".
+- A floating series with a deleted occurrence turned all-day.
 - Turning all day on where an edited occurrence is in another zone than the series.
 - A reminder chosen in the same save that turns all day on or off.
 - How the monthly "last weekday" option is stored.
-- Deleting the only occurrence a series has left.
 - What is stored for a start in the hour Sydney skips; only New York's was read.
+- A whole-series move to a later date, or by more than a day, where an edited occurrence is on a day
+  the zone skipped; only moves an hour later and a day earlier were read. Nor was the move a day
+  earlier read where that occurrence is stored on the next day at the same moment as its original
+  start (`DTSTART` `20111231T110000`, `RECURRENCE-ID` `20111230T110000`).
 - `SEQUENCE` after changing one occurrence's description, location or length once the first
   such change has been made, except a location on an occurrence already edited.
 - Removing a guest from one occurrence as the first change to a series.
@@ -1362,11 +1491,13 @@ the probe's `create` phase minted, read back by its `dump` phase and deleted
 ## The platform: writing and expanding a repeating event
 
 **Measured on 2026-12-25** by `scripts/probes/server-authored-series.probe.mjs`
-([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Only `invite`
-wrote events with guests. `raw4` and `raw5` ran on 2026-12-26, `raw6` on 2026-12-27, `raw7` on that day and the next. Its phases are named below: `create` and `tool`
+([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)), one account. Of the
+phases named here, `invite`, `guests2` and `answers` wrote events with guests. `raw4` and `raw5` ran on
+2026-12-26, `raw6` on 2026-12-27, `raw7` on that day and the next, `raw8`, `raw9` and `guests2` on
+2026-12-28, and `answers` on 2026-12-29. Its phases are named beside their results: `create` and `tool`
 wrote through this server's own tools, `app` through them on two series made by hand in the web
 client, `raw` by the probe's own CalDAV requests, on invented series of four occurrences, and
-`raw2` to `raw7` and `invite` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
+`raw2` to `raw9`, `invite`, `guests2` and `answers` by its own requests on the events described where they are named. "Lists" means the server's own expansion.
 
 ### Through this server's tools
 
@@ -1403,6 +1534,33 @@ series block's flag `TRUE` and the edited block's `FALSE`. Without the header th
 `FALSE`, as above; with it, the series block came back `TRUE`. Both kept every alarm as sent, and
 neither answer carried an `ETag`. One series was tried each way.
 
+**A block needs no flag line to have its own reminders, or none** (2026-12-28). In the web app, on
+series that followed the defaults:
+
+- An occurrence whose reminder was removed with "This event only" was stored with no
+  `X-JMAP-USEDEFAULTALERTS` line and no `VALARM`, and the app shows no reminder on it. The series' block
+  and every other edited block kept the flag `TRUE` and the default alarm.
+- The reminder removed with "All occurrences" left neither on any block: the series' own and every edited
+  one that had followed the defaults lost both, and an edited one that already had none was unchanged.
+
+Written by probe with the header above (`raw8`), each block was stored, and listed by the expansion, as
+sent, and gained no default alarm:
+
+| Case | The block written | Sent with |
+| --- | --- | --- |
+| a | an edited occurrence | no flag line, one alarm of its own |
+| b | an edited occurrence | no flag line, no alarm |
+| c, d | the same two | the flag `FALSE` |
+| e | the series' own | no flag line, one alarm of its own |
+| f | the series' own | no flag line, no alarm |
+| g | the series' own | the flag `FALSE`, no alarm |
+| h | an edited occurrence | no flag line, the default alarm as stored, one alarm of its own |
+| i | the series' own | no flag line, the default alarm as stored, one alarm of its own |
+
+In a to d, and in h, the series' block stayed `TRUE` with its default alarm. In h and i the default
+alarm kept its mark as the calendar's default; whether it later follows a change to the calendar's
+defaults has not been measured.
+
 **With that header, a write can put a series back on the defaults** (`raw4`, 2026-12-26). A series
 with a reminder of its own was written back with the flag `TRUE`:
 
@@ -1421,6 +1579,22 @@ header both were kept. Without it the edited occurrence was put on the defaults 
 default, and the flag and `SEQUENCE` were all that differed on them. Of the 28 other occurrences
 listed of the weekly series, and the 3 of the daily one, every one still had its reminder, at the same
 time; each did differ in some other property besides `SEQUENCE`, which the run did not name. What a later change to the calendar's defaults does to them was not tried.
+
+### A reminder's lines, as stored and as listed
+
+Measured by probe on 2026-12-28 (`raw9`): one series and one edited occurrence of it were written, each
+block with the four reminders below. The record was then read back, and the server's expansion asked for it. Each
+block had four reminders as sent, as stored and as listed, and the results were the same on both.
+
+| Reminder | Lines sent | Stored | Listed |
+| --- | --- | --- | --- |
+| Email | `ACTION:EMAIL`, `TRIGGER:-PT30M`, `SUMMARY`, `DESCRIPTION`, an `ATTENDEE` other than this account | as sent | as stored |
+| Pop-up that repeats | `ACTION:DISPLAY`, `TRIGGER;RELATED=START:-PT45M`, `REPEAT:2`, `DURATION:PT5M`, `DESCRIPTION` | as sent | as stored |
+| Pop-up at a set time | `ACTION:DISPLAY`, `TRIGGER;VALUE=DATE-TIME:20360130T220000Z`, `DESCRIPTION` | as sent | as stored |
+| Audio | `ACTION:AUDIO`, `TRIGGER:-PT20M`, `ATTACH;VALUE=URI:https://probe.invalid/sound.wav` | `ATTACH:https://probe.invalid/sound.wav`, the rest as sent | as stored |
+
+The server added no line to any of them, an id included: none was sent with one. Whether any of these
+reminders goes off or mails was not measured.
 
 ### What a write answers, and what is then stored
 
@@ -1484,6 +1658,17 @@ Sydney on these dates. Each record was accepted and stored as sent.
 | The same, Y stored before X | X, and Y at 14:00 | X at 12:00 |
 
 So an edited occurrence leaves its old start free only to one stored after it in the record.
+
+**The web app stores edited occurrences in the order they were edited, and shows those the server does
+not list.** Measured in the app on 2026-12-28, on a daily series, each change with "This event only":
+
+- **Two occurrences moved onto one start** were stored in the order they were edited. The app's month
+  view showed both; the server's expansion listed only the one stored later.
+- **A later edit of a third occurrence** left those two in their stored order, and its block was stored
+  last.
+- **An occurrence with an earlier date, edited after ones with later dates**, was stored last too.
+- **One occurrence moved onto another's start, and that other then moved away**: the first stayed
+  stored before the other, and the expansion listed nothing for it. The app showed both.
 
 ### A start the clocks skip, and a start with no zone
 
