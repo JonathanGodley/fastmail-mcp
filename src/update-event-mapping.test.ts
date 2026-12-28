@@ -2,7 +2,9 @@
 // handler's argument mapping (updateEventFields in approval-preview.ts). If the two differ, a
 // person approves a different write from the one that runs. The copy is observed through a fake
 // calendar; the handler in index.ts cannot be called from a test, so it is read as text, as is
-// the tool's inputSchema, which decides the parameters checked.
+// the tool's inputSchema, which decides the parameters checked. Not seen: a handler that reassigns
+// `args.title` before reading it, and a preview that drops an empty value (`title || undefined`)
+// or makes one field depend on another.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,15 +25,26 @@ function schemaFields(): string[] {
   const open = INDEX_LINES.findIndex((l, i) => i > start && l.trim() === 'properties: {');
   const indentOf = (line: string) => line.search(/\S/);
   const close = INDEX_LINES.findIndex((l, i) => i > open && l.trim() !== '' && indentOf(l) <= indentOf(INDEX_LINES[open]));
-  const members = INDEX_LINES.slice(open + 1, close)
-    .filter(l => indentOf(l) === indentOf(INDEX_LINES[open]) + 2 && !/^\s*(\/\/|[})])/.test(l));
-  const names = members.map(l => {
-    const name = /^\s*(\w+): /.exec(l)?.[1];
-    assert.ok(name, `cannot read a property name from the ${TOOL} inputSchema line: ${l.trim()}`);
-    return name;
-  }).filter(name => name !== 'eventId');
-  assert.ok(names.length > 0, `read no properties from the ${TOOL} inputSchema`);
-  return names;
+  assert.ok(INDEX_LINES[close]?.trim().startsWith('}'), `the ${TOOL} inputSchema has a property indented too little: ${INDEX_LINES[close]?.trim()}`);
+  const names: string[] = [];
+  let isInside = false;
+  for (const line of INDEX_LINES.slice(open + 1, close)) {
+    const text = line.trim();
+    if (text === '' || text.startsWith('//')) continue;
+    const depth = indentOf(line) - indentOf(INDEX_LINES[open]);
+    if (isInside && depth > 2) continue;
+    if (isInside && depth === 2 && /^[})]/.test(text)) {
+      isInside = false;
+      continue;
+    }
+    const name = depth === 2 ? /^(\w+): /.exec(text)?.[1] : undefined;
+    assert.ok(name, `expected a property of the ${TOOL} inputSchema, two spaces inside \`properties\`, at: ${text}`);
+    names.push(name);
+    isInside = /[{(]$/.test(text);
+  }
+  const fields = names.filter(name => name !== 'eventId');
+  assert.ok(fields.length > 0, `read no properties from the ${TOOL} inputSchema`);
+  return fields;
 }
 
 /** Each field the handler passes to updateCalendarEvent, with the function it is read through, or null for one passed on as it came. */
@@ -39,16 +52,21 @@ function handlerFields(): Map<string, string | null> {
   const start = INDEX_LINES.findIndex(l => l.trim().startsWith(`case '${TOOL}':`));
   assert.ok(start >= 0, `found no ${TOOL} case in src/index.ts`);
   const end = INDEX_LINES.findIndex((l, i) => i > start && /^\s*case '/.test(l));
-  const code = INDEX_LINES.slice(start, end).filter(l => !l.trimStart().startsWith('//')).join('\n');
+  const code = INDEX_LINES.slice(start, end).filter(l => !l.trimStart().startsWith('//')).join('\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
   const names = (list: string | undefined) => (list ?? '').split(',').map(n => n.trim()).filter(Boolean);
+  const calls = code.split('updateCalendarEvent(').length - 1;
+  assert.equal(calls, 1, `the ${TOOL} case must call updateCalendarEvent( once, for its \`fields\` to be all it writes`);
   // Adjacent, so nothing can change `fields` between the two.
   const passed = names(/const fields = \{([^}]*)\};\s*const result = await davClient\.updateCalendarEvent\(eventId, fields\);/.exec(code)?.[1]);
-  assert.ok(passed.length > 0, `found no \`fields\` object handed to updateCalendarEvent in the ${TOOL} case`);
+  assert.ok(passed.length > 0, `cannot read the fields the ${TOOL} case writes; this test needs ` +
+    '`const fields = { ... };`, untyped and with no comment inside, then at once `const result = await davClient.updateCalendarEvent(eventId, fields);`');
   const asPassed = names(/const \{([^}]*)\} = args as any;/.exec(code)?.[1]);
-  const coerced = new Map([...code.matchAll(/const (\w+) = (\w+)\(\(args as any\)\.\1\b/g)].map(m => [m[1], m[2]]));
+  const coerced = new Map([...code.matchAll(/const (\w+) = (\w+)\(\(args as any\)\.\1(?:, '\1')?\);/g)].map(m => [m[1], m[2]]));
   return new Map(passed.map(name => {
     const reader = asPassed.includes(name) ? null : coerced.get(name);
-    assert.notEqual(reader, undefined, `cannot tell how the ${TOOL} case reads \`${name}\``);
+    assert.notEqual(reader, undefined, `cannot tell how the ${TOOL} case reads \`${name}\`; this test needs it named alone in ` +
+      `\`fields\`, and read by a bare name in \`const { ... } = args as any;\` or by \`const ${name} = reader((args as any).${name});\`, with '${name}' as the only other argument`);
     return [name, reader!];
   }));
 }
@@ -78,13 +96,16 @@ async function previewFields(args: Record<string, unknown>): Promise<Record<stri
 // For each coerced parameter, a value its coercion visibly changes, then one it refuses, which
 // a more lenient reader would let through.
 const COERCED: Record<string, { changed: unknown; refused: unknown }> = {
-  participants: { changed: ['sam@example.com'], refused: [{ email: 'sam@example.com', unknownKey: 'x' }] },
+  participants: { changed: ['sam@example.com', 'alex@example.com'], refused: [{ email: 'sam@example.com', unknownKey: 'x' }] },
   clearFields: { changed: 'description,location', refused: [5] },
 };
 
-/** A value of its own for every declared parameter. The preview itself also reads `series` as a boolean. */
+/**
+ * A value of its own for every declared parameter, spaced so that trimming one shows. The preview
+ * itself also reads `series` as a boolean; another parameter it reads so needs a value here too.
+ */
 const probeArgs = () => Object.fromEntries(schemaFields().map(name =>
-  [name, COERCED[name]?.changed ?? (name === 'series' ? 'TRUE' : `probe ${name}`)]));
+  [name, COERCED[name]?.changed ?? (name === 'series' ? ' TRUE ' : ` probe ${name} `)]));
 
 async function plannedFromEveryParameter(): Promise<Record<string, unknown>> {
   const planned = await previewFields(probeArgs());
@@ -112,6 +133,13 @@ describe('update_calendar_event\'s approval prompt plans from the fields its han
     assert.deepEqual(pick(planned), pick(args), 'the preview changes a value the handler passes on as it came');
   });
 
+  it('leaves every parameter the call omits undefined', async () => {
+    const planned = await previewFields({});
+    assert.ok(planned, 'the preview never called planCalendarUpdate for a call that names only the event');
+    assert.deepEqual(Object.entries(planned).filter(([, value]) => value !== undefined), [],
+      'the preview gives a parameter the call omits a value');
+  });
+
   it('reads a coerced parameter as the handler does', async () => {
     const readers = new Map([...handlerFields()].filter(([, reader]) => reader !== null));
     assert.deepEqual([...readers.keys()].sort(), Object.keys(COERCED).sort(),
@@ -120,13 +148,16 @@ describe('update_calendar_event\'s approval prompt plans from the fields its han
       const read = (coerce as Record<string, unknown>)[reader!];
       assert.ok(typeof read === 'function', `${reader}, which the handler reads ${name} through, is not in coerce.ts`);
       const { changed, refused } = COERCED[name];
+      const outcome = (value: unknown): unknown => {
+        try { return read(value, name); } catch { return 'refused'; }
+      };
       for (const value of [changed, refused]) {
-        let expected: unknown = 'refused';
-        try { expected = read(value, name); } catch { /* stays refused */ }
         const planned = await previewFields({ [name]: value });
-        assert.deepEqual(planned ? planned[name] : 'refused', expected,
+        assert.deepEqual(planned ? planned[name] : 'refused', outcome(value),
           `the preview (actual) reads ${name} ${JSON.stringify(value)} otherwise than the handler's ${reader} (expected)`);
       }
+      assert.notDeepEqual(outcome(changed), changed, `${reader} no longer changes COERCED.${name}.changed: choose another value`);
+      assert.equal(outcome(refused), 'refused', `${reader} no longer refuses COERCED.${name}.refused: choose another value`);
     }
   });
 });
