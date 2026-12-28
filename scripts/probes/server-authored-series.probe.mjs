@@ -35,7 +35,8 @@
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   cleanup
-//   mail <sinceISO> [titlePrefix], which needs neither the calendar nor a build
+//   mail <sinceISO> [titlePrefix], which needs neither the calendar nor a build; set
+//   PROBE_GUEST_ADDRESSES as for the `guests2` run it reads, or its guests show as `other`
 //
 // `calendarName` defaults to "MCP series probe calendar" and must be the SAME in every phase.
 // `sinceISO` ends in Z or an offset (2026-12-25T22:15:00+11:00); `titlePrefix` defaults to "mcp-146 ",
@@ -71,9 +72,10 @@
 //    empty: deleting a collection that still holds an invitation declines it by mail (#271).
 //
 // NOTHING PRINTED IDENTIFIES THE ACCOUNT. The account name, every email-shaped string, and every URL
-// and href are redacted, but for invented addresses at `.invalid` in `guests2`, `raw9`, `dump`
-// and `mail`. `mail` never prints an id, a mailbox, a subject line, a name, any other address or body
-// text. `dump` prints all else a person typed into its records, and their UIDs.
+// and href are redacted, but for addresses at `.invalid` in `guests2`, `raw9`, `dump` and `mail`, and the
+// invented uri of the audio reminder in `raw9`. `mail` never prints an id, a mailbox, a subject line, a
+// name, any other address or body text. `dump` prints all else a person typed into its records, and
+// their UIDs.
 
 import { makeChecker, makeRedact, mintedPath, text, jsonOf } from './probelib.mjs';
 import { createClient } from '../mcp-harness.mjs';
@@ -114,12 +116,14 @@ if (SENDS_MAIL && process.argv[3] !== MAIL_CONFIRMATION) {
   console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION} [calendarName]`);
   process.exit(1);
 }
-// `guests2` alone: real addresses its operator owns, to invite in place of invented ones.
-const GIVEN_GUESTS = MODE === 'guests2' ? (process.env.PROBE_GUEST_ADDRESSES ?? '').toLowerCase().split(',').map(given => given.trim()).filter(Boolean) : [];
+// Real addresses the operator owns, which `guests2` invites in place of invented ones and `mail` labels.
+const READS_GUESTS = MODE === 'guests2' || MODE === 'mail';
+const GIVEN_GUESTS = READS_GUESTS ? (process.env.PROBE_GUEST_ADDRESSES ?? '').toLowerCase().split(',').map(given => given.trim()).filter(Boolean) : [];
 const IS_SWAPPED = process.argv[5] === 'swap';
-if (MODE === 'guests2' && (GIVEN_GUESTS.length > 2 || new Set(GIVEN_GUESTS).size !== GIVEN_GUESTS.length ||
-  !GIVEN_GUESTS.every(given => /^[a-z0-9._+-]+@([a-z0-9-]+\.)+[a-z]{2,}$/.test(given)) || (process.argv[5] !== undefined && !IS_SWAPPED))) {
-  console.error('FAIL  PROBE_GUEST_ADDRESSES takes one or two different addresses with a comma between, and the only word after the calendar name is `swap`. Nothing was requested.');
+if (READS_GUESTS && (GIVEN_GUESTS.length > 2 || GIVEN_GUESTS.includes(USERNAME.toLowerCase()) || new Set(GIVEN_GUESTS).size !== GIVEN_GUESTS.length ||
+  !GIVEN_GUESTS.every(given => /^[a-z0-9._+-]+@([a-z0-9-]+\.)+[a-z]{2,}$/.test(given)) ||
+  (MODE === 'guests2' && process.argv[5] !== undefined && !IS_SWAPPED))) {
+  console.error('FAIL  PROBE_GUEST_ADDRESSES takes one or two different addresses with a comma between, neither of them this account\'s login, and the only word `guests2` takes after the calendar name is `swap`. Nothing was requested.');
   process.exit(1);
 }
 const CAL_NAME = process.argv[SENDS_MAIL ? 4 : 3] || 'MCP series probe calendar';
@@ -138,10 +142,7 @@ const isMinted = url => calendarHome !== undefined && isMintedUnder(url, ROOT, c
 
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
 
-const redactShared = makeRedact(USERNAME);
-// The label has no angle bracket, which would end a url early and leave the rest of it printed.
-const redact = s => redactShared(GIVEN_GUESTS.flatMap(given => [given, encodeURIComponent(given)])
-  .reduce((said, given) => said.replaceAll(new RegExp(given.replace(/[.+]/g, String.raw`\$&`), 'gi'), 'GIVEN-GUEST'), String(s)));
+const redact = makeRedact(USERNAME);
 
 const { check, failures } = makeChecker();
 
@@ -603,13 +604,14 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
   }
 }
 
-// --- tool, app, raw to raw9, split, delete1, guests, guests2, invite, invite3, received: what a write to a stored series does
+// --- the phases between create and cleanup, but dump: what a write to a stored series does
 // Run against the calendar `create` made. A PASS or FAIL line is something this server's own tool
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but the one of
 // `guests2` goes through `writeRaw`, which refuses a URL outside a minted collection and turns
-// scheduling off. The raw records are the probe's own and, but for the invitations, go at the end of the phase, so each phase can be
-// run again; `tool` and `app` then take the next occurrence that has not been edited.
+// scheduling off. The raw records are the probe's own and, but for the invitations, go at the end of
+// the phase, so each phase can be run again; `tool` and `app` then take the next occurrence that has
+// not been edited.
 
 const measured = (label, value) => console.log(`MEASURED ${label}: ${value}`);
 const yesNo = value => (value ? 'yes' : 'no');
@@ -1882,7 +1884,7 @@ async function runRaw3(client, calendarUrl) {
 const KEEP_FLAG = { 'X-Cyrus-rewrite-usedefaultalerts': 'F' };
 const FLAG_OFF = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE';
 const headerWord = withHeader => (withHeader ? 'with the header' : 'without the header');
-const popUp = (minutes, name) => ['BEGIN:VALARM', `UID:mcp-146-raw4-${name}-${RUN}`, `TRIGGER;RELATED=START:-PT${minutes}M`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+const popUp = (minutes, name) => ['BEGIN:VALARM', `UID:mcp-146-${name}-${RUN}`, `TRIGGER;RELATED=START:-PT${minutes}M`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
 
 /** A block's flag, its alarms, and whether the reminder the probe gave is among them. A default
  *  alarm's own offset is the account's setting, so it is not printed. */
@@ -1911,7 +1913,7 @@ async function measureNewOnDefaults(raw) {
 /** `flagLine` is the first record's, or undefined for none; `keepsAlarm` leaves the old alarm in the second write. */
 async function measureReturn(raw, name, { flagLine, keepsAlarm, withHeader }) {
   const record = await raw.store(`return-${name}-${withHeader ? 'header' : 'plain'}`, FRAMES[0].definition,
-    [[...seriesLines(FRAMES[0], `4 return ${name}`), ...(flagLine ? [flagLine] : []), ...popUp(47, 'own')]]);
+    [[...seriesLines(FRAMES[0], `4 return ${name}`), ...(flagLine ? [flagLine] : []), ...popUp(47, 'raw4-own')]]);
   if (!record) return;
   const label = headerWord(withHeader);
   await printReminders(raw, record, `${label}: before`, 47);
@@ -1933,7 +1935,7 @@ async function measureNewWithOwnReminder(raw, withHeader) {
   const label = headerWord(withHeader);
   const record = await raw.store(`split-${withHeader ? 'header' : 'plain'}`, definition, [
     [...seriesLines(FRAMES[0], '4 split'), DEFAULTS_FLAG],
-    [own, shiftLine(end, 7 * DAY), `RECURRENCE-ID${own.slice('DTSTART'.length)}`, 'SUMMARY:MCP-146 raw 4 split', FLAG_OFF, ...popUp(37, 'split')],
+    [own, shiftLine(end, 7 * DAY), `RECURRENCE-ID${own.slice('DTSTART'.length)}`, 'SUMMARY:MCP-146 raw 4 split', FLAG_OFF, ...popUp(37, 'raw4-split')],
   ], withHeader ? KEEP_FLAG : {});
   if (!record) return;
   for (const block of recordBlocks(record.text)) {
@@ -2501,7 +2503,8 @@ async function runRaw8(calendarUrl) {
 // --- raw9: a reminder's lines as sent, as stored, and as the expansion returns them
 
 const ALARM_DAY = '2036-02-06';
-/** None has a UID, so that one the server adds shows. No two share a trigger, which tells them apart. */
+/** Each starts with its action. None has a UID, so that one the server adds shows. No two share a
+ *  trigger, which tells them apart. */
 const SENT_ALARMS = new Map([
   ['email', ['ACTION:EMAIL', 'TRIGGER:-PT30M', 'SUMMARY:Probe email reminder', 'DESCRIPTION:Probe email text', `ATTENDEE:mailto:alarm@${INVITE_DOMAIN}`]],
   ['repeating pop-up', ['ACTION:DISPLAY', 'TRIGGER;RELATED=START:-PT45M', 'REPEAT:2', 'DURATION:PT5M', 'DESCRIPTION:Probe repeating']],
@@ -2510,11 +2513,21 @@ const SENT_ALARMS = new Map([
 ]);
 const SENT_LINES = new Set([...SENT_ALARMS.values()].flat());
 
-/** The alarm that shares most lines with `wanted`; the action is no evidence, since two share one. */
-function alarmLike(wanted, alarms) {
-  const shared = alarm => alarm.filter(line => nameOf(line) !== 'ACTION' && wanted.includes(line)).length;
-  const best = alarms.toSorted((a, b) => shared(b) - shared(a))[0];
-  return best && shared(best) > 0 ? best : undefined;
+/** Which of `alarms` is which kind sent, and those that are none. A kind is known by any line but its
+ *  action, which two share; a kind left over takes the next alarm left over with its action. */
+function pairAlarms(kinds, alarms) {
+  const pairs = new Map();
+  const left = [...alarms];
+  for (const isLike of [
+    (sent, alarm) => alarm.some(line => nameOf(line) !== 'ACTION' && sent.includes(line)),
+    (sent, alarm) => valueOf(linesNamed(alarm, 'ACTION')[0]) === valueOf(sent[0]),
+  ]) {
+    for (const kind of kinds.filter(name => !pairs.has(name))) {
+      const at = left.findIndex(alarm => isLike(SENT_ALARMS.get(kind), alarm));
+      if (at !== -1) pairs.set(kind, left.splice(at, 1)[0]);
+    }
+  }
+  return { pairs, left };
 }
 
 function changeOf(from, to) {
@@ -2568,15 +2581,18 @@ async function printAlarms(raw, record, kinds) {
   measured('the expansion', answer);
   const listed = byKey(blocks);
   const [first, second] = [ALARM_DAY, addDays(ALARM_DAY, 7)].map(date => keyOf(onDay('DTSTART', date)));
-  for (const [where, storedBlock, key] of [
-    ['series block, listed as its first occurrence', seriesBlock(stored), first],
-    ['edited occurrence', stored.find(block => editedKey(block) === second), second],
+  for (const [where, storedBlock, listedBlock] of [
+    ['series block, listed as its first occurrence', seriesBlock(stored), listed.get(first)],
+    ['edited occurrence', stored.find(block => editedKey(block) === second), listed.get(second)],
   ]) {
-    const [inStore, inList] = [storedBlock, listed.get(key)].map(block => block?.alarms ?? []);
+    check(`${where}: found in the store and in the expansion`, storedBlock !== undefined && listedBlock !== undefined,
+      `stored ${yesNo(storedBlock)}, listed ${yesNo(listedBlock)}`);
+    const [inStore, inList] = [storedBlock, listedBlock].map(block => block?.alarms ?? []);
     measured(`${where}: reminders sent, stored, listed`, `${kinds.length}, ${inStore.length}, ${inList.length}`);
-    for (const kind of kinds) {
-      const sent = SENT_ALARMS.get(kind);
-      printAlarm(`${where}, ${kind}`, sent, alarmLike(sent, inStore), alarmLike(sent, inList));
+    const [ofStore, ofList] = [inStore, inList].map(alarms => pairAlarms(kinds, alarms));
+    for (const kind of kinds) printAlarm(`${where}, ${kind}`, SENT_ALARMS.get(kind), ofStore.pairs.get(kind), ofList.pairs.get(kind));
+    for (const [from, { left }] of [['stored', ofStore], ['listed', ofList]]) {
+      for (const alarm of left) console.log(`  ${where}, ${from} and like none sent: ${alarm.map(shownAlarmLine).join('  |  ')}`);
     }
   }
 }
@@ -2586,6 +2602,7 @@ async function runRaw9(calendarUrl) {
   await withRawRecords(calendarUrl, async (raw) => {
     const isStored = await section('Four reminders on a series and on its edited occurrence', async () => {
       const record = await storeAlarms(raw, 'raw9-all', kinds);
+      check('the series with all four was stored', record !== undefined);
       if (record) await printAlarms(raw, record, kinds);
       return record !== undefined;
     });
@@ -3111,6 +3128,7 @@ async function runGuests2(calendarUrl) {
   if (GIVEN_GUESTS.length) console.log('\nAn invitation to a given guest is in that guest\'s mailbox, and no cancellation follows it.');
   console.log('\nAn invitation to `.invalid` bounces, and a bounce can lag. To read what reached this account, with this prefix as spelled:');
   console.log(`  ${SCRIPT} mail ${startedAt} "mcp-146 guests2 "`);
+  if (GIVEN_GUESTS.length) console.log('Set PROBE_GUEST_ADDRESSES for it as for this run, so that it can say which guest is which.');
 }
 
 // --- received: this server's own answers, edits and deletes of a repeating invitation. SENDS MAIL.
@@ -3362,6 +3380,7 @@ const mailErrorText = err => (err instanceof MailReadError ? err.message
 /** Who an address is; none is ever printed. */
 function mailRole(address) {
   const bare = address.replace(/^mailto:/i, '').toLowerCase();
+  if (GIVEN_GUESTS.includes(bare)) return `<given guest ${GIVEN_GUESTS.indexOf(bare) + 1}>`;
   if (bare === `mcp146-a@${GUEST_DOMAIN}`) return 'a';
   if (bare === `mcp146-b@${GUEST_DOMAIN}`) return 'b';
   const guest = /^guest-([ab])@\w+\.probe\.invalid$/.exec(bare)?.[1];
@@ -3516,7 +3535,7 @@ async function runMail({ getSession, jmap, downloadBlob }) {
   console.log(`${others.length} other matches not printed (${others.filter(({ bounce, readable }) => bounce && !readable).length} of them bounces with no calendar part to read)`);
   // One with a calendar part cut off, or a reply with no title, would otherwise pass for unrelated mail.
   const invented = others.filter(({ bounce, to }) => bounce && to !== 'other').map(({ to }) => to);
-  console.log(`Of those, bounces from an invented address: ${[...new Set(invented)].sort().map(to => `${to} ${invented.filter(t => t === to).length}`).join(', ') || 'none'}`);
+  console.log(`Of those, bounces from an invented address or a given guest: ${[...new Set(invented)].sort().map(to => `${to} ${invented.filter(t => t === to).length}`).join(', ') || 'none'}`);
 
   console.log('\nPer title (a message holding two titles is under both):');
   for (const [title, sent] of byTitle) {
