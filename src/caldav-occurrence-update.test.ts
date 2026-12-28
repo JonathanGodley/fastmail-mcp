@@ -435,7 +435,7 @@ describe('update_calendar_event occurrence: what is stored', () => {
     const fields = { occurrence: FOURTH, reminders, replaceReminders: true };
     const { blocks, result, dav } = await change(record([FOLLOWING, edited]), THURSDAYS, fields);
     assert.equal(putObject(dav).headers?.['X-Cyrus-rewrite-usedefaultalerts'], 'F');
-    assert.deepEqual(blocks.map(flagOf), [FLAG, FLAG, 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE']);
+    assert.deepEqual(blocks.map(flagOf), [FLAG, FLAG, undefined]);
     assert.deepEqual(blocks.map(triggers), [['TRIGGER;RELATED=START:-PT15M'], ['TRIGGER;RELATED=START:-PT15M'], ['TRIGGER;RELATED=START:-PT1H']]);
     assert.match(updateCalendarEventContent(result, '')[0].text, /This occurrence no longer follows its calendar's default reminders: its reminders are now the ones stored on it\./);
     // Only the one it changed was not following them.
@@ -446,7 +446,17 @@ describe('update_calendar_event occurrence: what is stored', () => {
   it('a default reminder the new list keeps stays as stored, its mark included', async () => {
     const { blocks } = await change(record([FOLLOWING]), THURSDAYS, { occurrence: FOURTH, reminders: [{ amount: 15, unit: 'minutes' }, { amount: 1, unit: 'hours' }] });
     assert.deepEqual(blocks[1].slice(blocks[1].indexOf('BEGIN:VALARM')).slice(0, DEFAULT_ALARM.length), DEFAULT_ALARM);
-    assert.equal(flagOf(blocks[1]), 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:FALSE');
+    assert.equal(flagOf(blocks[1]), undefined);
+  });
+
+  it('taking its reminders off leaves it with none and no mark for the defaults, as the web app stores it', async () => {
+    const { blocks, result } = await change(record([FOLLOWING]), THURSDAYS, { occurrence: FOURTH, reminders: [], replaceReminders: true });
+    assert.deepEqual(blocks.map(flagOf), [FLAG, undefined]);
+    assert.deepEqual(blocks.map(triggers), [['TRIGGER;RELATED=START:-PT15M'], []]);
+    assert.equal(result.unconfirmed, undefined);
+    // The mark stored twice, the second of them the one that would put it back on the defaults.
+    const twice = vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H', 'SEQUENCE:3', FLAG.replace('TRUE', 'FALSE'), FLAG, ...ALARM);
+    assert.equal(flagOf((await change(record([FOLLOWING, twice]), THURSDAYS, { occurrence: FOURTH, reminders: [], replaceReminders: true })).blocks[1]), undefined);
   });
 
   it('a change to anything else, or to the reminders it has, leaves it following the defaults', async () => {

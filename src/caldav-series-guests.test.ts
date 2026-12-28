@@ -1,5 +1,6 @@
 // Repeating events with guests that this account organises: who is on what is stored, which
 // requests go with scheduling on, and that nothing is written back once one of those has gone (#146).
+// Rewrite `src/testing/series-requests.json` with `npx tsx scripts/series-requests-gen.mts`.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,6 +26,8 @@ const PEOPLE = [ORGANIZER, ANN];
 const BOB = 'ATTENDEE:mailto:bob@example.com';
 const [ann, bob] = [{ email: 'ann@example.com' }, { email: 'bob@example.com' }];
 const silent = (line: string) => line.replace('ATTENDEE', 'ATTENDEE;SCHEDULE-AGENT=NONE');
+/** A guest's line as this server writes a new one. */
+const asNew = (line: string) => line.replace(/(;SCHEDULE-AGENT=NONE)?:mailto/, ';RSVP=TRUE;PARTSTAT=NEEDS-ACTION$1:mailto');
 const title = 'New';
 const CAN_MAIL_AGAIN = /The guests may already have been mailed about it, and another try can mail them again\.$/;
 
@@ -317,7 +320,7 @@ describe('changing who is on a repeating event', () => {
 
   it('one occurrence gets a list of its own, whoever stays keeping their answer', async () => {
     const { writes: [sent] } = await update([WITH_ANN], { occurrence: FOURTH, participants: [ann, bob] });
-    assert.deepEqual(people(sent), [sorted(...PEOPLE), sorted(...PEOPLE, BOB)]);
+    assert.deepEqual(people(sent), [sorted(...PEOPLE), sorted(...PEOPLE, asNew(BOB))]);
     // The series already has an exclusion, so this first edit does not raise the number.
     assert.deepEqual(numbers(sent), ['SEQUENCE:3', 'SEQUENCE:3']);
     assert.ok(isMailing(sent));
@@ -325,7 +328,7 @@ describe('changing who is on a repeating event', () => {
 
   it('on one edited before it raises the number, as any field but reminders does', async () => {
     const { writes: [sent] } = await update([WITH_ANN, inserted(OWN, ...PEOPLE)], { occurrence: SIXTH, participants: [bob] });
-    assert.deepEqual(people(sent), [sorted(...PEOPLE), sorted(ORGANIZER, BOB)]);
+    assert.deepEqual(people(sent), [sorted(...PEOPLE), sorted(ORGANIZER, asNew(BOB))]);
     assert.deepEqual(numbers(sent), ['SEQUENCE:4', 'SEQUENCE:4']);
   });
 
@@ -339,7 +342,7 @@ describe('changing who is on a repeating event', () => {
   it('a new list of the series reaches the edited occurrences that had the old one', async () => {
     const own = inserted(OWN, ORGANIZER, ANN, 'ATTENDEE:mailto:cat@example.com');
     const { writes: [sent] } = await update([WITH_ANN, FOLLOWER, own], { series: true, participants: [ann, bob] });
-    assert.deepEqual(people(sent), [sorted(...PEOPLE, BOB), sorted(...PEOPLE, BOB), sorted(ORGANIZER, ANN, 'ATTENDEE:mailto:cat@example.com')]);
+    assert.deepEqual(people(sent), [sorted(...PEOPLE, asNew(BOB)), sorted(...PEOPLE, asNew(BOB)), sorted(ORGANIZER, ANN, 'ATTENDEE:mailto:cat@example.com')]);
     assert.deepEqual(numbers(sent), ['SEQUENCE:4', 'SEQUENCE:4', 'SEQUENCE:4']);
     const gone = await update([WITH_ANN, FOLLOWER, own], { series: true, participants: [] });
     assert.deepEqual(people(gone.writes[0]), [[ORGANIZER], [ORGANIZER], sorted(ORGANIZER, ANN, 'ATTENDEE:mailto:cat@example.com')]);
@@ -348,17 +351,17 @@ describe('changing who is on a repeating event', () => {
   it('the first guests are invited, with this account as organizer on every block', async () => {
     const [organizer, accepted] = [`ORGANIZER;CN=${LOGIN}:mailto:${LOGIN}`, `ATTENDEE;CN=${LOGIN};PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
     const whole = await update([SERIES, OWN], { series: true, participants: [{ ...bob, name: 'Bob' }] });
-    const lines = sorted(organizer, accepted, 'ATTENDEE;CN=Bob:mailto:bob@example.com');
+    const lines = sorted(organizer, accepted, asNew('ATTENDEE;CN=Bob:mailto:bob@example.com'));
     assert.deepEqual(people(whole.writes[0]), [lines, lines]);
     assert.deepEqual(whole.result.scheduling, { notify: true, source: 'default', reason: 'create', role: 'organised' });
     // The server mails for a record only where its first block names an organizer.
     const one = await update([SERIES, OWN], { occurrence: FOURTH, participants: [bob] });
-    assert.deepEqual(people(one.writes[0]), [[organizer], [organizer], sorted(organizer, accepted, BOB)]);
+    assert.deepEqual(people(one.writes[0]), [[organizer], [organizer], sorted(organizer, accepted, asNew(BOB))]);
     assert.ok(isMailing(one.writes[0]));
     const unasked = await update([SERIES], { series: true, participants: [bob], notify: false });
-    assert.deepEqual(people(unasked.writes[0]), [sorted(organizer, silent(BOB))]);
+    assert.deepEqual(people(unasked.writes[0]), [sorted(organizer, asNew(silent(BOB)))]);
     const ownLine = await update([inserted(SERIES, ORGANIZER)], { series: true, participants: [bob] });
-    assert.deepEqual(people(ownLine.writes[0]), [sorted(ORGANIZER, `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`, BOB)]);
+    assert.deepEqual(people(ownLine.writes[0]), [sorted(ORGANIZER, `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`, asNew(BOB))]);
   });
 
   it('a block without the organizer gets it with every write that can mail', async () => {
@@ -382,7 +385,7 @@ describe('changing who is on a repeating event', () => {
     }
     // A block given a list gets the organizer with it, mail or none.
     const listed = await update([bare, own], { series: true, participants: [bob], notify: false });
-    assert.deepEqual(people(listed.writes[0])[0], sorted(ORGANIZER, silent(BOB)));
+    assert.deepEqual(people(listed.writes[0])[0], sorted(ORGANIZER, asNew(silent(BOB))));
   });
 
   it('a new guest is refused where the login is not an address of this account, or theirs is not an address', async () => {
@@ -406,7 +409,7 @@ describe('changing who is on a repeating event', () => {
 
   it('with notify false a new guest is marked silent, and one who was invited is left as stored', async () => {
     const { writes: [sent], result, text } = await update([WITH_ANN, FOLLOWER], { series: true, participants: [ann, bob], notify: false });
-    assert.deepEqual(people(sent), Array(2).fill(sorted(...PEOPLE, silent(BOB))));
+    assert.deepEqual(people(sent), Array(2).fill(sorted(...PEOPLE, asNew(silent(BOB)))));
     assert.deepEqual(result.scheduling, { notify: false, source: 'caller', role: 'organised', silentGuests: 1 });
     assert.match(text, /1 guest was written silent, so later changes do not mail them either/);
     assert.equal(sent.headers['Scheduling-Enabled'], 'F');
@@ -469,11 +472,11 @@ describe('changing who is on a repeating event', () => {
   it('goes with an event made to repeat, one that stops, and the later part of a split', async () => {
     const on = await update([SINGLE], { recurrenceRule: { frequency: 'weekly' }, participants: [bob] });
     assert.ok(isMailing(on.writes[0]));
-    assert.ok(people(on.writes[0])[0].includes(BOB));
+    assert.ok(people(on.writes[0])[0].includes(asNew(BOB)));
     const off = await update([WITH_ANN, OWN], { series: true, clearFields: ['recurrenceRule'], participants: [bob] });
-    assert.deepEqual(people(off.writes[0]), [sorted(ORGANIZER, BOB)]);
+    assert.deepEqual(people(off.writes[0]), [sorted(ORGANIZER, asNew(BOB))]);
     const later = await update([WITH_ANN], { fromOccurrence: FOURTH, participants: [bob] });
-    assert.deepEqual(later.writes.map(w => people(w)[0]), [sorted(ORGANIZER, BOB), sorted(...PEOPLE)]);
+    assert.deepEqual(later.writes.map(w => people(w)[0]), [sorted(ORGANIZER, asNew(BOB)), sorted(...PEOPLE)]);
     assert.ok(later.writes.every(isMailing));
     assert.match(later.text, /now ends on 2027-01-27T09:00:00\.[^:]* Scheduling was left on/);
   });

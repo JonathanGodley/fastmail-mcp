@@ -18,13 +18,16 @@
 //
 // --cases 1,7,... runs a subset with the controls each needs. --timeout S and
 // --grace S (default 360 and 90) apply to each phase. --repo PATH names another checkout whose
-// dist/ and scripts/ to use; the default is the one this file is in. Output masks every address.
+// dist/ and scripts/ to use; the default is the one this file is in. Output redacts every address,
+// url and calendar path.
 //
 // Run, after npm run build:
 //   python scripts/probes/run-probe.py calendar-notify-switch.probe.mjs [--cases 1,2]
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, statSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+// From beside this file, not from --repo: another checkout's copy may lack it.
+import { makeRedact } from './probelib.mjs';
 
 const argVal = n => { const i = process.argv.indexOf(n); return i > 1 ? process.argv[i + 1] : undefined; };
 const REPO = argVal('--repo') ?? process.env.NOTIFY_PROBE_REPO ?? fileURLToPath(new URL('../../', import.meta.url));
@@ -205,7 +208,7 @@ const el = (x, n) => x?.match(elRe(n))?.[1];
 const abs = h => new URL(h, ROOT).href;
 const PF = props => `<?xml version="1.0" encoding="utf-8"?>\n<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>${props.map(p => `<${p}/>`).join('')}</d:prop></d:propfind>`;
 const unfold = ics => ics.replace(/\r\n[ \t]/g, '').split(/\r?\n/);
-const mask = l => String(l).replace(/mailto:[^;:\s]+/gi, 'mailto:<addr>').replace(/[^\s<>"';:]+@[^\s<>"';:]+/g, '<addr>').split(USERNAME).join('<account>');
+const redact = makeRedact(USERNAME);
 const sleep = s => new Promise(r => setTimeout(r, s * 1000));
 const ICS = 'text/calendar; charset=utf-8';
 const ok2 = s => s >= 200 && s < 300;
@@ -346,7 +349,7 @@ async function runGroup(ev, phase) {
     try { await runStep(ev, s); } catch (e) {
       if (e instanceof Stop) throw e;
       ev.failed = true;
-      console.log(`  [${s.case}] ${ev.g.id}: ${mask(e?.message ?? e)}; the group's later steps are skipped`);
+      console.log(`  [${s.case}] ${ev.g.id}: ${redact(e?.message ?? e)}; the group's later steps are skipped`);
     }
   }
 }
@@ -422,7 +425,7 @@ async function poll() {
     seen.set(e.id, { bounce: isBounce, attributed: who.length > 0 });
     if (!who.length) continue;
     let o;
-    try { o = await originalCalendar(e); } catch (err) { o = { note: `original unread (${mask(err?.message ?? err)})` }; }
+    try { o = await originalCalendar(e); } catch (err) { o = { note: `original unread (${redact(err?.message ?? err)})` }; }
     for (const w of who) bounces.push({ id: e.id, who: w, phase, ...o });
   }
 }
@@ -432,13 +435,13 @@ async function waitPhase(p) {
   const deadline = Date.now() + TIMEOUT_S * 1000;
   console.log(`phase ${p}: polling for bounces (timeout ${TIMEOUT_S}s, then ${GRACE_S}s grace)`);
   for (;;) {
-    try { await poll(); } catch (e) { console.log(`poll error: ${mask(e?.message ?? e)}`); }
+    try { await poll(); } catch (e) { console.log(`poll error: ${redact(e?.message ?? e)}`); }
     if (firmIn(p) || Date.now() >= deadline) break;
     await sleep(POLL_S);
   }
   console.log(`phase ${p}: firm controls arrived before grace: ${firmIn(p) ? 'yes' : 'no'}; waiting ${GRACE_S}s`);
   await sleep(GRACE_S);
-  try { await poll(); } catch (e) { console.log(`poll error: ${mask(e?.message ?? e)}`); }
+  try { await poll(); } catch (e) { console.log(`poll error: ${redact(e?.message ?? e)}`); }
 }
 
 // --- the run --------------------------------------------------------------------------------------
@@ -497,11 +500,11 @@ try {
     for (const ev of phase2) { console.log(` ${ev.g.id}`); await runGroup(ev, 2); }
   }
 } catch (e) {
-  stopped = e instanceof Stop ? e.message : mask(e?.message ?? e);
+  stopped = e instanceof Stop ? e.message : redact(e?.message ?? e);
   check('probe ran to completion', false, stopped);
 } finally {
   if (made) {
-    for (const ev of events.values()) { try { await rawCleanup(ev); } catch (e) { console.log(`  cleanup ${ev.g.id}: ${mask(e?.message ?? e)}`); } }
+    for (const ev of events.values()) { try { await rawCleanup(ev); } catch (e) { console.log(`  cleanup ${ev.g.id}: ${redact(e?.message ?? e)}`); } }
     const l = await dav('PROPFIND', cal, { body: PF(['d:getetag']), headers: { Depth: '1' } });
     const left = [...l.text.matchAll(/<(?:[\w-]+:)?href>([^<]+)</g)].map(x => abs(x[1].trim())).filter(h => h !== cal).length;
     const empty = l.status === 207 && left === 0;

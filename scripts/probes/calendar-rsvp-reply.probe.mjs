@@ -12,8 +12,8 @@
 // the acceptance, and the decline the collection delete sends). Nothing sweeps them; the
 // attached original carries the METHOD and PARTSTAT, which is the second line of evidence.
 //
-// Output masks every mailto: address. Run: python scripts/probes/run-probe.py calendar-rsvp-reply.probe.mjs
-import { makeChecker } from './probelib.mjs';
+// Output redacts every address. Run: python scripts/probes/run-probe.py calendar-rsvp-reply.probe.mjs
+import { makeChecker, makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME, PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
 if (!USERNAME || !PASSWORD) { console.error('FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set; run through run-probe.py'); process.exit(1); }
@@ -29,7 +29,7 @@ const el = (x, n) => x.match(elRe(n))?.[1];
 const abs = h => new URL(h, ROOT).href;
 const PF = props => `<?xml version="1.0" encoding="utf-8"?>\n<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>${props.map(p => `<${p}/>`).join('')}</d:prop></d:propfind>`;
 const unfold = ics => ics.replace(/\r\n[ \t]/g, '').split(/\r?\n/);
-const mask = l => l.replace(/mailto:[^;:\s]+/gi, 'mailto:<addr>');
+const redact = makeRedact(USERNAME);
 
 const root = await dav('PROPFIND', ROOT, { body: PF(['d:current-user-principal']), headers: { Depth: '0' } });
 const principal = abs(el(el(root.text, 'current-user-principal'), 'href').trim());
@@ -62,7 +62,7 @@ try {
   check('attendee copy created', p1.status === 201, `HTTP ${p1.status}`);
   if (p1.status !== 201) throw new Error('no attendee copy to change');
   const g1 = await dav('GET', href);
-  check('no SCHEDULE-STATUS on ORGANIZER after create', !/SCHEDULE-STATUS=/.test(organizer(g1.text)), mask(organizer(g1.text)));
+  check('no SCHEDULE-STATUS on ORGANIZER after create', !/SCHEDULE-STATUS=/.test(organizer(g1.text)), redact(organizer(g1.text)));
   const etag = g1.headers.get('etag');
   const p2 = await dav('PUT', href, { body: ev('ACCEPTED'), headers: { 'Content-Type': 'text/calendar; charset=utf-8', ...(etag ? { 'If-Match': etag } : {}) } });
   check('PARTSTAT=ACCEPTED PUT accepted', p2.status === 204 || p2.status === 201, `HTTP ${p2.status}`);
