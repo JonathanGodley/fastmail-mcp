@@ -3185,17 +3185,43 @@ async function runGuests2(calendarUrl) {
 const ANSWERED_LINES = [`ATTENDEE;RSVP=FALSE;PARTSTAT=ACCEPTED:mailto:${GUESTS[0]}`, `ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:${GUESTS[1]}`];
 const guestLine = (block, address) => linesNamed(block.lines, 'ATTENDEE').find(line => addressOf(line) === address);
 const answerOf = line => (line === undefined ? 'no line' : /;PARTSTAT=([\w-]+)/i.exec(line)?.[1].toUpperCase() ?? 'no PARTSTAT');
-/** What became of the first guest's ACCEPTED, given what was stored, or sent, before the write. */
-function answerVerdict(before, after) {
-  if (before !== 'ACCEPTED') return `not measured, since it was ${before} before the write`;
-  if (after === 'ACCEPTED') return 'answer kept';
-  return ['NEEDS-ACTION', 'no PARTSTAT'].includes(after) ? `answer reset (${after})` : `answer changed (${after})`;
+const STORED_FIELDS = {
+  start: block => keyOf(prop(block, 'DTSTART')),
+  end: block => endKeyOf(block.lines),
+  title: block => wholeValue(prop(block, 'SUMMARY')),
+  SEQUENCE: block => valueOf(prop(block, 'SEQUENCE')),
+};
+const partOf = block => (isOccurrence(block) ? 'the edited occurrence' : 'the series\' own block');
+
+/** What became of the first guest's ACCEPTED in each block a second write sent, given the record
+ *  before it and after it. An answer kept says something only when the change itself was stored. */
+function answerVerdicts(before, sent, after) {
+  const [was, asked, is] = [before, sent, after].map(recordBlocks);
+  return asked.map((block) => {
+    const label = asked.length > 1 ? `${partOf(block)}: ` : '';
+    const [old, stored] = [was, is].map(blocks => blocks.find(other => editedKey(other) === editedKey(block)));
+    const given = answerOf(guestLine(block, GUESTS[0]));
+    if (given !== 'ACCEPTED') return `${label}not measured, since the second write sent it as ${given}`;
+    if (!stored) return `${label}not measured, since the change was not stored: no such block came back`;
+    const differing = other => Object.keys(STORED_FIELDS).filter(name => STORED_FIELDS[name](block) !== STORED_FIELDS[name](other));
+    const raised = old ? differing(old) : ['start', 'end'];
+    const changed = raised.length > 1 ? raised.filter(name => name !== 'SEQUENCE') : raised;
+    const lost = differing(stored);
+    const answer = answerOf(guestLine(stored, GUESTS[0]));
+    const said = answer === 'ACCEPTED' ? 'answer kept' : `answer ${['NEEDS-ACTION', 'no PARTSTAT'].includes(answer) ? 'reset' : 'changed'} (${answer})`;
+    if (changed.some(name => lost.includes(name))) return `${label}not measured, since the change was not stored as sent (${lost.join(', ')}); ${said}`;
+    const change = changed.includes('start') ? 'the event moved' : changed.includes('end') ? 'the event got longer'
+      : changed.includes('title') ? 'the title changed' : 'only SEQUENCE rose';
+    return `${label}${said} ${answer === 'ACCEPTED' ? 'although' : 'when'} ${change}${lost.length ? `; not stored as sent: ${lost.join(', ')}` : ''}`;
+  }).join('; ');
 }
 
-function printGuestLines(when, text) {
+/** The times, title and SEQUENCE of each block, all of them the probe's own, and its guests' lines. */
+function printAnswerBlocks(when, text) {
   const blocks = recordBlocks(text);
   for (const block of blocks) {
-    const which = blocks.length === 1 ? '' : isOccurrence(block) ? ', the edited occurrence' : ', the series\' own block';
+    const which = blocks.length === 1 ? '' : `, ${partOf(block)}`;
+    console.log(`  ${when}${which}: ${timesOf(block)}  ${titleLine(block)}  ${shownLine(prop(block, 'SEQUENCE') ?? 'SEQUENCE:(none)')}`);
     for (const [i, address] of GUESTS.entries()) {
       const line = guestLine(block, address);
       const shown = line === undefined ? 'no line' : redact(shownLine(line, new Map([[address, `mailto:${address}`]])));
@@ -3234,12 +3260,12 @@ async function runAnswers(calendarUrl) {
    *  blocks the second adds. */
   const cases = [
     ['a', 'control', 'nothing but SEQUENCE', []],
-    ['b', 'moved', 'start and end an hour later, guests as read back', at(first, '10:00', '11:00')],
-    ['c', 'moved', 'start and end an hour later, guests as first written', [...at(first, '10:00', '11:00'), own, ...ANSWERED_LINES]],
-    ['d', 'longer', 'only the end, an hour later', [onDay('DTEND', first, '11:00')]],
-    ['e', 'title', 'only the title', [`SUMMARY:${titled('e', 'title changed')}`]],
-    ['f', 'series', 'a weekly series moved whole, an hour later', at(first, '10:00', '11:00'), ['RRULE:FREQ=WEEKLY;COUNT=4']],
-    ['g', 'occurrence', 'one occurrence of a weekly series moved an hour, as a new block', [], ['RRULE:FREQ=WEEKLY;COUNT=4'], occurrenceOf],
+    ['b', 'moved', 'start and end an hour later and SEQUENCE raised, guests as read back', at(first, '10:00', '11:00')],
+    ['c', 'moved', 'start and end an hour later and SEQUENCE raised, guests as first written', [...at(first, '10:00', '11:00'), own, ...ANSWERED_LINES]],
+    ['d', 'longer', 'only the end, an hour later, and SEQUENCE raised', [onDay('DTEND', first, '11:00')]],
+    ['e', 'title', 'only the title, and SEQUENCE raised', [`SUMMARY:${titled('e', 'title changed')}`]],
+    ['f', 'series', 'a weekly series moved whole, an hour later, and SEQUENCE raised', at(first, '10:00', '11:00'), ['RRULE:FREQ=WEEKLY;COUNT=4']],
+    ['g', 'occurrence', 'one occurrence of a weekly series moved an hour, as a new block, and SEQUENCE raised on both', [], ['RRULE:FREQ=WEEKLY;COUNT=4'], occurrenceOf],
   ];
   const startedAt = new Date().toISOString();
   const summary = [];
@@ -3247,42 +3273,46 @@ async function runAnswers(calendarUrl) {
   await withCases(calendarUrl, async (raw, runCase) => {
     for (const [letter, word, what, lines, rule = [], addedTo] of cases) {
       if (isRefusedByGuard) break;
-      let said = 'not measured, since a write was not accepted and read back';
+      let said = 'not measured, since the case ended before its first write';
       await runCase(`${letter}. ${what}`, undefined, undefined, undefined, async () => {
         const uid = `mcp-146-raw-answers-${letter}-${RUN}`.toLowerCase();
         const { url } = raw.adopt(new URL(`${uid}.ics`, calendarUrl).href);
         /** The record as a GET returns it after the write; undefined when either was refused. */
         const writeAndRead = async (which, body, etag) => {
-          printGuestLines(`${which}, sent`, body);
+          printAnswerBlocks(`${which}, sent`, body);
+          said = `not measured, since the ${which} got no answer`;
           const put = await putThatMails(url, body, etag).catch((err) => {
             isRefusedByGuard = err instanceof MailGuardError;
+            if (isRefusedByGuard) said = `not measured, since the address guard stopped the ${which}`;
             throw err;
           });
           measured(`${letter}, ${which}: the PUT`, outcomeOf(put));
+          said = `not measured, since the ${which} was ${succeeded(put) ? 'accepted but not read back' : `refused (${outcomeOf(put)})`}`;
           const got = succeeded(put) ? await dav('GET', url) : undefined;
           const isRead = got !== undefined && succeeded(got);
           check(`${letter}, ${which}: the write was accepted and read back`, isRead, got && !isRead ? `GET: ${outcomeOf(got)}` : '');
           if (!isRead) return undefined;
-          printGuestLines(`${which}, stored`, got.text);
+          printAnswerBlocks(`${which}, stored`, got.text);
           return got;
         };
-        const answersIn = text => recordBlocks(text).map(block => [isOccurrence(block), answerOf(guestLine(block, GUESTS[0]))]);
-
         const made = await writeAndRead('first write', recordText(uid, RAW_ZONE_DEFINITION, [[
           ...at(first, '09:00', '10:00'), ...rule, `SUMMARY:${titled(letter, word)}`, 'SEQUENCE:0', `ORGANIZER:mailto:${login}`, own, ...ANSWERED_LINES,
         ]]));
         if (!made) return;
-        const [[, before]] = answersIn(made.text);
+        said = 'not measured, since the second write could not be built from what was stored';
         const block = recordBlocks(made.text)[0];
         const sequence = `SEQUENCE:${numberIn(block) + 1}`;
-        const changed = await writeAndRead('second write', withLinesReplaced(made.text, [sequence, ...lines], addedTo?.(block, sequence)), made.etag ?? '*');
-        const after = changed && answersIn(changed.text)
-          .map(([isEdited, answer]) => `${addedTo ? (isEdited ? 'the moved occurrence: ' : 'the series\' own block: ') : ''}${answerVerdict(before, answer)}`).join('; ');
-        said = `${letter === 'a' ? `first write: ${answerVerdict('ACCEPTED', before)}; second write: ` : ''}${after ?? said}`;
+        const body = withLinesReplaced(made.text, [sequence, ...lines], addedTo?.(block, sequence));
+        const changed = await writeAndRead('second write', body, made.etag ?? '*');
+        if (!changed) return;
+        said = 'not measured, since what came back could not be compared with what was sent';
+        const verdicts = answerVerdicts(made.text, body, changed.text);
+        said = letter === 'a' ? `the first write stored it as ${answerOf(guestLine(block, GUESTS[0]))}; second write: ${verdicts}` : verdicts;
       });
       summary.push(`${letter}. ${what}: ${said}`);
     }
   });
+  for (const [letter, , what] of cases.slice(summary.length)) summary.push(`${letter}. ${what}: not reached`);
   console.log('\nWhat became of the ACCEPTED of guest a:');
   for (const line of summary) console.log(`  ${line}`);
   console.log('\nEvery invitation and update bounces, and a bounce can lag. To read what was mailed, with this prefix as spelled:');
