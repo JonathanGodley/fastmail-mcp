@@ -976,6 +976,13 @@ no way to save without sending. The form says everyone you invite gets an email.
 `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`. The next write drops the `RSVP` from the account's own line. No
 line had a `ROLE` or a `SCHEDULE-` parameter, and every block was `STATUS:CONFIRMED`.
 
+Measured by probe on 2026-12-28 (`guests2`), on one event sent with two guests who have real
+mailboxes, one line bare (`ATTENDEE:mailto:…`) and one with `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`: both were
+stored as sent, each gaining `SCHEDULE-STATUS=1.1`, and two invitations were delivered. The guest whose
+line was stored with `RSVP=TRUE;PARTSTAT=NEEDS-ACTION` had both in each invitation. The other's line was
+bare in one and `PARTSTAT=NEEDS-ACTION` in the other, with `RSVP=TRUE` in neither. The organiser's own
+was `PARTSTAT=ACCEPTED` in both.
+
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
 | Create | the series | 0 | to each guest: `REQUEST`, the series |

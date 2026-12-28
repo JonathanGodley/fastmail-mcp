@@ -8490,7 +8490,7 @@ function changeSeriesPeople(
         const held = byAddress.get(key);
         if (held) return guest.name === undefined || guest.name === held.guest.name ? held.line : withCommonName(held.line, guest.name);
         if (!decided.notify) silenced.add(key);
-        return `ATTENDEE${guest.name ? `;CN=${quoteParamValue(guest.name)}` : ''}${decided.notify ? '' : ';SCHEDULE-AGENT=NONE'}:mailto:${guest.email}`;
+        return newGuestLine(guest, !decided.notify);
       })];
     }
     if (notifyArg === true) {
@@ -8665,6 +8665,14 @@ function changeOwnCopy(blocks: string[], fields: UpdateEventFields, asked: Pick<
   });
   return { next, outcome, changes: patched?.changes };
 }
+
+/**
+ * The line of a guest new to an event, as the web app stores one (docs/fastmail-action-availability.md,
+ * "The guest lines"). NONE keeps a silent one silent through every later write too, which the
+ * request header alone would not.
+ */
+const newGuestLine = (guest: { email: string; name?: string }, isSilent: boolean) =>
+  `ATTENDEE${guest.name ? `;CN=${quoteParamValue(guest.name)}` : ''};RSVP=TRUE;PARTSTAT=NEEDS-ACTION${isSilent ? ';SCHEDULE-AGENT=NONE' : ''}:mailto:${guest.email}`;
 
 function withCommonName(line: string, name: string): string {
   const split = splitPropertyLine(line)!;
@@ -10181,13 +10189,7 @@ export class CalDAVCalendarClient {
       // invites (#282).
       if (notify) icalLines.push(foldICalLine(`ATTENDEE${cnPart};PARTSTAT=ACCEPTED:mailto:${caldavUsername}`));
 
-      // No RSVP=TRUE by default (RFC 5545 §3.2.17 defaults to FALSE). NONE keeps a guest silent
-      // through every later write too, which the request header alone would not.
-      const agentParam = notify ? '' : ';SCHEDULE-AGENT=NONE';
-      for (const p of guests) {
-        const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
-        icalLines.push(foldICalLine(`ATTENDEE${cnParam}${agentParam}:mailto:${p.email}`));
-      }
+      for (const p of guests) icalLines.push(foldICalLine(newGuestLine(p, !notify)));
     }
     const hasGuests = guests.length > 0;
 
@@ -10454,17 +10456,15 @@ export class CalDAVCalendarClient {
       }
       if (guestsIn.length > 0) {
         const attendeeLines = [...(acceptedLine ? [acceptedLine] : []), ...guestsIn.map(p => {
-          const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
           const key = calendarAddressKey(p.email);
           const stored = storedGuests.get(key);
-          let agent: string | undefined;
-          if (inviteSilent) {
-            if (stored?.guest.silent && !storedFacts.isSelf(key)) unsilenced++;
-          } else if (stored) agent = scheduleAgentParam(stored.line);
-          else if (!notify) {
-            agent = 'NONE';
-            silentGuests++;
+          if (!stored) {
+            if (!notify) silentGuests++;
+            return fold(newGuestLine(p, !notify));
           }
+          const cnParam = p.name ? `;CN=${quoteParamValue(p.name)}` : '';
+          if (inviteSilent && stored.guest.silent && !storedFacts.isSelf(key)) unsilenced++;
+          const agent = inviteSilent ? undefined : scheduleAgentParam(stored.line);
           return fold(`ATTENDEE${cnParam}${agent === undefined ? '' : `;SCHEDULE-AGENT=${agent}`}:mailto:${p.email}`);
         })].join(lineEnding);
         data = insertBeforeEndVEvent(data, attendeeLines);
