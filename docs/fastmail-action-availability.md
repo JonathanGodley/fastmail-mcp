@@ -1410,14 +1410,28 @@ series block's flag `TRUE` and the edited block's `FALSE`. Without the header th
 `FALSE`, as above; with it, the series block came back `TRUE`. Both kept every alarm as sent, and
 neither answer carried an `ETag`. One series was tried each way.
 
-**An edited occurrence needs no flag line to have its own reminders, or none** (2026-12-28). In the
-web app, an occurrence whose reminder was removed with "This event only" was stored with no
-`X-JMAP-USEDEFAULTALERTS` line and no `VALARM`, and the app shows no reminder on it. The series' block
-and every other edited block kept the flag `TRUE` and the default alarm. Written by probe with the
-header above (`raw8`), an edited occurrence with no flag line was stored and listed by the expansion as
-sent, both with one alarm of its own and with none. It gained no flag line and no default alarm, and the
-series' block stayed `TRUE` with its default alarm. With the line sent as `FALSE` the results were the
-same but for the line.
+**A block needs no flag line to have its own reminders, or none** (2026-12-28). In the web app, on
+series that followed the defaults:
+
+- An occurrence whose reminder was removed with "This event only" was stored with no
+  `X-JMAP-USEDEFAULTALERTS` line and no `VALARM`, and the app shows no reminder on it. The series' block
+  and every other edited block kept the flag `TRUE` and the default alarm.
+- The reminder removed with "All occurrences" left neither on any block: the series' own and every edited
+  one that had followed the defaults lost both, and an edited one that already had none was unchanged.
+
+Written by probe with the header above (`raw8`), each block was stored, and listed by the expansion, as
+sent, and gained no default alarm:
+
+| Case | The block written | Sent with |
+| --- | --- | --- |
+| a | an edited occurrence | no flag line, one alarm of its own |
+| b | an edited occurrence | no flag line, no alarm |
+| c, d | the same two | the flag `FALSE` |
+| e | the series' own | no flag line, one alarm of its own |
+| f | the series' own | no flag line, no alarm |
+| g | the series' own | the flag `FALSE`, no alarm |
+
+In a to d the series' block stayed `TRUE` with its default alarm.
 
 **With that header, a write can put a series back on the defaults** (`raw4`, 2026-12-26). A series
 with a reminder of its own was written back with the flag `TRUE`:

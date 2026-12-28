@@ -227,7 +227,9 @@ describe('update_calendar_event series: a field change', () => {
     const { client, puts } = makeServer(record([series, follower, own]));
     const said = updateCalendarEventContent(await accepted(client.updateCalendarEvent(UID, { series: true, ...fields })), '')[0].text;
     assert.match(said, /The series no longer follows its calendar's default reminders: its reminders are now the ones stored on it\./);
-    assert.deepEqual(flags(eventBlocks(puts[0].calendarObject.data as string)), ['FALSE', undefined, 'TRUE']);
+    assert.deepEqual(flags(eventBlocks(puts[0].calendarObject.data as string)), [undefined, undefined, 'TRUE']);
+    const none = (await changeAll(record([series, follower, own]), { reminders: [], replaceReminders: true })).blocks;
+    assert.deepEqual([flags(none), none.map(b => b.includes('BEGIN:VALARM'))], [[undefined, undefined, 'TRUE'], [false, false, OWN.includes('BEGIN:VALARM')]]);
     assert.equal(puts[0].headers?.['X-Cyrus-rewrite-usedefaultalerts'], 'F');
     // Without a change of the reminders themselves the defaults go on, whatever else changes.
     assert.deepEqual(flags((await changeAll(record([series, follower, own]), { title, reminders: [{ amount: 15, unit: 'minutes' }] })).blocks), ['TRUE', 'TRUE', 'TRUE']);
