@@ -1281,3 +1281,194 @@ describe('bodyTextUnavailableReason (#250)', () => {
     assert.equal(reason({ ...base, textBody: [], htmlBody: [], bodyValues: {} }), 'This message has no text or HTML body.');
   });
 });
+
+describe('listUnsubscribe from an encoded List-Unsubscribe header (#293)', () => {
+  const RAW = 'header:List-Unsubscribe';
+  const AS_URLS = 'header:List-Unsubscribe:asURLs';
+  const HALF_DECODED = ['https://lists.example.com/list=5Fmanage/unsub?==?UTF-8?Q?scribe/AbCdEf=5FGhIjKl-mnOPqr=3D=3D'];
+  const simplify = (headers: Record<string, unknown>) =>
+    simplifyEmail({ id: 'e1', subject: 'S', from: [{ email: 'news@example.com' }], ...headers });
+
+  it('decodes a header written as two adjacent encoded words', () => {
+    const result = simplify({
+      [AS_URLS]: HALF_DECODED,
+      [RAW]: ' =?UTF-8?Q?<https://lists.example.com/list=5Fmanage/unsub?=\r\n =?UTF-8?Q?scribe/AbCdEf=5FGhIjKl-mnOPqr=3D=3D>?=',
+    });
+    assert.deepEqual(result.listUnsubscribe, ['https://lists.example.com/list_manage/unsubscribe/AbCdEf_GhIjKl-mnOPqr==']);
+  });
+
+  const ONE_URL = '<https://lists.example.com/u/a_b>';
+  const word = (charset: string, bytes: Buffer) => `=?${charset}?B?${bytes.toString('base64')}?=`;
+
+  const DECODED: Array<{ name: string; raw: string; asUrls: string[] | null; expected: string[] }> = [
+    {
+      name: 'one encoded word',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/a=5Fb>?=',
+      asUrls: ['https://lists.example.com/a=5Fb'],
+      expected: ['https://lists.example.com/a_b'],
+    },
+    {
+      name: 'a base64 word, whose brackets the server cannot see',
+      raw: ` ${word('UTF-8', Buffer.from(ONE_URL))}`,
+      asUrls: null,
+      expected: ['https://lists.example.com/u/a_b'],
+    },
+    {
+      name: 'a lower-case charset and encoding letter',
+      raw: ' =?utf-8?q?<https://lists.example.com/a=5fb>?=',
+      asUrls: ['https://lists.example.com/a=5fb'],
+      expected: ['https://lists.example.com/a_b'],
+    },
+    {
+      name: 'a multi-byte character split across two Q words',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/caf=C3?=\r\n =?utf-8?q?=A9>?=',
+      asUrls: ['https://lists.example.com/caf=C3?==?utf-8?q?=A9'],
+      expected: ['https://lists.example.com/caf\u00e9'],
+    },
+    {
+      name: 'a multi-byte character split across two base64 words',
+      raw: ` ${word('UTF-8', Buffer.from('<https://lists.example.com/caf\u00e9>').subarray(0, 31))}\r\n ${word('UTF-8', Buffer.from('<https://lists.example.com/caf\u00e9>').subarray(31))}`,
+      asUrls: null,
+      expected: ['https://lists.example.com/caf\u00e9'],
+    },
+    {
+      name: 'adjacent words of different charsets and encodings',
+      raw: ` =?ISO-8859-1?Q?<https://lists.example.com/=E9?= =?UTF-8?Q?=C3=A9?=\t${word('UTF-8', Buffer.from('/z>'))}`,
+      asUrls: null,
+      expected: ['https://lists.example.com/\u00e9\u00e9/z'],
+    },
+    {
+      name: 'two addresses in order, one of them written plainly and folded',
+      raw: ' <mailto:leave@example.com?\r\n subject=stop>, =?UTF-8?Q?<https://lists.example.com/a=5Fb>?=',
+      asUrls: ['mailto:leave@example.com?subject=stop', 'https://lists.example.com/a=5Fb'],
+      expected: ['mailto:leave@example.com?subject=stop', 'https://lists.example.com/a_b'],
+    },
+    {
+      name: 'plain text between two words, with a space inside the brackets as written',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/a=5F?= b/ =?UTF-8?Q?c=5Fd>?=',
+      asUrls: ['https://lists.example.com/a=5F?=b/=?UTF-8?Q?c=5Fd'],
+      expected: ['https://lists.example.com/a_b/c_d'],
+    },
+    {
+      name: 'an encoded comment whose spaces fall outside the brackets',
+      raw: ' <https://lists.example.com/a> =?UTF-8?Q?(web_page_<>)?=',
+      asUrls: ['https://lists.example.com/a'],
+      expected: ['https://lists.example.com/a'],
+    },
+    {
+      name: 'a word folded in the middle of its text',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/a=5F\r\n \tb>?=',
+      asUrls: ['https://lists.example.com/a=5Fb'],
+      expected: ['https://lists.example.com/a_b'],
+    },
+    {
+      name: 'base64 text sent without its padding',
+      raw: ` ${word('UTF-8', Buffer.from('<https://lists.example.com/u/a_bc>')).replace(/=+\?=$/, '?=')}`,
+      asUrls: null,
+      expected: ['https://lists.example.com/u/a_bc'],
+    },
+    {
+      name: 'two base64 words, the last sent without its padding',
+      raw: ' =?UTF-8?B?PGh0dHBzOi8vbGlzdHMu?= =?UTF-8?B?ZXhhbXBsZS5jb20vdS9hX2JjPg?=',
+      asUrls: null,
+      expected: ['https://lists.example.com/u/a_bc'],
+    },
+    {
+      name: 'a charset that carries a language',
+      raw: ' =?UTF-8*en?Q?<https://lists.example.com/a=5Fb>?=',
+      asUrls: ['https://lists.example.com/a=5Fb'],
+      expected: ['https://lists.example.com/a_b'],
+    },
+    {
+      name: 'a character split across two words, one of whose charsets carries a language',
+      raw: ' =?UTF-8*en?Q?<https://lists.example.com/caf=C3?= =?UTF-8?Q?=A9>?=',
+      asUrls: ['https://lists.example.com/caf=C3?==?UTF-8?Q?=A9'],
+      expected: ['https://lists.example.com/caf\u00e9'],
+    },
+    {
+      name: 'two addresses held in one word that starts partway through the first',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/a=5F?= =?UTF-8?Q?b>,_<https://lists.example.com/c=5Fd>?=',
+      asUrls: ['https://lists.example.com/a=5F?==?UTF-8?Q?b', 'https://lists.example.com/c=5Fd'],
+      expected: ['https://lists.example.com/a_b', 'https://lists.example.com/c_d'],
+    },
+    {
+      name: 'a word folded in the middle with a bare line feed',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/a=5F\n b>?=',
+      asUrls: ['https://lists.example.com/a=5Fb'],
+      expected: ['https://lists.example.com/a_b'],
+    },
+    {
+      name: 'two addresses with nothing between their brackets',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/a=5Fb><https://lists.example.com/c=5Fd>?=',
+      asUrls: ['https://lists.example.com/a=5Fb', 'https://lists.example.com/c=5Fd'],
+      expected: ['https://lists.example.com/a_b', 'https://lists.example.com/c_d'],
+    },
+    {
+      name: 'the closed entry when another is never closed',
+      raw: ' =?UTF-8?Q?<https://lists.example.com/a=5Fb>?=, <https://lists.example.com/unclosed',
+      asUrls: ['https://lists.example.com/a=5Fb'],
+      expected: ['https://lists.example.com/a_b'],
+    },
+  ];
+  for (const { name, raw, asUrls, expected } of DECODED) {
+    it(`decodes ${name}`, () => {
+      assert.deepEqual(simplify({ [RAW]: raw, [AS_URLS]: asUrls }).listUnsubscribe, expected);
+    });
+  }
+
+  // Every case has a server value that decoding would not produce, so a pass means the
+  // server's array came back untouched.
+  const SERVER = ['https://server-value.example.com/'];
+  const PASSED_THROUGH: Array<[string, unknown]> = [
+    ['there is no raw header', undefined],
+    ['the raw header is null', null],
+    ['the raw header is not a string', ['=?UTF-8?Q?<https://lists.example.com/a>?=']],
+    ['the raw header holds no encoded word', ' <https://lists.example.com/other>'],
+    ['a bare _ decodes to a space inside the brackets', ' =?UTF-8?Q?<https://lists.example.com/a_b>?='],
+    ['one of two addresses decodes with a space in it', ' =?UTF-8?Q?<https://lists.example.com/a=5Fb>,<https://lists.example.com/c_d>?='],
+    ['an encoded > leaves an unmatched one after a comma', ' =?UTF-8?Q?<https://lists.example.com/a=3E,b=5Fc>?='],
+    ['a word holds a literal ?', ' =?UTF-8?Q?<https://lists.example.com/a?b=3Dc>?='],
+    ['one word decodes and another does not', ' =?UTF-8?Q?<https://lists.example.com/a>?=, =?UTF-8?Q?<https://lists.example.com/a?b=3Dc>?='],
+    ['the bytes are invalid in the charset', ' =?UTF-8?Q?<https://lists.example.com/=FF>?='],
+    ['the charset is unknown', ' =?x-no-such-charset?Q?<https://lists.example.com/a=5Fb>?='],
+    ['nothing decoded is between brackets', ' =?UTF-8?Q?https://lists.example.com/a=5Fb?='],
+    ['the brackets are empty', ' =?UTF-8?Q?<>?='],
+    ['an = is not followed by two hex digits', ' =?UTF-8?Q?<https://lists.example.com/a=5/b>?='],
+    ['an = outside the brackets is not followed by two hex digits', ' =?UTF-8?Q?(a=5/b)<https://lists.example.com/a=5Fb>?='],
+    ['a Q word holds a character outside ASCII', ' =?ISO-8859-1?Q?<https://lists.example.com/caf\u00e9>?='],
+    ['base64 text starts with a character outside its alphabet', ` ${word('UTF-8', Buffer.from(ONE_URL)).replace('?B?', '?B?-')}`],
+    ['base64 text is followed by a character outside its alphabet', ` ${word('UTF-8', Buffer.from(ONE_URL)).replace(/\?=$/, '-?=')}`],
+    ['base64 text has one character too many', ` ${word('UTF-8', Buffer.from(ONE_URL)).replace(/\?=$/, 'A?=')}`],
+    ...[46, 47].map((cut): [string, unknown] => {
+      const text = Buffer.from('<https://lists.example.com/a_b>, <https://lists.example.com/c_d>').toString('base64');
+      return [`base64 text is cut ${cut % 4} characters past a multiple of four and goes on in the next word`,
+        ` =?ISO-8859-1?B?${text.slice(0, cut)}?= =?ISO-8859-1?B?${text.slice(cut)}?=`];
+    }),
+    ['plain folded URLs together look like an encoded word', ' <https://lists.example.com/?x=?utf-8?q?>,\r\n <https://lists.example.com/?=1>'],
+    ['plain unfolded URLs together look like an encoded word', ' <https://lists.example.com/?x=?utf-8?q?>,<https://lists.example.com/?=1>'],
+    ['a plain comment and URL together look like an encoded word', ' (=?utf-8?q?)\r\n <https://lists.example.com/?=1>'],
+    ['an encoded > cuts an address short', ' =?UTF-8?Q?<https://lists.example.com/a=3Eb=5Fc>?='],
+    ['an encoded > cuts short an address never closed', ' =?UTF-8?Q?<https://lists.example.com/a=3Eb=5Fc?='],
+    ['an encoded < opens a second address inside the first', ' =?UTF-8?Q?<https://lists.example.com/a=3Cb>?='],
+    ['a control character is decoded into an address', ' =?UTF-8?Q?<https://lists.example.com/a=1Bb>?='],
+    ['a C1 control character is decoded into an address', ' =?UTF-8?Q?<https://lists.example.com/a=C2=85b>?='],
+    ['an invisible character is decoded into an address', ' =?UTF-8?Q?<https://lists.example.com/a=E2=80=8Bb>?='],
+    ['a text-direction override is decoded into an address', ' =?UTF-8?Q?<https://lists.example.com/a=E2=80=AEb>?='],
+    ['base64 text holds a character outside its alphabet', ` ${word('UTF-8', Buffer.from(ONE_URL)).replace(/.\?=$/, '-?=')}`],
+  ];
+  for (const [name, raw] of PASSED_THROUGH) {
+    it(`returns the server's value when ${name}`, () => {
+      assert.equal(simplify({ [RAW]: raw, [AS_URLS]: SERVER }).listUnsubscribe, SERVER);
+    });
+  }
+
+  it('omits the field when the header does not decode and the server gave null', () => {
+    const result = simplify({ [RAW]: ' =?UTF-8?Q?=3Chttps://lists.example.com/a_b=3E?=', [AS_URLS]: null });
+    assert.ok(!('listUnsubscribe' in result));
+  });
+
+  it('never emits the raw header', () => {
+    const result = simplify({ [RAW]: ' <https://lists.example.com/a>', [AS_URLS]: ['https://lists.example.com/a'] });
+    assert.deepEqual(Object.keys(result).filter((key) => /unsubscribe/i.test(key)), ['listUnsubscribe']);
+  });
+});

@@ -275,7 +275,7 @@ export interface ExclusionResult {
 export const EMAIL_PROPERTIES_COMPACT = [
   'id', 'subject', 'from', 'to', 'cc', 'bcc', 'replyTo', 'receivedAt',
   'preview', 'keywords', 'threadId', 'messageId', 'references', 'inReplyTo',
-  'hasAttachment', 'header:List-Unsubscribe:asURLs', 'blobId', 'size', 'mailboxIds',
+  'hasAttachment', 'header:List-Unsubscribe', 'header:List-Unsubscribe:asURLs', 'blobId', 'size', 'mailboxIds',
   'textBody', 'sentAt',
 ] as const;
 
