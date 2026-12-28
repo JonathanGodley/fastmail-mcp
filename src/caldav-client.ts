@@ -6596,35 +6596,32 @@ async function readMultistatus(body: string, status: number, contentType: string
 function readEtag(raw: unknown, etag: string | undefined): string | undefined {
   if (![raw].flat().some(value => typeof value === 'object')) return etag;
   const text = (raw as { _cdata?: unknown })._cdata;
-  return typeof text === 'string' && text !== '' ? text : undefined;
+  return typeof text === 'string' ? text : undefined;
 }
 
 /**
  * EVERY `fetchCalendarObjects` read goes through here, for `checkedReadFetch` and `readEtag`.
  *
- * tsdav makes the objects from its last answer, one per entry in order, dropping entries only by
- * url. So the nth object at a url is the nth entry at that url, resolved as tsdav resolves it.
+ * tsdav makes the objects from its last answer, one per entry in order. Only an expanded query
+ * drops entries first, by the url filter on an absolute href as sent and on a relative one
+ * resolved, so the same filter here leaves entry and object at the same index. Exported for tests.
  */
-async function readCalendarObjects(
+export async function readCalendarObjects(
   client: DAVClient, calendar: DAVCalendar, options: Omit<Parameters<DAVClient['fetchCalendarObjects']>[0], 'calendar' | 'urlFilter' | 'fetch'>,
   onAnswer?: (entries: DAVResponse[]) => void,
 ): Promise<DAVCalendarObject[]> {
+  const urlFilter = calendarResourceUrlFilter(calendar.url);
   let entries: DAVResponse[] = [];
   const objects = await client.fetchCalendarObjects({
     ...options,
     calendar,
-    urlFilter: calendarResourceUrlFilter(calendar.url),
+    urlFilter,
     fetch: checkedReadFetch(client, calendar, (read) => { entries = read; onAnswer?.(read); }),
   });
-  const etagsByUrl = new Map<string, unknown[]>();
-  for (const { href, props } of entries) {
-    const url = resolveResponseHref(href ?? '', calendar.url);
-    const etags = etagsByUrl.get(url);
-    const etag = (props as { getetag?: unknown } | undefined)?.getetag;
-    if (etags) etags.push(etag);
-    else etagsByUrl.set(url, [etag]);
+  if (options.expand && !options.objectUrls) {
+    entries = entries.filter(({ href = '' }) => urlFilter(href.startsWith('http') ? href : new URL(href, calendar.url).href));
   }
-  return objects.map(obj => ({ ...obj, etag: readEtag(etagsByUrl.get(obj.url)?.shift(), obj.etag) }));
+  return objects.map((obj, i) => ({ ...obj, etag: readEtag((entries[i]?.props as { getetag?: unknown } | undefined)?.getetag, obj.etag) }));
 }
 
 /**

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CalDAVCalendarClient } from './caldav-client.js';
+import { CalDAVCalendarClient, readCalendarObjects } from './caldav-client.js';
 import { setDefaultTimezone } from './email-formatter.js';
 import { buildUnusableCopiesNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
 import {
@@ -600,6 +600,38 @@ describe('an empty getetag is a missing entity tag (#274)', () => {
       }
     });
   }
+
+  for (const [by, id] of PATHS) {
+    it(`does not answer get_calendar_event with a record found by ${by}, and names it`, async () => {
+      const { client } = setup({ [PERSONAL]: [{ href: url, data: ical('solo@fm'), etag: '' }] });
+      await assert.rejects(client.getCalendarEventById(id), {
+        message: `The event id "${id}" matched a record this server could not use as this event: "Personal" ("${url}"). `
+          + 'A retry helps only if the server failed to send the record whole.',
+      });
+    });
+  }
+
+  it('still lists the event', async () => {
+    const { client } = setup({ [PERSONAL]: [{ href: url, data: ical('solo@fm', 'Solo'), etag: '' }] });
+    assert.deepEqual((await listWindow(client)).events.map(e => [e.title, e.url]), [['Solo', url]]);
+  });
+
+  // tsdav keeps the second spelling of the collection because it filters an absolute href as sent.
+  const COLLECTION = [new URL(PERSONAL).pathname, PERSONAL.replace('caldav.', 'CALDAV.')];
+  const etagsRead = async (hrefs: string[], getetags: string[], options: Parameters<typeof readCalendarObjects>[2]) => {
+    const { dav } = setup({}, () => ({ body: multistatus(hrefs.map((href, i) => resp(href, getetags[i] + dataProp(ical('solo@fm')))).join('')) }));
+    return (await readCalendarObjects(dav as any, CALENDARS[0], options)).map(o => [o.url, o.etag]);
+  };
+
+  it('gives no object of an expanded read the etag of an entry tsdav dropped', async () => {
+    const expanded = { expand: true, timeRange: { start: '2026-03-01T00:00:00Z', end: '2026-05-30T00:00:00Z' } };
+    assert.deepEqual(await etagsRead(COLLECTION, ['<d:getetag/>', etagProp('"e1"')], expanded), [[PERSONAL, '"e1"']]);
+    assert.deepEqual(await etagsRead(COLLECTION, [etagProp('"e1"'), '<d:getetag/>'], expanded), [[PERSONAL, undefined]]);
+  });
+
+  it('counts the collection\'s own entry in a read by url, where tsdav drops none', async () => {
+    assert.deepEqual(await etagsRead([COLLECTION[0], path], ['<d:getetag/>', etagProp('"e1"')], { objectUrls: [url] }), [[PERSONAL, undefined], [url, '"e1"']]);
+  });
 
   // The original's cut is refused, so the new series is to be removed again on the etag its read gave.
   const splitRefused = async (etag: string) => {
