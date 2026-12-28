@@ -5,7 +5,7 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCalendarObjects, type DAVClient } from 'tsdav';
-import { CalDAVCalendarClient } from './caldav-client.js';
+import { CalDAVCalendarClient, updateCalendarEventContent } from './caldav-client.js';
 import type { UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand } from './testing/caldav-expansion.js';
@@ -91,6 +91,8 @@ describe('a floating series made all-day, as the web app stores it', () => {
       [day('DTSTART', '20120310'), 'DURATION:P1D', day('RECURRENCE-ID', '20120310'), ...rest],
       own('20120314', '20120316T090000'),
     ]);
+    const defaults = 'the calendar\'s default reminders for all-day events (for timed events on 3 edited occurrences stored with a time)';
+    assert.ok(updateCalendarEventContent(result, '')[0].text.endsWith(` Every occurrence now has ${defaults}.`), updateCalendarEventContent(result, '')[0].text);
     assert.deepEqual(result.series?.ruleEnd, { before: '2012-06-26T09:00:00', after: '2012-06-26' });
   });
 });

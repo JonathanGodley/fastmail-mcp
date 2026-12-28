@@ -832,6 +832,8 @@ describe('bulk and event details', () => {
         ['5_reminders_added', 'the calendar\'s default reminders for all-day events'],
         ['5_reminders_removed', 'pop-up 40 minutes before'],
       ]);
+      const timed = await show('update', { series: true, start: '2026-01-15' }, { series: { firstStart, switched }, reminders: { ...reminders!, keptTimed: 2 } });
+      assert.equal(timed['5_reminders_added'], 'the calendar\'s default reminders for all-day events (for timed events on 2 edited occurrences stored with a time)');
       const same = await show('update', { series: true, start: '2026-01-15' }, { series: { firstStart, switched: { to: 'timed', from: 'a', transparency: 'busy' }, length: { before: '1 day', after: '1 day' } } });
       assert.equal(same['3_length'], '1 day');
       assert.ok(!('4_edited_times' in same));

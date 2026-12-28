@@ -1363,7 +1363,7 @@ describe('update_calendar_event series: between all-day and timed', () => {
       assert.deepEqual(blocks.map(reminding), Array(3).fill([DEFAULTS]));
       assert.ok(blocks.every(b => !b.includes('BEGIN:VALARM')));
       const [said, data] = updateCalendarEventContent(result, '');
-      assert.match(said.text, / Every occurrence now has the calendar's default reminders for all-day events, in place of: pop-up 40 minutes before; pop-up 5 hours before; pop-up reminder this server cannot write \(-PT90S\)\.$/);
+      assert.match(said.text, / Every occurrence now has the calendar's default reminders for all-day events \(for timed events on 1 edited occurrence stored with a time\), in place of: pop-up 40 minutes before; pop-up 5 hours before; pop-up reminder this server cannot write \(-PT90S\)\.$/);
       assert.deepEqual(JSON.parse(data.text), { removedReminders: [alarm('-PT40M'), alarm('-PT5H', 'alarm-2'), alarm('-PT90S', 'alarm-3')].map(a => a.join('\r\n')) });
     });
 
@@ -1584,7 +1584,7 @@ describe('update_calendar_event series: between all-day and timed', () => {
       firstStart: { before: '2027-01-18T11:00:00', after: '2027-01-18' }, length: { before: '1 hour', after: '1 day' },
       switched: { to: 'all-day', from: '2027-01-18T11:00:00', transparency: 'free', byDefault: true, edited: [{ of: '2027-02-08T11:00:00', start: '2027-02-08' }] },
     });
-    assert.deepEqual(plan.reminders, { added: [], removed: [{ amount: 40, unit: 'minutes', when: 'before', action: 'display' }], defaultsFor: 'all-day' });
+    assert.deepEqual(plan.reminders, { added: [], removed: [{ amount: 40, unit: 'minutes', when: 'before', action: 'display' }], defaultsFor: 'all-day', keptTimed: 1 });
   });
 
   it('from midnight, which leaves the clock as it was, still changes every name and the rule\'s end, and still refuses a rule with times of its own', async () => {
