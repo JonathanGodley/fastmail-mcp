@@ -133,7 +133,7 @@ async function server() {
   if (found.length !== 1) return;
   const url = found[0].url;
   const stored = async () => (await dav('GET', url)).text;
-  const lines = (data, names) => unfold(data).filter(l => names.test(l)).map(redact);
+  const lines = (data, names) => unfold(data).map(redact).filter(l => names.test(l));
   // LAST-MODIFIED is left out too: a copy stored without one gains it on the first accepted step.
   const others = data => unfold(data).filter(l => !/^(LAST-MODIFIED|TRANSP|BEGIN:VALARM|END:VALARM|UID:[0-9a-f-]{36}$|TRIGGER|ACTION|DESCRIPTION:Reminder|X-JMAP-USEDEFAULTALERTS)/i.test(l)).join('\n');
   const client = createClient({ env: process.env });
@@ -155,7 +155,8 @@ async function server() {
         check(`${name}: LAST-MODIFIED is ${had ? 'as it was' : 'now DTSTAMP\'s value'}`, value('LAST-MODIFIED') === (had ?? value('DTSTAMP')));
       }
       else check(`${name}: stored bytes unchanged`, before === after);
-      console.log(`RECORD ${name}: ${JSON.stringify(lines(after, /^(TRANSP|TRIGGER|ACTION|SEQUENCE|DTSTAMP|LAST-MODIFIED|ATTENDEE.*<account>)/i))}`);
+      // This account's own line: every other guest is at .invalid, which stays, and this address need not be the login.
+      console.log(`RECORD ${name}: ${JSON.stringify(lines(after, /^(TRANSP|TRIGGER|ACTION|SEQUENCE|DTSTAMP|LAST-MODIFIED|ATTENDEE.*<(account|email)>)/i))}`);
       if (accepted) console.log(`RECORD ${name}: response mentions mail or scheduling: ${/mail|notif|schedul/i.test(r.text)}`);
     };
     await step('transparency free', { transparency: 'free' }, true);
