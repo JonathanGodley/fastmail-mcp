@@ -397,6 +397,25 @@ own date, with `DURATION:P1D` and the rule unchanged. The form switched "Show as
 `TRANSP:TRANSPARENT`. `X-JMAP-USEDEFAULTALERTS` was still `TRUE`, with the all-day default alarm in place
 of the timed one, and `SEQUENCE` went up by one.
 
+**With edited occurrences** (2026-12-28), on one daily series at 9:00 for an hour from 5 March 2012, on the
+calendar's default reminders, changed three times in turn:
+
+| Change | What was stored |
+| --- | --- |
+| "Floating time", "All occurrences", from a Sydney zone | The series' start and every edited occurrence's `DTSTART` and `RECURRENCE-ID` with no `TZID`; the rule unchanged |
+| "All day", "This and all future occurrences" from 27 June | A new record: `DTSTART;VALUE=DATE:20120627`, `DURATION:P1D`, `RRULE:FREQ=DAILY`, `TRANSP:TRANSPARENT`, on the all-day default reminders. The original stayed floating and timed, with `RRULE:FREQ=DAILY;UNTIL=20120626T090000Z`: the start of the last occurrence it keeps, on the series' own clock, with a `Z`. The app described it as occurring 114 times |
+| "All day", "All occurrences", on that original | `DTSTART;VALUE=DATE:20120305`, `DURATION:P1D`, `TRANSP:TRANSPARENT`, `RRULE:FREQ=DAILY;UNTIL=20120626T000000Z`, on the all-day default reminders |
+
+Each raised `SEQUENCE` by one on every block of the record changed. In the last of them:
+
+- An occurrence edited in its title alone became `DTSTART;VALUE=DATE:20120310` under
+  `RECURRENCE-ID;VALUE=DATE:20120310`, with `P1D`, free, and the all-day default alarm.
+- One moved to another time, or to another day at the same time, kept its own start as a floating time:
+  `DTSTART:20120306T140000` under `RECURRENCE-ID;VALUE=DATE:20120307`, with `P1D` and free. Its flag was
+  `TRUE`, and its alarm was still the timed default.
+- Two edited occurrences that shared the start `20120306T140000` still did. The server's expansion listed
+  such a one with `DTSTART:20120306T140000Z` and `DURATION:PT86400S`.
+
 ### The stored time zone definition
 
 Measured on 2026-12-25: a weekly event with no end, starting at 9:00 on 11 January 2027, was made in
@@ -1075,8 +1094,8 @@ minutes later.
   the rule does not give.
 - A whole-series length change where an edited occurrence has a length of its own.
 - A whole-series zone change where an edited occurrence has only its own title.
-- A series with an edited or deleted occurrence switched to "Floating time".
-- A floating series with an edited or deleted occurrence turned all-day.
+- A series with a deleted occurrence switched to "Floating time".
+- A floating series with a deleted occurrence turned all-day.
 - Turning all day on where an edited occurrence is in another zone than the series.
 - A reminder chosen in the same save that turns all day on or off.
 - How the monthly "last weekday" option is stored.
