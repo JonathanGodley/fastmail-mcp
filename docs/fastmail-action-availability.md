@@ -332,6 +332,8 @@ Every timed series in the table was made with the form's "1 hour" length and sto
 Every one whose full record was kept stores `TRANSP:OPAQUE`, with the busy/free control at its
 default †. The all-day one stores `DURATION:P1D` and `TRANSP:TRANSPARENT`.
 
+**Monthly "on the last Monday" is stored `RRULE:FREQ=MONTHLY;BYDAY=-1MO`** (2026-12-28).
+
 **An all-day series' `UNTIL` is the chosen date at `T000000Z`.**
 
 **The `VTIMEZONE` is bounded only when the event ends.** Every timed record carries one definition,
@@ -383,6 +385,10 @@ Measured on 2026-12-25, with "Floating time" chosen in the zone picker.
 | The first series, given the Sydney zone for all its occurrences | Every one of those values with `TZID=Australia/Sydney` at the same clock time |
 
 None of the floating records carries a `VTIMEZONE`. The one given a zone gained Sydney's.
+
+**A series can be switched to floating** (2026-12-28). A monthly series with
+`RRULE:FREQ=MONTHLY;BYDAY=-1MO`, switched to "Floating time" with "All occurrences", was stored with a
+start that has no `TZID`, the rule unchanged and `X-JMAP-USEDEFAULTALERTS` still `TRUE`.
 
 ### The stored time zone definition
 
@@ -622,6 +628,12 @@ Measured on 2026-12-25, with "This event only":
   (the probe's `app` phase, below): `RRULE:FREQ=DAILY;COUNT=5` still, with one `TZID` exclusion at
   the start, and the server listed days 1 to 4 counted from it. **The app's popup says otherwise**:
   it describes that series as starting on the second day, with four occurrences. †
+- **The only occurrence left is shown, and deleted, as an event that does not repeat** (2026-12-28). On a
+  daily series set to occur twice, Delete on the first occurrence offered "This event only" and "All
+  occurrences"; "This event only" stored an `EXDATE` for it and left the rule unchanged. The app showed
+  the one left with no line about repeating, and its Delete had no menu: one click removed the whole
+  record. A series made to occur once, stored as `RRULE:FREQ=DAILY;COUNT=1`, was shown and deleted the
+  same way.
 - **An occurrence can be moved onto another's start**, and the app gives no warning †. On a daily
   series at 14:00, the second occurrence moved a day later became `RECURRENCE-ID` `20270309T140000`
   with `DTSTART` `20270310T140000`; on another, the third moved a day earlier became `RECURRENCE-ID`
@@ -983,6 +995,17 @@ line was stored with `RSVP=TRUE;PARTSTAT=NEEDS-ACTION` had both in each invitati
 bare in one and `PARTSTAT=NEEDS-ACTION` in the other, with `RSVP=TRUE` in neither. The organiser's own
 was `PARTSTAT=ACCEPTED` in both.
 
+A second run that day (`guests2`, then `mail`) sent one event with two invented `.invalid` guests, their
+lines written the same two ways, and could tell which invitation went to which. Both lines were again
+stored as sent, each gaining `SCHEDULE-STATUS=1.1`, and one invitation went to each guest. In the one to
+the guest stored bare, that guest's own line reads `PARTSTAT=NEEDS-ACTION` with no `RSVP=TRUE`; in the
+one to the other, that guest's own line reads `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`. So only a guest stored
+with `RSVP=TRUE` is asked for an answer.
+
+On a second event, one guest was sent as `RSVP=TRUE;PARTSTAT=NEEDS-ACTION;SCHEDULE-AGENT=NONE`. The line
+was stored exactly as sent, and no message for that guest was found two minutes later, though a bounce
+can take longer.
+
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
 | Create | the series | 0 | to each guest: `REQUEST`, the series |
@@ -1029,11 +1052,10 @@ minutes later.
   the rule does not give.
 - A whole-series length change where an edited occurrence has a length of its own.
 - A whole-series zone change where an edited occurrence has only its own title.
-- A series changed from a zone to "Floating time", and a floating one turned all-day.
+- A floating series turned all-day.
 - Turning all day on where an edited occurrence is in another zone than the series.
 - A reminder chosen in the same save that turns all day on or off.
 - How the monthly "last weekday" option is stored.
-- Deleting the only occurrence a series has left.
 - What is stored for a start in the hour Sydney skips; only New York's was read.
 - `SEQUENCE` after changing one occurrence's description, location or length once the first
   such change has been made, except a location on an occurrence already edited.
