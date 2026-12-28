@@ -566,7 +566,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
     check(`${title}: stored`, resource !== undefined);
     if (!resource) return;
     console.log('\nStored resource:');
-    console.log(indent(redact(resource.data)));
+    console.log(indent(redact(unfold(resource.data))));
 
     const blocks = eventBlocks(resource.data);
     const rules = blocks.flatMap(block => linesNamed(block, 'RRULE'));

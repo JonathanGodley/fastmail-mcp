@@ -18,13 +18,19 @@ export function makeChecker() {
 /** A function that takes urls, `/dav/` paths, the login and every address out of what a probe prints.
  *  With `keepInvalid`, an address at `.invalid` stays, but not a url that holds one. */
 export function makeRedact(login, { keepInvalid = false } = {}) {
+  const spellings = [login, encodeURIComponent(login)].map(spelling => spelling.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`));
+  const anyLogin = new RegExp(spellings.join('|'), 'gi');
+  // Stands for the login until the end: an apostrophe in it would end a url early.
+  const mark = '\u{E000}';
+  // With two signs, the part before the last can be a real address.
+  const isInvalid = address => /\.invalid$/i.test(address) && address.split(/@|%40/i).length === 2;
   // Urls and hrefs go whole, since their path segments are the server's. An address can be
   // percent-encoded.
   return s => String(s)
-    .replace(/https?:\/\/[^\s"'<>]+/g, '<url>').replace(/\/dav\/[^\s"'<>]*/g, '<path>')
-    .split(login).join('<account>')
-    .split(encodeURIComponent(login)).join('<account>')
-    .replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, address => (keepInvalid && /\.invalid$/i.test(address) ? address : '<email>'));
+    .replace(anyLogin, mark)
+    .replace(/https?:\/\/[^\s"'<>]+/gi, '<url>').replace(/\/dav\/[^\s"'<>]*/gi, '<path>')
+    .replace(/[A-Z0-9._%+-]+(?:@|%40)[A-Z0-9.-]+\.[A-Z]{2,}/gi, address => (keepInvalid && isInvalid(address) ? address : '<email>'))
+    .replaceAll(mark, '<account>');
 }
 
 // PROVENANCE for a probe that deletes a whole calendar collection: only a collection whose last
