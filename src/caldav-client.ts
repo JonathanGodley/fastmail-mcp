@@ -2880,7 +2880,7 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, { resolve
   const endMs = rule.until !== undefined && !deleted.has(instantOf(previousMs)) ? previousMs : Date.parse(chosenClock.length === 10 ? chosenClock : `${chosenClock}Z`) - DAY_MS;
   const endDay = formatWallClockIso(endMs).slice(0, 10).replace(/-/g, '');
   const end = rule.count !== undefined ? `COUNT=${position - 1}`
-    : `UNTIL=${frame === 'date' ? `${endDay}T000000Z` : frame === 'floating' ? `${endDay}T235959Z` : icalUtc(instantOf(endMs))}`;
+    : `UNTIL=${frame === 'date' ? `${endDay}T000000Z` : icalUtc(instantOf(endMs))}`;
   const remaining = rule.count === undefined ? undefined : rule.count - position + 1;
 
   const lineEnding = detectLineEnding(stored);

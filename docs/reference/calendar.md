@@ -549,13 +549,13 @@ Making a series all-day and then timed again gives an edited occurrence with a s
 
 A series stored in UTC is made all-day from the date `list_calendar_events` shows its first occurrence on (`get_calendar_event` shows [the series' start in UTC](#calendar-times-shown-on-your-clock)), so `moveSeriesTo` is needed for another date than that one, and the error gives the date that needs none. Where it is not the date in UTC, a weekly rule's named days move with it.
 
-A floating series is made all-day on the dates of its own clock, so no occurrence its rule gives goes to a neighbouring day ([#327](https://github.com/JonathanGodley/fastmail-mcp/issues/327)). The web app was [measured](../fastmail-action-availability.md#floating-time) on one with no deleted or edited occurrences; here those go with the series as the table says.
+A floating series is made all-day on the dates of its own clock, so no occurrence its rule gives goes to a neighbouring day ([#327](https://github.com/JonathanGodley/fastmail-mcp/issues/327)). What is stored is what the web app stores, edited occurrences included ([measured](../fastmail-action-availability.md#floating-time)); a deleted one was not measured.
 
 The rule stays the series' own, and no one all-day rule follows daylight saving. In a series listed close to midnight, an occurrence in the part of the year when the clocks differ from the first occurrence's can therefore go to the day beside the one it was listed on. The response and the approval prompt say how many do, with the listed and the new date of the first 20, and say `At least` where there are more than could be counted, as in a series with no end; for a rule create could not make they cannot tell. With `recurrenceRule` in the same call they tell of the ones the new rule gives. A deleted or edited occurrence goes with the one of the rule it stands for. Where any occurrence changes its date so, `until` becomes the new date of the last one, which keeps their number.
 
 These are refused without a `recurrenceRule`: a monthly or yearly rule that names a weekday, or whose date is after the 28th or in another month, and a rule that names several days and skips weeks.
 
-**Reminders are replaced on every occurrence**, edited ones included, because a reminder for one kind of event cannot stand on the other. With no `reminders` in the call, every occurrence follows the calendar's defaults for the new kind; with a list, in the new kind's form, every occurrence gets that list. `replaceReminders` is not needed, and an entry shown as `unsupported` cannot be kept, so passing one is refused. The response names the reminders replaced and returns them as stored, as `removedReminders`.
+**Reminders are replaced on every occurrence**, edited ones included, because a reminder for one kind of event cannot stand on the other. With no `reminders` in the call, every occurrence follows the calendar's defaults for the new kind, except that one kept as a time with no zone in an all-day series has the timed ones, as in the web app ([measured](../fastmail-action-availability.md#floating-time) there; that the server supplies the same to this server's write is read from the Cyrus source); with a list, in the new kind's form, every occurrence gets that list. `replaceReminders` is not needed, and an entry shown as `unsupported` cannot be kept, so passing one is refused. The response names the reminders replaced and returns them as stored, as `removedReminders`.
 
 The response also gives the first start and the length before and after, the free/busy where the call did not say it, the edited occurrences that now start at midnight, on the series' new clock, and those that are now on another date than `list_calendar_events` showed. The approval prompt says first that every occurrence becomes all-day or timed, and gives each edited occurrence's new start.
 
@@ -605,7 +605,6 @@ Single (non-repeating) events are unaffected.
 | no end | the day before that occurrence, at its clock time; for an all-day series, that day |
 | a number of occurrences | the number before that occurrence, deleted ones counted |
 | an end date | the start the series gave the occurrence before it; as for no end where that one is deleted |
-| no end or an end date, on a floating series | the end of the day the rows above give |
 
 The new series keeps an end date, or has the number of occurrences that were left. It starts at that occurrence, or where `start` puts it.
 
