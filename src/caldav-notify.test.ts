@@ -386,6 +386,14 @@ describe('update_calendar_event participants under notify', () => {
     assert.deepEqual(lines, ['ATTENDEE;CN=Bob:mailto:bob@example.com', 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:carol@example.com']);
   });
 
+  it('counts as invited only the silent guest, not one already mailed who stays beside them', async () => {
+    const { lines, result } = await update(ical('e1', organised([MAILED_ALICE, SILENT_BOB])), {
+      participants: [{ email: 'alice@example.com' }, { email: 'bob@example.com' }], notify: true,
+    });
+    assert.deepEqual(lines, [MAILED_ALICE, 'ATTENDEE;CN=Bob:mailto:bob@example.com']);
+    assert.equal(result.scheduling?.unsilenced, 1);
+  });
+
   it('adding guests to an event with none invites them by default, as create does', async () => {
     const stored = ical('e1', ['DTSTART:20270110T090000Z', FUTURE_END]);
     const { fields } = await previewOf(stored, 'update_calendar_event', { participants: ['carol@example.com'] });
