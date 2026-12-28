@@ -1668,7 +1668,8 @@ const TOOLS = [
           properties: {
             eventId: {
               type: 'string',
-              description: 'ID of the event to update.' + CALENDAR_EVENT_ID_DESC + CALENDAR_WRITE_ID_DESC,
+              description: 'ID of the event to update.' + CALENDAR_EVENT_ID_DESC + CALENDAR_WRITE_ID_DESC +
+                ' On an event that does not repeat and lists any attendee, you included, a new start, end, location or participants is refused where the stored revision number cannot be raised; the error says what can still be changed.',
             },
             occurrence: {
               // 'null' is admitted because it reads as omitted; a validating client would refuse it first.

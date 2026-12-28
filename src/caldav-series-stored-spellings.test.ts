@@ -60,9 +60,11 @@ describe('a new title for a series', () => {
     assert.deepEqual(sent.map(block => property(block, 'SUMMARY')), ['SUMMARY:New', 'SUMMARY:Offsite']);
   });
 
-  it('raises a number stored after a space, and refuses one that is not whole', async () => {
-    const { sent } = await change([swapped(SERIES, { SEQUENCE: 'SEQUENCE: 3' })], RENAME);
-    assert.equal(property(sent[0], 'SEQUENCE'), 'SEQUENCE:4');
+  it('raises a number stored after a space or a plus sign, and refuses one that is not whole', async () => {
+    for (const stored of ['SEQUENCE: 3', 'SEQUENCE:+3']) {
+      const { sent } = await change([swapped(SERIES, { SEQUENCE: stored })], RENAME);
+      assert.equal(property(sent[0], 'SEQUENCE'), 'SEQUENCE:4');
+    }
     await refused([swapped(SERIES, { SEQUENCE: 'SEQUENCE:3.5' })], RENAME, cannot('Planning', 'the revision number stored on it is not one this server can raise'));
   });
 
