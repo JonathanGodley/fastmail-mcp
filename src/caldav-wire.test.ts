@@ -546,6 +546,102 @@ describe('get_calendar_event names a record it matched and could not use (#239)'
   });
 });
 
+describe('an empty getetag is a missing entity tag (#274)', () => {
+  const url = `${PERSONAL}solo.ics`;
+  const path = new URL(url).pathname;
+  const deletedWith = (dav: any) => dav.deleteCalendarObject.mock.calls.map((c: any) => c.arguments[0].calendarObject.etag);
+  /** One record, each `[href, getetag element]` an entry for it in the answer that carries its data. */
+  const serving = (...entries: Array<[href: string, getetag: string]>) => setup(
+    { [PERSONAL]: [{ href: url, data: ical('solo@fm') }] },
+    request => (request.kind === 'multiget'
+      ? { body: multistatus(entries.map(([href, getetag]) => resp(href, getetag + dataProp(ical('solo@fm')))).join('')) }
+      : undefined),
+  );
+  const PATHS = [['its UID', 'solo@fm'], ['its url', url]];
+
+  for (const [by, id] of PATHS) {
+    it(`refuses to delete a record found by ${by} and sends nothing`, async () => {
+      const { client, dav } = setup({ [PERSONAL]: [{ href: url, data: ical('solo@fm'), etag: '' }] });
+      const outcome = await client.deleteCalendarEvent(id).then(() => undefined, (err: Error) => err);
+      assert.deepEqual(deletedWith(dav), []);
+      assert.ok(outcome?.message.includes(url), `the refusal names the record: ${outcome?.message}`);
+    });
+
+    for (const getetag of ['<d:getetag/>', '<d:getetag> </d:getetag>', '<d:getetag xml:lang="en"/>', '<d:getetag><![CDATA[ ]]></d:getetag>',
+      '<d:getetag><d:x>"e"</d:x></d:getetag>', '<d:getetag/><d:getetag/>', '<d:getetag>"e"</d:getetag><d:getetag/>']) {
+      it(`refuses ${getetag} on a record found by ${by}`, async () => {
+        const { client, dav } = serving([path, getetag]);
+        await assert.rejects(client.deleteCalendarEvent(id), (err: Error) => err.message.includes(url));
+        assert.deepEqual(deletedWith(dav), []);
+      });
+    }
+
+    for (const [getetag, sent] of [
+      [etagProp('"e1"'), '"e1"'],
+      [etagProp('W/"x"'), 'W/"x"'],
+      [etagProp('"123"'), '"123"'],
+      [etagProp('123'), '123'],
+      [etagProp('true'), 'true'],
+      ['<d:getetag><![CDATA["c"]]></d:getetag>', '"c"'],
+    ]) {
+      it(`sends the etag of ${getetag} on a record found by ${by}`, async () => {
+        const { client, dav } = serving([path, getetag]);
+        await assert.doesNotReject(client.deleteCalendarEvent(id));
+        assert.deepEqual(deletedWith(dav), [sent]);
+      });
+    }
+
+    it(`pairs each entry with its own etag where an answer gives a record found by ${by} twice`, async () => {
+      const [empty, real]: Array<[string, string]> = [[url, '<d:getetag/>'], [path, etagProp('"e1"')]];
+      for (const entries of [[empty, real], [real, empty]]) {
+        const { client, dav } = serving(...entries);
+        await assert.doesNotReject(client.deleteCalendarEvent(id));
+        assert.deepEqual(deletedWith(dav), ['"e1"']);
+      }
+    });
+  }
+
+  // The original's cut is refused, so the new series is to be removed again on the etag its read gave.
+  const splitRefused = async (etag: string) => {
+    const block = (...lines: string[]) => ['BEGIN:VEVENT', 'UID:s@fm', ...lines, 'SUMMARY:Daily', 'END:VEVENT'];
+    const day = (n: number) => `2026040${n}T1`;
+    const vcal = (...blocks: string[][]) => ['BEGIN:VCALENDAR', 'VERSION:2.0', ...blocks.flat(), 'END:VCALENDAR'].join('\r\n');
+    const store: Record<string, FakeResource[]> = { [PERSONAL]: [{
+      href: `${PERSONAL}s.ics`,
+      data: vcal(block(`DTSTART:${day(1)}00000Z`, `DTEND:${day(1)}10000Z`, 'RRULE:FREQ=DAILY;COUNT=5')),
+      expandedData: vcal(...[1, 2, 3, 4, 5].map(n => block(`RECURRENCE-ID:${day(n)}00000Z`, `DTSTART:${day(n)}00000Z`, `DTEND:${day(n)}10000Z`))),
+      etag: '"e1"',
+    }] };
+    const { client, dav } = setup(store);
+    (dav as any).createCalendarObject = async (p: any) => {
+      store[PERSONAL].push({ href: `${PERSONAL}${p.filename}`, data: p.iCalString, etag });
+      return { ok: true, status: 201, headers: new Headers() };
+    };
+    (dav as any).updateCalendarObject = async () => ({ ok: false, status: 412, statusText: 'Precondition Failed', headers: new Headers() });
+    (dav as any).deleteCalendarObject = mock.fn(async (p: any) => {
+      store[PERSONAL] = store[PERSONAL].filter(o => o.href !== p.calendarObject.url);
+      return { ok: true, status: 204, headers: new Headers() };
+    });
+    const outcome = await client.updateCalendarEvent('s@fm', { fromOccurrence: '2026-04-03T10:00:00Z', title: 'Longer' })
+      .then(result => result.unconfirmed?.failure, (err: Error) => err.message);
+    return { outcome, sent: deletedWith(dav) };
+  };
+
+  it('does not remove a new series whose read gave an empty getetag', async () => {
+    const { outcome, sent } = await splitRefused('');
+    assert.deepEqual(sent, []);
+    assert.match(outcome!, /was to be removed again, and whether it is still there is unknown/);
+  });
+
+  it('removes a new series on the etag its read gave', async () => {
+    for (const etag of ['"e2"', 'W/"x"', '"123"', '123']) {
+      const { outcome, sent } = await splitRefused(etag);
+      assert.deepEqual(sent, [etag]);
+      assert.match(outcome!, /^Nothing was changed: .* was removed again\./);
+    }
+  });
+});
+
 describe('every calendar-object read passes the checked fetch (#239)', () => {
   const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'caldav-client.ts'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, block => block.replace(/[^\n]/g, ' '))
@@ -566,10 +662,9 @@ describe('every calendar-object read passes the checked fetch (#239)', () => {
     assert.ok(calls.length > 0, 'the scan found no fetchCalendarObjects or calendarMultiGet call');
   });
 
-  // The listing, the UID query, the url fetch, readStoredRecords, the occurrence expansion and the
-  // etag read before a record is put back.
-  it('finds exactly the six read sites', () => {
-    assert.equal(calls.length, 6, calls.join('\n\n'));
+  // `readCalendarObjects`, which every object read goes through, and `readStoredRecords`.
+  it('finds exactly the two read sites', () => {
+    assert.equal(calls.length, 2, calls.join('\n\n'));
   });
 
   it('passes the checked fetch at every one', () => {
