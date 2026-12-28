@@ -340,6 +340,69 @@ function addFlag(obj: Record<string, any>, key: string, value: boolean): void {
   obj[key] = value;
 }
 
+const ENCODED_WORD = /=\?([^?\s]+)\?([QB])\?([^?\s]*)\?=/gi;
+
+// The bytes one encoded word's text stands for, or null when the text is malformed. Unpadded
+// base64 is refused: Buffer would drop the leftover bits and return a shorter URL.
+function encodedWordBytes(encoding: string, text: string): Buffer | null {
+  if (encoding === 'B') {
+    return text.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(text) ? Buffer.from(text, 'base64') : null;
+  }
+  if (/=(?![0-9A-F]{2})|[^\x21-\x7e]/i.test(text)) return null;
+  const latin1 = text.replaceAll('_', ' ').replace(/=(..)/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)));
+  return Buffer.from(latin1, 'latin1');
+}
+
+// The header with its encoded words decoded, or null when one cannot be. Whitespace outside
+// the words is dropped, so any in the result came out of a word.
+function decodeEncodedWords(header: string): string | null {
+  const unfolded = header.replace(/\r?\n[ \t]*/g, '');
+  const literal = (from: number, to?: number) => unfolded.slice(from, to).replace(/[ \t\r\n]+/g, '');
+  // Adjacent words of one charset and encoding are decoded together: a sender may split a
+  // multi-byte character across two.
+  const runs: Array<{ key: string; charset: string; bytes: Buffer[] } | string> = [];
+  let end = 0;
+  for (const match of unfolded.matchAll(ENCODED_WORD)) {
+    const [word, charset, encoding, text] = match;
+    const bytes = encodedWordBytes(encoding.toUpperCase(), text);
+    if (!bytes) return null;
+    const between = literal(end, match.index);
+    if (between) runs.push(between);
+    end = match.index + word.length;
+    const key = `${charset}?${encoding}`.toLowerCase();
+    const previous = runs.at(-1);
+    if (typeof previous === 'object' && previous.key === key) previous.bytes.push(bytes);
+    else runs.push({ key, charset, bytes: [bytes] });
+  }
+  runs.push(literal(end));
+  try {
+    return runs
+      .map((run) => (typeof run === 'string' ? run : new TextDecoder(run.charset, { fatal: true }).decode(Buffer.concat(run.bytes))))
+      .join('');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The List-Unsubscribe URLs to show. `asUrls` is the server's own parse; upstream Cyrus
+ * builds it from the text between each `<` and `>` with encoded words left undecoded, so a
+ * raw header holding one is decoded and parsed here. When it does not decode cleanly,
+ * `asUrls` is returned unchanged.
+ */
+export function listUnsubscribeUrls(rawHeader: unknown, asUrls: string[] | null | undefined): string[] | null | undefined {
+  if (typeof rawHeader !== 'string' || !rawHeader.includes('=?')) return asUrls;
+  const decoded = decodeEncodedWords(rawHeader);
+  if (decoded === null || decoded.includes('=?')) return asUrls;
+  const urls = decoded.split('>').slice(0, -1)
+    .filter((piece) => piece.includes('<'))
+    .map((piece) => piece.slice(piece.indexOf('<') + 1))
+    .filter((url) => url !== '');
+  // Whitespace here was decoded from a word; removing it would make a different URL.
+  if (urls.length === 0 || urls.some((url) => /\s/.test(url))) return asUrls;
+  return urls;
+}
+
 export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEmail {
   const result: Record<string, any> = {
     id: raw.id,
@@ -376,7 +439,7 @@ export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEm
   addIf(result, 'roles', raw._mailboxRoles);
   addIf(result, 'unresolvedMailboxIds', raw._unresolvedMailboxIds);
   addIf(result, 'preview', raw.preview);
-  addIf(result, 'listUnsubscribe', raw['header:List-Unsubscribe:asURLs']);
+  addIf(result, 'listUnsubscribe', listUnsubscribeUrls(raw['header:List-Unsubscribe'], raw['header:List-Unsubscribe:asURLs']));
   // hasAttachment is suppressed whenever the read fetched `attachments` at all (an empty
   // array counts): the listing is authoritative. The two are NOT interchangeable, since
   // hasAttachment is a server content-or-decoration heuristic (docs/conventions.md): a
