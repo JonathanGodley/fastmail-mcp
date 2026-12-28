@@ -11,7 +11,7 @@ updates:
         patterns:
           - "*"
 
-  # Surface npm advisories on the production deps (currently @modelcontextprotocol/sdk and tsdav).
+  # Surface npm advisories on the production dependencies.
   - package-ecosystem: npm
     directory: "/"
     schedule:
