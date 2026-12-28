@@ -6341,8 +6341,8 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
     const ical = callArguments(mockDAVClient.createCalendarObject)[0].iCalString;
     assert.ok(ical.includes(':mailto:me@example.com'), 'ORGANIZER should have mailto URI');
     assert.ok(/ORGANIZER;CN=.+:mailto:me@example.com/.test(ical), 'ORGANIZER should have CN parameter');
-    assert.ok(ical.includes('ATTENDEE;CN=Alice:mailto:alice@example.com'));
-    assert.ok(ical.includes('ATTENDEE;CN=Bob:mailto:bob@example.com'));
+    assert.ok(ical.includes('ATTENDEE;CN=Alice;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:alice@example.com'));
+    assert.ok(ical.includes('ATTENDEE;CN=Bob;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.com'));
   });
 
   it('classes an unknown calendarId as caller-fixable input', async () => {
@@ -6420,20 +6420,6 @@ describe('CalDAVCalendarClient.createCalendarEvent with participants', () => {
     const ical = callArguments(mockDAVClient.createCalendarObject)[0].iCalString;
     assert.ok(!ical.includes('ATTENDEE'));
     assert.ok(!ical.includes('ORGANIZER'));
-  });
-
-  it('does not emit RSVP=TRUE', async () => {
-    const { client, mockDAVClient } = createMockedCreateClient();
-    await client.createCalendarEvent({
-      calendarId: 'Personal',
-      title: 'Meeting',
-      start: '2026-04-07T14:00:00Z',
-      end: '2026-04-07T15:00:00Z',
-      participants: [{ email: 'alice@example.com' }],
-    });
-
-    const ical = callArguments(mockDAVClient.createCalendarObject)[0].iCalString;
-    assert.ok(!ical.includes('RSVP'));
   });
 
   it('rejects email with injection attempt', async () => {

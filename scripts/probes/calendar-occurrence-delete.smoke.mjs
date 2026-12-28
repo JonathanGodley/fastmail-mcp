@@ -33,7 +33,7 @@
 // Run: python scripts/probes/run-probe.py calendar-occurrence-delete.smoke.mjs   (build first)
 // Requires FASTMAIL_API_TOKEN plus FASTMAIL_CALDAV_USERNAME/PASSWORD.
 import { createClient } from '../mcp-harness.mjs';
-import { makeChecker } from './probelib.mjs';
+import { makeChecker, makeRedact } from './probelib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -48,11 +48,8 @@ const record = (label, extra) => console.log(`RECORD ${label} — ${extra}`);
 
 const ROOT = 'https://caldav.fastmail.com/dav/';
 const AUTH = 'Basic ' + Buffer.from(`${USERNAME}:${PASSWORD}`).toString('base64');
-const redact = s => String(s)
-  .split(USERNAME).join('<account>')
-  .split(encodeURIComponent(USERNAME)).join('<account>')
-  .replace(/[^\s"'<>()]+@[^\s"'<>()]+/g, m => (m.endsWith('@probe.invalid') ? m : '<address>'));
-// The tool names the resource url, which embeds the account's address.
+// The series' own invented UIDs are at .invalid, and a tool names an event by its UID.
+const redact = makeRedact(USERNAME, { keepInvalid: true });
 const toolLine = s => redact(String(s).replace(/, resource url: "[^"]*"/g, ''));
 
 async function dav(method, url, { body, headers = {} } = {}) {

@@ -40,7 +40,7 @@
 // Output never prints an address, subject, sender or body: statuses, counts, booleans, METHOD
 // and PARTSTAT tokens and SCHEDULE-STATUS codes only.
 // Run: python scripts/probes/run-probe.py calendar-schedule-agent.probe.mjs [--cases O6,A3] [--timeout S] [--grace S]
-import { makeChecker } from './probelib.mjs';
+import { makeChecker, makeRedact } from './probelib.mjs';
 import { getSession, jmap, downloadBlob } from './jmaplib.mjs';
 
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME, PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
@@ -63,7 +63,7 @@ const el = (x, n) => x.match(elRe(n))?.[1];
 const abs = h => new URL(h, ROOT).href;
 const PF = props => `<?xml version="1.0" encoding="utf-8"?>\n<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop>${props.map(p => `<${p}/>`).join('')}</d:prop></d:propfind>`;
 const unfold = ics => ics.replace(/\r\n[ \t]/g, '').split(/\r?\n/);
-const mask = l => l.replace(/mailto:[^;:\s]+/gi, 'mailto:<addr>').replace(/[^\s<>"';:]+@[^\s<>"';:]+/g, '<addr>');
+const redact = makeRedact(USERNAME);
 const sleep = s => new Promise(r => setTimeout(r, s * 1000));
 const ICS = 'text/calendar; charset=utf-8';
 const ok2 = s => s >= 200 && s < 300;
@@ -194,7 +194,7 @@ try {
   if (m.status !== 201) throw new Error('no temporary calendar');
   made = true;
   for (const c of CASES) {
-    try { await runCase(c); } catch (e) { c.error = mask(String(e?.message ?? e)); }
+    try { await runCase(c); } catch (e) { c.error = redact(e?.message ?? e); }
   }
 } finally {
   if (made) {
@@ -254,13 +254,13 @@ if (made) {
   const deadline = Date.now() + TIMEOUT_S * 1000;
   console.log(`polling for bounces (timeout ${TIMEOUT_S}s, then ${GRACE_S}s grace)`);
   for (;;) {
-    try { await poll(); } catch (e) { console.log(`poll error: ${mask(String(e?.message ?? e))}`); }
+    try { await poll(); } catch (e) { console.log(`poll error: ${redact(e?.message ?? e)}`); }
     if (controlsIn() || Date.now() >= deadline) break;
     await sleep(POLL_S);
   }
   console.log(`controls arrived before grace: ${controlsIn() ? 'yes' : 'no'}; waiting ${GRACE_S}s`);
   await sleep(GRACE_S);
-  try { await poll(); } catch (e) { console.log(`poll error: ${mask(String(e?.message ?? e))}`); }
+  try { await poll(); } catch (e) { console.log(`poll error: ${redact(e?.message ?? e)}`); }
 
   for (const c of CASES) {
     console.log(`\n${c.label} (${c.note})`);
@@ -274,7 +274,7 @@ if (made) {
     const isControl = c.label === 'O1' || c.label === 'A1';
     const methods = [];
     for (const s of b) {
-      try { methods.push(await originalCalendar(s.email)); } catch (e) { methods.push(`unread (${mask(String(e?.message ?? e))})`); }
+      try { methods.push(await originalCalendar(s.email)); } catch (e) { methods.push(`unread (${redact(e?.message ?? e)})`); }
     }
     console.log(`  RESULT ${c.label} bounces: ${b.length}${b.length === 0 && !isControl ? ` (control arrived: ${control ? 'yes' : 'no'})` : ''}${methods.length ? ' - ' + methods.join(', ') : ''}`);
   }

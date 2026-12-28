@@ -272,9 +272,12 @@ export function describeReminder(reminder: CalendarReminder): string {
   return `${how} ${reminder.amount} ${unit} ${reminder.when}${edge === 'end' ? ' the end' : ''}${mark}`;
 }
 
+/** The lines that say which stored copy of a reminder this is, or that it was dismissed, not what it does. */
+export const REMINDER_COPY_PROPERTIES: ReadonlySet<string> = new Set(['UID', 'X-JMAP-ID', 'ACKNOWLEDGED']);
+
 // Properties a reminder this server writes, or the Fastmail client writes, can carry without
 // meaning anything this server would lose the ability to restore.
-const PLAIN_PROPERTIES = new Set(['ACTION', 'TRIGGER', 'UID', 'X-JMAP-ID', 'X-JMAP-DEFAULT-ALARM', 'DESCRIPTION', 'SUMMARY', 'ACKNOWLEDGED', 'ATTENDEE']);
+const PLAIN_PROPERTIES = new Set([...REMINDER_COPY_PROPERTIES, 'ACTION', 'TRIGGER', 'X-JMAP-DEFAULT-ALARM', 'DESCRIPTION', 'SUMMARY', 'ATTENDEE']);
 
 interface PropertyLine { name: string; params: string[]; value: string }
 

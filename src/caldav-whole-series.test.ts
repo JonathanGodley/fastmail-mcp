@@ -209,6 +209,29 @@ describe('update_calendar_event series: a field change', () => {
     assert.deepEqual(blocks.map(b => b.filter(l => l.startsWith('TRIGGER'))), [['TRIGGER;RELATED=START:-PT2H'], ['TRIGGER;RELATED=START:-PT30M', 'TRIGGER;RELATED=START:-PT45M'], ['TRIGGER;RELATED=START:-PT2H']]);
   });
 
+  it('an edited occurrence whose email reminder goes to someone else than the series\' does keeps its reminders', async () => {
+    const mailed = (who: string) => [...ALARM, 'BEGIN:VALARM', 'UID:mail-1', 'TRIGGER;RELATED=START:-P1D', 'ACTION:EMAIL', `ATTENDEE:mailto:${who}@example.com`, 'END:VALARM'];
+    const plain = swapped(SERIES.filter(l => !ALARM.includes(l)), {});
+    const same = swapped(OWN, { RECURRENCE: at('RECURRENCE-ID', '20270218T090000') });
+    const stored = record([inserted(plain, ...mailed('ann')), inserted(OWN, ...mailed('bob')), inserted(same, ...mailed('ann'))]);
+    const { blocks } = await changeAll(stored, { reminders: [{ amount: 2, unit: 'hours' }], replaceReminders: true });
+    const [series, own] = [['TRIGGER;RELATED=START:-P1D', 'TRIGGER;RELATED=START:-PT2H'], ['TRIGGER;RELATED=START:-PT15M', 'TRIGGER;RELATED=START:-P1D']];
+    assert.deepEqual(blocks.map(b => b.filter(l => l.startsWith('TRIGGER'))), [series, own, series]);
+  });
+
+  it('new reminders reach an edited occurrence whose own copy of the series\' reminder was dismissed, or has another id', async () => {
+    const mail = (...own: string[]) => ['BEGIN:VALARM', 'TRIGGER;RELATED=START:-P1D', 'ACTION:EMAIL', 'ATTENDEE:mailto:ann@example.com', ...own, 'END:VALARM'];
+    const popup = (...own: string[]) => ['BEGIN:VALARM', 'TRIGGER;RELATED=START:-P1D', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', ...own, 'END:VALARM'];
+    const bare = (block: string[]) => block.filter(l => !ALARM.includes(l));
+    for (const alarm of [mail, popup]) {
+      for (const own of [['UID:one', 'X-JMAP-ID:one', 'ACKNOWLEDGED:20270127T000000Z'], ['UID:two', 'X-JMAP-ID:one'], ['UID:two', 'X-JMAP-ID:two']]) {
+        const stored = record([inserted(bare(SERIES), ...alarm('UID:one', 'X-JMAP-ID:one')), inserted(bare(OWN), ...alarm(...own))]);
+        const { blocks } = await changeAll(stored, { reminders: [{ amount: 2, unit: 'hours' }], replaceReminders: true });
+        assert.deepEqual(blocks.map(b => b.includes('TRIGGER;RELATED=START:-PT2H')), [true, true], `${alarm()[2]} ${own.join()}`);
+      }
+    }
+  });
+
   it('new reminders end the calendar\'s defaults on the blocks that take them, and on no other', async () => {
     const FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
     const flags = (blocks: string[][]) => blocks.map(b => b.find(l => l.startsWith('X-JMAP-USEDEFAULTALERTS'))?.split(':')[1]);
@@ -217,7 +240,9 @@ describe('update_calendar_event series: a field change', () => {
     const { client, puts } = makeServer(record([series, follower, own]));
     const said = updateCalendarEventContent(await accepted(client.updateCalendarEvent(UID, { series: true, ...fields })), '')[0].text;
     assert.match(said, /The series no longer follows its calendar's default reminders: its reminders are now the ones stored on it\./);
-    assert.deepEqual(flags(eventBlocks(puts[0].calendarObject.data as string)), ['FALSE', 'FALSE', 'TRUE']);
+    assert.deepEqual(flags(eventBlocks(puts[0].calendarObject.data as string)), [undefined, undefined, 'TRUE']);
+    const none = (await changeAll(record([series, follower, own]), { reminders: [], replaceReminders: true })).blocks;
+    assert.deepEqual([flags(none), none.map(b => b.includes('BEGIN:VALARM'))], [[undefined, undefined, 'TRUE'], [false, false, OWN.includes('BEGIN:VALARM')]]);
     assert.equal(puts[0].headers?.['X-Cyrus-rewrite-usedefaultalerts'], 'F');
     // Without a change of the reminders themselves the defaults go on, whatever else changes.
     assert.deepEqual(flags((await changeAll(record([series, follower, own]), { title, reminders: [{ amount: 15, unit: 'minutes' }] })).blocks), ['TRUE', 'TRUE', 'TRUE']);
@@ -594,6 +619,41 @@ describe('update_calendar_event series: a move', () => {
       const kept = await changeAll(record([series(), edited], []), both);
       assert.ok(kept.blocks[1].includes(tokyo('RECURRENCE-ID', '20111230T090000')), `${rule} ${clock} ${kept.blocks[1].join()}`);
     }
+  });
+
+  describe('a series moved, with an edited occurrence of a day its zone skipped', () => {
+    // Samoa had no 30 December 2011. Each record, and what the move leaves, is as the web app stores it.
+    const apia = (name: string, clock: string) => `${name};TZID=Pacific/Apia:${clock}`;
+    async function timesAfter(seriesClock: string, [start, name]: [string, string], to: UpdateEventFields) {
+      const alarm = (text: string) => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT1H', 'UID:alarm-apia', `DESCRIPTION:${text}`, 'END:VALARM'];
+      const block = (title: string, startsAt: string, ...lines: string[]) => vevent(apia('DTSTART', startsAt), 'DURATION:PT1H', ...lines,
+        'DESCRIPTION:', 'TRANSP:OPAQUE', 'STATUS:CONFIRMED', 'SEQUENCE:3', `SUMMARY:${title}`, ...alarm(title));
+      const stored = [block('Planning', `20111223T${seriesClock}`, 'RRULE:FREQ=WEEKLY'), block('Planning edited', start, apia('RECURRENCE-ID', name))];
+      const { blocks } = await changeAll(record(stored, []), { ...to, timeZone: 'Pacific/Apia' });
+      return blocks.map(lines => lines.filter(line => /^(DTSTART|RECURRENCE-ID)[;:]/.test(line)).sort());
+    }
+
+    it('takes one still at its own start along', async () => {
+      assert.deepEqual(await timesAfter('090000', ['20111230T090000', '20111230T090000'], { start: '2011-12-23T10:00:00', end: '2011-12-23T11:00:00' }),
+        [[apia('DTSTART', '20111223T100000')], [apia('DTSTART', '20111230T100000'), apia('RECURRENCE-ID', '20111230T100000')]]);
+    });
+
+    it('leaves one moved to the next day, at the same moment, where it was put', async () => {
+      assert.deepEqual(await timesAfter('100000', ['20111231T100000', '20111230T100000'], { start: '2011-12-23T11:00:00', end: '2011-12-23T12:00:00' }),
+        [[apia('DTSTART', '20111223T110000')], [apia('DTSTART', '20111231T100000'), apia('RECURRENCE-ID', '20111230T110000')]]);
+    });
+
+    const dayEarlier = { start: '2011-12-22T11:00:00', end: '2011-12-22T12:00:00', moveSeriesTo: true };
+
+    it('takes one still at its own start to the day before with it', async () => {
+      assert.deepEqual(await timesAfter('110000', ['20111230T110000', '20111230T110000'], dayEarlier),
+        [[apia('DTSTART', '20111222T110000')], [apia('DTSTART', '20111229T110000'), apia('RECURRENCE-ID', '20111229T110000')]]);
+    });
+
+    it('leaves one at a time of its own where it was put, when the series goes to the day before', async () => {
+      assert.deepEqual(await timesAfter('110000', ['20111231T100000', '20111230T110000'], dayEarlier),
+        [[apia('DTSTART', '20111222T110000')], [apia('DTSTART', '20111231T100000'), apia('RECURRENCE-ID', '20111229T110000')]]);
+    });
   });
 
   it('timeZone naming the series\' own zone only says how to read the times, and the stored spelling stays', async () => {
@@ -1338,7 +1398,7 @@ describe('update_calendar_event series: between all-day and timed', () => {
       assert.deepEqual(blocks.map(reminding), Array(3).fill([DEFAULTS]));
       assert.ok(blocks.every(b => !b.includes('BEGIN:VALARM')));
       const [said, data] = updateCalendarEventContent(result, '');
-      assert.match(said.text, / Every occurrence now has the calendar's default reminders for all-day events, in place of: pop-up 40 minutes before; pop-up 5 hours before; pop-up reminder this server cannot write \(-PT90S\)\.$/);
+      assert.match(said.text, / Every occurrence now has the calendar's default reminders for all-day events \(for timed events on 1 edited occurrence stored with a time\), in place of: pop-up 40 minutes before; pop-up 5 hours before; pop-up reminder this server cannot write \(-PT90S\)\.$/);
       assert.deepEqual(JSON.parse(data.text), { removedReminders: [alarm('-PT40M'), alarm('-PT5H', 'alarm-2'), alarm('-PT90S', 'alarm-3')].map(a => a.join('\r\n')) });
     });
 
@@ -1466,12 +1526,72 @@ describe('update_calendar_event series: between all-day and timed', () => {
     });
   });
 
-  it('is refused by the end alone, and on a floating series', async () => {
+  describe('a floating series', () => {
+    const floating = (start: string, rule: string, ...more: string[]) => vevent(`DTSTART:${start}`, 'DURATION:PT1H', `RRULE:${rule}`, 'SUMMARY:Stocktake', 'TRANSP:OPAQUE', 'SEQUENCE:3', ...more);
+    const edited = (named: string, start: string, length: string, ...more: string[]) => vevent(`RECURRENCE-ID:${named}T110000`, start, length, 'TRANSP:OPAQUE', 'SEQUENCE:3', ...more);
+
+    it('is made all-day as the web app makes it, on its own dates', async () => {
+      const lastMonday = floating('20120625T090000', 'FREQ=MONTHLY;BYDAY=-1MO', DEFAULTS, ...alarm('-PT10M', 'alarm-9', 'X-JMAP-DEFAULT-ALARM;VALUE=BOOLEAN:TRUE'));
+      const { blocks, result } = await changeAll(record([lastMonday], []), { start: '2012-06-25' });
+      assert.deepEqual(times(blocks[0]), [day('DTSTART', '20120625'), 'DURATION:P1D', 'RRULE:FREQ=MONTHLY;BYDAY=-1MO', 'TRANSP:TRANSPARENT']);
+      assert.deepEqual(reminding(blocks[0]), [DEFAULTS]);
+      assert.ok(blocks[0].includes('SEQUENCE:4'));
+      const said = updateCalendarEventContent(result, '')[0].text;
+      assert.ok(said.includes(' Every occurrence is now all-day and shown as free. The first start was 2012-06-25T09:00:00. The series\' length changed from 1 hour to 1 day. '), said);
+      assert.doesNotMatch(said, /time zone|another date|in place of/);
+    });
+
+    it('has its deleted and edited occurrences go with it as a zoned series does', async () => {
+      const series = floating('20270118T110000', 'FREQ=WEEKLY;UNTIL=20270301T235959Z', 'EXDATE:20270201T110000', ...alarm('-PT40M'));
+      const { blocks, result } = await changeAll(record([
+        series,
+        edited('20270125', 'DTSTART:20270125T110000', 'DURATION:PT1H', 'SUMMARY:Own title'),
+        edited('20270208', 'DTSTART:20270209T123000', 'DURATION:PT1H', ...alarm('-PT5H', 'alarm-2')),
+        edited('20270215', 'DTSTART:20270215T110000', 'DURATION:PT2H'),
+        edited('20270222', 'DTSTART;TZID=America/New_York:20270222T200000', 'DURATION:PT1H'),
+      ]), toDays);
+      assert.deepEqual(blocks.map(times), [
+        [day('DTSTART', '20270118'), 'DURATION:P1D', day('EXDATE', '20270201'), 'RRULE:FREQ=WEEKLY;UNTIL=20270301T000000Z', 'TRANSP:TRANSPARENT'],
+        [day('DTSTART', '20270125'), 'DURATION:P1D', day('RECURRENCE-ID', '20270125'), 'TRANSP:TRANSPARENT'],
+        ['DTSTART:20270209T123000', 'DURATION:P1D', day('RECURRENCE-ID', '20270208'), MARK, 'TRANSP:TRANSPARENT'],
+        ['DTSTART:20270215T000000', 'DURATION:PT2H', day('RECURRENCE-ID', '20270215'), MARK, 'TRANSP:TRANSPARENT'],
+        ['DTSTART:20270222T200000', 'DURATION:P1D', day('RECURRENCE-ID', '20270222'), MARK, 'TRANSP:TRANSPARENT'],
+      ]);
+      assert.deepEqual(blocks.map(reminding), Array(5).fill([DEFAULTS]));
+      assert.deepEqual(result.series?.length, { before: '1 hour', after: '1 day', keepOwn: 1 });
+      assert.equal(result.series?.ruleEnd, undefined);
+      // The one in New York was listed on the next day, on the configured clock.
+      assert.deepEqual(result.series?.switched?.redated, [{ of: '2027-02-22T11:00:00', start: '2027-02-22' }]);
+      assert.match(updateCalendarEventContent(result, '')[0].text, / in place of: pop-up 40 minutes before; pop-up 5 hours before\./);
+    });
+
+    it('puts no occurrence on a neighbouring day, whatever the configured zone and its clocks do', async () => {
+      const late = record([floating('20270331T233000', 'FREQ=DAILY;COUNT=9', 'EXDATE:20270404T233000')], []);
+      for (const zone of [SYDNEY, 'America/Los_Angeles', 'Pacific/Kiritimati']) {
+        setDefaultTimezone(zone);
+        try {
+          const { blocks, result } = await changeAll(late, { start: '2027-03-31' });
+          assert.deepEqual(times(blocks[0]), [day('DTSTART', '20270331'), 'DURATION:P1D', day('EXDATE', '20270404'), 'RRULE:FREQ=DAILY;COUNT=9', 'TRANSP:TRANSPARENT'], zone);
+          assert.equal(result.series?.switched?.otherDates, undefined);
+        } finally { setDefaultTimezone(SYDNEY); }
+      }
+    });
+
+    it('goes to another date only with moveSeriesTo, and its refusal names no time zone', async () => {
+      const weekly = record([floating('20270118T110000', 'FREQ=WEEKLY;BYDAY=MO', 'EXDATE:20270201T110000')], []);
+      await refusesAll(weekly, { start: '2027-01-20' }, /its first occurrence starts at 2027-01-18T11:00:00, and the start passed is on another date\. start and end are/);
+      const { blocks, result } = await changeAll(weekly, { start: '2027-01-20', moveSeriesTo: true });
+      assert.deepEqual(times(blocks[0]), [day('DTSTART', '20270120'), 'DURATION:P1D', day('EXDATE', '20270203'), 'RRULE:FREQ=WEEKLY;BYDAY=MO,WE', 'TRANSP:TRANSPARENT']);
+      assert.equal(result.series?.move?.from, '2027-01-18T11:00:00');
+    });
+  });
+
+  it('is refused by the end alone, and values passed back are no switch', async () => {
     await refusesAll(record([TIMED]), { end: '2027-01-19' }, /it is timed and the end passed is a date alone\. To make every occurrence all-day, pass start as well\. Nothing/);
     await refusesAll(record([DAYS], []), { end: '2027-01-18T10:00:00' }, /it is all-day and the end passed is a time\. To make every occurrence timed, pass start as well\. Nothing/);
     await refusesAll(record([TIMED]), { ...toDays, end: '2027-01-18T12:00:00' }, /all-day/);
     const floating = record([vevent('DTSTART:20270118T110000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3')], []);
-    await refusesAll(floating, toDays, /its times have no time zone, and this server does not make such a series all-day\. Make this change in Fastmail\. Nothing/);
+    await refusesAll(floating, { end: '2027-01-19' }, /it is timed and the end passed is a date alone\. To make every occurrence all-day, pass start as well\. Nothing/);
     const same = { start: '2027-01-18T11:00:00', end: '2027-01-18T12:00:00' };
     assert.deepEqual((await accepted(makeServer(floating).client.updateCalendarEvent(UID, { series: true, ...same }))).unchanged, { of: 'series' });
   });
@@ -1499,7 +1619,7 @@ describe('update_calendar_event series: between all-day and timed', () => {
       firstStart: { before: '2027-01-18T11:00:00', after: '2027-01-18' }, length: { before: '1 hour', after: '1 day' },
       switched: { to: 'all-day', from: '2027-01-18T11:00:00', transparency: 'free', byDefault: true, edited: [{ of: '2027-02-08T11:00:00', start: '2027-02-08' }] },
     });
-    assert.deepEqual(plan.reminders, { added: [], removed: [{ amount: 40, unit: 'minutes', when: 'before', action: 'display' }], defaultsFor: 'all-day' });
+    assert.deepEqual(plan.reminders, { added: [], removed: [{ amount: 40, unit: 'minutes', when: 'before', action: 'display' }], defaultsFor: 'all-day', keptTimed: 1 });
   });
 
   it('from midnight, which leaves the clock as it was, still changes every name and the rule\'s end, and still refuses a rule with times of its own', async () => {

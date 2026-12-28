@@ -41,7 +41,7 @@ Release notes AND the git tag annotation message are consumer-facing: describe e
 
 ## Match the Fastmail web app
 
-Where a tool does something the Fastmail web app also does, it does it the way the app does: the same mail goes out, and the same records are written. Measure what the app does before choosing a default or a behaviour, and never derive it from the RFCs or the server alone. A departure from the app needs the operator's ruling.
+Where a tool does something the Fastmail web app also does, it does it the way the app does: the same mail goes out, and the same records are written. Measure what the app does before choosing a default or a behaviour, and never derive it from the RFCs or the server alone. Where what the app or the server does has not been measured, measure it and match it; an unmeasured case is not refused and filed, and is not put to the operator as a choice. A departure from the app needs the operator's ruling.
 
 ## Where design rationale lives
 
