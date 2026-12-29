@@ -1885,8 +1885,8 @@ const shownStart = (block: string, configuredZone: string): string => {
 };
 
 /** A block's start as a listing shows it. `key`, where it is, holds a clock with no zone as if it were UTC, which only the block says. */
-const displayStart = (key: OccurrenceKey, block: string, { frame }: OccurrenceSeries, configuredZone: string): string =>
-  (isOnFloatingTime(block) || (frame === 'floating' && !startsOnADate(block)) ? shownStart(block, configuredZone) : displayOccurrence(key, configuredZone));
+const displayStart = (key: OccurrenceKey, block: string, configuredZone: string): string =>
+  (isOnFloatingTime(block) ? shownStart(block, configuredZone) : displayOccurrence(key, configuredZone));
 
 /**
  * Where an occurrence edited on its own now is, as a listing shows it, where that is not the start
@@ -1896,7 +1896,7 @@ const displayStart = (key: OccurrenceKey, block: string, { frame }: OccurrenceSe
  */
 function movedTo({ resolved, block, editedAt, currentStart, series }: ProvenOccurrence, configuredZone: string): { now?: string } {
   if (editedAt === undefined) return {};
-  const now = displayStart(currentStart, block, series, configuredZone);
+  const now = displayStart(currentStart, block, configuredZone);
   return now === resolved.display ? {} : { now };
 }
 
@@ -11395,7 +11395,7 @@ export class CalDAVCalendarClient {
     if (startSide || endSide) data = inListedOrder(removeOrphanedVTimezones(regenerateVTimezones(data, lineEnding, 'as-forever')), configuredZone);
 
     const newStart = blockStart(block, true)!;
-    const shownNewStart = displayStart(newStart, block, proven.series, configuredZone);
+    const shownNewStart = displayStart(newStart, block, configuredZone);
     if (startSide) {
       const nameAt = (all: string[]) => (at: number) => parseAllICalProperties(all[at], 'RECURRENCE-ID')[0];
       const was = unlistedInAnyOrder(stored, configuredZone).map(nameAt(stored));
@@ -11416,9 +11416,8 @@ export class CalDAVCalendarClient {
       const there = await this.expandAround(client, match, [newStart], proven.series.start, configuredZone);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
       // The server's expansion holds one occurrence at any instant; the rest must come from the record.
-      const placed = expandedStart(block, true) ?? newStart;
       const others = [...there.shown].filter(([key]) => key !== targetKey);
-      const sharing = others.filter(([, shown]) => startsTogether(expandedStart(shown, isFloating), placed)).map(([key]) => key);
+      const sharing = others.filter(([, shown]) => startsTogether(expandedStart(shown, isFloating), newStart)).map(([key]) => key);
       const recovered = new Set(hiddenOccurrences(data, configuredZone).map(({ key }) => key));
       const onOneClock = sharesClock(block, shownNewStart, proven.series, stored, configuredZone);
       const told = others.filter(([key, shown]) => onOneClock(key, shown) ?? sharing.includes(key)).map(([key]) => key);

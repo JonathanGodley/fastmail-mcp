@@ -103,6 +103,19 @@ describe('a listing of a series with one occurrence on floating time', () => {
     assert.deepEqual(await listed(serve([SERIES, ...copies, over], { shows: all => [...all, own] }), '2027-01-28'), [[FOURTH, FOURTH, 'Planning', undefined]]);
   });
 
+  it('has one row for each of two of them', async () => {
+    const next = edited(at('RECURRENCE-ID', '20270129T130000'), 'DTSTART:20270129T130000', 'Next');
+    assert.deepEqual(await listed(serve([DAILY, SAME, next], { starts: DAYS }), '2027-01-28', '2027-01-29'),
+      [[FOURTH, FOURTH, 'Offsite', true], ['2027-01-29T13:00:00', '2027-01-29T13:00:00', 'Next', true]]);
+  });
+
+  it('keeps what the server lists of an occurrence that is not on floating time, and one with no start', async () => {
+    const zoned = edited(at('RECURRENCE-ID', '20270204T130000'), at('DTSTART', '20270204T150000'), 'Zoned');
+    const extra = [vevent('RECURRENCE-ID:20270204T020000Z', 'DTSTART:20270204T020000Z', 'DTEND:20270204T030000Z', 'SUMMARY:Planning'), vevent('RECURRENCE-ID:20270211T020000Z', 'SUMMARY:Bare')];
+    const rows = await listed(serve([SERIES, SAME, zoned], { shows: all => [...all, ...extra] }), '2027-02-04');
+    assert.deepEqual(rows.map(([, , title]) => title).sort(), ['Bare', 'Planning', 'Zoned']);
+  });
+
   it('has the series\' row where the server gives the record as it is stored', async () => {
     const first = edited(at('RECURRENCE-ID', '20270107T130000'), 'DTSTART:20270107T130000');
     for (const carries of ['RRULE:FREQ=WEEKLY', at('RDATE', '20270128T130000')]) {
@@ -147,7 +160,7 @@ describe('a listing of a series with one occurrence on floating time', () => {
 
   it('keeps what the server lists where the series is on floating time itself', async () => {
     const floating = SERIES.map(line => line.replace(at('DTSTART', '20270107T130000'), 'DTSTART:20270107T130000'));
-    const away = edited('RECURRENCE-ID:20270128T130000', 'DTSTART:20270203T130000');
+    const away = edited('RECURRENCE-ID:20270128T130000', 'DTSTART:20270103T130000');
     const original = vevent('RECURRENCE-ID:20270128T130000Z', 'DTSTART:20270128T130000Z', 'DTEND:20270128T140000Z', 'SUMMARY:Planning');
     assert.deepEqual(await listed(serve([floating, away], { shows: () => [original] }), '2027-01-28'), [[FOURTH, FOURTH, 'Planning', true]]);
   });
@@ -415,6 +428,22 @@ describe('an occurrence on floating time moved to where another is', () => {
     // Midnight, where the other is all-day.
     const allDay = edited(at('RECURRENCE-ID', '20270129T090000'), 'DTSTART;VALUE=DATE:20270130').map(line => line.replace('PT1H', 'P1D'));
     assert.equal((await change([NINE, float(), allDay], { occurrence: TARGET, start: '2027-01-30T00:00:00' }, { starts })).result.sharesStart, true);
+  });
+
+  it('shares one with another in the second pass of an hour that comes twice', async () => {
+    // 16:30 in UTC on the 3rd is the second 2:30 in Sydney on the 4th.
+    const second = edited(at('RECURRENCE-ID', '20270405T090000'), 'DTSTART:20270403T163000Z', 'Second');
+    const { result } = await change([NINE, float('20270404T090000', '20270404'), second], { occurrence: '2027-04-04T09:00:00', start: '2027-04-04T02:30:00' }, { starts: clocks(FIRST, 120, 1, 'T090000') });
+    assert.equal(result.sharesStart, true);
+  });
+
+  it('shares none with one the server lists at no time that can be read', async () => {
+    // The server gives every time in UTC, where 6:00 on the 28th is 17:00 in Sydney.
+    for (const start of ['20270230T060000Z', '20270128T060000']) {
+      const odd = vevent('RECURRENCE-ID:20270129T220000Z', `DTSTART:${start}`, 'SUMMARY:Odd');
+      const { result } = await change([NINE, float()], { occurrence: TARGET, start: '2027-01-28T17:00:00' }, { starts, shows: all => [...all, odd] });
+      assert.equal(result.sharesStart, undefined);
+    }
   });
 
   it('is refused where the rule cannot be stepped to the other, with what the two share', async () => {

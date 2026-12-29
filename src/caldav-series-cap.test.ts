@@ -116,16 +116,23 @@ describe('CalDAVCalendarClient.getCalendarEvents caps how dense one series may b
     const stored = ['BEGIN:VCALENDAR', vevent('DTSTART;TZID=Australia/Sydney:20270301T130000', 'RRULE:FREQ=DAILY', 'SUMMARY:Dose'),
       vevent(`RECURRENCE-ID;${sydney}`, 'DTSTART:20270308T130000', 'SUMMARY:Floating'), 'END:VCALENDAR'].join('\r\n');
     /** `others` occurrences beside the floating one, which the server lists with its original. */
-    const list = async (others: number, multiGet?: () => Promise<never>) => {
+    let reads = 0;
+    const list = async (others: number, multiGet?: () => Promise<never>, url: string | null = '/w-dose.ics') => {
       const both = ['020000Z', '130000Z'].map(clock => vevent('RECURRENCE-ID:20270308T020000Z', `DTSTART:20270308T${clock}`, 'SUMMARY:Dose'));
       const data = expandedBlob('dose@fm', 'Dose', others).replace('END:VCALENDAR', [...both, 'END:VCALENDAR'].join('\r\n'));
-      const client = clientOver({ '/cal/work/': [{ data, url: '/w-dose.ics' }] });
+      const client = clientOver({ '/cal/work/': [{ data, url: url! }] });
       (client as any).client.calendarMultiGet = multiGet
-        ?? (async (p: { objectUrls: string[] }) => p.objectUrls.map(href => ({ href, props: { getetag: '"e1"', calendarData: { _cdata: stored } } })));
+        ?? (async (p: { objectUrls: string[] }) => { reads++; return p.objectUrls.map(href => ({ href, props: { getetag: '"e1"', calendarData: { _cdata: stored } } })); });
       return client.getCalendarEvents(undefined, 1, WINDOW_START, WINDOW_END);
     };
     const { total } = await list(CALENDAR_MAX_OCCURRENCES_PER_SERIES - 1).catch((err: Error) => assert.fail(`refused: ${err.message}`));
     assert.equal(total, CALENDAR_MAX_OCCURRENCES_PER_SERIES);
+    assert.equal(reads, 2);
+    // Read once at the most a listing takes, and never where there is no url to read by.
+    await list(CALENDAR_MAX_OCCURRENCES_PER_SERIES - 2);
+    assert.equal(reads, 3);
+    await assert.rejects(() => list(CALENDAR_MAX_OCCURRENCES_PER_SERIES - 1, undefined, null), new RegExp(`expands to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences`));
+    assert.equal(reads, 3);
     await assert.rejects(() => list(CALENDAR_MAX_OCCURRENCES_PER_SERIES), new RegExp(`expands to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences`));
     await assert.rejects(() => list(CALENDAR_MAX_OCCURRENCES_PER_SERIES - 1, async () => { throw new Error('offline'); }), new RegExp(`expands to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences`));
   });
