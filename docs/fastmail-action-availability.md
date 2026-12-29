@@ -1341,13 +1341,33 @@ name `DEFAULT_TASK_CALENDAR_NAME`. The only other entries were the scheduling in
 1500000279841, read 19 November 2026) says the backend supports `VTODO` and `VJOURNAL` for a
 compatible CalDAV client, that this is not thoroughly tested, and that there is no frontend support.
 
-**So what a Fastmail task collection declares is `unmeasured`.** The account measured had none to
-read.
+**A task collection a client makes itself declares `VTODO`, and works. Measured on 30 December 2026**
+by `scripts/probes/calendar-vtodo-write.probe.mjs`: raw CalDAV over bare `fetch`, one account, one
+run, in a scratch collection deleted afterwards.
 
-**Dated, not permanent.** One account, one day. A task list that a CalDAV to-do app creates later
-would change the answer, so re-run the probe rather than cite this as settled. **What it does not
-cover** is any other account, and a task collection renamed away from `DEFAULT_TASK_CALENDAR_NAME`:
-none was identifiable here, so whether such a collection still declares `VTODO` was not measured.
+- `MKCALENDAR` with a `supported-calendar-component-set` of `VTODO` alone was accepted (`201`), and
+  the collection then declared exactly `VTODO`. So the component set tells such a collection from an
+  event calendar.
+- A `VTODO` with a `DUE` carrying a `TZID` and no `VTIMEZONE` was stored (`201`) and read back with
+  every sent line unchanged and none added: the server supplied no `VTIMEZONE`.
+- A `PUT` with `If-Match` on the current ETag that set `STATUS:COMPLETED`, `COMPLETED` and
+  `PERCENT-COMPLETE:100` was accepted (`204`) and stored as sent. The same `PUT` under the ETag it
+  replaced was refused `412`.
+- A `calendar-query` with a `VTODO` comp-filter found the task and one with a `VEVENT` comp-filter
+  did not. A `time-range` inside the `VTODO` filter matched when it covered `DUE` and not a year
+  later; the window was a month wide, so the zone `DUE` was read in is not shown.
+- The collection's sync-token and ctag changed with each write, and a `sync-collection` `REPORT`
+  from each earlier token named the one changed resource.
+
+**Still `unmeasured`:** what a task collection made by a third-party to-do app declares, and one
+carrying the name `DEFAULT_TASK_CALENDAR_NAME`, since the account had neither when read; whether the
+display name sent on `MKCALENDAR` is stored as sent (the probe's comparison printed false, and the
+run cannot tell a changed name from a faulty comparison); a filter for open tasks against an open
+task; repeating tasks and alarms. Nothing here says what any Fastmail screen shows.
+
+**Dated, not permanent.** One account, and the write probe has run once. A task list that a CalDAV to-do app
+creates later would change what the read-only probe finds, so re-run it rather than cite this as
+settled.
 
 ## Authoring: what a reply prefills as recipients
 
