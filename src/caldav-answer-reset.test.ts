@@ -33,6 +33,7 @@ const [ann, bob, dan] = ['ann', 'bob', 'dan'].map(name => ({ email: `${name}@exa
 /** The sixth occurrence, renamed and left at its own time. */
 const RENAMED = vevent(at('RECURRENCE-ID', '20270211T090000'), at('DTSTART', '20270211T090000'), 'DURATION:PT1H', 'SUMMARY:Offsite', 'SEQUENCE:3');
 const FLOATING = SINGLE.map(line => line.replace(`;TZID=${SYDNEY}`, ''));
+const UTC = vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'SUMMARY:Once', 'SEQUENCE:3', ...PEOPLE);
 const NO_START = vevent('SUMMARY:Once', 'SEQUENCE:3', ...PEOPLE);
 const single = (...people: string[]) => inserted(SINGLE, ...people);
 const attendees = (block: string[]) => block.filter(line => line.startsWith('ATTENDEE'));
@@ -117,6 +118,18 @@ describe('a single event whose start changes', () => {
     const call = change([brisbane], { start: '2027-07-08T10:00:00', end: '2027-07-08T11:00:00', timeZone: 'Asia/Tokyo' });
     await expectLines(call, [RESET], 'two');
     assert.equal(property((await call).sent[0][0], 'DTSTART'), 'DTSTART;TZID=Asia/Tokyo:20270708T100000');
+  });
+
+  it('resets them where one stored in UTC is given the same moment in a time zone', async () => {
+    const call = change([UTC], { start: '2027-01-07T08:00:00', end: '2027-01-07T09:00:00', timeZone: 'Australia/Brisbane' });
+    await expectLines(call, [RESET], 'two');
+    assert.equal(property((await call).sent[0][0], 'DTSTART'), 'DTSTART;TZID=Australia/Brisbane:20270107T080000');
+  });
+
+  it('resets them where one stored in UTC gets another end alone, since its start is then written in a time zone', async () => {
+    const call = change([UTC], { end: '2027-01-07T12:00:00' });
+    await expectLines(call, [RESET], 'two');
+    assert.equal(property((await call).sent[0][0], 'DTSTART'), at('DTSTART', '20270107T090000'));
   });
 
   it('resets them on a floating event', () =>
@@ -252,15 +265,11 @@ describe('answers stay as stored', () => {
   it('when the stored start of a floating event is passed back beside another change', () =>
     expectLines(change([inserted(FLOATING, ...PEOPLE)], { start: '2027-01-07T09:00:00', title: 'New' }), [KEPT], 'none'));
 
-  it('when an event stored in UTC is given the same moment in a time zone', () =>
-    expectLines(change([vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'SUMMARY:Once', 'SEQUENCE:3', ...PEOPLE)],
-      { start: '2027-01-07T08:00:00', end: '2027-01-07T09:00:00', timeZone: 'Australia/Brisbane' }), [KEPT], 'none'));
-
-  it('when an event stored in UTC gets another end, though its start is then written in a time zone', async () => {
-    const utc = vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'SUMMARY:Once', 'SEQUENCE:3', ...PEOPLE);
-    const call = change([utc], { end: '2027-01-07T12:00:00' });
+  it('when a whole series stored in UTC gets another end, which leaves its start in UTC', async () => {
+    const utc = vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3', ...PEOPLE);
+    const call = change([utc], { series: true, end: '2027-01-07T10:30:00' }, { starts: ['20270106T220000Z', '20270113T220000Z'] });
     await expectLines(call, [KEPT], 'none');
-    assert.equal(property((await call).sent[0][0], 'DTSTART'), at('DTSTART', '20270107T090000'));
+    assert.equal(property((await call).sent[0][0], 'DTSTART'), 'DTSTART:20270106T220000Z');
   });
 
   it('when an event stored with no start gets another title', () =>
