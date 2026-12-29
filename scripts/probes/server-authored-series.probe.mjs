@@ -32,8 +32,8 @@
 //   read    What this server's list_calendar_events and get_calendar_event give for a record the web app
 //           left, above all an occurrence stored on a floating clock in a series stored in a time zone.
 //           For one, Fastmail's expansion gave two blocks under one RECURRENCE-ID, the replaced occurrence
-//           and the floating one (measured 2026-12-29). Unknown: whether the list then has one row or two,
-//           and whether a read of that occurrence gives the floating one.
+//           and the floating one (measured 2026-12-29). What the two tools gave for one is in README.md.
+//           The lookup behind get_calendar_event asks every calendar in the account, not only this one.
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -3650,7 +3650,16 @@ const shownRow = row => [
   `floating ${yesNo(row.floating)}`, `endFloating ${yesNo(row.endFloating)}`, ...(row.native ? [`native (${shownNative(row.native)})`] : []),
   `recurrenceId ${publishable(row.recurrenceId ?? 'none')}`, `isRecurring ${yesNo(row.isRecurring)}`,
   `rule ${yesNo(row.recurrenceRule ?? row.unparsedRecurrenceRule)}`,
+  ...['unresolvedTimeZone', 'unresolvedEndTimeZone'].filter(name => row[name] !== undefined).map(name => `${name} ${publishable(row[name])}`),
+  ...['malformedStructure', 'unreadable'].filter(name => row[name] !== undefined).map(name => `${name} ${yesNo(row[name])}`),
 ].join('  ');
+
+/** A tool's error, also without the ids and record names that `publishable` leaves when they are not quoted. */
+function shownError(message, { id, url } = {}) {
+  const known = [url, id].filter(Boolean).reduce((said, value) => said.replaceAll(value, '<id>'), message);
+  return scrubbed(known).replace(/[^\s"'<>()/]+\.ics\b/gi, '<id>').replace(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/gi, '<id>')
+    .replace(/\bmcp-146-[\w.%-]+/gi, '<id>').slice(0, 1000);
+}
 
 function shownRead({ start, end, floating, participants = [] }) {
   const having = wanted => participants.filter(({ status = 'NEEDS-ACTION' }) => status.toUpperCase() === wanted).length;
@@ -3658,46 +3667,83 @@ function shownRead({ start, end, floating, participants = [] }) {
     `participants: ${participants.length} (${having('ACCEPTED')} accepted, ${having('NEEDS-ACTION')} not answered)`;
 }
 
-/** The window's rows titled as `dump` wants them, or undefined when the list is refused. */
+/** The window's rows of every event with a row titled as `dump` wants, so that an occurrence given another
+ *  title is still counted; undefined when the list is refused. */
 async function appRows(client, calendarUrl) {
   const rows = [];
   for (let position = 0; position !== undefined;) {
     const answer = await callTool(client, 'list_calendar_events', { calendarId: calendarUrl, startDate: READ_FROM, endDate: READ_TO, limit: 100, position });
     if (answer.failed) {
-      check('list_calendar_events gave the window', false, publishable(answer.message));
+      check('list_calendar_events gave the window', false, shownError(answer.message));
       return undefined;
     }
-    rows.push(...jsonOf(answer.message).filter(({ title }) => /^mcp-146 app/i.test(title)));
+    rows.push(...jsonOf(answer.message));
+    // A line break inside the JSON is escaped, so these are the lines after it.
+    console.log(`"Note:" lines after the rows from position ${position}: ${answer.message.split('\n').filter(line => line.startsWith('Note:')).length}`);
     const next = /^[^\n]*? nextPosition: (\d+)/.exec(answer.message)?.[1];
     position = next && Number(next);
   }
-  check('list_calendar_events lists a row titled "MCP-146 app..."', rows.length > 0, `${rows.length} found from ${READ_FROM} to ${READ_TO}`);
-  return rows;
+  const wanted = new Set(rows.filter(({ title }) => /^mcp-146 app/i.test(title)).map(({ url }) => url));
+  check('list_calendar_events lists a row titled "MCP-146 app..."', wanted.size > 0, `${wanted.size} event(s) from ${READ_FROM} to ${READ_TO}`);
+  return rows.filter(({ url }) => wanted.has(url));
 }
 
-async function readRows(client, rows) {
-  const nameOfRow = ({ title, start }) => `${publishable(title)}, ${start?.slice(0, 10) ?? 'no start'}`;
-  const counts = new Map();
-  const refused = [];
-  let asked = 0;
+const isUnder = (calendarUrl, url) => {
+  const parent = new URL('.', abs(url)).href;
+  return isMinted(parent) && pathOf(parent) === pathOf(calendarUrl.replace(/\/*$/, '/'));
+};
+
+/** Read one row's occurrence and say which of `rivals`, the rows listed for it, the answer matches;
+ *  gives what went wrong, if anything. */
+async function readRow({ client, calendarUrl }, row, rivals) {
+  if (!isUnder(calendarUrl, row.url)) return 'its url is not in this calendar, so it was not read';
+  const answer = await callTool(client, 'get_calendar_event', { eventId: row.url, occurrence: row.recurrenceId });
+  if (answer.failed) {
+    console.log(`  error: ${shownError(answer.message, row)}`);
+    return 'get_calendar_event refused it';
+  }
+  const event = jsonOf(answer.message);
+  const matching = rivals.filter(rival => ['start', 'end', 'floating'].every(name => rival[name] === event[name]));
+  const numbers = matching.map(({ number }) => number).join(', ') || 'none';
+  console.log(`  ${shownRead(event)}`);
+  console.log(`  start, end and floating match this row: ${yesNo(matching.includes(row))}` +
+    (rivals.length > 1 ? `; of the ${rivals.length} rows for this occurrence, the read matches: ${numbers}` : ''));
+  return matching.length ? undefined : 'what get_calendar_event read matches no row listed for it';
+}
+
+/** `rows` in groups that share what `keyOfRow` gives. */
+function grouped(rows, keyOfRow) {
+  const groups = new Map();
+  for (const row of rows) groups.set(keyOfRow(row), [...(groups.get(keyOfRow(row)) ?? []), row]);
+  return groups;
+}
+
+async function readRows(context, listed) {
+  const rows = listed.map((row, i) => ({ ...row, number: i + 1 }));
+  // The first occurrence, unedited, has no recurrenceId.
+  const whenOf = ({ recurrenceId, start }) => recurrenceId ?? start ?? 'no start';
+  const occurrenceOf = row => JSON.stringify([row.url, whenOf(row)]);
+  const occurrences = grouped(rows, occurrenceOf);
+  const faults = [];
+  let reads = 0;
   for (const row of rows) {
-    counts.set(nameOfRow(row), (counts.get(nameOfRow(row)) ?? 0) + 1);
-    console.log(`\n${shownRow(row)}`);
+    console.log(`\nrow ${row.number}: ${shownRow(row)}`);
     if (row.recurrenceId === undefined) continue;
-    asked++;
-    const answer = await callTool(client, 'get_calendar_event', { eventId: row.id, occurrence: row.recurrenceId });
-    if (answer.failed) refused.push(`${nameOfRow(row)}, occurrence ${publishable(row.recurrenceId)}`);
-    console.log(`  ${answer.failed ? `error: ${publishable(answer.message.replaceAll(row.id, '<id>'))}` : shownRead(jsonOf(answer.message))}`);
+    reads++;
+    const fault = await readRow(context, row, occurrences.get(occurrenceOf(row)));
+    if (fault) faults.push(`row ${row.number}, ${publishable(row.title)}, occurrence ${publishable(row.recurrenceId)}: ${fault}`);
   }
 
   console.log('\nRows listed, by title and local date:');
-  for (const [name, count] of counts) console.log(`  ${name}: ${count}`);
+  const byDate = grouped(rows, ({ title, start }) => `${publishable(title)}, ${start?.slice(0, 10) ?? 'no start'}`);
+  for (const [name, { length }] of byDate) console.log(`  ${name}: ${length}`);
   console.log('');
-  const repeated = [...counts].filter(([, count]) => count !== 1);
-  for (const [name, count] of repeated) check(`${name}: exactly one row`, false, `${count} rows`);
-  if (!repeated.length) check('every title and date has exactly one row', true, `${counts.size} compared`);
-  for (const name of refused) check(`${name}: get_calendar_event read it`, false);
-  if (!refused.length) check('get_calendar_event read every row that has a recurrenceId', true, `${asked} read`);
+  const repeated = [...occurrences.values()].filter(({ length }) => length > 1);
+  check('no event has two rows under one recurrenceId', repeated.length === 0, `${occurrences.size} occurrence(s) compared`);
+  for (const same of repeated) console.log(`  rows ${same.map(({ number }) => number).join(', ')}: ${publishable(same[0].title)}, occurrence ${publishable(whenOf(same[0]))}`);
+  for (const fault of faults) check(fault, false);
+  if (!reads) console.log('No row has a recurrenceId, so nothing was read with get_calendar_event.');
+  else if (!faults.length) check('every read of a row with a recurrenceId matches a row listed for that occurrence', true, `${reads} read`);
 }
 
 async function runRead() {
@@ -3711,7 +3757,7 @@ async function runRead() {
     const isTaken = 'occurrence' in (tool?.inputSchema?.properties ?? {});
     check('the built server\'s get_calendar_event takes occurrence', isTaken, isTaken ? '' : 'no call was made: build a version that has it first');
     const rows = isTaken ? await appRows(client, calendarUrl) : undefined;
-    if (rows?.length) await readRows(client, rows);
+    if (rows?.length) await readRows({ client, calendarUrl }, rows);
   } finally {
     client.close();
   }
