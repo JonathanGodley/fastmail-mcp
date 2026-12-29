@@ -1115,13 +1115,14 @@ after its save. "Reset" is a line stored `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`, and 
 The organiser's own line stayed accepted in every case on a single event, and each save of one raised
 `SEQUENCE` by one.
 
-Another time zone is a change of start there even at the same moment. Web app, 2026-12-29, with two invented
-guests, each save read back over CalDAV:
+Another time zone or another clock is a change of start there even at the same moment. Web app,
+2026-12-29, with two invented guests, each save read back over CalDAV:
 
 | Event | Change | Guests before | Answers |
 | --- | --- | --- | --- |
 | Single | Australia/Sydney to Australia/Brisbane at the same date and clock, the same moment | both accepted | reset, `SEQUENCE` raised by one |
 | Single | 11:00 Australia/Brisbane to 10:00 Asia/Tokyo, the same moment | both accepted | reset, `SEQUENCE` raised by one |
+| Single | 2:30 to 3:30 in America/New_York on 2012-03-11, the same moment, since daylight saving skips 2:30 | both accepted | reset, `SEQUENCE` raised by one |
 | Single | one day later at the same time and zone | one tentative, one declined | reset |
 | Series with no end | "All occurrences", Australia/Sydney to Australia/Brisbane, the first at the same moment | both accepted | reset on the series' own block |
 | The same series, in Australia/Brisbane | one occurrence, "This event only", to Australia/Sydney at the same clock and moment | both accepted | reset on that occurrence's block, kept on the series' own |
@@ -1136,9 +1137,7 @@ table: it refuses the switch to floating time
 only the title of a single event changes.
 
 Not measurable in the app: a start stored in UTC and rewritten in a time zone at the same moment. This server
-keeps the answers there. Nor is a change of the clock alone at the same moment: a start stored at a clock that
-daylight saving skips, rewritten an hour later. This server resets the answers there, *inferred* from the
-cases above, where what is stored changes though the moment does not.
+keeps the answers there.
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
