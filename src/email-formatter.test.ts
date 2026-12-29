@@ -337,6 +337,12 @@ describe('simplifyEmail', () => {
     }
   });
 
+  it('reads a null address entry as unknown', () => {
+    const result = simplifyEmail({ id: 'e1', from: [null], to: [null, { email: 'a@example.com' }] });
+    assert.equal(result.from, 'unknown');
+    assert.deepEqual(result.to, ['unknown', 'a@example.com']);
+  });
+
   it('omits null/empty fields', () => {
     const result = simplifyEmail({ id: 'e15' });
     assert.equal(result.id, 'e15');

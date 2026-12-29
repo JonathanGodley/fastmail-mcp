@@ -279,16 +279,14 @@ function readRecipients(text: string, label: string, inEntry: boolean): Recipien
 
   // "bob@example.com <bob@example.com>" is how mail writes a name that is only the address.
   const recipients: string[] = [];
-  let collapsed = false;
   pieces.forEach((piece, i) => {
     const before = pieces[i - 1];
     const { email } = parseAddress(piece.text);
     if (before?.end === 'address' && piece.text.startsWith('<') && before.text.toLowerCase() === email.toLowerCase()) {
       recipients[recipients.length - 1] = email;
-      collapsed = true;
     } else recipients.push(piece.text);
   });
-  return { recipients, reread: collapsed || pieces.slice(0, -1).some((p) => inEntry || p.end !== ',') };
+  return { recipients, reread: pieces.slice(0, -1).some((p) => inEntry || p.end !== ',') };
 }
 
 function refuseRecipient(label: string, text: string, fault: string): never {
