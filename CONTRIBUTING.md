@@ -202,7 +202,7 @@ On an 8-core desktop a run opens with the whole suite once, which took 1 minute
 `src/caldav-client.ts`, December 2026). A cold `--all` run (about 15,700
 mutants) took 1 to 1.5 hours at 0.25 s a mutant; at 0.8 s, about 3.5 hours is
 an estimate, not a timing. The per-mutant times are at
-Stryker's default worker count, which is the cores less one, so expect each
+Stryker's default worker count, which is the cores less one (all of them at four or fewer), so expect each
 to take roughly three times as long at a third of the cores. They also depend on
 the file and on what else the machine is doing: the 140-mutant run above, at
 six workers beside other work, opened with 3 minutes 52 seconds of suite and
