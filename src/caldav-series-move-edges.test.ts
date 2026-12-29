@@ -79,12 +79,14 @@ describe('a repeat rule passed back for a series', () => {
     }
   });
 
-  it('is no change where a number is passed as text, or one value as a list or the other way round', async () => {
+  it('is no change where a number is passed as text, one value as a list, or a list as text', async () => {
     const cases: Array<[stored: string, recurrenceRule: UpdateEventFields['recurrenceRule']]> = [
       ['FREQ=MONTHLY;BYMONTHDAY=7', { frequency: 'monthly', byMonthDay: ['7'] }],
       ['FREQ=MONTHLY;BYMONTHDAY=7', { frequency: 'monthly', byMonthDay: '7' }],
       ['FREQ=MONTHLY;BYMONTHDAY=7,21', { frequency: 'monthly', byMonthDay: ['7', '21'] }],
+      ['FREQ=MONTHLY;BYMONTHDAY=7,21', { frequency: 'monthly', byMonthDay: '7,21' }],
       ['FREQ=YEARLY;BYMONTH=1', { frequency: 'yearly', byMonth: 'january' }],
+      ['FREQ=YEARLY;BYMONTH=1,7', { frequency: 'yearly', byMonth: 'january,july' }],
       ['FREQ=WEEKLY;INTERVAL=2', { frequency: ['weekly'], interval: [2] }],
     ];
     for (const [stored, recurrenceRule] of cases) {
