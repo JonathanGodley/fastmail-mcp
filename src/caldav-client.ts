@@ -1104,9 +1104,10 @@ function leftoversIn(answer: string[], record: string): Leftover[] {
   });
   const elsewhere = new Set(shown.filter(({ start, original }) => start !== original).map(({ name }) => name));
   return shown.flatMap(({ block, name, original, start }, at): Leftover[] => {
-    const own = edited.get(name) ?? [];
+    const own = edited.get(name);
+    if (!own?.some(isOnFloatingTime) || start !== original) return [];
     const starts = own.map(of => placed(expandedStart(of, true)));
-    if (!own.some(isOnFloatingTime) || start !== original || starts.includes(original)) return [];
+    if (starts.includes(original)) return [];
     if (hasICalProperty(block, 'RRULE') || hasICalProperty(block, 'RDATE')) return [];
     return [{ at, name: name!, isBesideEdited: elsewhere.has(name), starts }];
   });
@@ -1178,10 +1179,6 @@ function occurrenceContent(block: string, configuredZone: string, login: string,
     reminders: reminderState(block, login, true),
   };
 }
-
-/** `occurrenceContent` of a stored block, whose own start says whether its times have a zone. */
-const storedContent = (block: string, configuredZone: string, login: string, isFloating: boolean) =>
-  occurrenceContent(block, configuredZone, login, isFloating || isOnFloatingTime(block));
 
 const sameContent = (a: OccurrenceContent, b: OccurrenceContent) =>
   (Object.keys({ ...a, ...b }) as Array<keyof OccurrenceContent>).every(key => a[key] === b[key]);
@@ -6896,30 +6893,30 @@ async function readStoredRecords(
 }
 
 /**
- * `leftoversIn`, as a listing takes them: `dropped` by place, and `kept` as they are, for a date that
- * would have no row without one. An occurrence has its row where its edited block is in the answer
+ * `leftoversIn`, as a listing takes them: `all` as they are, and `dropped` by place, but for one whose
+ * date would have no row without it. An occurrence has its row where its edited block is in the answer
  * too, or `hiddenOccurrences` gives it, and needs none where it is before `windowStart`. One after the
- * window needs none either, but it starts at most 14 hours after its leftover, so a kept one is after
- * the caller's window too.
+ * window needs none either, but its leftover, if kept, is after the caller's window too. That rests on
+ * the measured rule that only one with the digits the series gave it leaves one, at most 14 hours earlier.
  */
-function sortedLeftovers(blocks: string[], record: string, configuredZone: string, windowStart: string): { dropped: Set<number>; kept: Set<string> } {
+function sortedLeftovers(blocks: string[], record: string, configuredZone: string, windowStart: string): { dropped: Set<number>; all: Set<string> } {
   const leftovers = leftoversIn(blocks, record);
   const hidden = new Set(leftovers.length === 0 ? [] : hiddenOccurrences(record, configuredZone).map(({ key }) => key));
   const isKept = ({ isBesideEdited, name, starts }: Leftover) => !isBesideEdited && !hidden.has(name) && !starts.every(start => start < Date.parse(windowStart));
   return {
     dropped: new Set(leftovers.filter(of => !isKept(of)).map(({ at }) => at)),
-    kept: new Set(leftovers.filter(isKept).map(({ at }) => blocks[at])),
+    all: new Set(leftovers.map(({ at }) => blocks[at])),
   };
 }
 
-/** In place, since the listing holds these rows already. Returns the leftovers kept. */
+/** In place, since the listing holds these rows already. Returns every leftover, those dropped too. */
 function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'>, record: string, configuredZone: string, windowStart: string): Set<string> {
-  const { dropped, kept } = sortedLeftovers(blocks, record, configuredZone, windowStart);
+  const { dropped, all } = sortedLeftovers(blocks, record, configuredZone, windowStart);
   for (const at of [...dropped].reverse()) {
     blocks.splice(at, 1);
     rows.splice(at, 1);
   }
-  return kept;
+  return all;
 }
 
 /** The blocks of one resource that `dropLeftovers` would keep; all of them where its stored record cannot be read. */
@@ -11460,7 +11457,9 @@ export class CalDAVCalendarClient {
     // Times this call did not write are expected where the server itself showed them.
     const contentOf = (shown: string) => occurrenceContent(shown, configuredZone, username, isFloating);
     const was = contentOf(before.get(targetKey)!);
-    const wanted = storedContent(block, configuredZone, username, isFloating);
+    // A clock with no zone can be read in a stored block, whatever the series. Its zone is not needed for
+    // an end: a write that gives times stores a length.
+    const wanted = occurrenceContent(block, configuredZone, username, true);
     if (!startSide && !endSide) Object.assign(wanted, { start: was.start, endMs: was.endMs });
     // The reminders of one given dates in place of a clock are written over (`remindersHeld`).
     const leavesClock = isDayStoredAsClock(proven.block) && !isDayStoredAsClock(block);
