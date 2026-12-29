@@ -219,6 +219,35 @@ describe('another occurrence of a series with one on floating time', () => {
   });
 });
 
+describe('an occurrence on floating time with another edited one at its clock in UTC', () => {
+  // Midnight in Sydney on the 29th is 13:00 in UTC on the 28th. The server lists the block stored later alone there.
+  const moved = edited(at('RECURRENCE-ID', '20270204T130000'), at('DTSTART', '20270129T000000'), 'Moved');
+  const both = [[FOURTH, FOURTH, 'Offsite', true], [FIFTH, '2027-01-29T00:00:00', 'Moved', undefined]];
+
+  it('is listed once at its own clock, and so is the other', async () => {
+    for (const blocks of [[SERIES, SAME, moved], [SERIES, moved, SAME]]) {
+      assert.deepEqual(await listed(serve(blocks), '2027-01-28', '2027-01-29'), both);
+    }
+  });
+
+  it('is read, retitled and deleted', async () => {
+    const { event } = await accepted(serve([SERIES, SAME, moved]).client.getCalendarEventById(UID, FOURTH));
+    assert.deepEqual([event.title, event.start, event.floating], ['Offsite', FOURTH, true]);
+    const { sent } = await change([SERIES, SAME, moved], { occurrence: FOURTH, title: 'New' });
+    assert.deepEqual(sent.map(block => property(block, 'SUMMARY')), ['SUMMARY:New', 'SUMMARY:Moved']);
+    const { occurrence } = await accepted(serve([SERIES, SAME, moved]).client.deleteCalendarEvent(UID, FOURTH));
+    assert.equal(occurrence!.failure, undefined);
+  });
+
+  for (const [who, people] of [['without guests', []], ['with guests', [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com']]] as Array<[string, string[]]>) {
+    it(`is no obstacle to the move that puts the other there, ${who}`, async () => {
+      const { result, server } = await change([SERIES, SAME].map(block => inserted(block, ...people)), { occurrence: FIFTH, start: '2027-01-29T00:00:00' });
+      assert.equal(result.sharesStart, undefined);
+      assert.deepEqual((await listed(server, '2027-01-28', '2027-01-29')).map(([name, start]) => [name, start]), [[FOURTH, FOURTH], [FIFTH, '2027-01-29T00:00:00']]);
+    });
+  }
+});
+
 describe('an occurrence on floating time moved to where another is', () => {
   // Daily at 9:00 in Sydney, which is 22:00 in UTC the day before.
   const NINE = DAILY.map(line => line.replace('T130000', 'T090000'));
@@ -255,6 +284,15 @@ describe('an occurrence on floating time moved to where another is', () => {
       + 'the calendar server would put it and another occurrence of the series at one moment, though they start at different times, and would show only one of them, and the repeat rule is not one this server can work the other out from. Nothing was changed.');
     assert.match(await refused('2027-01-29T09:00:00', edited(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T150000'))),
       /: another occurrence of the series starts then, the calendar server would show only one of them, and the repeat rule/);
+  });
+
+  it('is not what one whose stored clock does not exist is taken for', async () => {
+    const odd = NINE.map(line => line.replace('FREQ=DAILY', 'FREQ=DAILY;WKST=SU'));
+    const unreadable = edited(at('RECURRENCE-ID', '20270129T090000'), 'DTSTART:20270230T090000');
+    // The server is taken to list the series' own for it, on the day it was made from.
+    const shows = () => expand(record([odd]), starts, Date.UTC(2027, 0, 27), Date.UTC(2027, 0, 30));
+    assert.match(await messageOf(serve([odd, unreadable], { starts, shows }).client.updateCalendarEvent(UID, { occurrence: TARGET, start: '2027-01-29T09:00:00' })),
+      /: another occurrence of the series starts then, the calendar server would show only one of them, and the other cannot be worked out beside the edited occurrence of 2027-01-29T09:00:00, whose start cannot be read\./);
   });
 
   it('is refused at its own clock where two edited ones would take each other\'s starts', async () => {

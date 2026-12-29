@@ -416,7 +416,6 @@ An occurrence can be moved to a start another occurrence has, as in the web app:
 
 What this does not reach:
 
-- An occurrence on floating time at the clock the series gave it, where another edited occurrence stored after it is at that clock in UTC. The server then lists the series' own in its place, and so does this server. A change to it, and a move of another occurrence to that moment, fails the check after the write: the record is put back, or, where guests may have been mailed, left as written with `Not as asked:`.
 - An unedited occurrence hidden behind an edited one, where the repeat rule is one create could not make. It is missing from the listing, and reading, changing or deleting it is refused. A move that would hide one is refused.
 - Two edited copies of one occurrence.
 - Any hidden occurrence, an edited one included, in a series with extra dates, an exclusion rule or an occurrence edited together with every later one, or in one that stores a start this server cannot read.

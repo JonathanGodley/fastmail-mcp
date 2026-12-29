@@ -432,6 +432,12 @@ stored with a start that has no zone, under a name that has one: `DTSTART:201210
 | 15:00 (one record) | One block, the edited one: `DTSTART:20121010T150000Z` and `RECURRENCE-ID:20121010T020000Z` |
 | 13:00, once the whole series was floating too | One block for each date |
 
+Measured on 2026-12-29 too, on an invented weekly series at 13:00 in Sydney: the occurrence of the 21st
+was set to floating 13:00, then that of the 28th was moved to midnight in Sydney at the start of the
+22nd, which is 13:00 UTC on the 21st. The record held the floating block before the moved one. The
+expansion held the series' own block at the 21st's original moment, one block at 13:00 UTC on the 21st
+under the 28th's name, and none for the floating one. The other stored order is not measured.
+
 **Derived, not measured.** In the Cyrus source an edited occurrence empties the moment it was made from
 only where its start differs from its name, and a start with no zone is compared by its digits alone. So
 the series' own block stays exactly where the digits are the same. By that reading a first occurrence's

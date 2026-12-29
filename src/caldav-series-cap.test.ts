@@ -110,6 +110,27 @@ describe('CalDAVCalendarClient.getCalendarEvents caps how dense one series may b
     );
   });
 
+  it('does not count the original of an occurrence on floating time, which it leaves out (#337)', async () => {
+    const sydney = 'TZID=Australia/Sydney:20270308T130000';
+    const vevent = (...lines: string[]) => ['BEGIN:VEVENT', 'UID:dose@fm', ...lines, 'END:VEVENT'].join('\r\n');
+    const stored = ['BEGIN:VCALENDAR', vevent('DTSTART;TZID=Australia/Sydney:20270301T130000', 'RRULE:FREQ=DAILY', 'SUMMARY:Dose'),
+      vevent(`RECURRENCE-ID;${sydney}`, 'DTSTART:20270308T130000', 'SUMMARY:Floating'), 'END:VCALENDAR'].join('\r\n');
+    /** `others` occurrences beside the floating one, which the server lists with its original. */
+    const list = async (others: number, multiGet?: () => Promise<never>) => {
+      const both = ['020000Z', '130000Z'].map(clock => vevent('RECURRENCE-ID:20270308T020000Z', `DTSTART:20270308T${clock}`, 'SUMMARY:Dose'));
+      const data = expandedBlob('dose@fm', 'Dose', others).replace('END:VCALENDAR', [...both, 'END:VCALENDAR'].join('\r\n'));
+      const client = clientOver({ '/cal/work/': [{ data, url: '/w-dose.ics' }] });
+      (client as any).client.calendarMultiGet = multiGet
+        ?? (async (p: { objectUrls: string[] }) => p.objectUrls.map(href => ({ href, props: { getetag: '"e1"', calendarData: { _cdata: stored } } })));
+      return client.getCalendarEvents(undefined, 1, WINDOW_START, WINDOW_END);
+    };
+    const { total } = await list(CALENDAR_MAX_OCCURRENCES_PER_SERIES - 1).catch((err: Error) => assert.fail(`refused: ${err.message}`));
+    assert.equal(total, CALENDAR_MAX_OCCURRENCES_PER_SERIES);
+    await assert.rejects(() => list(CALENDAR_MAX_OCCURRENCES_PER_SERIES), new RegExp(`expands to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences`));
+    // Where the stored record cannot be read, the count is all there is.
+    await assert.rejects(() => list(CALENDAR_MAX_OCCURRENCES_PER_SERIES - 1, async () => { throw new Error('offline'); }), new RegExp(`expands to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences`));
+  });
+
   it('falls back to the URL when the dense series sits in a nameless calendar', async () => {
     // The message names the calendar so the caller can narrow to it. An empty
     // `<displayname/>` parses to `{}`, and stringifying that put "[object Object]" in the

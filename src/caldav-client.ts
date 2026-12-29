@@ -1075,9 +1075,9 @@ function expandedOccurrenceKey(block: string): OccurrenceKey | undefined {
 /**
  * Which of the blocks in an answer of the server's expansion are the series' own, at the original
  * moment of an occurrence stored on floating time in a series that is not
- * (docs/fastmail-action-availability.md, "One occurrence on floating time"). Not one alone though the
- * edited one starts in `window`, since the occurrence would be lost. With no `window`, only one the
- * edited block is beside.
+ * (docs/fastmail-action-availability.md, "One occurrence on floating time"). Not one the answer does not
+ * account for the edited block of, since the occurrence would be lost: that block is in the answer too,
+ * starts outside `window` where there is one, or starts where another stands.
  */
 function leftoversIn(answer: string[], record: string, window?: { start: string; end: string }): Set<number> {
   const leftovers = new Set<number>();
@@ -1098,12 +1098,13 @@ function leftoversIn(answer: string[], record: string, window?: { start: string;
     return { name: key && occurrenceMapKey(key), original: placed(key), start: line === undefined ? undefined : placed(placedKey(line)) };
   });
   const elsewhere = new Set(shown.filter(({ start, original }) => start !== original).map(({ name }) => name));
-  const isOutside = (start: number | undefined) =>
-    window !== undefined && start !== undefined && (start < Date.parse(window.start) || start >= Date.parse(window.end));
+  const taken = new Set(shown.map(({ start }) => start));
+  const isAccountedFor = (start: number | undefined) => start !== undefined
+    && (taken.has(start) || (window !== undefined && (start < Date.parse(window.start) || start >= Date.parse(window.end))));
   shown.forEach(({ name, original, start }, at) => {
     const of = name === undefined ? undefined : edited.get(name);
     if (!of?.isFloating || start !== original || of.starts.includes(original)) return;
-    if (elsewhere.has(name) || of.starts.every(isOutside)) leftovers.add(at);
+    if (elsewhere.has(name) || of.starts.every(isAccountedFor)) leftovers.add(at);
   });
   return leftovers;
 }
@@ -6873,6 +6874,16 @@ function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'
   }
 }
 
+/** The blocks of one resource that `dropLeftovers` would keep; all of them where its stored record cannot be read. */
+async function withoutLeftovers(client: DAVClient, calendar: DAVCalendar, object: DAVCalendarObject, blocks: string[], window: { start: string; end: string }): Promise<string[]> {
+  if (!object.url) return blocks;
+  const url = resolveResponseHref(object.url, calendar.url);
+  const entry = { requestHref: toRequestHref(object.url, calendar.url), blocks, rows: [], object };
+  const record = (await readStoredRecords(client, calendar, new Map([[url, entry]])).catch(() => undefined))?.get(url);
+  const leftovers = record === undefined ? undefined : leftoversIn(blocks, record, window);
+  return leftovers?.size ? blocks.filter((_, at) => !leftovers.has(at)) : blocks;
+}
+
 /**
  * Label a resource's listing rows from its stored record: `isRecurring` (#155),
  * `malformedStructure` judged on the stored record (#237), and, for an expanded read, each
@@ -10004,7 +10015,10 @@ export class CalDAVCalendarClient {
         // ONE structural extraction per resource, counted here and handed to the parser.
         // Not a string for an empty calendar-data element; see isReadableHit.
         const blocks = extractVEventBlocks(typeof obj.data === 'string' ? obj.data : '');
-        if (blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) refuseTooMany(blocks, obj.url);
+        if (blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) {
+          const kept = await withoutLeftovers(client, cal, obj, blocks, fetchOptions.timeRange);
+          if (kept.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) refuseTooMany(kept, obj.url);
+        }
         // `expanded` is passed rather than sniffed; see parseCalendarObjects.
         const rows = parseCalendarObjects(obj, { expanded: !!fetchOptions.expand, configuredZone, blocks });
         parsed.push(rows);
