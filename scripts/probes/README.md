@@ -109,9 +109,9 @@ failure.
   it could not, it prints the `cleanup` command for that calendar.
 - The series probe's `utc` phase **can send real mail**: 2 `PUT`s, each of an event with two invented guests at
   `.invalid`, so up to 4 messages, each of which bounces to the inbox (none if the server mails nobody about
-  an event more than a week past its end, as Cyrus's source has it: both ended in 2012). It takes the same argument and
-  requires the calendar name. It **leaves both events in place** for a person to edit in the web app, and what
-  that mails is not counted here. Remove them with `cleanup`, never in the web app.
+  an event more than a week past its end, as Cyrus's source has it: both ended in 2012). The same argument
+  and checks apply. It **leaves both events in place** to be edited in the web app, and what that mails is
+  not counted here. Remove them with `cleanup`, never in the web app.
 - The series probe's `received` phase **sends real mail on purpose** too: replies from the account to an
   invented organiser at `probe.invalid`, up to 17 in a full run, each of which bounces to the inbox.
   That is one for each of its 15 calls that may mail, and a second for the two that delete a whole

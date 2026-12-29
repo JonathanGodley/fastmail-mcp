@@ -27,8 +27,8 @@
 //           renames the event (#329).
 //   reset   Whether a guest's answer the organiser's write takes back to "not answered", with the start
 //           moved, is stored as sent (#329).
-//   utc     Nothing by itself: it leaves two events stored in UTC, which the web app cannot make, for a
-//           person to edit there and so show what the app does with one (#328).
+//   utc     Nothing by itself: leaves two events stored in UTC, which the web app cannot make, for a
+//           person to edit there (#328).
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -73,7 +73,7 @@
 // of `SEQUENCE` alone mails nobody, which leaves 26. `reset` makes 4, each of an event with one guest: up
 // to 4 messages. `utc` makes 2, each of an event with two guests: up to 4 messages. By Cyrus's
 // source an event more than a week past its end is not mailed about, which leaves none: both ended in
-// 2012. It leaves both events in place.
+// 2012.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
 // `invite` and `invite3` write participants, always with an organiser at `.invalid`, never this
@@ -3409,7 +3409,7 @@ async function runReset() {
   }
 }
 
-// --- utc: two events stored in UTC, which the web app cannot make, left for a person to edit there. CAN SEND MAIL.
+// --- utc: two events stored in UTC, left for a person to edit in the web app. CAN SEND MAIL.
 
 async function runUtc(calendarUrl) {
   const records = [
