@@ -997,7 +997,7 @@ function blockStart(block: string, readsClock: boolean): OccurrenceKey | undefin
   return line === undefined ? undefined : readsClock ? placedKey(line) : readOccurrenceKey(line);
 }
 
-/** Whether a stored block starts at a clock with no zone that can be read, in a floating series or in any other. */
+/** Whether a stored block starts at a clock with no zone that can be read. */
 const isOnFloatingTime = (block: string) => {
   const { frame, value } = describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:');
   return frame === 'floating' && isStoredTime(value) && !isDayStoredAsClock(block);
@@ -1074,11 +1074,10 @@ function expandedOccurrenceKey(block: string): OccurrenceKey | undefined {
 
 /**
  * Which of the blocks in an answer of the server's expansion are the series' own, at the original
- * moment of an occurrence stored on floating time in a series that is not. The server lists it beside
- * the edited one where the two have the same digits (measured, docs/fastmail-action-availability.md,
- * "One occurrence on floating time"). Not one where an edited copy itself stands at that moment, nor
- * one alone though the edited one starts in `window`: such an answer does not match `record`, and the
- * occurrence would be lost. With no `window`, only one the edited block is beside.
+ * moment of an occurrence stored on floating time in a series that is not
+ * (docs/fastmail-action-availability.md, "One occurrence on floating time"). Not one alone though the
+ * edited one starts in `window`, since the occurrence would be lost. With no `window`, only one the
+ * edited block is beside.
  */
 function leftoversIn(answer: string[], record: string, window?: { start: string; end: string }): Set<number> {
   const leftovers = new Set<number>();
@@ -1879,7 +1878,7 @@ const shownStart = (block: string, configuredZone: string): string => {
   return time !== undefined && SHOWN_TIME_RE.test(time) ? time : UNREADABLE_START;
 };
 
-/** The start of an occurrence's `block` as a listing shows it, `key` being where it is. A clock with no zone is held there as if it were UTC, which only the block says. */
+/** A block's start as a listing shows it. `key`, where it is, holds a clock with no zone as if it were UTC, which only the block says. */
 const displayStart = (key: OccurrenceKey, block: string, { frame }: OccurrenceSeries, configuredZone: string): string =>
   (isOnFloatingTime(block) || (frame === 'floating' && !startsOnADate(block)) ? shownStart(block, configuredZone) : displayOccurrence(key, configuredZone));
 
@@ -6865,7 +6864,7 @@ async function readStoredRecords(
   return stored;
 }
 
-/** Take out of a listing's rows, in place, and of their blocks each one `leftoversIn` finds. */
+/** In place, since the listing holds these rows already. */
 function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'>, record: string, window: { start: string; end: string }): void {
   if (rows.length !== blocks.length) return;
   for (const at of [...leftoversIn(blocks, record, window)].reverse()) {

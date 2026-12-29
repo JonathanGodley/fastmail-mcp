@@ -1,6 +1,4 @@
-// One occurrence stored on floating time in a series that is not, as the Fastmail web app stores it
-// (#337). Where its clock has the digits its name has, the calendar server lists the series' own
-// occurrence at that moment too.
+// One occurrence stored on floating time in a series that is not, as the Fastmail web app stores it (#337).
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,12 +52,10 @@ async function listed({ client }: Server, from: string, to = from) {
   return events.map(e => [e.recurrenceId, e.start, e.title, e.floating]);
 }
 const messageOf = (call: Promise<unknown>) => call.then(() => assert.fail('the call was not refused'), (err: Error) => err.message);
-/** The result of a call that must be accepted; a refusal fails here, with its own words. */
 const accepted = <T>(call: Promise<T>): Promise<T> => call.catch((err: Error) => assert.fail(`refused: ${err.message}`));
 const sentBlocks = ({ writes }: Server, at = 0) => eventBlocks(writes[at].body!.join('\r\n'));
 const linesOf = (block: string[]) => ['RECURRENCE-ID', 'DTSTART', 'DURATION', 'SUMMARY'].map(name => property(block, name));
 
-/** A change of one occurrence that is accepted and confirmed: its result, and the edited blocks sent. */
 async function change(blocks: string[][], fields: UpdateEventFields, options?: Options) {
   const server = serve(blocks, options);
   const result = await accepted(server.client.updateCalendarEvent(UID, fields));
