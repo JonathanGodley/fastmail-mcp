@@ -598,6 +598,14 @@ describe('coerceRecipients', () => {
     }
   });
 
+  it('keeps as part of a name a wrapped address that holds an apostrophe itself', () => {
+    for (const word of ["'o'neil@example.com'", "(o'neil@example.com)"]) {
+      const text = `${word} List <l@example.com>`;
+      readsAs(text, [text]);
+      readsAs(text.replace('List', 'via List'), [text.replace('List', 'via List')]);
+    }
+  });
+
   it('refuses a name with two addresses in one word, each in apostrophes or round brackets', () => {
     for (const word of ["'a@example.com'/'c@example.com'", '(a@example.com)(c@example.com)']) {
       refuses(`${word} <b@example.com>`, SEVERAL_OR_QUOTE, OWN_ENTRY_OR_QUOTE);

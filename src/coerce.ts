@@ -479,7 +479,7 @@ function refuseHiddenAddress(piece: string, label: string): void {
 // Whether a word carries an address, however it is punctuated. One address wholly wrapped in
 // apostrophes or round brackets is part of a name, as in the web app.
 function carriesAddress(word: string): boolean {
-  const wrapped = /^(?:'[^'()[\]]*'|\([^'()[\]]*\))$/.test(word);
+  const wrapped = /^(?:'[^@]*@[^@]*'|\([^@]*@[^@]*\))$/.test(word);
   return !wrapped && ADDRESS_WITHIN.test(word);
 }
 
