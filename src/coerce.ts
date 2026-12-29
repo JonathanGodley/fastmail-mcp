@@ -266,7 +266,7 @@ function readRecipients(text: string, label: string, inEntry: boolean): Recipien
   const pieces = splitRecipients(text, label, inEntry);
   if (pieces.length === 0) refuseRecipient(label, text, inEntry ? NOT_VALID_ADDRESS : NO_ADDRESS_IN_STRING);
   pieces.forEach((piece, i) => {
-    refuseHiddenAngleAddr(piece.text, label);
+    refuseHiddenAddress(piece.text, label);
     refuseTextAfterAngle(piece.text, label);
     if (!holdsOneAddress(piece.text)) {
       if (!inEntry) refuseRecipient(label, piece.text, notOneAddressInString(piece.text));
@@ -312,11 +312,15 @@ function splitRecipients(text: string, label: string, inEntry: boolean): Recipie
   let start = 0;
   let inAngle = false;
   let angleClosed = false;
+  // What the piece holds so far. Only 'word', one word and any space after it, can be a bare
+  // address, so no piece is tested as one more than once: at every separator it would be quadratic.
+  let holds: 'nothing' | 'word' | 'more' = 'nothing';
   const cut = (at: number, next: number, end?: RecipientPiece['end']) => {
     const piece = text.slice(start, at).trim();
     if (piece) pieces.push({ text: piece, end });
     start = next;
     angleClosed = false;
+    holds = 'nothing';
   };
   for (let i = 0; i < masked.length; i++) {
     const ch = masked[i];
@@ -325,16 +329,17 @@ function splitRecipients(text: string, label: string, inEntry: boolean): Recipie
       angleClosed = !inAngle;
       continue;
     }
-    // Lazy: trimming it at every character is quadratic in a long run of spaces.
-    const soFar = () => masked.slice(start, i).trim();
-    const commaEnds = () => {
-      const piece = text.slice(start, i).trim();
-      return !inEntry || !piece || SINGLE_ADDR_SPEC.test(piece)
-        || (angleClosed && soFar().endsWith('>') && holdsOneAddress(piece));
-    };
-    const end = pieceEnd(soFar, ch, masked[i + 1] ?? '', commaEnds);
+    const isWord = (address: RegExp, from: string) => holds === 'word' && address.test(from.slice(start, i).trim());
+    const commaEnds = () => !inEntry || holds === 'nothing' || isWord(SINGLE_ADDR_SPEC, text)
+      || (angleClosed && masked.slice(start, i).trim().endsWith('>') && holdsOneAddress(text.slice(start, i)));
+    const end = pieceEnd(ch, masked[i + 1] ?? '', () => isWord(SPLITTABLE_ADDRESS, masked), commaEnds);
     if (end) cut(i, ch === '<' ? i : i + 1, end);
-    if (ch === '<') inAngle = true;
+    else if (holds === 'word' && (ch === ',' || (/\S/.test(ch) && /\s/.test(masked[i - 1])))) holds = 'more';
+    else if (holds === 'nothing' && /\S/.test(ch)) holds = 'word';
+    if (ch === '<') {
+      inAngle = true;
+      holds = 'more';
+    }
   }
   if (!inEntry && (unclosed || inAngle)) {
     throw new InvalidInputError(
@@ -346,11 +351,11 @@ function splitRecipients(text: string, label: string, inEntry: boolean): Recipie
   return pieces;
 }
 
-function pieceEnd(soFar: () => string, ch: string, next: string, commaEnds: () => boolean): RecipientPiece['end'] {
+function pieceEnd(ch: string, next: string, isAddress: () => boolean, commaEnds: () => boolean): RecipientPiece['end'] {
   if (ch === ';') return ';';
   if (ch === ',') return commaEnds() ? ',' : undefined;
   const startsNext = ch === '<' || (/\s/.test(ch) && /[^\s;,]/.test(next));
-  return startsNext && SPLITTABLE_ADDRESS.test(soFar()) ? 'address' : undefined;
+  return startsNext && isAddress() ? 'address' : undefined;
 }
 
 /**
@@ -454,19 +459,27 @@ function refuseSeveralAngleAddrs(entry: string, label: string): void {
 
 // The quotes may close at a " meant as part of a later name, which hides the recipient between
 // (5 " Pipe <a@x.example>, 6 " Pipe <b@x.example>).
-function refuseHiddenAngleAddr(piece: string, label: string): void {
-  const hides = maskQuotedSpans(piece).spans
-    .some(([open, close]) => /<[^<>@]*@[^<>]*>/.test(piece.slice(open, close)));
-  if (hides) {
-    refuseRecipient(label, piece, 'has an <address> inside double quotes, and a quoted name may not hold an ' +
-      'address in angle brackets. Give each recipient its own entry, or take the angle brackets out of the name.');
+function refuseHiddenAddress(piece: string, label: string): void {
+  for (const [open, close] of maskQuotedSpans(piece).spans) {
+    const quoted = piece.slice(open + 1, close);
+    if (/<[^<>@]*@[^<>]*>/.test(quoted)) {
+      refuseRecipient(label, piece, 'has an <address> inside double quotes, and a quoted name may not hold an ' +
+        'address in angle brackets. Give each recipient its own entry, or take the angle brackets out of the name.');
+    }
+    // Quotes round a word of a name do neither of these ("Ann" Lee, Ann "a@example.com" Lee).
+    const misclosed = /[^\s;,<@]/.test(piece[close + 1] ?? '') || (open > 0 && /[;,]/.test(quoted));
+    if (misclosed && quoted.split(/[\s;,]+/).some((word) => ADDRESS_WITHIN.test(word))) {
+      refuseRecipient(label, piece, 'has an address inside double quotes that do not enclose the whole display ' +
+        'name. Give each recipient its own entry, or put double quotes round the whole name, with a backslash ' +
+        'before any double quote in it.');
+    }
   }
 }
 
-// Whether a word carries an address, however it is punctuated. One wholly wrapped in apostrophes or
-// round brackets is part of a name, as in the web app.
+// Whether a word carries an address, however it is punctuated. One address wholly wrapped in
+// apostrophes or round brackets is part of a name, as in the web app.
 function carriesAddress(word: string): boolean {
-  const wrapped = /^'.*'$/s.test(word) || /^\(.*\)$/s.test(word);
+  const wrapped = /^(?:'[^'()[\]]*'|\([^'()[\]]*\))$/.test(word);
   return !wrapped && ADDRESS_WITHIN.test(word);
 }
 
@@ -495,9 +508,12 @@ const SINGLE_ADDR_SPEC = /^[^@\s<>;,]+@[^@\s<>;,]+$/;
 // Narrower than SINGLE_ADDR_SPEC, because it splits a recipient off with no separator to say so:
 // root@server1 and 'ann@example.com' stay names, as in the web app.
 const DOMAIN_LABEL = String.raw`[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?`;
-const AT_DOTTED_DOMAIN = `@${DOMAIN_LABEL}(?:${String.raw`\.`}${DOMAIN_LABEL})+`;
-const SPLITTABLE_ADDRESS = new RegExp(String.raw`^(?!')[^\s@<>()[\]\\",;:]+${AT_DOTTED_DOMAIN}$`, 'u');
-const ADDRESS_WITHIN = new RegExp(`[^@]${AT_DOTTED_DOMAIN}`, 'u');
+const SPLITTABLE_ADDRESS = new RegExp(
+  String.raw`^(?!')[^\s@<>()[\]\\",;:]+@${DOMAIN_LABEL}(?:\.${DOMAIN_LABEL})+$`, 'u',
+);
+// Looser than both, because it only refuses: a word that may have been meant as an address, though
+// its domain is no valid host name. An "@" with a dot between other characters after it, or a "[".
+const ADDRESS_WITHIN = /[^@]@+(?:\[|\.*[^@.]+\.+[^@.])/;
 
 function isJsonArrayString(value: unknown): boolean {
   if (typeof value !== 'string') return false;

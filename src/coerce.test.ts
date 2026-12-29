@@ -467,6 +467,22 @@ describe('coerceRecipients', () => {
       readsAs('"Bob <x>" <bob@example.com>', ['"Bob <x>" <bob@example.com>']);
     });
 
+    const misclosed = / has an address inside double quotes that do not enclose the whole display name\. Give each recipient its own entry, or put double quotes round the whole name, with a backslash before any double quote in it\.$/;
+
+    it('refuses an address inside double quotes that close straight against other text', () => {
+      refuses('"Bob a@example.com, "Ann" <b@example.com>', misclosed);
+      refuses('"Bob a@example.com; Ann "A" <b@example.com>', misclosed);
+      for (const text of ['"ann@example.com" via List <l@example.com>', '"ann@example.com"<l@example.com>', '"Ann"Lee <l@example.com>']) {
+        readsAs(text, [text]);
+      }
+    });
+
+    it('refuses an address and a separator inside double quotes that open partway through', () => {
+      refuses('5 " Pipe a@example.com; 6 " Pipe <b@example.com>', misclosed);
+      readsAs('Ann "a@example.com" Lee <b@example.com>', ['Ann "a@example.com" Lee <b@example.com>']);
+      readsAs('Ann "Lee, Jr" Lee <b@example.com>', ['Ann "Lee, Jr" Lee <b@example.com>']);
+    });
+
     it('closes a quoted name at the next " that no backslash escapes', () => {
       readsAs('"a \\"b@example.com; c\\" d" <e@example.com>; f@example.com', ['"a \\"b@example.com; c\\" d" <e@example.com>', 'f@example.com']);
     });
@@ -523,8 +539,18 @@ describe('coerceRecipients', () => {
 
     it('splits after an address in any script, and not after one with no dotted domain', () => {
       readsAs('jörg@bücher.example Ann <b@example.com>', ['jörg@bücher.example', 'Ann <b@example.com>']);
-      for (const word of ['P@ss', 'a@-x.example', 'a@x-.example', 'a@x..example']) {
+      for (const word of ['P@ss', 'P@ss.', 'root@server1']) {
         readsAs(`${word} Ann <b@example.com>`, [`${word} Ann <b@example.com>`]);
+      }
+    });
+
+    it('refuses rather than splits after an address whose dotted domain is no valid host name', () => {
+      const zeroWidthSpace = String.fromCodePoint(0x200b);
+      for (const word of [
+        'a@my_host.example.com', 'a@[192.0.2.1]', 'a@[tag]', 'a@@example.com', `a@exam${zeroWidthSpace}ple.com`,
+        'a@-x.example', 'a@x-.example', 'a@x..example', 'a@.x.example',
+      ]) {
+        refuses(`${word} Ann <b@example.com>`, SEVERAL_OR_QUOTE, OWN_ENTRY_OR_QUOTE);
       }
     });
 
@@ -569,6 +595,12 @@ describe('coerceRecipients', () => {
   it('keeps as part of a name an address wholly in apostrophes or round brackets, or with no dot in its domain', () => {
     for (const word of ["'a@example.com'", '(a@example.com)', 'root@server1']) {
       for (const text of [`${word} Bob <b@example.com>`, `Bob ${word} <b@example.com>`]) readsAs(text, [text]);
+    }
+  });
+
+  it('refuses a name with two addresses in one word, each in apostrophes or round brackets', () => {
+    for (const word of ["'a@example.com'/'c@example.com'", '(a@example.com)(c@example.com)']) {
+      refuses(`${word} <b@example.com>`, SEVERAL_OR_QUOTE, OWN_ENTRY_OR_QUOTE);
     }
   });
 
