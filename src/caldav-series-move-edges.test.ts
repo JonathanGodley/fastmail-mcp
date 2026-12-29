@@ -79,6 +79,20 @@ describe('a repeat rule passed back for a series', () => {
     }
   });
 
+  it('is no change where a number is passed as text, or one value as a list or the other way round', async () => {
+    const cases: Array<[stored: string, recurrenceRule: UpdateEventFields['recurrenceRule']]> = [
+      ['FREQ=MONTHLY;BYMONTHDAY=7', { frequency: 'monthly', byMonthDay: ['7'] }],
+      ['FREQ=MONTHLY;BYMONTHDAY=7', { frequency: 'monthly', byMonthDay: '7' }],
+      ['FREQ=MONTHLY;BYMONTHDAY=7,21', { frequency: 'monthly', byMonthDay: ['7', '21'] }],
+      ['FREQ=YEARLY;BYMONTH=1', { frequency: 'yearly', byMonth: 'january' }],
+      ['FREQ=WEEKLY;INTERVAL=2', { frequency: ['weekly'], interval: [2] }],
+    ];
+    for (const [stored, recurrenceRule] of cases) {
+      const { result, writes } = await change(ruled(SERIES, stored), { recurrenceRule });
+      assert.deepEqual([result.unchanged, writes.length], [{ of: 'series' }, 0], JSON.stringify(recurrenceRule));
+    }
+  });
+
   it('replaces a stored one that has no value, or ends too far on to be written', async () => {
     for (const block of [swapped(CAMP, { RRULE: 'RRULE;X-NOTE=1' }), ruled(CAMP, 'FREQ=YEARLY;COUNT=500')]) {
       assert.equal(property((await change(block, { recurrenceRule: { ...weekly, count: 4 } })).sent, 'RRULE'), 'RRULE:FREQ=WEEKLY;COUNT=4');
