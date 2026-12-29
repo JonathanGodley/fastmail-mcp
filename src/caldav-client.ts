@@ -1654,9 +1654,10 @@ const reminderState = (block: string, login: string, ownOnly = false) => {
 const keepsStartTime = (rule: CalendarRecurrenceRule | undefined) => rule !== undefined
   && ['daily', 'weekly', 'monthly', 'yearly'].includes(rule.frequency) && !rule.byHour && !rule.byMinute && !rule.bySecond;
 
-/** Two rules of the same parts, in whatever order and with a part left out as good as undefined. */
+/** Two rules of the same parts, in whatever order and with a part left out as good as undefined. A client may send 7 as "7" or ["7"], and [7, 21] as "7,21". */
 function sameRule(a: CalendarRecurrenceRule, b: CalendarRecurrenceRule): boolean {
-  const parts = (rule: CalendarRecurrenceRule) => Object.entries(rule).filter(([, value]) => value !== undefined).map(part => part.join('=')).sort().join(';');
+  const parts = (rule: CalendarRecurrenceRule) => comparisonState(Object.entries(rule).filter(([, value]) => value !== undefined)
+    .map(([name, value]) => comparisonState([name, typeof value === 'string' ? value.split(',') : [value].flat().map(entry => String(entry ?? ''))])).sort());
   return parts(a) === parts(b);
 }
 
