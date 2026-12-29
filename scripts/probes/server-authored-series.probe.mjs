@@ -29,6 +29,11 @@
 //           moved, is stored as sent (#329).
 //   utc     Nothing by itself: leaves two events stored in UTC, which the web app cannot make, for a
 //           person to edit there (#328).
+//   read    What this server's list_calendar_events and get_calendar_event give for a record the web app
+//           left, above all an occurrence stored on a floating clock in a series stored in a time zone.
+//           For one, Fastmail's expansion gave two blocks under one RECURRENCE-ID, the replaced occurrence
+//           and the floating one (measured 2026-12-29). Unknown: whether the list then has one row or two,
+//           and whether a read of that occurrence gives the floating one.
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -44,6 +49,7 @@
 //   utc i-know-this-sends-mail <calendarName>, which has no default
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
+//   read <from> <to> <calendarName>, two dates (YYYY-MM-DD), both included, and a name with no default
 //   cleanup
 //   mail <sinceISO> [titlePrefix], which needs neither the calendar nor a build
 //
@@ -97,7 +103,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'invite', 'invite3', 'received', 'dump', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'invite', 'invite3', 'received', 'dump', 'read', 'cleanup', 'mail'];
 const MAILING_MODES = ['guests', 'guests2', 'answers', 'reset', 'utc', 'received'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 
@@ -116,6 +122,7 @@ if (!MODES.includes(MODE)) {
   console.error(`      ${SCRIPT} utc ${MAIL_CONFIRMATION} <calendarName>`);
   console.error(`      ${SCRIPT} guests2 ${MAIL_CONFIRMATION} <calendarName> swap`);
   console.error(`      ${SCRIPT} dump <calendarName> <fromISO> <toISO>`);
+  console.error(`      ${SCRIPT} read <from> <to> <calendarName>`);
   console.error(`      ${SCRIPT} mail <sinceISO> [titlePrefix]`);
   process.exit(1);
 }
@@ -124,6 +131,14 @@ const isWindow = DUMP_FROM < DUMP_TO;
 if (MODE === 'dump' && !isWindow) {
   console.error('FAIL  dump needs a window: two dates, or times ending in Z or an offset, the first the earlier. Nothing was requested.');
   console.error(`      ${SCRIPT} dump "MCP series probe calendar" 2027-01-01 2027-03-01`);
+  process.exit(1);
+}
+const [READ_FROM, READ_TO, READ_NAME] = process.argv.slice(3, 6);
+// Through a Date and back, so that a day the month does not have is refused.
+const isDay = given => /^\d{4}-\d\d-\d\d$/.test(given) && !Number.isNaN(Date.parse(given)) && new Date(given).toISOString().startsWith(given);
+if (MODE === 'read' && !(isDay(READ_FROM) && isDay(READ_TO) && READ_FROM <= READ_TO && READ_NAME)) {
+  console.error('FAIL  read needs two dates (YYYY-MM-DD), the first no later than the second, then the name of a calendar this probe made. Nothing was requested. To run it:');
+  console.error(`      ${SCRIPT} read <from> <to> <calendarName>`);
   process.exit(1);
 }
 const SENDS_MAIL = MAILING_MODES.includes(MODE);
@@ -147,7 +162,7 @@ if (READS_GUESTS && (GIVEN_GUESTS.length > 2 || GIVEN_GUESTS.includes(USERNAME.t
   console.error('FAIL  PROBE_GUEST_ADDRESSES takes one or two different addresses with a comma between, neither of them this account\'s login, and the only word `guests2` takes after the calendar name is `swap`. Nothing was requested.');
   process.exit(1);
 }
-const CAL_NAME = process.argv[SENDS_MAIL ? 4 : 3] || 'MCP series probe calendar';
+const CAL_NAME = (MODE === 'read' ? READ_NAME : process.argv[SENDS_MAIL ? 4 : 3]) || 'MCP series probe calendar';
 const printCleanupCommand = (print = console.log) => {
   print(`  ${SCRIPT} cleanup ${JSON.stringify(CAL_NAME)}`);
   print('  Once `invite` has run, use only a version of this probe that has that phase: the `cleanup` of an');
@@ -3626,6 +3641,82 @@ async function runDump(calendarUrl) {
   }
 }
 
+// --- read: what this server's own reads give for those records. Read-only.
+
+const shownNative = native => Object.entries(native).map(([name, value]) => `${name} ${publishable(value)}`).join(', ');
+/** One list row, by an allow-list that leaves out its id, its url and everything a person can type but the title. */
+const shownRow = row => [
+  publishable(row.title), `start ${publishable(row.start ?? 'none')}`, `end ${publishable(row.end ?? 'none')}`,
+  `floating ${yesNo(row.floating)}`, `endFloating ${yesNo(row.endFloating)}`, ...(row.native ? [`native (${shownNative(row.native)})`] : []),
+  `recurrenceId ${publishable(row.recurrenceId ?? 'none')}`, `isRecurring ${yesNo(row.isRecurring)}`,
+  `rule ${yesNo(row.recurrenceRule ?? row.unparsedRecurrenceRule)}`,
+].join('  ');
+
+function shownRead({ start, end, floating, participants = [] }) {
+  const having = wanted => participants.filter(({ status = 'NEEDS-ACTION' }) => status.toUpperCase() === wanted).length;
+  return `read: start ${publishable(start ?? 'none')} end ${publishable(end ?? 'none')} floating ${yesNo(floating)}, ` +
+    `participants: ${participants.length} (${having('ACCEPTED')} accepted, ${having('NEEDS-ACTION')} not answered)`;
+}
+
+/** The window's rows titled as `dump` wants them, or undefined when the list is refused. */
+async function appRows(client, calendarUrl) {
+  const rows = [];
+  for (let position = 0; position !== undefined;) {
+    const answer = await callTool(client, 'list_calendar_events', { calendarId: calendarUrl, startDate: READ_FROM, endDate: READ_TO, limit: 100, position });
+    if (answer.failed) {
+      check('list_calendar_events gave the window', false, publishable(answer.message));
+      return undefined;
+    }
+    rows.push(...jsonOf(answer.message).filter(({ title }) => /^mcp-146 app/i.test(title)));
+    const next = /^[^\n]*? nextPosition: (\d+)/.exec(answer.message)?.[1];
+    position = next && Number(next);
+  }
+  check('list_calendar_events lists a row titled "MCP-146 app..."', rows.length > 0, `${rows.length} found from ${READ_FROM} to ${READ_TO}`);
+  return rows;
+}
+
+async function readRows(client, rows) {
+  const nameOfRow = ({ title, start }) => `${publishable(title)}, ${start?.slice(0, 10) ?? 'no start'}`;
+  const counts = new Map();
+  const refused = [];
+  let asked = 0;
+  for (const row of rows) {
+    counts.set(nameOfRow(row), (counts.get(nameOfRow(row)) ?? 0) + 1);
+    console.log(`\n${shownRow(row)}`);
+    if (row.recurrenceId === undefined) continue;
+    asked++;
+    const answer = await callTool(client, 'get_calendar_event', { eventId: row.id, occurrence: row.recurrenceId });
+    if (answer.failed) refused.push(`${nameOfRow(row)}, occurrence ${publishable(row.recurrenceId)}`);
+    console.log(`  ${answer.failed ? `error: ${publishable(answer.message.replaceAll(row.id, '<id>'))}` : shownRead(jsonOf(answer.message))}`);
+  }
+
+  console.log('\nRows listed, by title and local date:');
+  for (const [name, count] of counts) console.log(`  ${name}: ${count}`);
+  console.log('');
+  const repeated = [...counts].filter(([, count]) => count !== 1);
+  for (const [name, count] of repeated) check(`${name}: exactly one row`, false, `${count} rows`);
+  if (!repeated.length) check('every title and date has exactly one row', true, `${counts.size} compared`);
+  for (const name of refused) check(`${name}: get_calendar_event read it`, false);
+  if (!refused.length) check('get_calendar_event read every row that has a recurrenceId', true, `${asked} read`);
+}
+
+async function runRead() {
+  const calendarUrl = await theCollection();
+  if (calendarUrl === undefined) return;
+  const client = createClient({ env: process.env });
+  try {
+    await client.init();
+    const tool = (await client.list()).tools.find(({ name }) => name === 'get_calendar_event');
+    // A build without it would drop it and read the series instead.
+    const isTaken = 'occurrence' in (tool?.inputSchema?.properties ?? {});
+    check('the built server\'s get_calendar_event takes occurrence', isTaken, isTaken ? '' : 'no call was made: build a version that has it first');
+    const rows = isTaken ? await appRows(client, calendarUrl) : undefined;
+    if (rows?.length) await readRows(client, rows);
+  } finally {
+    client.close();
+  }
+}
+
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -3949,7 +4040,7 @@ async function runCleanup() {
 try {
   // Imported here alone: jmaplib ends the process when there is no API token.
   if (MODE === 'mail') await runMail(await import('./jmaplib.mjs'));
-  else await ({ create: runCreate, cleanup: runCleanup, reset: runReset }[MODE] ?? runWrites)();
+  else await ({ create: runCreate, cleanup: runCleanup, reset: runReset, read: runRead }[MODE] ?? runWrites)();
 } catch (err) {
   const message = MODE === 'mail' ? mailErrorText(err) : err?.message ?? String(err);
   // The write phases print no id or href, and a failed read's message holds one.
