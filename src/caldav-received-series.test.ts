@@ -452,6 +452,23 @@ describe('changing this account\'s own copy of a repeating invitation', () => {
     assert.match((await change([invited(), moved()], { series: true, transparency: 'free' }, { onWrite: dropsBlock })).result.unconfirmed?.failure ?? 'taken as done', /^Not confirmed: the update of every occurrence/);
   });
 
+  const other = `${LOGIN}=x`;
+  const storedOtherwise: Record<string, [string[], (sent: string) => string]> = {
+    'a line of its description moved to its location': [
+      invited('ACCEPTED', 'DESCRIPTION:Agenda\\nRoom 2', 'LOCATION:Level 3'), sent => sent.replace('Agenda\\nRoom 2', 'Agenda').replace('Level 3', 'Room 2\\nLevel 3'),
+    ],
+    'the start of its answer moved to the end of the address': [
+      inserted(SERIES, `ATTENDEE;PARTSTAT=x=accepted:mailto:${LOGIN}`), sent => sent.replace(`x=accepted:mailto:${LOGIN}`, `accepted:mailto:${other}`),
+    ],
+  };
+  for (const [name, [block, as]] of Object.entries(storedOtherwise)) {
+    it(`one stored with ${name} is not confirmed`, async () => {
+      const onWrite: OnWrite = (land, sent) => { assert.notEqual(as(sent), sent); land(as(sent)); return { status: 204 }; };
+      const { result } = await change([block], { series: true, transparency: 'free' }, { onWrite, addresses: [LOGIN, other] });
+      assert.match(result.unconfirmed?.failure ?? 'taken as done', /^Not confirmed: the update of every occurrence/);
+    });
+  }
+
   it('writes nothing where the values are already there', async () => {
     for (const scope of [{ occurrence: FOURTH }, { series: true }]) {
       const { it, result } = await change([invited()], { ...scope, transparency: 'busy' });

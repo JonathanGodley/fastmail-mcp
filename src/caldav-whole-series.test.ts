@@ -325,6 +325,27 @@ describe('update_calendar_event series: a field change', () => {
     }
   });
 
+  describe('a line moved from the end of the description to the start of the location', () => {
+    const moved = { series: true, description: 'Agenda', location: 'Room 2\nLevel 3' };
+    const stored = inserted(SERIES, 'DESCRIPTION:Agenda\\nRoom 2', 'LOCATION:Level 3');
+
+    it('is a change', async () => {
+      const { client, puts } = makeServer(record([stored]));
+      const { unchanged } = await accepted(client.updateCalendarEvent(UID, moved));
+      assert.deepEqual([unchanged, puts.length], [undefined, 1]);
+      assert.deepEqual(sorted(eventBlocks(puts[0].calendarObject.data as string)),
+        sorted([changed(stored, { 'DESCRIPTION:Agenda': 'DESCRIPTION:Agenda', LOCATION: 'LOCATION:Room 2\\nLevel 3' })]));
+    });
+
+    it('raises the number and is mailed beside a change of reminders', async () => {
+      const { client, puts } = makeServer(record([inserted(stored, OURS, GUEST)]));
+      const { scheduling } = await accepted(client.updateCalendarEvent(UID, { ...moved, reminders: [{ amount: 1, unit: 'hours' }], replaceReminders: true, notify: true }));
+      const [{ calendarObject, headers }] = puts;
+      assert.deepEqual([scheduling, headers?.['Scheduling-Enabled'], eventBlocks(calendarObject.data as string)[0].find(l => l.startsWith('SEQUENCE'))],
+        [{ notify: true, source: 'caller', role: 'organised' }, undefined, 'SEQUENCE:4']);
+    });
+  });
+
   it('a description\'s stored trailing space is a difference, and is taken off', async () => {
     const spaced = [SERIES, FOLLOWER, OWN].map(b => inserted(b, 'DESCRIPTION:Bring notes '));
     const { blocks } = await changeAll(record(spaced), { description: 'Bring notes' });
