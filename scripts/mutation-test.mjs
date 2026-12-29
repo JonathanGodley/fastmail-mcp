@@ -135,10 +135,7 @@ export function reportOutputs(args) {
   };
 }
 
-/**
- * Stryker's `concurrency` for a run, absent where Stryker's own default applies, and the text
- * that tells the user the count and where it came from. `ci` is the CI environment variable.
- */
+/** Stryker's `concurrency`, absent where its own default applies, and the text the run prints. */
 export function workerCount({ concurrency, ci, cores }) {
   if (concurrency !== undefined) return { concurrency, source: `${concurrency} (--concurrency)` };
   if (ci) return { source: "Stryker's default (CI is set)" };

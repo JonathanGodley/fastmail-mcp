@@ -176,8 +176,7 @@ no test notices changing: add or tighten a test rather than deleting the line.
 A run tests mutants in parallel, one per worker. By default it uses half the
 machine's logical cores as workers, rounded down; end any of these commands with
 `--concurrency <n>` to set the number. When `CI` is set and no number is given,
-Stryker's own default applies, so the weekly workflow is not capped. The run
-prints the count, or that it is Stryker's default, and where it came from.
+Stryker's own default applies, so the weekly workflow is not capped.
 
 On an 8-core desktop a run opens with the whole suite once, which took 1 minute
 40 seconds, and then took about 0.8 s a mutant (64 mutants in
