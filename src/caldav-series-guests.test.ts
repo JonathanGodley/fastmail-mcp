@@ -57,7 +57,7 @@ describe('a repeating event with guests: what each scope sends', () => {
       assert.deepEqual(writes.map(isMailing), writes.map(() => !isRemindersAlone));
       assert.deepEqual(writes.map(w => w.method), recorded[name].alone.filter((r: unknown) => typeof r !== 'string').map((w: SentWrite) => w.method));
       const reason = name === 'create' ? 'create' : isRemindersAlone ? 'quiet-fields' : 'mailed-guests';
-      assert.deepEqual(result.scheduling, { notify: !isRemindersAlone, source: 'default', reason, role: 'organised' });
+      assert.deepEqual(result.scheduling, { notify: !isRemindersAlone, source: 'default', reason, role: 'organised', ...(name.endsWith(', time') ? { answersReset: 1 } : {}) });
       const [{ text }] = name.includes('delete') ? deleteCalendarEventContent(result, '') : updateCalendarEventContent({ eventId: UID, ...result }, '');
       assert.match(text, isRemindersAlone ? /Scheduling was suppressed, as always for a change to nothing but the reminders or free\/busy of a repeating event, or of one occurrence \(Scheduling-Enabled: F\)/ : /Scheduling was left on, by default[^:]*: the calendar server decides what to mail\./);
       // Every write to a stored series asks the server to leave its reminders as they are.
@@ -78,7 +78,9 @@ describe('a repeating event with guests: what each scope sends', () => {
         assert.deepEqual(sent.body!.filter(line => !/^(ORGANIZER|ATTENDEE)/.test(line)), recorded[name].alone[0].body);
         return;
       }
-      assert.deepEqual(bare(requests), bare(recorded[name].organizer));
+      // An answer that is reset is one the listing cannot show.
+      const rereads = name === 'one occurrence, time' ? [`read ${EVENT_URL}`] : [];
+      assert.deepEqual(bare(requests), [...bare(recorded[name].organizer), ...rereads]);
       assert.equal(error !== undefined, name in RECOVERIES);
     });
   }
@@ -87,7 +89,10 @@ describe('a repeating event with guests: what each scope sends', () => {
     for (const [name, call] of Object.entries(CALLS)) {
       const { writes } = await makeCall(call, { people: PEOPLE });
       for (const write of writes.filter(w => w.body && name !== 'create')) {
-        for (const lines of people(write)) assert.deepEqual(lines, sorted(...PEOPLE), name);
+        people(write).forEach((lines, i) => {
+          const isMoved = name === 'whole series, time' || (name === 'one occurrence, time' && i === 2);
+          assert.deepEqual(lines, sorted(ORGANIZER, isMoved ? 'ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ann@example.com' : ANN), name);
+        });
       }
     }
   });
@@ -580,7 +585,7 @@ describe('when notify is left out, what the call names decides', () => {
     // An event still to come, made to repeat and moved to dates now past.
     const once = inserted(SINGLE.map(l => l.replace('20270107T', '20270301T')), ...PEOPLE);
     const { result } = await update([once], { recurrenceRule, start: '2027-01-04T09:00:00', end: '2027-01-04T10:00:00' }, { now });
-    assert.deepEqual(result.scheduling, running);
+    assert.deepEqual(result.scheduling, { ...running, answersReset: 1 });
   });
 
   it('the result says what has ended', async () => {

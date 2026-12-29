@@ -2672,7 +2672,7 @@ function planWholeSeries(
   const people = changeSeriesPeople(request.people, {
     of: from ? 'fromOccurrence' : 'series', stored: from ? extractVEventBlocks(from.stored) : blocks, others: from && extractVEventBlocks(from.earlier),
     end: after => seriesOver(from ? from.stored : stored, [after.join('\n'), ...(from ? [from.earlier] : [])], configuredZone, request.nowMs),
-  }, blocks, next, blocks.indexOf(master), after => (endsRepeat ? after.filter(b => !hasRecurrenceId(b)) : after));
+  }, blocks, next, blocks.indexOf(master), !from && changesStart(master, block), after => (endsRepeat ? after.filter(b => !hasRecurrenceId(b)) : after));
   next = people.next;
   const sharedStarts = !(moves || rule) ? undefined : countSharedStarts(blocks, next, moves ? 'move' : 'rule', request.fromOccurrence ? 'fromOccurrence' : 'series', configuredZone, refuse);
   const raises = endsRepeat || next.some((b, i) => raisesNumber(blocks[i], b));
@@ -3742,6 +3742,12 @@ function ownAttendeeLines(icalData: string, isOwn: (address: string) => boolean)
 const carriesPartstat = (line: OwnAttendeeLine, partstat: string) =>
   asciiLower(paramValue(line.head.slice(1).find(p => paramName(p) === 'PARTSTAT') ?? 'PARTSTAT=NEEDS-ACTION')) === asciiLower(partstat);
 
+/** A property line's head with `values` set, each in place of its parameter or after the last. */
+const withParams = (head: string[], values: Record<string, string>): string[] => Object.entries(values).reduce(([property, ...params], [name, value]) => (
+  params.some(p => paramName(p) === name)
+    ? [property, ...params.map(p => (paramName(p) === name ? `${p.split('=', 1)[0]}=${value}` : p))]
+    : [property, ...params, `${name}=${value}`]), head);
+
 /**
  * Set PARTSTAT on every VEVENT-level ATTENDEE line whose address `isOwn` accepts (addresses are
  * passed as `calendarAddressKey` makes them). An address is judged by its FIRST line, the one
@@ -3765,10 +3771,7 @@ export function setAttendeePartstat(
   let at = 0;
   for (const line of lines) {
     if (settled.has(line.address) || carriesPartstat(line, partstat)) continue;
-    const head = Object.entries({ PARTSTAT: partstat, ...beside }).reduce(([property, ...params], [name, value]) => (
-      params.some(p => paramName(p) === name)
-        ? [property, ...params.map(p => (paramName(p) === name ? `${p.split('=', 1)[0]}=${value}` : p))]
-        : [property, ...params, `${name}=${value}`]), line.head);
+    const head = withParams(line.head, { PARTSTAT: partstat, ...beside });
     data += icalData.slice(at, line.start) + foldICalLine(`${head.join(';')}:${line.value}`, line.ending);
     at = line.end;
     if (!answered.includes(line.address)) answered.push(line.address);
@@ -7697,6 +7700,8 @@ export interface SchedulingOutcome {
   silentGuests?: number;
   /** Silent guests whose SCHEDULE-AGENT this write removed, which invites them. */
   unsilenced?: number;
+  /** Guests who had answered and whose answer this write took back (`withAnswersReset`). */
+  answersReset?: number;
 }
 
 // The widest offset from UTC any zone uses.
@@ -8363,6 +8368,9 @@ const SCHEDULING_REASON_TEXT: Record<SchedulingReason, string> = {
   'no-reply': ', as always where an invitation does not list you, or leaves your replies to another client',
 };
 
+/** For a write not shown to be stored as sent, which cannot say what became of the answers. */
+const withoutReset = ({ answersReset: _, ...outcome }: SchedulingOutcome): SchedulingOutcome => outcome;
+
 /** The sentence a calendar write's result carries about scheduling; '' when it has nothing to say. */
 export function describeScheduling(outcome: SchedulingOutcome | undefined): string {
   if (!outcome) return '';
@@ -8376,6 +8384,9 @@ export function describeScheduling(outcome: SchedulingOutcome | undefined): stri
   }
   if (outcome.unsilenced) {
     text += ` ${plural(outcome.unsilenced, 'silent guest', 'silent guests')} had the silent mark removed, which asks the server to invite them.`;
+  }
+  if (outcome.answersReset) {
+    text += ` ${plural(outcome.answersReset, 'guest\'s answer was', 'guests\' answers were')} reset to not answered, because the start changed.`;
   }
   return text;
 }
@@ -8499,10 +8510,11 @@ const isQuietChange = (was: string[], next: string[]) => !next.some((block, i) =
  * The guest lists a change leaves on `next`, the blocks `was` became, and what it asks of the
  * server's scheduling. A new list goes to the blocks that had the one on `was[main]`, as the web
  * app's does (docs/fastmail-action-availability.md, "A series with guests"); a guest who stays keeps
- * their stored line, answer included.
+ * their stored line, answer included unless the call `resetsAnswers`. `left` picks the blocks the
+ * call leaves in the record.
  */
 function changeSeriesPeople(
-  request: SeriesPeopleRequest, scope: MailScope, was: string[], next: string[], main: number, left: (next: string[]) => string[] = blocks => blocks,
+  request: SeriesPeopleRequest, scope: MailScope, was: string[], next: string[], main: number, resetsAnswers: boolean, left: (next: string[]) => string[] = blocks => blocks,
 ): { next: string[]; mail: SeriesMail } {
   const isSelf = (key: string) => request.own?.has(key) ?? false;
   const { participants, notifyArg } = request;
@@ -8520,7 +8532,7 @@ function changeSeriesPeople(
   const list = listOf(was[main]);
   const [silenced, unsilenced] = [new Set<string>(), new Set<string>()];
 
-  const changed = next.map((block, i) => {
+  const listed = next.map((block, i) => {
     const lineEnding = detectLineEnding(block);
     const byAddress = attendeesByAddress(block);
     const lines = parseAllICalProperties(block, 'ATTENDEE');
@@ -8551,12 +8563,20 @@ function changeSeriesPeople(
     if (after.length > 0) out = insertBeforeEndVEvent(out, after.map(line => foldICalLine(line, lineEnding)).join(lineEnding));
     return hasICalProperty(out, 'ORGANIZER') ? out : replaceICalProperty(out, 'ORGANIZER', foldICalLine(organizer, lineEnding));
   });
+  const reset = new Set<string>();
+  const stays = new Set(left(listed));
+  const changed = !resetsAnswers ? listed : listed.map((block, i) => {
+    if (!stays.has(block)) return block;
+    const { data, answered } = withAnswersReset(was[i], block, isSelf);
+    for (const key of answered) reset.add(key);
+    return data;
+  });
 
   // A split is mailed to every guest of both series whatever it changes (measured).
   const isQuiet = scope.of !== 'fromOccurrence' && isQuietChange(was, changed);
   const notify = decided.notify && !isQuiet;
   const outcome: SchedulingOutcome = isQuiet ? { notify: false, source: 'default', reason: 'quiet-fields', role: 'organised' }
-    : { ...decided.outcome, ...(silenced.size ? { silentGuests: silenced.size } : {}), ...(unsilenced.size ? { unsilenced: unsilenced.size } : {}) };
+    : { ...decided.outcome, ...(silenced.size ? { silentGuests: silenced.size } : {}), ...(unsilenced.size ? { unsilenced: unsilenced.size } : {}), ...(reset.size ? { answersReset: reset.size } : {}) };
   return {
     next: changed,
     mail: {
@@ -8728,6 +8748,40 @@ function unsilencedLine(line: string, isSelf: (key: string) => boolean): { key: 
   const split = splitPropertyLine(line);
   const key = split && calendarAddressKey(split.value);
   return split && key !== undefined && parseAttendee(line).silent && !isSelf(key) ? { key, line: withoutScheduleAgent(split) } : undefined;
+}
+
+/**
+ * Whether a write stores a block's start in another zone, or at another clock or date, or in
+ * another form, the same moment included, as the web app counts it.
+ */
+function changesStart(was: string, is: string): boolean {
+  const [from, to] = [was, is].map(block => startLineOf(withItsDates(block)));
+  if (from === undefined) return to !== undefined;
+  // No write takes a stored start off.
+  const [stored, written] = [from, to!].map(line => `${zoneState(line)}:${describeDateProperty(line).value}`);
+  return stored !== written;
+}
+
+/**
+ * The event with every guest set back to not answered, as the web app stores a change of start
+ * (docs/fastmail-action-availability.md, "Which changes reset them"), and who had answered on any
+ * line of `was`, the block before the call: a new guest list keeps one line of a guest who has two.
+ */
+function withAnswersReset(was: string, data: string, isSelf: (key: string) => boolean): { data: string; answered: Set<string> } {
+  const had = new Set(parseAllICalProperties(was, 'ATTENDEE').map(splitPropertyLine).filter((split) => {
+    const answer = split?.head.slice(1).find(p => paramName(p) === 'PARTSTAT');
+    return answer !== undefined && asciiLower(paramValue(answer)) !== 'needs-action';
+  }).map(split => calendarAddressKey(split!.value)));
+  const answered = new Set<string>();
+  const reset = mapICalProperties(data, 'ATTENDEE', (line) => {
+    const split = splitPropertyLine(line);
+    if (!split) return line;
+    const key = calendarAddressKey(split.value);
+    if (isSelf(key)) return line;
+    if (had.has(key)) answered.add(key);
+    return `${withParams(split.head, { RSVP: 'TRUE', PARTSTAT: 'NEEDS-ACTION' }).join(';')}:${split.value}`;
+  });
+  return { data: reset, answered };
 }
 
 function withCommonName(line: string, name: string): string {
@@ -10436,6 +10490,7 @@ export class CalDAVCalendarClient {
     const endAfter: ScopeEnd = rule ? seriesOver(obj.data, [data], configuredZone, nowMs) : veventEnd(extractVEvent(data) ?? '', configuredZone, nowMs);
     let guestsIn: Array<{ email: string; name?: string }> | undefined;
     let gainedOwn: Map<string, string> | undefined;
+    const isSelf = (key: string) => storedFacts.isSelf(key) || !!gainedOwn?.has(key);
     if (fields.participants !== undefined) {
       for (const p of fields.participants) {
         validateAttendeeEmail(p.email);
@@ -10447,7 +10502,7 @@ export class CalDAVCalendarClient {
       if (storedFacts.role === 'none' && fields.participants.length > 0) {
         gainedOwn = await this.schedulingAddresses(client, matches[0].calendar.url, 'update');
       }
-      guestsIn = invitedGuests(fields.participants, key => storedFacts.isSelf(key) || !!gainedOwn?.has(key));
+      guestsIn = invitedGuests(fields.participants, isSelf);
     }
     const addsGuests = (guestsIn?.length ?? 0) > 0;
     const gainsOrganizer = storedFacts.role === 'none' && addsGuests;
@@ -10529,6 +10584,13 @@ export class CalDAVCalendarClient {
       data = removeAllICalProperties(data, 'ATTENDEE');
       data = insertBeforeEndVEvent(data, lines.join(lineEnding));
     }
+    let answersReset = 0;
+    if (changesStart(originalVevent, extractVEvent(data)!)) {
+      const reset = withAnswersReset(originalVevent, data, isSelf);
+      data = reset.data;
+      answersReset = reset.answered.size;
+    }
+    const told = outcome && { ...outcome, ...(answersReset ? { answersReset } : {}) };
 
     let reminderOutcome: ReminderOutcome | undefined;
     let reminderChanges: ReminderChanges | undefined;
@@ -10576,7 +10638,7 @@ export class CalDAVCalendarClient {
         eventId: existingUid,
         plan: {
           notify,
-          ...(outcome ? { outcome } : {}),
+          ...(told ? { outcome: told } : {}),
           role: facts.role,
           ended: endAfter.ended,
           // A series with no end is not one whose end cannot be read.
@@ -10612,7 +10674,7 @@ export class CalDAVCalendarClient {
         : seriesStartLine !== undefined && skippedClock(seriesStartLine) ? classifyWrittenLine(seriesStartLine, configuredZone) : undefined,
       end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
       ...(lengthNote ? { lengthNote } : {}),
-      ...(outcome ? { scheduling: { ...outcome, ...(silentGuests ? { silentGuests } : {}), ...(unsilenced ? { unsilenced } : {}) } } : {}),
+      ...(told ? { scheduling: { ...told, ...(silentGuests ? { silentGuests } : {}), ...(unsilenced ? { unsilenced } : {}) } } : {}),
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
@@ -10645,7 +10707,6 @@ export class CalDAVCalendarClient {
     const series = wholeSeries(previousICalendar) as RuledSeries;
     const change = planWholeSeries(previousICalendar, series, fields, request, configuredZone, refuse);
     const { data, firstStart, dropped, reminderChanges, shift, mail } = change;
-    const scheduling = mail.outcome && { scheduling: mail.outcome };
     const eventUid = ownUid(obj) || eventId;
     const told = toldChange(change, series.master, configuredZone);
     if (dryRun) {
@@ -10667,12 +10728,12 @@ export class CalDAVCalendarClient {
     const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), previousICalendar, data,
       () => client.updateCalendarObject({ calendarObject: { ...obj, data }, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS } }), mail);
     if (failure !== undefined) {
-      return { eventId: eventUid, ...scheduling, unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+      return { eventId: eventUid, ...(mail.outcome && { scheduling: withoutReset(mail.outcome) }), unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
     }
     return {
       eventId: eventUid,
       ...told.result,
-      ...scheduling,
+      ...(mail.outcome && { scheduling: mail.outcome }),
       ...(dropped ? { stoppedRepeating: { start: firstStart.after, dropped, previousICalendar: wholeRecord(previousICalendar) } } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
@@ -11166,14 +11227,13 @@ export class CalDAVCalendarClient {
     const peopled = changeSeriesPeople(people, {
       of: 'occurrence', stored: [proven.block], others: stored.filter((_, at) => at !== editedAt),
       end: ([after]) => veventEnd(withItsDates(after), configuredZone, this.nowMs()),
-    }, [proven.block], [block], 0);
+    }, [proven.block], [block], 0, changesStart(proven.block, block));
     [block] = peopled.next;
     const eventUid = ownUid(obj) || eventId;
     const { username } = this.config;
     const isMainChange = raisesNumber(proven.block, block);
     const isNoChange = !isMainChange && quietState(proven.block, username) === quietState(block, username);
     const mail = isNoChange ? NO_MAIL : peopled.mail;
-    const scheduling = mail.outcome && { scheduling: mail.outcome };
     const planned = {
       ...mail.plan,
       occurrence: {
@@ -11289,6 +11349,7 @@ export class CalDAVCalendarClient {
           ? `Not confirmed: the write that changes ${occurrenceText} gave an error (${settled.putError}), and ${settled.why}, so whether the change is stored is unknown; check it with list_calendar_events.${mayHaveMailed(mail)}`
           : `Not confirmed: the change to ${occurrenceText} was written, but ${settled.why}, so whether the series now reads as asked is unknown; check it with list_calendar_events.${mayHaveMailed(mail)}`;
     const unconfirmed = failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) } };
+    const scheduling = mail.outcome && { scheduling: failure === undefined ? mail.outcome : withoutReset(mail.outcome) };
     if (settled.state === 'not-undone') return { eventId: eventUid, ...scheduling, ...unconfirmed, brokenCollections: asBrokenCollectionsField(brokenCollections) };
 
     return {
