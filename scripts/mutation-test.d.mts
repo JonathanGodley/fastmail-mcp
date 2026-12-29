@@ -6,10 +6,12 @@ export const EXCLUDED_TESTS: string[];
 export const MUTATE_ALL: string[];
 export const TEST_HEAP_MB: number;
 export function parseArgs(argv: string[]):
-  | { all: true; shard?: { i: number; n: number } }
-  | { commit: string }
-  | { base: string }
+  | { all: true; shard?: { i: number; n: number }; concurrency?: number }
+  | { commit: string; concurrency?: number }
+  | { base: string; concurrency?: number }
   | { error: string };
+export function workerCount(from: { concurrency?: number; ci: string | undefined; cores: number }):
+  { concurrency?: number; source: string };
 export function partition(files: [path: string, bytes: number][], n: number): string[][];
 export function isMutable(file: string): boolean;
 export function testFiles(srcNames: string[]): string[];

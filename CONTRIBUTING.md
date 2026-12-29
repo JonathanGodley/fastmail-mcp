@@ -172,12 +172,19 @@ measured without squashing it; the tree must be clean.
 `npm run mutation -- --all` mutates all of `src/`, reusing earlier results
 through Stryker's incremental file in `reports/`. A surviving mutant is a line
 no test notices changing: add or tighten a test rather than deleting the line.
+
+A run tests mutants in parallel, one per worker. By default it uses half the
+machine's logical cores as workers, rounded down; end any of these commands with
+`--concurrency <n>` to set the number. When `CI` is set and no number is given,
+Stryker's own default applies, so the weekly workflow is not capped.
+
 On an 8-core desktop a run opens with the whole suite once, which took 1 minute
 40 seconds, and then took about 0.8 s a mutant (64 mutants in
 `src/caldav-client.ts`, December 2026). A cold `--all` run (about 15,700
 mutants) took 1 to 1.5 hours at 0.25 s a mutant; at 0.8 s, about 3.5 hours is
-an estimate, not a timing. Stryker gives up on that opening run after 30
-minutes, and then no mutant is tested.
+an estimate, not a timing. The per-mutant times are at
+Stryker's default worker count, so expect longer at half the cores. Stryker
+gives up on that opening run after 30 minutes, and then no mutant is tested.
 `src/index.ts` is never mutated. Each test process's heap is
 capped at 1 GB, so a mutant that grows the heap without bound fails as a
 RuntimeError instead of exhausting the machine.
