@@ -1057,7 +1057,7 @@ const OCCURRENCE_TWICE = 'the answer holds one occurrence more than once';
 
 type HeldRecord = { record: string } | { unusable: string };
 
-/** The record an expansion is read beside, and, where it may not be what the server now holds, the one from `before` and a read of that. */
+/** The record an expansion is read beside, and, where the server may not hold it, the one from `before` the write and a read of what it holds. */
 interface RecordBeside {
   record: string;
   before?: string;
@@ -1075,10 +1075,8 @@ function expandedOccurrenceKey(block: string): OccurrenceKey | undefined {
 
 /** A block of the server's expansion that is the series' own, though that occurrence is stored elsewhere on floating time. */
 interface Leftover {
-  /** Its place in the answer. */
   at: number;
   name: string;
-  /** Whether the answer holds the edited block too. */
   isBesideEdited: boolean;
   /** Where each edited block of that name is put, `NaN` where that cannot be read. */
   starts: number[];
@@ -6887,7 +6885,7 @@ function sortedLeftovers(blocks: string[], record: string, configuredZone: strin
   };
 }
 
-/** Take out the leftovers a listing drops, in place, since it holds these rows already, and return those it keeps. */
+/** In place, since the listing holds these rows already. Returns the leftovers kept. */
 function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'>, record: string, configuredZone: string, windowStart: string): Set<string> {
   const { dropped, kept } = sortedLeftovers(blocks, record, configuredZone, windowStart);
   for (const at of [...dropped].reverse()) {
@@ -11201,8 +11199,8 @@ export class CalDAVCalendarClient {
       if ('unusable' in expanded) return expanded;
       if ('absent' in expanded) continue;
       const answered = new Set<string>();
-      // A write that was not stored leaves what the record from before is listed as. One that was can
-      // have put the occurrence where the series has it, and then no other block has its name.
+      // A write that was not stored leaves the leftovers from before it. One that was can have put the
+      // occurrence where the series has it, so a lone block there may be the edited one.
       const leftovers = new Set([...leftoversIn(expanded.blocks, record), ...leftoversIn(expanded.blocks, before).filter(of => of.isBesideEdited)].map(({ at }) => at));
       for (const [at, given] of expanded.blocks.entries()) {
         const occurrence = expandedOccurrenceKey(given)!;
