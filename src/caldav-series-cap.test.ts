@@ -127,7 +127,6 @@ describe('CalDAVCalendarClient.getCalendarEvents caps how dense one series may b
     const { total } = await list(CALENDAR_MAX_OCCURRENCES_PER_SERIES - 1).catch((err: Error) => assert.fail(`refused: ${err.message}`));
     assert.equal(total, CALENDAR_MAX_OCCURRENCES_PER_SERIES);
     await assert.rejects(() => list(CALENDAR_MAX_OCCURRENCES_PER_SERIES), new RegExp(`expands to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences`));
-    // Where the stored record cannot be read, the count is all there is.
     await assert.rejects(() => list(CALENDAR_MAX_OCCURRENCES_PER_SERIES - 1, async () => { throw new Error('offline'); }), new RegExp(`expands to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences`));
   });
 

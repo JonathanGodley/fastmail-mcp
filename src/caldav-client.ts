@@ -1075,9 +1075,8 @@ function expandedOccurrenceKey(block: string): OccurrenceKey | undefined {
 /**
  * Which of the blocks in an answer of the server's expansion are the series' own, at the original
  * moment of an occurrence stored on floating time in a series that is not
- * (docs/fastmail-action-availability.md, "One occurrence on floating time"). Not one the answer does not
- * account for the edited block of, since the occurrence would be lost: that block is in the answer too,
- * starts outside `window` where there is one, or starts where another stands.
+ * (docs/fastmail-action-availability.md, "One occurrence on floating time"). Only where the edited block is
+ * in the answer too, starts outside `window`, or starts where another stands, or the occurrence would be lost.
  */
 function leftoversIn(answer: string[], record: string, window?: { start: string; end: string }): Set<number> {
   const leftovers = new Set<number>();
