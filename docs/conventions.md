@@ -144,8 +144,9 @@ most tools, so the helpers are centralised in `src/coerce.ts`:
   still splits, but only on a comma outside double quotes and `<…>`, so a quoted display
   name may carry one, and a quote or `<` left open refuses the whole value. In either form,
   each entry's address must be one addr-spec (one `@` with text either side, no whitespace,
-  `<`, `>`, `;` or `,`), and an entry holding more than one `<address>` outside double quotes
-  or text after its closing `>` is refused: each of those would otherwise drop or invent a
+  `<`, `>`, `;` or `,`), and an entry is refused when it holds more than one `<address>` outside
+  double quotes, text after its closing `>`, or an unquoted address before its `<address>` with
+  a `;`, a `,` or more text between them (#330): each of those would otherwise drop or invent a
   recipient unseen. An ELEMENT is checked too: `[""]` is refused by index like any other unusable
   entry, because read as a present list of length 1 it would ship a blank recipient and
   suppress the reply `Bcc` carry.

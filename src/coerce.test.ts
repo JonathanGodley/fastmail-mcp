@@ -371,20 +371,53 @@ describe('coerceRecipients', () => {
     assert.deepEqual(coerceRecipients({ to: ['"Bob <x>" <bob@example.com>'] }).to, ['"Bob <x>" <bob@example.com>']);
   });
 
-  for (const [form, to, echoed] of [
-    ['a semicolon', 'a@example.com; Ann <b@example.com>', 'to "a@example.com; Ann <b@example.com>"'],
-    ['a space', 'a@example.com Ann <b@example.com>', 'to "a@example.com Ann <b@example.com>"'],
-    ['a semicolon in an array entry', ['a@example.com; Ann <b@example.com>'], 'to[0] "a@example.com; Ann <b@example.com>"'],
-    ['a comma in an array entry', ['a@example.com, Ann <b@example.com>'], 'to[0] "a@example.com, Ann <b@example.com>"'],
-  ] as const) {
-    it(`refuses an address before a Name <address>, separated by ${form}`, () => {
+  const addressBeforeName = (to: string | string[]) => typeof to === 'string'
+    ? `to "${to}" holds more than one email address. Separate recipients with a comma, or pass an array, `
+      + 'or put a display name that holds an address in double quotes.'
+    : `to[0] "${to[0]}" is not one email address. Give each recipient its own entry, `
+      + 'or put a display name that holds an address in double quotes.';
+
+  for (const [form, to] of [
+    ['before a Name <address>, separated by a semicolon', 'a@example.com; Ann <b@example.com>'],
+    ['before a Name <address>, separated by a space', 'a@example.com Ann <b@example.com>'],
+    ['before a Name <address>, separated by a semicolon in an array entry', ['a@example.com; Ann <b@example.com>']],
+    ['before a Name <address>, separated by a comma in an array entry', ['a@example.com, Ann <b@example.com>']],
+    ['before an <address> with no name, separated by a semicolon', 'a@example.com; <b@example.com>'],
+    ['before an <address> with no name, separated by a semicolon in an array entry', ['a@example.com; <b@example.com>']],
+    ['before an <address> with no name, separated by a comma in an array entry', ['a@example.com, <b@example.com>']],
+  ] as [string, string | string[]][]) {
+    it(`refuses an address ${form}`, () => {
       assert.throws(
         () => coerceRecipients({ to }),
-        (e: any) => e instanceof InvalidInputError
-          && e.message === `${echoed} is not one email address. Give each recipient its own entry.`,
+        (e: any) => e instanceof InvalidInputError && e.message === addressBeforeName(to),
       );
     });
   }
+
+  it('refuses an unquoted display name that starts with an address, and accepts it in double quotes', () => {
+    for (const name of ["'ann@example.com' via List", '(a@example.com) List', 'P@ss List']) {
+      for (const to of [`${name} <b@example.com>`, [`${name} <b@example.com>`]]) {
+        assert.throws(
+          () => coerceRecipients({ to }),
+          (e: any) => e instanceof InvalidInputError && e.message === addressBeforeName(to),
+          JSON.stringify(to),
+        );
+      }
+      const quoted = `"${name}" <b@example.com>`;
+      for (const to of [quoted, [quoted]]) {
+        assert.doesNotThrow(() => coerceRecipients({ to }), JSON.stringify(to));
+        assert.deepEqual(coerceRecipients({ to }).to, [quoted]);
+      }
+    }
+  });
+
+  it('accepts a display name ending in an address', () => {
+    const entry = 'Ann a@example.com <b@example.com>';
+    for (const to of [entry, [entry]]) {
+      assert.doesNotThrow(() => coerceRecipients({ to }), JSON.stringify(to));
+      assert.deepEqual(coerceRecipients({ to }).to, [entry]);
+    }
+  });
 
   it('accepts a display name that is exactly one address', () => {
     for (const entry of ['bob@example.com <bob@example.com>', 'a@example.com <b@example.com>']) {

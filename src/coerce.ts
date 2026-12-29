@@ -259,7 +259,7 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
         throw new InvalidInputError(`${label} "${describeUntrusted(entry.trim())}" ${notOneAddress(entry)}`);
       }
       refuseSeveralAngleAddrs(entry, label);
-      refuseAddressBeforeName(entry, label);
+      refuseAddressBeforeName(entry, label, SEVERAL_RECIPIENTS);
     });
     return entries;
   }
@@ -270,10 +270,7 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
       const text = maskQuoted(piece);
       const complete = (token: string) => SINGLE_ADDR_SPEC.test(token);
       if (countRecipients(text, complete) > 1) {
-        throw new InvalidInputError(
-          `${paramName} "${describeUntrusted(piece)}" holds more than one email address. Separate ` +
-          'recipients with a comma, or pass an array.',
-        );
+        throw new InvalidInputError(`${paramName} "${describeUntrusted(piece)}" ${SEVERAL_IN_STRING}`);
       }
       // Two addresses but one recipient: the first is the display name, so the fault is in the <…>.
       // A comma there is what the refusal below is about.
@@ -287,7 +284,7 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
       );
     }
     refuseSeveralAngleAddrs(piece, paramName);
-    refuseAddressBeforeName(piece, paramName);
+    refuseAddressBeforeName(piece, paramName, SEVERAL_IN_STRING);
   }
   return pieces;
 }
@@ -302,6 +299,8 @@ const NOT_VALID_ADDRESS =
   'is not a valid email address. Write one address, alone or as Name <user@example.com>.';
 
 const SEVERAL_RECIPIENTS = 'is not one email address. Give each recipient its own entry.';
+const SEVERAL_IN_STRING =
+  'holds more than one email address. Separate recipients with a comma, or pass an array.';
 
 // How many recipients a refused text names. An address directly before "<" is a display name if
 // another follows the "<" before any ">" or ";"; otherwise it is a recipient itself.
@@ -350,10 +349,15 @@ function refuseSeveralAngleAddrs(entry: string, label: string): void {
 
 // "a@x.example; Ann <b@x.example>" is two recipients, which parseAddress would read as the second
 // alone. A name that is only an address is one recipient: real mail carries "a@x.example <a@x.example>".
-function refuseAddressBeforeName(entry: string, label: string): void {
-  const nameWords = maskQuoted(entry).split('<')[0].split(/[\s;,]+/).filter(Boolean);
-  if (nameWords.slice(0, -1).some((word) => SINGLE_ADDR_SPEC.test(word))) {
-    throw new InvalidInputError(`${label} "${describeUntrusted(entry.trim())}" ${SEVERAL_RECIPIENTS}`);
+// "'a@x.example' via List <b@x.example>", which a read returns unquoted, cannot be told from two
+// recipients, so the advice covers quoting the name too.
+function refuseAddressBeforeName(entry: string, label: string, several: string): void {
+  const nameTokens: string[] = maskQuoted(entry).split('<')[0].match(/[^\s;,]+|[;,]/g) ?? [];
+  if (nameTokens.slice(0, -1).some((token) => SINGLE_ADDR_SPEC.test(token))) {
+    throw new InvalidInputError(
+      `${label} "${describeUntrusted(entry.trim())}" ${several.slice(0, -1)}, or put a display name ` +
+      'that holds an address in double quotes.',
+    );
   }
 }
 
