@@ -1115,16 +1115,27 @@ after its save. "Reset" is a line stored `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`, and 
 The organiser's own line stayed accepted in every case on a single event, and each save of one raised
 `SEQUENCE` by one.
 
-`update_calendar_event` resets and keeps the answers in the same cases
-([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)), with two differences from the table: it
-refuses the switch to floating time ([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)), and
-it does not raise `SEQUENCE` when only the title of a single event changes.
-Not measured in the app, with what this server does:
+A start changes there whenever its zone, clock, date or form does, even at the same moment. Web app,
+2026-12-29, with two invented guests, each save read back over CalDAV:
 
-- the same moment given in another time zone: on a single event or one occurrence it keeps the answers, and
-  on a whole series it resets them, since later occurrences can then fall at other moments;
-- a guest stored declined, or as maybe: reset like one who accepted;
-- the start moved to another date at the same time of day: reset.
+| Event | Change | Guests before | Answers |
+| --- | --- | --- | --- |
+| Single | Australia/Sydney to Australia/Brisbane at the same date and clock, the same moment | both accepted | reset, `SEQUENCE` raised by one |
+| Single | 11:00 Australia/Brisbane to 10:00 Asia/Tokyo, the same moment | both accepted | reset, `SEQUENCE` raised by one |
+| Single | one day later at the same time and zone | one tentative, one declined | reset |
+| Series with no end | "All occurrences", Australia/Sydney to Australia/Brisbane, the first at the same moment | both accepted | reset on the series' own block |
+| The same series, in Australia/Brisbane | one occurrence, "This event only", to Australia/Sydney at the same clock and moment | both accepted | reset on that occurrence's block, kept on the series' own |
+
+**The server stores a reset sent over CalDAV exactly as sent.** Measured by probe on 2026-12-29 (`reset`), on
+a single event and on a series. It did not raise `SEQUENCE` beyond what was sent.
+
+`update_calendar_event` resets and keeps the answers in the same cases
+([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)), with two differences from the first
+table: it refuses the switch to floating time
+([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)), and it does not raise `SEQUENCE` when only the title of a single event changes.
+
+Not measurable in the app: a start stored in UTC and rewritten in a time zone at the same moment. This server
+keeps the answers there.
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
