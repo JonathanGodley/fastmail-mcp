@@ -8520,9 +8520,9 @@ function changeSeriesPeople(
   });
   const reset = new Set<string>();
   const stays = new Set(left(listed));
-  const changed = !resetsAnswers ? listed : listed.map((block) => {
+  const changed = !resetsAnswers ? listed : listed.map((block, i) => {
     if (!stays.has(block)) return block;
-    const { data, answered } = withAnswersReset(block, isSelf);
+    const { data, answered } = withAnswersReset(was[i], block, isSelf);
     for (const key of answered) reset.add(key);
     return data;
   });
@@ -8721,16 +8721,20 @@ function changesStart(was: string, is: string, repeats: boolean): boolean {
 
 /**
  * The event with every guest set back to not answered, as the web app stores a change of start
- * (docs/fastmail-action-availability.md, "Which changes reset them"), and who had answered.
+ * (docs/fastmail-action-availability.md, "Which changes reset them"), and who had answered on any
+ * line of `was`, the block before the call: a new guest list keeps one line of a guest who has two.
  */
-function withAnswersReset(data: string, isSelf: (key: string) => boolean): { data: string; answered: Set<string> } {
+function withAnswersReset(was: string, data: string, isSelf: (key: string) => boolean): { data: string; answered: Set<string> } {
+  const had = new Set(parseAllICalProperties(was, 'ATTENDEE').map(splitPropertyLine).filter((split) => {
+    const answer = split?.head.slice(1).find(p => paramName(p) === 'PARTSTAT');
+    return answer !== undefined && asciiLower(paramValue(answer)) !== 'needs-action';
+  }).map(split => calendarAddressKey(split!.value)));
   const answered = new Set<string>();
   const reset = mapICalProperties(data, 'ATTENDEE', (line) => {
     const split = splitPropertyLine(line);
     const key = split && calendarAddressKey(split.value);
     if (!split || key === undefined || isSelf(key)) return line;
-    const answer = split.head.slice(1).find(p => paramName(p) === 'PARTSTAT');
-    if (answer !== undefined && asciiLower(paramValue(answer)) !== 'needs-action') answered.add(key);
+    if (had.has(key)) answered.add(key);
     return `${withParams(split.head, { RSVP: 'TRUE', PARTSTAT: 'NEEDS-ACTION' }).join(';')}:${split.value}`;
   });
   return { data: reset, answered };
@@ -10553,7 +10557,7 @@ export class CalDAVCalendarClient {
     }
     let answersReset = 0;
     if (changesStart(originalVevent, extractVEvent(data) ?? '', false)) {
-      const reset = withAnswersReset(data, isSelf);
+      const reset = withAnswersReset(originalVevent, data, isSelf);
       data = reset.data;
       answersReset = reset.answered.size;
     }

@@ -32,6 +32,7 @@ const [ann, bob, dan] = ['ann', 'bob', 'dan'].map(name => ({ email: `${name}@exa
 
 /** The sixth occurrence, renamed and left at its own time. */
 const RENAMED = vevent(at('RECURRENCE-ID', '20270211T090000'), at('DTSTART', '20270211T090000'), 'DURATION:PT1H', 'SUMMARY:Offsite', 'SEQUENCE:3');
+const FLOATING = SINGLE.map(line => line.replace(`;TZID=${SYDNEY}`, ''));
 const single = (...people: string[]) => inserted(SINGLE, ...people);
 const attendees = (block: string[]) => block.filter(line => line.startsWith('ATTENDEE'));
 
@@ -99,6 +100,9 @@ describe('a single event whose start changes', () => {
   it('leaves the line this account gets with its first guests', () =>
     expectLines(change([SINGLE], { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00', participants: [ann] }),
       [[`ATTENDEE;CN=${LOGIN};PARTSTAT=ACCEPTED:mailto:${LOGIN}`, 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com']], 'none'));
+
+  it('resets them on a floating event', () =>
+    expectLines(change([inserted(FLOATING, ...PEOPLE)], { start: '2027-01-07T09:30:00' }), [RESET], 'two'));
 
   it('resets them when the same call makes it repeat', () =>
     expectLines(change([single(...PEOPLE)], { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00', recurrenceRule: { frequency: 'weekly', count: 4 } }), [RESET], 'two'));
@@ -179,6 +183,13 @@ describe('a line that is reset', () => {
   it('is each line of a guest who has two, counted once', () =>
     expectLines(change([single(ORGANIZER, BOB, BOB.replace('DECLINED', 'ACCEPTED'))], move), [[BOB_RESET, BOB_RESET]], 'one'));
 
+  it('counts a guest who had answered on the one of two lines a new list drops', async () => {
+    const people = [ORGANIZER, 'ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@EXAMPLE.com'];
+    const reset = 'ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ann@example.com';
+    await expectLines(change([single(...people)], { ...move, participants: [ann] }), [[reset]], 'one');
+    await expectLines(change([inserted(SERIES, ...people)], { series: true, start: '2027-01-07T11:00:00', participants: [ann] }), [[reset]], 'one');
+  });
+
   it('is none at an address of this account', async () => {
     await expectLines(change([single(ORGANIZER, MY_ALIAS, ANN)], move), [[MY_ALIAS, ANN_RESET]], 'one');
     await expectLines(change([inserted(SERIES, ORGANIZER, MY_ALIAS, ANN)], { series: true, start: '2027-01-07T11:00:00' }), [[MY_ALIAS, ANN_RESET]], 'one');
@@ -210,6 +221,9 @@ describe('answers stay as stored', () => {
     await expectLines(change([inserted(SERIES, ...PEOPLE)], { series: true, start: '2027-01-07T09:00:00', title: 'New' }), [KEPT], 'none');
     await expectLines(change([inserted(SERIES, ...PEOPLE)], { occurrence: FOURTH, start: FOURTH, title: 'New' }), [KEPT, KEPT], 'none');
   });
+
+  it('when the stored start of a floating event is passed back beside another change', () =>
+    expectLines(change([inserted(FLOATING, ...PEOPLE)], { start: '2027-01-07T09:00:00', title: 'New' }), [KEPT], 'none'));
 
   it('when a single event or one occurrence is given the same moment in another time zone', async () => {
     await expectLines(change([single(...PEOPLE)], { start: '2027-01-07T08:00:00', end: '2027-01-07T09:00:00', timeZone: 'Australia/Brisbane' }), [KEPT], 'none');

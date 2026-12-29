@@ -106,7 +106,8 @@ const MODE = process.argv[2];
 if (!MODES.includes(MODE)) {
   console.error(`FAIL  first argument must be one of ${MODES.join(', ')}.`);
   console.error(`      ${SCRIPT} <phase> [calendarName]`);
-  console.error(`      ${SCRIPT} <${MAILING_MODES.join('|')}> ${MAIL_CONFIRMATION} [calendarName]`);
+  console.error(`      ${SCRIPT} <${MAILING_MODES.filter(mode => mode !== 'reset').join('|')}> ${MAIL_CONFIRMATION} [calendarName]`);
+  console.error(`      ${SCRIPT} reset ${MAIL_CONFIRMATION}`);
   console.error(`      ${SCRIPT} guests2 ${MAIL_CONFIRMATION} <calendarName> swap`);
   console.error(`      ${SCRIPT} dump <calendarName> <fromISO> <toISO>`);
   console.error(`      ${SCRIPT} mail <sinceISO> [titlePrefix]`);
@@ -122,7 +123,7 @@ if (MODE === 'dump' && !isWindow) {
 const SENDS_MAIL = MAILING_MODES.includes(MODE);
 if (SENDS_MAIL && process.argv[3] !== MAIL_CONFIRMATION) {
   console.error(`FAIL  ${MODE} sends real mail from this account, which bounces back to it. Nothing was requested. To run it:`);
-  console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION} [calendarName]`);
+  console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION}${MODE === 'reset' ? '' : ' [calendarName]'}`);
   process.exit(1);
 }
 // Real addresses the operator owns, which `guests2` invites in place of invented ones and `mail` labels.
@@ -3371,12 +3372,13 @@ async function runReset() {
   const name = `MCP answer reset probe ${RUN}`;
   const homeUrl = await discoverHome();
   const startedAt = new Date().toISOString();
-  const { calendarUrl, isMade } = await mintCollection(homeUrl, name);
   const removal = `${SCRIPT} cleanup ${JSON.stringify(name)}`;
+  console.log(`Temporary calendar display name: ${JSON.stringify(name)}`);
+  console.log(`This run deletes it at the end. Should the run be cut short, this removes it:\n  ${removal}`);
+  const { calendarUrl, isMade } = await mintCollection(homeUrl, name);
   let isGone = false;
   try {
     if (!isMade) return;
-    console.log(`Should this run be killed, this removes its temporary calendar:\n  ${removal}`);
     const login = await organiserLogin(calendarUrl);
     if (login === undefined) return;
     await withCases(calendarUrl, async (raw, runCase) => {

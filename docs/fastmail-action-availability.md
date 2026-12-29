@@ -1115,7 +1115,10 @@ after its save. "Reset" is a line stored `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`, and 
 The organiser's own line stayed accepted in every case on a single event, and each save of one raised
 `SEQUENCE` by one.
 
-`update_calendar_event` does the same ([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)).
+`update_calendar_event` resets and keeps the answers in the same cases
+([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)), with two differences from the table: it
+refuses the switch to floating time ([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)), and
+it does not raise `SEQUENCE` when only the title of a single event changes.
 Not measured in the app, with what this server does:
 
 - the same moment given in another time zone: on a single event or one occurrence it keeps the answers, and
