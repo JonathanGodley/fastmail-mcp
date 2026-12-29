@@ -139,6 +139,13 @@ report, and no timeout inside the runner reaches it. Run the suite through
 `npm test` rather than `tsx --test` directly, and if you kill a run yourself,
 check that no `node --test` process is left behind.
 
+Unless `CI` is set, a run has at most four test files in progress at once and
+runs below normal priority, because several runs often share one desktop:
+at Node's default of a file per core, less one, a single run measured 38% of
+a 12-thread machine, and two at once took 3.5 minutes each against 86 seconds
+alone. Four files cost that run 22 seconds. `npm test -- --test-concurrency=<n>`
+sets another number.
+
 Handler logic must be unit-testable. The `CallTool` switch in `src/index.ts`
 has no test harness, so a handler that does more than destructure and delegate
 belongs in a function that takes an injected client, tested with a mock. The
