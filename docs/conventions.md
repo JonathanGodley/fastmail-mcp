@@ -144,12 +144,10 @@ most tools, so the helpers are centralised in `src/coerce.ts`:
   whole string and each array entry, and splits where the web app's compose box does (#330; the
   measured table is in `docs/fastmail-action-availability.md`, the rules in
   `docs/reference/responses.md`). Where the app itself drops a name or a recipient, the value is
-  refused instead. A field that was split at anything but a string's commas, or collapsed, is
-  stated in the result. `simplifyEmail` quotes a display name the splitter
-  would misread, so a value copied from a read comes back as the one recipient. An ELEMENT is
-  checked too: `[""]` is refused by index like any other unusable
-  entry, because read as a present list of length 1 it would ship a blank recipient and
-  suppress the reply `Bcc` carry.
+  refused instead. `simplifyEmail` quotes a display name the splitter would misread, so a value
+  copied from a read comes back as the one recipient. An ELEMENT is checked too: `[""]` is
+  refused by index like any other unusable entry, because read as a present list of length 1 it
+  would ship a blank recipient and suppress the reply `Bcc` carry.
 - `coerceParticipants` — the `participants` array on the calendar write tools to
   `{ email, name? }[]` (or `undefined`). Accepts a real array or a JSON-string array; a
   bare string entry is read as the address, matching the recipient lists. Every other

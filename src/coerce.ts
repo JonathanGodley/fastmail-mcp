@@ -396,7 +396,6 @@ const OWN_ENTRY_OR_QUOTE =
   'is not one email address. Give each recipient its own entry, and put a display name that holds ' +
   'an address or a ";" in double quotes.';
 
-// What to tell the caller about a piece of a string already known not to be one address.
 function notOneAddressInString(piece: string): string {
   const text = maskQuoted(piece);
   const complete = (token: string) => SINGLE_ADDR_SPEC.test(token);
@@ -484,8 +483,8 @@ function refuseMisreadAddress(piece: string, label: string, inEntry: boolean): v
 // addresses or a malformed angle-addr.
 const SINGLE_ADDR_SPEC = /^[^@\s<>;,]+@[^@\s<>;,]+$/;
 
-// Narrower than SINGLE_ADDR_SPEC, because it splits a recipient off with no separator to say so: a
-// name such as P@ss, root@server1 or 'ann@example.com' stays a name, as in the web app.
+// Narrower than SINGLE_ADDR_SPEC, because it splits a recipient off with no separator to say so:
+// root@server1 and 'ann@example.com' stay names, as in the web app.
 const DOMAIN_LABEL = String.raw`[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?`;
 const DOTTED_ADDRESS = String.raw`[\p{L}\p{N}][^\s@<>()[\]\\",;:]*@${DOMAIN_LABEL}(?:\.${DOMAIN_LABEL})+`;
 const SPLITTABLE_ADDRESS = new RegExp(`^${DOTTED_ADDRESS}$`, 'u');
