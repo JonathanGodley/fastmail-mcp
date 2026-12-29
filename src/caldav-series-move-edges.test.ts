@@ -122,6 +122,9 @@ describe('a repeat rule passed back for a series', () => {
       ['a count', 'FREQ=WEEKLY;COUNT=8', { series: true, recurrenceRule: { count: '8;frequency=weekly' } }, NOT_A_FREQUENCY],
       ['one weekday that is two', 'FREQ=WEEKLY;BYDAY=TH,FR', { series: true, recurrenceRule: { ...weekly, byDay: ['thursday,friday'] } },
         'recurrenceRule.byDay must list weekdays by name, such as "monday", on a weekly rule.'],
+      ['the name of a part', FORTNIGHTLY, { series: true, recurrenceRule: { 'frequency=weekly;interval': 2 } }, NOT_A_FREQUENCY],
+      ['an empty entry, by the word null', 'FREQ=YEARLY;RSCALE=NULL', { series: true, title: 'New', recurrenceRule: { frequency: 'yearly', rscale: [null] } },
+        'recurrenceRule "rscale" is not supported. A new series takes frequency, interval, byDay, and count or until.'],
     ];
     for (const [title, stored, fields, message] of cases) it(title, () => refused(ruled(SERIES, stored), fields, message));
   });
