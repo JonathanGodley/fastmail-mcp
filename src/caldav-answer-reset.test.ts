@@ -33,6 +33,7 @@ const [ann, bob, dan] = ['ann', 'bob', 'dan'].map(name => ({ email: `${name}@exa
 /** The sixth occurrence, renamed and left at its own time. */
 const RENAMED = vevent(at('RECURRENCE-ID', '20270211T090000'), at('DTSTART', '20270211T090000'), 'DURATION:PT1H', 'SUMMARY:Offsite', 'SEQUENCE:3');
 const FLOATING = SINGLE.map(line => line.replace(`;TZID=${SYDNEY}`, ''));
+const NO_START = vevent('SUMMARY:Once', 'SEQUENCE:3', ...PEOPLE);
 const single = (...people: string[]) => inserted(SINGLE, ...people);
 const attendees = (block: string[]) => block.filter(line => line.startsWith('ATTENDEE'));
 
@@ -96,6 +97,9 @@ describe('a single event whose start changes', () => {
 
   it('resets them where the stored start is in a time zone that cannot be read', () =>
     expectLines(change([inserted(SINGLE.map(line => line.replace(SYDNEY, 'Nowhere/Land')), ...PEOPLE)], { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00', timeZone: SYDNEY }), [RESET], 'two'));
+
+  it('resets them where an event stored with no start is given one', () =>
+    expectLines(change([NO_START], { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' }), [RESET], 'two'));
 
   it('leaves the line this account gets with its first guests', () =>
     expectLines(change([SINGLE], { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00', participants: [ann] }),
@@ -207,6 +211,12 @@ describe('a line that is reset', () => {
     await expectLines(change([inserted(SERIES, ...people)], { series: true, start: '2027-01-07T11:00:00', participants: [ann] }), [[reset]], 'one');
   });
 
+  it('is none that cannot be read, which is not counted', async () => {
+    const unread = 'ATTENDEE;PARTSTAT=ACCEPTED';
+    await expectLines(change([single(ORGANIZER, ANN, unread)], move), [[ANN_RESET, unread]], 'one');
+    await expectLines(change([inserted(SERIES, ORGANIZER, ANN, unread)], { series: true, start: '2027-01-07T11:00:00' }), [[ANN_RESET, unread]], 'one');
+  });
+
   it('is none at an address of this account', async () => {
     await expectLines(change([single(ORGANIZER, MY_ALIAS, ANN)], move), [[MY_ALIAS, ANN_RESET]], 'one');
     await expectLines(change([inserted(SERIES, ORGANIZER, MY_ALIAS, ANN)], { series: true, start: '2027-01-07T11:00:00' }), [[MY_ALIAS, ANN_RESET]], 'one');
@@ -252,6 +262,9 @@ describe('answers stay as stored', () => {
     await expectLines(call, [KEPT], 'none');
     assert.equal(property((await call).sent[0][0], 'DTSTART'), at('DTSTART', '20270107T090000'));
   });
+
+  it('when an event stored with no start gets another title', () =>
+    expectLines(change([NO_START], { title: 'New' }), [KEPT], 'none'));
 
   it('when a day stored as a clock gets another end, though its start is then written as a date', async () => {
     const camp = vevent('DTSTART;VALUE=DATE:20270201', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY;COUNT=4', 'SUMMARY:Camp', 'SEQUENCE:3', ...PEOPLE);

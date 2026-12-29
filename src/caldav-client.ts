@@ -8752,15 +8752,16 @@ function unsilencedLine(line: string, isSelf: (key: string) => boolean): { key: 
 
 /**
  * Whether a write stores a block's start in another zone, or at another clock or date, or in
- * another form, the same moment included, as the web app counts it. Only a start stored in UTC
- * keeps its answers at the same moment, since a change of the end alone can put it in a zone.
+ * another form, the same moment included (measured in the web app for another zone). Only a start
+ * stored in UTC keeps its answers at the same moment, since a change of the end alone can put it in a zone.
  */
 function changesStart(was: string, is: string): boolean {
   const [from, to] = [was, is].map(block => startLineOf(withItsDates(block)));
-  if (from === undefined || to === undefined) return from !== to;
-  const [stored, written] = [from, to].map(line => `${zoneState(line)}:${describeDateProperty(line).value}`);
+  if (from === undefined) return to !== undefined;
+  // No write takes a stored start off.
+  const [stored, written] = [from, to!].map(line => `${zoneState(line)}:${describeDateProperty(line).value}`);
   if (stored === written) return false;
-  const moment = readOccurrenceKey(to);
+  const moment = readOccurrenceKey(to!);
   return describeDateProperty(from).frame !== 'utc' || moment === undefined || !sameOccurrence(readOccurrenceKey(from), moment);
 }
 
@@ -8777,8 +8778,9 @@ function withAnswersReset(was: string, data: string, isSelf: (key: string) => bo
   const answered = new Set<string>();
   const reset = mapICalProperties(data, 'ATTENDEE', (line) => {
     const split = splitPropertyLine(line);
-    const key = split && calendarAddressKey(split.value);
-    if (!split || key === undefined || isSelf(key)) return line;
+    if (!split) return line;
+    const key = calendarAddressKey(split.value);
+    if (isSelf(key)) return line;
     if (had.has(key)) answered.add(key);
     return `${withParams(split.head, { RSVP: 'TRUE', PARTSTAT: 'NEEDS-ACTION' }).join(';')}:${split.value}`;
   });
@@ -10586,7 +10588,7 @@ export class CalDAVCalendarClient {
       data = insertBeforeEndVEvent(data, lines.join(lineEnding));
     }
     let answersReset = 0;
-    if (changesStart(originalVevent, extractVEvent(data) ?? '')) {
+    if (changesStart(originalVevent, extractVEvent(data)!)) {
       const reset = withAnswersReset(originalVevent, data, isSelf);
       data = reset.data;
       answersReset = reset.answered.size;
