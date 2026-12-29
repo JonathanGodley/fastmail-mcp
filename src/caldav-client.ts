@@ -2234,6 +2234,21 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
   });
 }
 
+/** The clock of a start as it is shown: a date's is midnight, and one in the second pass of a repeated hour is shown with its offset. */
+const clockOf = (shown: string) => (shown.length === 10 ? `${shown}T00:00:00` : shown.slice(0, 19));
+
+/** Why the server does not list an occurrence, where edited ones are put at its moment: the block at `editedAt`, or one not edited. */
+function hiddenReason(blocks: string[], editedAt: number | undefined, { target, display }: ResolvedOccurrence, configuredZone: string): string | undefined {
+  const own = editedAt === undefined ? blocks.find(block => !hasRecurrenceId(block))! : blocks[editedAt];
+  const [standsAt, start] = editedAt === undefined ? [target, display] : [expandedStart(own, true), shownStart(own, configuredZone)];
+  const over = blocks.filter((block, at) => at !== editedAt && hasRecurrenceId(block) && startsTogether(expandedStart(block, true), standsAt));
+  if (over.length === 0) return undefined;
+  const startsApart = (block: string) => [own, block].some(isOnFloatingTime) && clockOf(shownStart(withItsDates(block), configuredZone)) !== clockOf(start);
+  return over.every(startsApart)
+    ? 'the calendar server puts it and another occurrence of the series at one moment, though they start at different times, and shows only one of them'
+    : 'another occurrence of the series is stored at the same start, and the calendar server shows only one of them';
+}
+
 /**
  * Tells whether an occurrence starts at the same clock as `block`, whose start is shown as `start`,
  * where one of the two is on floating time in a series that is not: the server puts such a start at
@@ -2244,14 +2259,12 @@ function sharesClock(block: string, start: string, series: OccurrenceSeries, sto
     const name = placedKey(parseAllICalProperties(of, 'RECURRENCE-ID')[0]);
     return [name && occurrenceMapKey(name), of];
   }));
-  // A date starts at midnight, and a clock in the second pass of a repeated hour is shown with its offset.
-  const clock = (shown: string) => (shown.length === 10 ? `${shown}T00:00:00` : shown.slice(0, 19));
   return (key: string, shown: string): boolean | undefined => {
     const own = edited.get(key);
     const isFloating = own !== undefined && isOnFloatingTime(own);
     if (series.frame === 'floating' || !(isFloating || isOnFloatingTime(block))) return undefined;
     const at = blockStart(shown, false);
-    return at !== undefined && clock(isFloating ? shownStart(own, configuredZone) : displayOccurrence(at, configuredZone)) === clock(start);
+    return at !== undefined && clockOf(isFloating ? shownStart(own, configuredZone) : displayOccurrence(at, configuredZone)) === clockOf(start);
   };
 }
 
@@ -11144,11 +11157,8 @@ export class CalDAVCalendarClient {
     if ('unusable' in around) throw unusableExpansion(action, title, named, around.unusable);
     const expandedBlock = around.shown.get(occurrenceMapKey(target));
     if (expandedBlock === undefined) {
-      const standsAt = editedAt === undefined ? target : expandedStart(blocks[editedAt], true)!;
-      const isHidden = blocks.some((block, at) => at !== editedAt && hasRecurrenceId(block) && startsTogether(expandedStart(block, true), standsAt));
-      if (isHidden) {
-        throw occurrenceSeriesRefusal(action, title, 'another occurrence of the series is stored at the same start, and the calendar server shows only one of them');
-      }
+      const hidden = hiddenReason(blocks, editedAt, resolved, configuredZone);
+      if (hidden !== undefined) throw occurrenceSeriesRefusal(action, title, hidden);
       if (editedAt !== undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and the calendar server does not list it');
       throw notAnOccurrence(action, title, named);
     }

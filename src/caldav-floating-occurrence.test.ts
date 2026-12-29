@@ -397,13 +397,35 @@ describe('a write to a hidden occurrence on floating time', () => {
     ['a read', [], c => c.getCalendarEventById(UID, FOURTH)],
   ] as Array<[string, string[], (client: Server['client']) => Promise<unknown>]>) {
     it(`is refused before ${what} where the occurrence cannot be worked out from the record`, async () => {
-      for (const over of [moved, fifth('DTSTART:20270128T130000')]) {
+      const atOneClock = /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/;
+      const atOneMoment = /the calendar server puts it and another occurrence of the series at one moment, though they start at different times, and shows only one of them/;
+      for (const [over, says] of [[moved, atOneMoment], [fifth('DTSTART:20270128T130000'), atOneClock]] as const) {
         const server = serve([SERIES, SAME, over, unread].map(block => inserted(block, ...people)));
-        assert.match(await messageOf(call(server.client)), /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/);
+        assert.match(await messageOf(call(server.client)), says);
         assert.equal(server.writes.length, 0);
       }
     });
   }
+});
+
+describe('an unedited occurrence hidden by one on floating time', () => {
+  it('is refused as at another time where the clocks differ, and as at the same start where one other has its clock', async () => {
+    // 9:00 in Sydney on the 29th is 22:00 in UTC on the 28th, and the rule is not one the occurrence can be worked out from.
+    const nine = SERIES.map(line => line.replace('T130000', 'T090000').replace('FREQ=WEEKLY', 'FREQ=DAILY;WKST=SU'));
+    const over = edited(at('RECURRENCE-ID', '20270128T090000'), 'DTSTART:20270128T220000');
+    const zoned = edited(at('RECURRENCE-ID', '20270130T090000'), at('DTSTART', '20270129T090000'));
+    const told = (...blocks: string[][]) => messageOf(serve([nine, ...blocks], { starts: clocks(FIRST, 60, 1, 'T090000') }).client.getCalendarEventById(UID, '2027-01-29T09:00:00'));
+    assert.match(await told(over), /puts it and another occurrence of the series at one moment, though they start at different times/);
+    assert.match(await told(over, zoned), /another occurrence of the series is stored at the same start/);
+    // A date counts as midnight in UTC, 11:00 in Sydney, and neither is on floating time.
+    const eleven = nine.map(line => line.replace('T090000', 'T110000'));
+    const allDay = edited(at('RECURRENCE-ID', '20270130T110000'), 'DTSTART;VALUE=DATE:20270129').map(line => line.replace('PT1H', 'P1D'));
+    assert.match(await messageOf(serve([eleven, allDay], { starts: clocks(FIRST, 60, 1, 'T110000') }).client.getCalendarEventById(UID, '2027-01-29T11:00:00')), /another occurrence of the series is stored at the same start/);
+    // 9:00 in UTC is 20:00 in Sydney, and the series is on floating time.
+    const floating = nine.map(line => line.replace(at('DTSTART', '20270107T090000'), 'DTSTART:20270107T090000'));
+    const utc = edited('RECURRENCE-ID:20270130T090000', 'DTSTART:20270129T090000Z');
+    assert.match(await messageOf(serve([floating, utc], { starts: clocks(FIRST, 60, 1, 'T090000') }).client.getCalendarEventById(UID, '2027-01-29T09:00:00')), /puts it and another occurrence of the series at one moment/);
+  });
 });
 
 describe('an occurrence on floating time whose moment a later one was moved from', () => {
