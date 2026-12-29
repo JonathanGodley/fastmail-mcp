@@ -1668,7 +1668,8 @@ const TOOLS = [
           properties: {
             eventId: {
               type: 'string',
-              description: 'ID of the event to update.' + CALENDAR_EVENT_ID_DESC + CALENDAR_WRITE_ID_DESC,
+              description: 'ID of the event to update.' + CALENDAR_EVENT_ID_DESC + CALENDAR_WRITE_ID_DESC +
+                ' On an event that does not repeat and lists any attendee, you included, a new start, end, location or participants is refused where the stored revision number cannot be raised; the error says what can still be changed.',
             },
             occurrence: {
               // 'null' is admitted because it reads as omitted; a validating client would refuse it first.
@@ -2028,7 +2029,7 @@ const TOOLS = [
       },
       {
         name: 'download_attachment',
-        description: 'Download an email attachment. With path, saves it to disk and returns the path and size; a file already there is overwritten without asking, and the result says it replaced an existing file. Without path, returns a download URL.',
+        description: 'Download an email attachment. With path, saves it to disk and returns the path and size; a file already there is overwritten without asking, and the result says it replaced an existing file. Without path, returns a download URL, which must be fetched with the account\'s API token in an "Authorization: Bearer" header.',
         inputSchema: {
           type: 'object',
           properties: {

@@ -279,13 +279,26 @@ export const REMINDER_COPY_PROPERTIES: ReadonlySet<string> = new Set(['UID', 'X-
 // meaning anything this server would lose the ability to restore.
 const PLAIN_PROPERTIES = new Set([...REMINDER_COPY_PROPERTIES, 'ACTION', 'TRIGGER', 'X-JMAP-DEFAULT-ALARM', 'DESCRIPTION', 'SUMMARY', 'ATTENDEE']);
 
-interface PropertyLine { name: string; params: string[]; value: string }
+interface PropertyLine {
+  name: string;
+  params: string[];
+  value: string;
+  /**
+   * Whitespace beside the name or a parameter's name, or at either end of a TRIGGER parameter: not a well-formed line
+   * (#289). Not set for whitespace beside a TRIGGER parameter's `=`, which `classifyAlarm`'s exact match refuses.
+   */
+  padded: boolean;
+}
 
 function splitLine(line: string): PropertyLine | undefined {
   const split = splitPropertyLine(line);
   if (split === undefined) return undefined;
-  const [name, ...params] = split.head;
-  return { name: name.trim().toUpperCase(), params: params.map(p => p.trim().toUpperCase()), value: split.value.trim() };
+  const [rawName, ...params] = split.head;
+  const name = rawName.trim().toUpperCase();
+  const isPadded = (text: string) => text !== text.trim();
+  // Another property's parameter value can hold whitespace legally: ATTENDEE;CN=Me :mailto:me@example.com.
+  const padded = isPadded(rawName) || params.some(p => isPadded(name === 'TRIGGER' ? p : p.split('=', 1)[0]));
+  return { name, params: params.map(p => p.trim().toUpperCase()), value: split.value.trim(), padded };
 }
 
 /**
@@ -306,7 +319,7 @@ export function classifyAlarm(lines: string[], login: string, followsDefaults: b
   const isDefault = followsDefaults && all('X-JMAP-DEFAULT-ALARM').some(p => p.value.toUpperCase() === 'TRUE');
   const attendees = all('ATTENDEE');
   const plain = !nested
-    && props.every(p => p !== undefined && PLAIN_PROPERTIES.has(p.name))
+    && props.every(p => p !== undefined && !p.padded && PLAIN_PROPERTIES.has(p.name))
     && all('ACTION').length === 1 && all('TRIGGER').length === 1
     && WRITABLE_ACTIONS.has(action)
     && triggerLine.params.every(p => p === 'RELATED=START' || p === 'RELATED=END' || p === 'VALUE=DURATION')
