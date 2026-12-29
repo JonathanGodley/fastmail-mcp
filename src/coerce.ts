@@ -231,73 +231,185 @@ export function coerceStringArrayStrict(value: unknown, paramName: string): stri
 // draft_email reply an omitted `to` means reply-all (carrying the original's Bcc), and on
 // edit_draft it means "leave unchanged" while the edit reports success. `''` and `[]` still
 // coerce to the empty list, which draft_email's `to` documents as omitted on every recipient field.
-export function coerceRecipients(args: { to?: unknown; cc?: unknown; bcc?: unknown; replyTo?: unknown }): {
-  to?: string[]; cc?: string[]; bcc?: string[]; replyTo?: string[];
-} {
-  return {
-    to: coerceRecipientList(args.to, 'to'),
-    cc: coerceRecipientList(args.cc, 'cc'),
-    bcc: coerceRecipientList(args.bcc, 'bcc'),
-    replyTo: coerceRecipientList(args.replyTo, 'replyTo'),
+//
+// One entry can name several recipients, split as the Fastmail web app splits them
+// (docs/conventions.md). `reread` names the fields where that changed what the caller wrote, a
+// comma between recipients in a string aside, so the result can say who the draft goes to.
+export function coerceRecipients(args: Partial<Record<RecipientField, unknown>>):
+  Partial<Record<RecipientField, string[]>> & { reread?: RecipientField[] } {
+  const reread: RecipientField[] = [];
+  const read = (field: RecipientField): string[] | undefined => {
+    const list = coerceRecipientList(args[field], field);
+    if (list?.reread) reread.push(field);
+    return list?.recipients;
   };
+  const lists = { to: read('to'), cc: read('cc'), bcc: read('bcc'), replyTo: read('replyTo') };
+  return reread.length ? { ...lists, reread } : lists;
 }
 
-// The comma form of a recipient list splits only on a comma outside "…" and <…>, since a
-// display name may carry one ("Smith, John" <john@example.com>). An unquoted name's comma
-// still splits, so a piece that names no address is REFUSED rather than sent to: that is
-// what "Smith, John <john@example.com>" becomes, and "Smith" is not a recipient. A quote or
-// "<" left open swallows every comma after it, and parseAddress reads the address from the
-// last "<" to the last ">", so each would drop recipients unseen: each is refused too, in the
-// array form as well as the comma form.
-function coerceRecipientList(value: unknown, paramName: string): string[] | undefined {
-  if (typeof value !== 'string' || isJsonArrayString(value)) {
-    const entries = coerceStringArrayStrict(value, paramName);
-    entries?.forEach((entry, i) => {
-      const label = `${paramName}[${i}]`;
-      refuseTextAfterAngle(entry, label);
-      if (!SINGLE_ADDR_SPEC.test(parseAddress(entry).email)) {
-        throw new InvalidInputError(`${label} "${describeUntrusted(entry.trim())}" ${notOneAddress(entry)}`);
-      }
-      refuseSeveralAngleAddrs(entry, label);
-    });
-    return entries;
+export type RecipientField = 'to' | 'cc' | 'bcc' | 'replyTo';
+
+interface RecipientList { recipients: string[]; reread: boolean }
+
+function coerceRecipientList(value: unknown, paramName: string): RecipientList | undefined {
+  if (typeof value === 'string' && !isJsonArrayString(value)) {
+    return value.trim() === '' ? { recipients: [], reread: false } : readRecipients(value, paramName, false);
   }
-  const pieces = splitRecipientList(value.trim(), paramName).map((p) => p.trim()).filter(Boolean);
-  for (const piece of pieces) {
-    refuseTextAfterAngle(piece, paramName);
-    if (!SINGLE_ADDR_SPEC.test(parseAddress(piece).email)) {
-      const text = maskQuoted(piece);
-      const complete = (token: string) => SINGLE_ADDR_SPEC.test(token);
-      if (countRecipients(text, complete) > 1) {
-        throw new InvalidInputError(
-          `${paramName} "${describeUntrusted(piece)}" holds more than one email address. Separate ` +
-          'recipients with a comma, or pass an array.',
-        );
-      }
-      // Two addresses but one recipient: the first is the display name, so the fault is in the <…>.
-      // A comma there is what the refusal below is about.
-      if (!text.includes(',') && text.split(/[\s;<>]+/).filter(complete).length > 1) {
-        throw new InvalidInputError(`${paramName} "${describeUntrusted(piece)}" ${NOT_VALID_ADDRESS}`);
-      }
-      throw new InvalidInputError(
-        `${paramName} "${describeUntrusted(piece)}" names no email address. A comma separates ` +
-        'recipients unless it is inside double quotes or <…>, so quote a display name that ' +
-        'carries one ("Smith, John" <john@example.com>), or pass an array.',
-      );
+  const lists = coerceStringArrayStrict(value, paramName)
+    ?.map((entry, i) => readRecipients(entry, `${paramName}[${i}]`, true));
+  return lists && { recipients: lists.flatMap((l) => l.recipients), reread: lists.some((l) => l.reread) };
+}
+
+// A piece that is not one recipient is refused, never sent to and never left out: "Smith" in the
+// string "Smith, John <john@example.com>" is no recipient.
+function readRecipients(text: string, label: string, inEntry: boolean): RecipientList {
+  const pieces = splitRecipients(text, label, inEntry);
+  if (pieces.length === 0) refuseRecipient(label, text, inEntry ? NOT_VALID_ADDRESS : NO_ADDRESS_IN_STRING);
+  pieces.forEach((piece, i) => {
+    refuseHiddenAddress(piece.text, label);
+    refuseTextAfterAngle(piece.text, label);
+    if (!holdsOneAddress(piece.text)) {
+      if (!inEntry) refuseRecipient(label, piece.text, notOneAddressInString(piece.text));
+      const beforeRecipient = piece.end === ';' && pieces.slice(i + 1).some((p) => holdsOneAddress(p.text));
+      refuseRecipient(label, text, beforeRecipient ? OWN_ENTRY_OR_QUOTE : notOneAddress(text));
     }
-    refuseSeveralAngleAddrs(piece, paramName);
+    refuseSeveralAngleAddrs(piece.text, label);
+    refuseMisreadAddress(piece.text, label, inEntry);
+  });
+
+  // "bob@example.com <bob@example.com>" is how mail writes a name that is only the address.
+  const recipients: string[] = [];
+  pieces.forEach((piece, i) => {
+    const before = pieces[i - 1];
+    const { email } = parseAddress(piece.text);
+    if (before?.end === 'address' && piece.text.startsWith('<') && before.text.toLowerCase() === email.toLowerCase()) {
+      recipients[recipients.length - 1] = email;
+    } else recipients.push(piece.text);
+  });
+  return { recipients, reread: pieces.slice(0, -1).some((p) => inEntry || p.end !== ',') };
+}
+
+function refuseRecipient(label: string, text: string, fault: string): never {
+  throw new InvalidInputError(`${label} "${describeUntrusted(text.trim())}" ${fault}`);
+}
+
+const holdsOneAddress = (piece: string): boolean => SINGLE_ADDR_SPEC.test(parseAddress(piece).email);
+
+// `end` is what closed the piece: a separator, or 'address' where a leading address ends at
+// whitespace or a "<".
+interface RecipientPiece { text: string; end?: ';' | ',' | 'address' }
+
+/**
+ * Split a text into the recipients it names, never inside "…" or <…>. A comma in an array entry
+ * ends a piece only after a whole recipient, since a display name may carry one there
+ * (Smith, Ann <a@example.com>).
+ */
+function splitRecipients(text: string, label: string, inEntry: boolean): RecipientPiece[] {
+  const { masked, unclosed } = maskQuotedSpans(text);
+  const pieces: RecipientPiece[] = [];
+  let start = 0;
+  let inAngle = false;
+  let angleClosed = false;
+  // What the piece holds so far. Only 'word', one word and any space after it, can be a bare
+  // address, so no piece is tested as one more than once: at every separator it would be quadratic.
+  let holds: 'nothing' | 'word' | 'more' = 'nothing';
+  const cut = (at: number, next: number, end?: RecipientPiece['end']) => {
+    const piece = text.slice(start, at).trim();
+    if (piece) pieces.push({ text: piece, end });
+    start = next;
+    angleClosed = false;
+    holds = 'nothing';
+  };
+  for (let i = 0; i < masked.length; i++) {
+    const ch = masked[i];
+    if (inAngle) {
+      inAngle = ch !== '>';
+      angleClosed = !inAngle;
+      continue;
+    }
+    const isWord = (address: RegExp, from: string) => holds === 'word' && address.test(from.slice(start, i).trim());
+    const commaEnds = () => !inEntry || holds === 'nothing' || isWord(SINGLE_ADDR_SPEC, text)
+      || (angleClosed && masked.slice(start, i).trim().endsWith('>') && holdsOneAddress(text.slice(start, i)));
+    const end = pieceEnd(ch, masked[i + 1] ?? '', () => isWord(SPLITTABLE_ADDRESS, masked), commaEnds);
+    if (end) cut(i, ch === '<' ? i : i + 1, end);
+    else if (holds === 'word' && (ch === ',' || (/\S/.test(ch) && /\s/.test(masked[i - 1])))) holds = 'more';
+    else if (holds === 'nothing' && /\S/.test(ch)) holds = 'word';
+    if (ch === '<') {
+      inAngle = true;
+      holds = 'more';
+    }
   }
+  if (!inEntry && (unclosed || inAngle)) {
+    throw new InvalidInputError(
+      `${label} has an unclosed ${unclosed ? 'double quote' : '"<"'}, so the recipients after it ` +
+      'cannot be told apart and none were read. Close it, or pass an array.',
+    );
+  }
+  cut(text.length, text.length);
   return pieces;
 }
 
-// Separators and "<" inside a quoted display name are the name's. The stand-in character keeps
-// a quoted local part ("odd"@example.com) an address.
-function maskQuoted(text: string): string {
-  return text.replace(/"(?:[^"\\]|\\.)*"/g, '_');
+function pieceEnd(ch: string, next: string, isAddress: () => boolean, commaEnds: () => boolean): RecipientPiece['end'] {
+  if (ch === ';') return ';';
+  if (ch === ',') return commaEnds() ? ',' : undefined;
+  const startsNext = ch === '<' || (/\s/.test(ch) && /[^\s;,]/.test(next));
+  return startsNext && isAddress() ? 'address' : undefined;
 }
+
+/**
+ * The text with each quoted span overwritten, so separators and "<" inside a quoted name are the
+ * name's. A " opens a span only at the start of the text or after whitespace or a separator:
+ * anywhere else it is a character of the name (5" Pipe). The stand-in is a letter, one for each
+ * character covered, so positions hold and "odd"@example.com still reads as an address.
+ */
+function maskQuotedSpans(text: string): { masked: string; spans: [number, number][]; unclosed: boolean } {
+  const spans: [number, number][] = [];
+  let masked = '';
+  let done = 0;
+  let open = text.indexOf('"');
+  while (open !== -1) {
+    let close = open;
+    if (open === 0 || /[\s;,]/.test(text[open - 1])) {
+      close++;
+      while (close < text.length && text[close] !== '"') close += text[close] === '\\' ? 2 : 1;
+      if (close >= text.length) return { masked: masked + text.slice(done), spans, unclosed: true };
+      spans.push([open, close]);
+      masked += text.slice(done, open) + 'x'.repeat(close + 1 - open);
+      done = close + 1;
+    }
+    open = text.indexOf('"', close + 1);
+  }
+  return { masked: masked + text.slice(done), spans, unclosed: false };
+}
+
+const maskQuoted = (text: string): string => maskQuotedSpans(text).masked;
 
 const NOT_VALID_ADDRESS =
   'is not a valid email address. Write one address, alone or as Name <user@example.com>.';
+
+const NO_ADDRESS_IN_STRING =
+  'names no email address. A comma or ";" separates recipients unless it is inside double quotes ' +
+  'or <…>, so put a display name that carries one in double quotes ("Smith, John" <john@example.com>).';
+
+const SEVERAL_IN_STRING =
+  'holds more than one email address. Separate recipients with a comma or ";", and put a display ' +
+  'name that holds an address in double quotes.';
+
+const OWN_ENTRY_OR_QUOTE =
+  'is not one email address. Give each recipient its own entry, and put a display name that holds ' +
+  'an address or a ";" in double quotes.';
+
+function notOneAddressInString(piece: string): string {
+  const text = maskQuoted(piece);
+  const complete = (token: string) => SINGLE_ADDR_SPEC.test(token);
+  if (countRecipients(text, complete) > 1) return SEVERAL_IN_STRING;
+  // Two addresses but one recipient: the first is the display name, so the fault is in the <…>.
+  // A comma there is what the last refusal is about.
+  if (!text.includes(',') && text.split(/[\s;<>]+/).filter(complete).length > 1) return NOT_VALID_ADDRESS;
+  const words = text.split(/\s+/);
+  if (words.length > 1 && !/[<>]/.test(text) && words.some(carriesAddress)) return OWN_ENTRY_OR_QUOTE;
+  return NO_ADDRESS_IN_STRING;
+}
 
 // How many recipients a refused text names. An address directly before "<" is a display name if
 // another follows the "<" before any ">" or ";"; otherwise it is a recipient itself.
@@ -315,8 +427,7 @@ function countRecipients(masked: string, isAddress: (token: string) => boolean):
 }
 
 // What to tell the caller about an array entry already known not to be one address. Several
-// recipients is asked first: mending only the "<" or the bad address of "a@x.example; Bob <b@x.example"
-// gives an entry that parses as Bob alone. Closing the "<" is advised only where that is enough.
+// recipients is asked first, since the entry echoed is the whole one: "a@x.example; Bob <b@x.example".
 function notOneAddress(entry: string): string {
   const several = 'is not one email address. Give each recipient its own entry.';
   const text = maskQuoted(entry);
@@ -336,8 +447,7 @@ function refuseSeveralAngleAddrs(entry: string, label: string): void {
   const trimmed = entry.trim();
   const open = trimmed.lastIndexOf('<');
   if (open === -1 || trimmed.lastIndexOf('>') < open) return;
-  const unquotedName = trimmed.slice(0, open).replace(/"(?:[^"\\]|\\.)*"/g, '');
-  if (/[<>]/.test(unquotedName)) {
+  if (/[<>]/.test(maskQuoted(trimmed.slice(0, open)))) {
     throw new InvalidInputError(
       `${label} "${describeUntrusted(trimmed)}" holds more than one <address>, and only the last ` +
       'would be used. Give each recipient its own entry.',
@@ -345,9 +455,63 @@ function refuseSeveralAngleAddrs(entry: string, label: string): void {
   }
 }
 
+// The quotes may close at a " meant as part of a later name, which hides the recipient between
+// (5 " Pipe <a@x.example>, 6 " Pipe <b@x.example>).
+function refuseHiddenAddress(piece: string, label: string): void {
+  for (const [open, close] of maskQuotedSpans(piece).spans) {
+    const quoted = piece.slice(open + 1, close);
+    if (/<[^<>@]*@[^<>]*>/.test(quoted)) {
+      refuseRecipient(label, piece, 'has an <address> inside double quotes, and a quoted name may not hold an ' +
+        'address in angle brackets. Give each recipient its own entry, or take the angle brackets out of the name.');
+    }
+    // Quotes round a word of a name do neither of these ("Ann" Lee, Ann "a@example.com" Lee).
+    const misclosed = /[^\s;,<@]/.test(piece[close + 1] ?? '') || (open > 0 && /[;,]/.test(quoted));
+    if (misclosed && quoted.split(/[\s;,]+/).some((word) => ADDRESS_WITHIN.test(word))) {
+      refuseRecipient(label, piece, 'has an address inside double quotes that do not enclose the whole display ' +
+        'name. Give each recipient its own entry, or put double quotes round the whole name, with a backslash ' +
+        'before any double quote in it.');
+    }
+  }
+}
+
+// Whether a word carries an address, however it is punctuated. One address wholly wrapped in
+// apostrophes or round brackets is part of a name, as in the web app.
+function carriesAddress(word: string): boolean {
+  const wrapped = /^(?:'[^@]*@[^@]*'|\([^@]*@[^@]*\))$/.test(word);
+  return !wrapped && ADDRESS_WITHIN.test(word);
+}
+
+// A piece that passes for one recipient but was probably meant as something else.
+function refuseMisreadAddress(piece: string, label: string, inEntry: boolean): void {
+  const masked = maskQuoted(piece);
+  const open = masked.indexOf('<');
+  const nameWords = masked.slice(0, Math.max(open, 0)).split(/[\s;,]+/);
+  if (nameWords.some(carriesAddress)) {
+    refuseRecipient(label, piece, inEntry ? OWN_ENTRY_OR_QUOTE : SEVERAL_IN_STRING);
+  }
+  if (open === -1 && masked.includes(':')) refuseRecipient(label, piece, NOT_VALID_ADDRESS);
+  const strayQuotes = maskQuoted(parseAddress(piece).email).split('"').length - 1;
+  if (strayQuotes % 2 === 1) {
+    throw new InvalidInputError(
+      `${label} has an unclosed double quote in the address of "${describeUntrusted(piece)}". ` +
+      'Write one address, alone or as Name <user@example.com>.',
+    );
+  }
+}
+
 // One "@" with something either side, and nothing that would make the address half several
 // addresses or a malformed angle-addr.
 const SINGLE_ADDR_SPEC = /^[^@\s<>;,]+@[^@\s<>;,]+$/;
+
+// Narrower than SINGLE_ADDR_SPEC, because it splits a recipient off with no separator to say so:
+// root@server1 and 'ann@example.com' stay names, as in the web app.
+const DOMAIN_LABEL = String.raw`[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?`;
+const SPLITTABLE_ADDRESS = new RegExp(
+  String.raw`^(?!')[^\s@<>()[\]\\",;:]+@${DOMAIN_LABEL}(?:\.${DOMAIN_LABEL})+$`, 'u',
+);
+// Looser than both, because it only refuses: a word that may have been meant as an address, though
+// its domain is no valid host name. An "@" with a dot between other characters after it, or a "[".
+const ADDRESS_WITHIN = /[^@]@+(?:\[|\.*[^@.]+\.+[^@.])/;
 
 function isJsonArrayString(value: unknown): boolean {
   if (typeof value !== 'string') return false;
@@ -369,37 +533,6 @@ function refuseTextAfterAngle(entry: string, label: string): void {
       'dropped. Give each recipient its own entry (or separate them with a comma).',
     );
   }
-}
-
-function splitRecipientList(text: string, paramName: string): string[] {
-  const pieces: string[] = [];
-  let current = '';
-  let inQuotes = false;
-  let inAngle = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inQuotes && ch === '\\' && i + 1 < text.length) {
-      current += ch + text[++i];
-      continue;
-    }
-    if (ch === '"') inQuotes = !inQuotes;
-    else if (!inQuotes && ch === '<') inAngle = true;
-    else if (!inQuotes && ch === '>') inAngle = false;
-    else if (ch === ',' && !inQuotes && !inAngle) {
-      pieces.push(current);
-      current = '';
-      continue;
-    }
-    current += ch;
-  }
-  if (inQuotes || inAngle) {
-    throw new InvalidInputError(
-      `${paramName} has an unclosed ${inQuotes ? 'double quote' : '"<"'}, so the recipients after it ` +
-      'cannot be told apart and none were read. Close it, or pass an array.',
-    );
-  }
-  pieces.push(current);
-  return pieces;
 }
 
 // How many caller keys an unknown-key refusal names; the rest are counted, so a call carrying
@@ -1311,6 +1444,16 @@ export function parseAddress(input: string): { name?: string; email: string } {
     return name ? { name, email } : { email };
   }
   return { email: trimmed };
+}
+
+/**
+ * A display name as it must be written before an <address> for coerceRecipients to read the two
+ * as one recipient. parseAddress takes the quoting off again.
+ */
+export function quoteDisplayName(name: string): string {
+  if (!/[@;,<>"]/.test(name)) return name;
+  const escaped = name.replace(/["\\]/g, String.raw`\$&`);
+  return `"${escaped}"`;
 }
 
 // One thing-to-attach spec as it arrives from a tool call (before path confinement,

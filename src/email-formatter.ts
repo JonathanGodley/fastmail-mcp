@@ -1,6 +1,7 @@
 import { stripQuotedText } from './quote-strip.js';
 import { buildUnionParts } from './inline-images.js';
 import { htmlToText, isBlank } from './body-format.js';
+import { quoteDisplayName } from './coerce.js';
 
 // Reason string for `quotedStripSkipped`. Fixed wording so a client can match on it.
 // "non-empty" is load-bearing: extractBody cannot tell a missing text/plain part from an
@@ -216,6 +217,12 @@ export function toLocalIso(utcIso: string, timeZone?: string): string {
 export function formatAddress(addr: { name?: string; email: string }): string {
   if (!addr) return 'unknown';
   return addr.name ? `${addr.name} <${addr.email}>` : addr.email;
+}
+
+// formatAddress for a value a caller may pass back as a recipient. formatAddress itself also
+// writes a quoted reply's attribution line, where a name is shown without quotes.
+function formatPerson(addr: { name?: string; email: string }): string {
+  return formatAddress(addr?.name ? { ...addr, name: quoteDisplayName(addr.name) } : addr);
 }
 
 // Format a UTC instant as a reply-attribution date in LOCAL time, e.g.
@@ -447,7 +454,7 @@ export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEm
   const result: Record<string, any> = {
     id: raw.id,
     subject: raw.subject || '(no subject)',
-    from: raw.from?.length ? formatAddress(raw.from[0]) : 'unknown',
+    from: raw.from?.length ? formatPerson(raw.from[0]) : 'unknown',
   };
 
   addIf(result, 'date', raw.receivedAt ? toLocalIso(raw.receivedAt, options?.timezone) : undefined);
@@ -455,10 +462,10 @@ export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEm
   addIf(result, 'threadId', raw.threadId);
   addIf(result, 'messageId', raw.messageId);
   addIf(result, 'references', raw.references);
-  addIf(result, 'to', (raw.to ?? []).map(formatAddress));
-  addIf(result, 'cc', (raw.cc ?? []).map(formatAddress));
-  addIf(result, 'bcc', (raw.bcc ?? []).map(formatAddress));
-  addIf(result, 'replyTo', (raw.replyTo ?? []).map(formatAddress));
+  addIf(result, 'to', (raw.to ?? []).map(formatPerson));
+  addIf(result, 'cc', (raw.cc ?? []).map(formatPerson));
+  addIf(result, 'bcc', (raw.bcc ?? []).map(formatPerson));
+  addIf(result, 'replyTo', (raw.replyTo ?? []).map(formatPerson));
   addIf(result, 'inReplyTo', raw.inReplyTo);
   addFlag(result, 'isReply', !!(raw.inReplyTo?.length));
   addIf(result, 'forwardedMessageId', raw['header:X-Forwarded-Message-Id:asMessageIds']);

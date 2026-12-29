@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { simplifyEmail, formatAddress, toLocalIso, setDefaultTimezone, formatReplyDate, KEYWORD_FLAGS, bodyTextUnavailableReason, htmlValueMissing } from './email-formatter.js';
+import { coerceRecipients, parseAddress } from './coerce.js';
 
 describe('formatAddress', () => {
   it('formats name and email', () => {
@@ -14,6 +15,31 @@ describe('formatAddress', () => {
   it('returns unknown for null/undefined', () => {
     assert.equal(formatAddress(null as any), 'unknown');
     assert.equal(formatAddress(undefined as any), 'unknown');
+  });
+});
+
+describe('a person in a simplified email', () => {
+  it('comes back through a recipient field as the one recipient with the same name', () => {
+    for (const name of [
+      'ann@example.com via List', 'old@example.com', 'Acme; Sales', 'Smith, John', '5" Pipe', 'Ann (ann@example.com)',
+      'Bob <b>', '"Ann" and "Bob"', 'back\\slash, Co', 'plain\\slash', "'ann@example.com' via List",
+    ]) {
+      const stored = { name, email: 'list@example.com' };
+      const email = simplifyEmail({ id: 'e1', from: [stored], to: [stored], cc: [stored], bcc: [stored], replyTo: [stored] });
+      for (const shown of [email.from, email.to?.[0], email.cc?.[0], email.bcc?.[0], email.replyTo?.[0]]) {
+        for (const to of [shown, [shown]]) {
+          assert.deepEqual(coerceRecipients({ to }).to?.map(parseAddress), [stored], shown);
+        }
+      }
+    }
+  });
+
+  it('is quoted only when the name holds a character that would be misread', () => {
+    const from = (name: string) => simplifyEmail({ id: 'e1', from: [{ name, email: 'a@example.com' }] }).from;
+    assert.equal(from("Ann O'Neil (Sales): 1"), "Ann O'Neil (Sales): 1 <a@example.com>");
+    assert.equal(from('5" \\ Pipe'), '"5\\" \\\\ Pipe" <a@example.com>');
+    // The attribution line of a quoted reply shows the name as stored.
+    assert.equal(formatAddress({ name: 'Smith, John', email: 'a@example.com' }), 'Smith, John <a@example.com>');
   });
 });
 
@@ -309,6 +335,12 @@ describe('simplifyEmail', () => {
         `${kw} is standard and must not appear in the passthrough keywords map`,
       );
     }
+  });
+
+  it('reads a null address entry as unknown', () => {
+    const result = simplifyEmail({ id: 'e1', from: [null], to: [null, { email: 'a@example.com' }] });
+    assert.equal(result.from, 'unknown');
+    assert.deepEqual(result.to, ['unknown', 'a@example.com']);
   });
 
   it('omits null/empty fields', () => {

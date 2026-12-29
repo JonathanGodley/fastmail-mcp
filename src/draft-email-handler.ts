@@ -123,6 +123,8 @@ export interface ComposeDraftEmailResult {
    * recipients with nothing said.
    */
   bcc?: string[];
+  /** Only where reading the caller's value split or collapsed it (`reread`, coerce.ts). */
+  replyTo?: string[];
   /** What the tokens did. Absent when the call wrote no token at all. */
   tokens?: DraftEmailReceipt;
   /** The text either side of each inserted block. Absent when no block was inserted. */
@@ -629,7 +631,7 @@ export async function composeDraftEmail(
   // a named `from` would lose its signature. `from` itself goes to createDraft RAW, which is
   // what puts the caller's name into the stored From header.
   const fromAddress: string | undefined = from ? parseAddress(from).email : from;
-  const { to: toArg, cc, bcc, replyTo } = coerceRecipients(a);
+  const { to: toArg, cc, bcc, replyTo, reread } = coerceRecipients(a);
   // Coerced before the contentless guard, so an attachment-only stash counts as content; a
   // lenient client may send a JSON-string array, so the guard tests the coerced specs.
   const specs = coerceAttachments(a.attachments);
@@ -1052,6 +1054,7 @@ export async function composeDraftEmail(
     // reported rather than the draft quietly going to more people than the result names.
     ...(params.cc && { cc: params.cc }),
     ...(params.bcc && { bcc: params.bcc }),
+    ...(reread?.includes('replyTo') && { replyTo }),
     ...(receipt && { tokens: receipt }),
     ...(joins.length > 0 && { joins }),
     ...hash,

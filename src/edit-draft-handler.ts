@@ -1,6 +1,6 @@
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { coerceRecipients, coerceStringArrayStrict, coerceAttachments, coerceBodyEdits, coerceBool, InvalidInputError } from './coerce.js';
-import type { AttachmentSpec } from './coerce.js';
+import type { AttachmentSpec, RecipientField } from './coerce.js';
 import { assertBodyInputs } from './body-format.js';
 import type { BodyEdit } from './body-edits.js';
 import { rejectMissingBodyHash } from './inline-notes.js';
@@ -37,6 +37,11 @@ export interface EditDraftClient {
   ): Promise<UpdateDraftResult>;
 }
 
+export interface EditDraftResult extends UpdateDraftResult {
+  /** The recipients now stored in each field whose value was split or collapsed on reading. */
+  recipients?: Partial<Record<RecipientField, string[]>>;
+}
+
 /**
  * Orchestrate edit_draft: coerce the caller's fields, upload/resolve any attachments, then
  * apply the edit.
@@ -54,10 +59,11 @@ export async function editDraft(
   client: EditDraftClient,
   attachDir: string | undefined,
   allowBlobAttach: boolean,
-): Promise<UpdateDraftResult> {
+): Promise<EditDraftResult> {
   const a = args ?? {};
   const { emailId, from, subject, textBody, htmlBody, bodyHash } = a;
-  const { to, cc, bcc, replyTo } = coerceRecipients(a);
+  const lists = coerceRecipients(a);
+  const { to, cc, bcc, replyTo } = lists;
   const clearFields = coerceStringArrayStrict(a.clearFields, 'clearFields');
   const removeAttachments = coerceStringArrayStrict(a.removeAttachments, 'removeAttachments');
   // coerceBool refuses a value it cannot read (like "garbage"), and an absent value reads as
@@ -102,7 +108,7 @@ export async function editDraft(
     ? await client.uploadAttachments(specs, attachDir, allowBlobAttach)
     : undefined;
 
-  return client.updateDraft(emailId, {
+  const result = await client.updateDraft(emailId, {
     to,
     cc,
     bcc,
@@ -120,4 +126,7 @@ export async function editDraft(
   }, {
     attachmentsEnabled: !!attachDir || allowBlobAttach,
   });
+  return lists.reread
+    ? { ...result, recipients: Object.fromEntries(lists.reread.map((field) => [field, lists[field]])) }
+    : result;
 }
