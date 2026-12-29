@@ -362,7 +362,31 @@ describe('a write to a hidden occurrence on floating time', () => {
     ]) assert.match(await messageOf(call(serve([SERIES, SAME, moved], refuses))), /the series read as unchanged just afterwards/);
   });
 
+  for (const [where, zone, clock] of [['Sydney', SYDNEY, 'T020000'], ['London', 'Europe/London', 'T130000']]) {
+    for (const [who, people] of [['without guests', []], ['with guests', GUESTS]] as Array<[string, string[]]>) {
+      it(`reads as unchanged one at its original moment in UTC, in ${where}, ${who}, where a move of it was not stored`, async () => {
+        const blocks = [SERIES, edited(NAME, `DTSTART:20270128${clock}`)].map(block => inserted(block, ...people).map(line => line.replace(SYDNEY, zone)));
+        setDefaultTimezone(zone);
+        try {
+          for (const start of ['2027-01-28T17:00:00', '2027-02-02T17:00:00']) for (const status of [412, 500, 204]) {
+            const { client } = serve(blocks, { onWrite: () => ({ status }) });
+            const told = await client.updateCalendarEvent(UID, { occurrence: FOURTH, start }).then(({ unconfirmed }) => unconfirmed?.failure ?? 'done', (err: Error) => err.message);
+            assert.match(told, status === 204 ? /the calendar server does not show the change on it/ : /the series read as unchanged just afterwards/i, `${status} ${start}`);
+            // A refusal stored nothing, so it mailed nobody.
+            assert.equal(told.includes('The guests may already have been mailed'), people.length > 0 && status !== 412, `${status} ${start}`);
+          }
+        } finally { setDefaultTimezone(SYDNEY); }
+      });
+    }
+  }
+
   const unread = edited(at('RECURRENCE-ID', '20270211T130000'), 'DTSTART:20270230T130000');
+
+  it('is no obstacle to a change to the other where it cannot be worked out from the record', async () => {
+    const { sent } = await change([SERIES, SAME, moved, unread], { occurrence: FIFTH, title: 'New' });
+    assert.deepEqual(sent.map(block => property(block, 'SUMMARY')), ['SUMMARY:Offsite', 'SUMMARY:New', 'SUMMARY:Offsite']);
+  });
+
   for (const [what, people, call] of [
     ['a new title', [], c => c.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' })],
     ['a new title, with guests', GUESTS, c => c.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' })],

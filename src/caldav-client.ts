@@ -1112,6 +1112,20 @@ function leftoversIn(answer: string[], record: string): Leftover[] {
   });
 }
 
+/**
+ * The places in an answer of the leftovers a reading leaves out, by the record the server holds. Where that was
+ * not read, `record` is what was sent and `before` the one from before it, and either can be the one held:
+ * a block the server gives alone is then a leftover only by both, since a write can have put the edited
+ * occurrence where the series has it, or taken it from there.
+ */
+function leftOut(answer: string[], record: string, before: string | undefined): Set<number> {
+  const now = leftoversIn(answer, record);
+  if (before === undefined) return new Set(now.map(({ at }) => at));
+  const was = leftoversIn(answer, before);
+  const [byNow, byWas] = [now, was].map(all => new Set(all.map(({ at }) => at)));
+  return new Set([...now, ...was].filter(({ at, isBesideEdited }) => isBesideEdited || (byNow.has(at) && byWas.has(at))).map(({ at }) => at));
+}
+
 /** The server's verification window around an occurrence: its UTC day or instant, widened by MAX_UTC_OFFSET_MS. */
 function occurrenceWindow(target: OccurrenceKey): { start: string; end: string } {
   const from = target.kind === 'date' ? msFromICalDateTime(`${target.date}T000000`) : target.ms;
@@ -11172,7 +11186,7 @@ export class CalDAVCalendarClient {
     };
     const of: HeldRecord = written === undefined ? await reread('every occurrence at a shared start') : { record: written };
     if ('unusable' in of) return of;
-    return this.expandWindows(client, match, windows, seriesStart, configuredZone, { ...of, ...(written === undefined ? {} : { before: match.object.data ?? '', reread: () => reread('the end as it is stored') }) }, target);
+    return this.expandWindows(client, match, windows, seriesStart, configuredZone, { ...of, ...(written === undefined ? {} : { before: match.object.data!, reread: () => reread('the end as it is stored') }) }, target);
   }
 
   /**
@@ -11182,7 +11196,7 @@ export class CalDAVCalendarClient {
    * occurrence stored on floating time (`leftoversIn`) is left out, so it proves nothing of that one.
    */
   private async expandWindows(
-    client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, { record, before = '', reread }: RecordBeside, target?: string,
+    client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, { record, before, reread }: RecordBeside, target?: string,
   ): Promise<{ shown: Map<string, string>; record: string } | { unusable: string }> {
     const shown = new Map<string, string>();
     const daysAsClocks = new Set(extractVEventBlocks(match.object.data ?? '').filter(isDayStoredAsClock).map((block) => {
@@ -11199,9 +11213,7 @@ export class CalDAVCalendarClient {
       if ('unusable' in expanded) return expanded;
       if ('absent' in expanded) continue;
       const answered = new Set<string>();
-      // A write that was not stored leaves the leftovers from before it. One that was can have put the
-      // occurrence where the series has it, so a lone block there may be the edited one.
-      const leftovers = new Set([...leftoversIn(expanded.blocks, record), ...leftoversIn(expanded.blocks, before).filter(of => of.isBesideEdited)].map(({ at }) => at));
+      const leftovers = leftOut(expanded.blocks, record, before);
       for (const [at, given] of expanded.blocks.entries()) {
         const occurrence = expandedOccurrenceKey(given)!;
         if (!hasRecurrenceId(given) && !sameOccurrence(occurrence, seriesStart)) {
