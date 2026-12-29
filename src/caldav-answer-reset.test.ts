@@ -102,6 +102,20 @@ describe('a single event whose start changes', () => {
 
   it('resets them when the same call makes it repeat', () =>
     expectLines(change([single(...PEOPLE)], { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00', recurrenceRule: { frequency: 'weekly', count: 4 } }), [RESET], 'two'));
+
+  it('raises its revision number by one in the write that resets them', async () => {
+    const call = change([single(...PEOPLE)], { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00' });
+    await expectLines(call, [RESET], 'two');
+    assert.deepEqual((await call).sent.flat().map(block => block.filter(line => line.startsWith('SEQUENCE'))), [['SEQUENCE:4']]);
+  });
+
+  it('is refused, with no answer reset, where its revision number cannot be raised', async () => {
+    const stored = record([inserted(SINGLE.map(line => line.replace('SEQUENCE:3', 'SEQUENCE:2147483647')), ...PEOPLE)]);
+    const { client, writes } = makeSeriesServer(stored, { starts: [], addresses: [LOGIN, ALIAS] });
+    const outcome = await client.updateCalendarEvent(UID, { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00' }).catch((e: Error) => e);
+    assert.deepEqual(writes, []);
+    assert.match(outcome instanceof Error ? outcome.message : '', /^"Once" cannot be given a new start, .* Nothing was changed\. /);
+  });
 });
 
 describe('a whole series whose start changes', () => {
