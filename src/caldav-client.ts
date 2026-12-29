@@ -9415,6 +9415,10 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
     if (byValue && fieldValue(`BEGIN:VEVENT\n${line ?? ''}\nEND:VEVENT`, property) === fieldValue(originalVevent, property)) return;
     data = replaceICalProperty(data, property, line);
   };
+  // A read shows a stored text untrimmed and `text` is trimmed, so what a read gave is judged on `passed`.
+  const setText = (property: string, passed: string, text: string) => {
+    if (passed !== fieldValue(originalVevent, property)) setField(property, fold(`${property}:${escapeICalText(text)}`));
+  };
 
   let callerZone: string | undefined;
   if (fields.timeZone !== undefined) {
@@ -9435,12 +9439,12 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
   if (fields.title !== undefined) {
     assertTextType('title', fields.title);
     const title = requireNonEmptyText(fields.title, 'title');
-    setField('SUMMARY', fold(`SUMMARY:${escapeICalText(title)}`));
+    setText('SUMMARY', fields.title, title);
   }
 
   if (fields.description !== undefined) {
     const description = requireNonEmptyText(fields.description, 'description');
-    setField('DESCRIPTION', fold(`DESCRIPTION:${escapeICalText(description)}`));
+    setText('DESCRIPTION', fields.description, description);
   }
 
   const givesTimes = fields.start !== undefined || fields.end !== undefined;
@@ -9508,7 +9512,7 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
 
   if (fields.location !== undefined) {
     const location = requireNonEmptyText(fields.location, 'location');
-    setField('LOCATION', fold(`LOCATION:${escapeICalText(location)}`));
+    setText('LOCATION', fields.location, location);
   }
   return { data, startSide, endSide, lineEnding };
 }
@@ -10601,7 +10605,7 @@ export class CalDAVCalendarClient {
     // The event's own attendees: an email reminder's ATTENDEE is its recipient, not a guest (#284).
     const hasAttendees = parseAllICalProperties(originalVevent, 'ATTENDEE').length > 0;
     const schedulingSignificant = fields.start !== undefined || fields.end !== undefined ||
-      fields.participants !== undefined || fields.location !== undefined;
+      fields.participants !== undefined || (fields.location !== undefined && fieldValue(extractVEvent(data)!, 'LOCATION') !== fieldValue(originalVevent, 'LOCATION'));
 
     // Making an event repeat raises it with or without guests, as in the web app (#146).
     if (rule || (hasAttendees && schedulingSignificant)) {

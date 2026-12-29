@@ -464,6 +464,13 @@ describe('fromOccurrence: values the event already has', () => {
     await unchanged(COUNTED, { ...shown, recurrenceRule: { frequency: 'weekly', count: 8 } }, 'series');
   });
 
+  it('a text stored with a space or a line break at its end, passed back as a read gives it, writes nothing', async () => {
+    const stored = (end: string) => record([inserted(swapped(SERIES, { SUMMARY: `SUMMARY:Planning${end}` }), `DESCRIPTION:Bring notes${end}`, `LOCATION:Level 3${end}`)]);
+    for (const [end, shown] of [[' ', ' '], ['\\n', '\n']]) {
+      for (const fields of [{ title: `Planning${shown}` }, { description: `Bring notes${shown}` }, { location: `Level 3${shown}` }]) await unchanged(stored(end), fields, 'series');
+    }
+  });
+
   it('a line moved from the end of the description to the start of the location is a change', async () => {
     const stored = inserted(SERIES, 'DESCRIPTION:Agenda\\nRoom 2', 'LOCATION:Level 3');
     const { client, log, creates } = makeServer(record([stored]), THURSDAYS);

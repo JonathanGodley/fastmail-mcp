@@ -346,6 +346,31 @@ describe('update_calendar_event series: a field change', () => {
     });
   });
 
+  describe('a text stored with a space or a line break at its end', () => {
+    for (const [field, name, text] of [
+      ['title', 'SUMMARY', 'Planning '], ['title', 'SUMMARY', 'Planning\\n'],
+      ['description', 'DESCRIPTION', 'Bring notes '], ['description', 'DESCRIPTION', 'Bring notes\\n'],
+      ['location', 'LOCATION', 'Level 3 '], ['location', 'LOCATION', 'Level 3\\n'],
+    ] as const) {
+      const stored = inserted(swapped(SERIES, { [`${name}:`]: undefined }), `${name}:${text}`, OURS, GUEST);
+
+      it(`${name}:${text} passed back as a read gives it writes and mails nothing`, async () => {
+        const { client, puts } = makeServer(record([stored]));
+        const shown = (await client.getCalendarEventById(UID)).event[field];
+        assert.equal(shown, text.replace('\\n', '\n'));
+        const result = await accepted(client.updateCalendarEvent(UID, { series: true, [field]: shown }));
+        assert.deepEqual([result, puts.length], [{ eventId: UID, unchanged: { of: 'series' }, brokenCollections: undefined }, 0]);
+      });
+
+      it(`${name}:${text} passed back beside a real change stays as stored`, async () => {
+        const { client, puts } = makeServer(record([stored]));
+        await accepted(client.updateCalendarEvent(UID, { series: true, [field]: text.replace('\\n', '\n'), transparency: 'free' }));
+        const [block] = eventBlocks(puts[0].calendarObject.data as string);
+        assert.deepEqual(block.filter(l => l.startsWith(`${name}:`) && l !== 'DESCRIPTION:Reminder' || l.startsWith('SEQUENCE')).sort(), [`${name}:${text}`, 'SEQUENCE:3'].sort());
+      });
+    }
+  });
+
   it('a description\'s stored trailing space is a difference, and is taken off', async () => {
     const spaced = [SERIES, FOLLOWER, OWN].map(b => inserted(b, 'DESCRIPTION:Bring notes '));
     const { blocks } = await changeAll(record(spaced), { description: 'Bring notes' });

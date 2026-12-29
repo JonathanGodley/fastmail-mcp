@@ -389,6 +389,31 @@ describe('update_calendar_event occurrence: what is stored', () => {
     }
   });
 
+  it('a text stored with a space or a line break at its end, passed back as a read gives it, writes nothing', async () => {
+    for (const [field, name, text] of [
+      ['title', 'SUMMARY', 'Planning '], ['title', 'SUMMARY', 'Planning\\n'],
+      ['description', 'DESCRIPTION', 'Bring notes '], ['description', 'DESCRIPTION', 'Bring notes\\n'],
+      ['location', 'LOCATION', 'Level 3 '], ['location', 'LOCATION', 'Level 3\\n'],
+    ] as const) {
+      const series = [...SERIES.filter(l => !l.startsWith(`${name}:`) || l === 'DESCRIPTION:Reminder').slice(0, -1), `${name}:${text}`, `ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE:mailto:ann@example.com', 'END:VEVENT'];
+      const own = [...vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`, 'DURATION:PT1H', 'SEQUENCE:3', `${name}:${text}`,
+        `ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE:mailto:ann@example.com')];
+      for (const blocks of [[series], [series, own]]) {
+        const { client, dav } = makeServer(record(blocks), THURSDAYS);
+        const shown = (await client.getCalendarEventById(UID, FOURTH)).event[field];
+        assert.equal(shown, text.replace('\\n', '\n'));
+        const result = await accepted(client.updateCalendarEvent(UID, { occurrence: FOURTH, [field]: shown }));
+        assert.deepEqual([result, putCount(dav)], [{ eventId: UID, unchanged: { of: 'occurrence' }, brokenCollections: undefined }, 0], `${name}:${text}`);
+      }
+    }
+  });
+
+  it('a text passed back beside a real change stays as stored, its space included', async () => {
+    const { blocks } = await change(record([[...SERIES.slice(0, 2), 'DESCRIPTION:Bring notes ', 'LOCATION:Level 3\\n', ...SERIES.slice(2)]]), THURSDAYS,
+      { occurrence: FOURTH, description: 'Bring notes ', location: 'Level 3\n', title: 'New' });
+    assert.deepEqual(['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => property(blocks[1], name)), ['SUMMARY:New', 'DESCRIPTION:Bring notes ', 'LOCATION:Level 3\\n']);
+  });
+
   describe('a line moved from the end of the description to the start of the location', () => {
     const moved = { occurrence: FOURTH, description: 'Agenda', location: 'Room 2\nLevel 3' };
     /** The series and that occurrence, already edited, so that only a change of its own text raises the number. */
