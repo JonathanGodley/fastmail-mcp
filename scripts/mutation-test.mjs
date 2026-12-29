@@ -32,8 +32,9 @@ export const USAGE = 'Usage: node scripts/mutation-test.mjs (<commit> | --base <
 // for every mutant on the five read paths it measures. vtimezone-every-zone is excluded for cost
 // too: it takes many seconds, and vtimezone.test.ts holds the same code on named zones. A test
 // file that reads src/ as text and still passes on instrumented text stays in: its other tests
-// kill mutants.
-export const EXCLUDED_TESTS = ['index-env', 'readme-inventory', 'tool-schema', 'config-surface', 'built-server', 'server-lifecycle', 'payload-sizes', 'vtimezone-every-zone', 'no-rfc-citation']
+// kill mutants. test-load is excluded for cost as well: it imports nothing from src/, so it
+// kills no mutant, and its runs wait on the clock.
+export const EXCLUDED_TESTS = ['index-env', 'readme-inventory', 'tool-schema', 'config-surface', 'built-server', 'server-lifecycle', 'payload-sizes', 'vtimezone-every-zone', 'no-rfc-citation', 'test-load']
   .map((name) => `src/${name}.test.ts`);
 
 // A mutant that grows the JavaScript heap without bound would otherwise take the whole machine
