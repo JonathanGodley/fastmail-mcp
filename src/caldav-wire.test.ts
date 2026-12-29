@@ -644,6 +644,18 @@ describe('an empty getetag is a missing entity tag (#274)', () => {
     }
   });
 
+  it('gives no etag from a getetag whose text is split across CDATA sections', async () => {
+    assert.deepEqual(await etagsRead([path], ['<d:getetag><![CDATA["e]]><![CDATA[1"]]></d:getetag>'], { objectUrls: [url] }), [[url, undefined]]);
+  });
+
+  it('pairs the entries of an answer in which one has no href, which tsdav reads as the calendar\'s own', async () => {
+    const answer = [resp('', etagProp('"e1"')).replace('<d:href></d:href>', ''), resp(path, etagProp('"e2"'))].join('');
+    const read = async (options: Parameters<typeof readCalendarObjects>[2]) =>
+      (await readCalendarObjects(setup({}, () => ({ body: multistatus(answer) })).dav as any, CALENDARS[0], options)).map(o => [o.url, o.etag]);
+    assert.deepEqual(await read(expanded), [[url, '"e2"']]);
+    assert.deepEqual(await read({ objectUrls: [url] }), [[PERSONAL, '"e1"'], [url, '"e2"']]);
+  });
+
   // What another version of tsdav could return for an answer holding a.ics, then b.ics.
   const cdata = (etag: string) => `<d:getetag><![CDATA[${etag}]]></d:getetag>`;
   type Objects = Array<{ url: string; etag?: string }>;
