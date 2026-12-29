@@ -31,7 +31,7 @@ describe('a series with guests this account organises', () => {
 
   const EARLIER = { series: true, start: '2027-01-07T08:00:00', end: '2027-01-07T09:00:00' };
   it('was not over at the moment it ends, so a change that puts its end in the past is mailed', async () => {
-    assert.deepEqual(await update(TWICE_ENDS, [TWICE], EARLIER), { notify: true, source: 'default', reason: 'was-running', role: 'organised' });
+    assert.deepEqual(await update(TWICE_ENDS, [TWICE], EARLIER), { notify: true, source: 'default', reason: 'was-running', role: 'organised', answersReset: 1 });
     assert.equal((await update(TWICE_ENDS + 1, [TWICE], EARLIER))!.reason, 'series-ended');
   });
 

@@ -208,6 +208,7 @@ function planFields(plan: WritePlan, byChange: boolean): Record<string, string |
   const of = (change: GuestPlan['change']) => guestList(plan.guests.filter(g => g.change === change));
   return {
     '3_email': email,
+    '4_answers_reset': outcome?.answersReset ? `${outcome.answersReset} ${outcome.answersReset === 1 ? 'guest' : 'guests'}, to not answered, because the start changes` : undefined,
     ...(byChange ? { '4_added': of('added'), '4_kept': of('kept'), '4_removed': of('removed'), '4_on_other_occurrences': of('elsewhere') } : { '4_guests': guestList(plan.guests) }),
   };
 }

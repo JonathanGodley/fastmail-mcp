@@ -1096,10 +1096,48 @@ read back as sent with the answer kept:
 - a weekly series moved whole by an hour;
 - one occurrence of a weekly series moved by an hour as a new edited block, the answer kept on both blocks.
 
-So a time change by this server leaves the answers as stored
-([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)). That the web app's client makes the
-reset above is *inferred* from the two measurements together. The client speaks JMAP, and a reset by the
-server on a JMAP write would fit both as well; that has not been measured.
+That the web app's client makes the reset above is *inferred* from the two measurements together. The
+client speaks JMAP, and a reset by the server on a JMAP write would fit both as well; that has not been
+measured.
+
+**Which changes reset them** (web app, 2026-12-28 and 2026-12-29). Each case had two invented guests stored
+`PARTSTAT=ACCEPTED`, every event was years in the past when edited, and each record was read back over CalDAV
+after its save. "Reset" is a line stored `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`, and "kept" one still `ACCEPTED`.
+
+| Event | Change | Answers |
+| --- | --- | --- |
+| Single | start an hour later; switched to floating time at the same clock; made all-day | reset |
+| Single | title only; place only; length only, the start unchanged; a guest added | kept |
+| Weekly series in a named zone | one occurrence moved an hour, "This event only" | reset on the new edited block, kept on the series' own |
+| Weekly series in a named zone | moved two hours, "All occurrences" | reset on the series' own block and on its edited block, whose own start did not change |
+| Weekly series in a named zone | moved two hours, "This and all future occurrences" | kept on the new record and on the cut original |
+
+The organiser's own line stayed accepted in every case on a single event, and each save of one raised
+`SEQUENCE` by one.
+
+Another time zone or another clock is a change of start there even at the same moment. Web app,
+2026-12-29, with two invented guests, each save read back over CalDAV:
+
+| Event | Change | Guests before | Answers |
+| --- | --- | --- | --- |
+| Single | Australia/Sydney to Australia/Brisbane at the same date and clock, the same moment | both accepted | reset, `SEQUENCE` raised by one |
+| Single | 11:00 Australia/Brisbane to 10:00 Asia/Tokyo, the same moment | both accepted | reset, `SEQUENCE` raised by one |
+| Single | 2:30 to 3:30 in America/New_York on 2012-03-11, the same moment, since daylight saving skips 2:30 | both accepted | reset, `SEQUENCE` raised by one |
+| Single | one day later at the same time and zone | one tentative, one declined | reset |
+| Series with no end | "All occurrences", Australia/Sydney to Australia/Brisbane, the first at the same moment | both accepted | reset on the series' own block |
+| The same series, in Australia/Brisbane | one occurrence, "This event only", to Australia/Sydney at the same clock and moment | both accepted | reset on that occurrence's block, kept on the series' own |
+
+**The server stores a reset sent over CalDAV exactly as sent.** Measured by probe on 2026-12-29 (`reset`), on
+a single event and on a series. It did not raise `SEQUENCE` beyond what was sent.
+
+`update_calendar_event` resets and keeps the answers in the same cases
+([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)), with two differences from the first
+table: it refuses the switch to floating time
+([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)), and it does not raise `SEQUENCE` when
+only the title of a single event changes.
+
+Not measurable in the app: a start stored in UTC and rewritten in a time zone at the same moment. This server
+keeps the answers there.
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
