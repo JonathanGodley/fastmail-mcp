@@ -259,6 +259,7 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
         throw new InvalidInputError(`${label} "${describeUntrusted(entry.trim())}" ${notOneAddress(entry)}`);
       }
       refuseSeveralAngleAddrs(entry, label);
+      refuseAddressBeforeName(entry, label);
     });
     return entries;
   }
@@ -286,6 +287,7 @@ function coerceRecipientList(value: unknown, paramName: string): string[] | unde
       );
     }
     refuseSeveralAngleAddrs(piece, paramName);
+    refuseAddressBeforeName(piece, paramName);
   }
   return pieces;
 }
@@ -298,6 +300,8 @@ function maskQuoted(text: string): string {
 
 const NOT_VALID_ADDRESS =
   'is not a valid email address. Write one address, alone or as Name <user@example.com>.';
+
+const SEVERAL_RECIPIENTS = 'is not one email address. Give each recipient its own entry.';
 
 // How many recipients a refused text names. An address directly before "<" is a display name if
 // another follows the "<" before any ">" or ";"; otherwise it is a recipient itself.
@@ -318,15 +322,14 @@ function countRecipients(masked: string, isAddress: (token: string) => boolean):
 // recipients is asked first: mending only the "<" or the bad address of "a@x.example; Bob <b@x.example"
 // gives an entry that parses as Bob alone. Closing the "<" is advised only where that is enough.
 function notOneAddress(entry: string): string {
-  const several = 'is not one email address. Give each recipient its own entry.';
   const text = maskQuoted(entry);
-  if (countRecipients(text.replaceAll(',', ';'), (token) => /[^@]@/.test(token)) > 1) return several;
+  if (countRecipients(text.replaceAll(',', ';'), (token) => /[^@]@/.test(token)) > 1) return SEVERAL_RECIPIENTS;
   const name = maskQuoted(entry.slice(0, entry.lastIndexOf('<')));
   if (!/[<>]/.test(name) && SINGLE_ADDR_SPEC.test(parseAddress(`${entry}>`).email)) {
     return 'is not one email address. It has an unclosed "<": put a ">" after the address.';
   }
   const addressHalf = text.slice(text.lastIndexOf('<') + 1);
-  if (addressHalf.split(/[;,]/).filter((part) => /[^\s>]/.test(part)).length > 1) return several;
+  if (addressHalf.split(/[;,]/).filter((part) => /[^\s>]/.test(part)).length > 1) return SEVERAL_RECIPIENTS;
   return NOT_VALID_ADDRESS;
 }
 
@@ -342,6 +345,15 @@ function refuseSeveralAngleAddrs(entry: string, label: string): void {
       `${label} "${describeUntrusted(trimmed)}" holds more than one <address>, and only the last ` +
       'would be used. Give each recipient its own entry.',
     );
+  }
+}
+
+// "a@x.example; Ann <b@x.example>" is two recipients, which parseAddress would read as the second
+// alone. A name that is only an address is one recipient: real mail carries "a@x.example <a@x.example>".
+function refuseAddressBeforeName(entry: string, label: string): void {
+  const nameWords = maskQuoted(entry).split('<')[0].split(/[\s;,]+/).filter(Boolean);
+  if (nameWords.slice(0, -1).some((word) => SINGLE_ADDR_SPEC.test(word))) {
+    throw new InvalidInputError(`${label} "${describeUntrusted(entry.trim())}" ${SEVERAL_RECIPIENTS}`);
   }
 }
 
