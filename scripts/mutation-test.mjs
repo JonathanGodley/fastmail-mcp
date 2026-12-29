@@ -140,8 +140,7 @@ export function reportOutputs(args) {
 export function workerCount({ concurrency, ci, cores }) {
   if (concurrency !== undefined) return { concurrency, source: `${concurrency} (--concurrency)` };
   if (ci) return { source: "Stryker's default (CI is set)" };
-  // Several runs share one desktop: at half of 12 cores, one run held 30% of the machine for
-  // its 12 minutes.
+  // Several runs often share one desktop (CONTRIBUTING.md has the measurement).
   const third = Math.max(1, Math.floor(cores / 3));
   return { concurrency: third, source: `${third} (default: a third of ${cores} logical cores)` };
 }
