@@ -10,7 +10,7 @@
 //                                             mutate shard i of n, with an html report as well
 //
 // Any of these takes a trailing --concurrency <n>, the number of Stryker workers. Without it, a
-// run uses half the logical cores, or Stryker's own default when CI is set.
+// run uses a third of the logical cores, or Stryker's own default when CI is set.
 //
 // Every mode writes a json report listing each mutant's status, the only place an errored
 // mutant is named: reports/mutation-commit.json (a commit or --base), reports/mutation.json or
@@ -140,8 +140,9 @@ export function reportOutputs(args) {
 export function workerCount({ concurrency, ci, cores }) {
   if (concurrency !== undefined) return { concurrency, source: `${concurrency} (--concurrency)` };
   if (ci) return { source: "Stryker's default (CI is set)" };
-  const half = Math.max(1, Math.floor(cores / 2));
-  return { concurrency: half, source: `${half} (default: half of ${cores} logical cores)` };
+  // Several runs often share one desktop (CONTRIBUTING.md has the measurement).
+  const third = Math.max(1, Math.floor(cores / 3));
+  return { concurrency: third, source: `${third} (default: a third of ${cores} logical cores)` };
 }
 
 function main() {

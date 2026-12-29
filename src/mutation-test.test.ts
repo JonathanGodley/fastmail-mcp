@@ -78,16 +78,16 @@ test('parseArgs refuses --concurrency before, without or repeated after a form',
   }
 });
 
-test('workerCount takes the option first, then leaves CI to Stryker, then halves the cores', () => {
+test('workerCount takes the option first, then leaves CI to Stryker, then takes a third of the cores', () => {
   assert.deepEqual(workerCount({ concurrency: 6, ci: 'true', cores: 4 }), { concurrency: 6, source: '6 (--concurrency)' });
   assert.deepEqual(workerCount({ concurrency: 6, ci: undefined, cores: 4 }), { concurrency: 6, source: '6 (--concurrency)' });
   for (const ci of ['true', '1', 'false']) {
     assert.deepEqual(workerCount({ ci, cores: 16 }), { source: "Stryker's default (CI is set)" });
   }
   for (const ci of [undefined, '']) {
-    assert.deepEqual(workerCount({ ci, cores: 16 }), { concurrency: 8, source: '8 (default: half of 16 logical cores)' });
+    assert.deepEqual(workerCount({ ci, cores: 16 }), { concurrency: 5, source: '5 (default: a third of 16 logical cores)' });
   }
-  for (const [cores, expected] of [[0, 1], [1, 1], [2, 1], [3, 1], [5, 2], [8, 4]]) {
+  for (const [cores, expected] of [[0, 1], [1, 1], [2, 1], [3, 1], [5, 1], [6, 2], [8, 2], [12, 4]]) {
     assert.equal(workerCount({ ci: undefined, cores }).concurrency, expected, `${cores} cores`);
   }
 });
@@ -396,10 +396,10 @@ test('the worker count reaches the config Stryker is started with, and is printe
   assert.equal(option.config.concurrency, 3);
   assert.match(option.out, /^workers: 3 \(--concurrency\)$/m);
 
-  const half = Math.max(1, Math.floor(availableParallelism() / 2));
+  const third = Math.max(1, Math.floor(availableParallelism() / 3));
   const local = start(['--all'], '');
-  assert.equal(local.config.concurrency, half);
-  assert.match(local.out, new RegExp(`^workers: ${half} \\(`, 'm'));
+  assert.equal(local.config.concurrency, third);
+  assert.match(local.out, new RegExp(`^workers: ${third} \\(`, 'm'));
 
   const ci = start(['--all'], 'true');
   assert.ok(!('concurrency' in ci.config), JSON.stringify(ci.config));
