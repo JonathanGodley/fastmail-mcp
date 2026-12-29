@@ -6549,10 +6549,10 @@ class UnreadableDavAnswerError extends Error {
  * or one cut short, as an empty calendar, so this throws `UnreadableDavAnswerError` on one. RFC
  * 4791 sections 7.8 and 7.9 require a multistatus, so an empty body fails too. A non-2xx answer
  * passes untouched, for tsdav's own throw and `isAddressedResourceMissing`. Always a function: an
- * explicit `undefined` would override the client's `fetchOverride`. `onAnswer` gets each answer passed on as read.
+ * explicit `undefined` would override the client's `fetchOverride`. `onAnswer` gets the parsed entries of each answer passed on.
  */
 function checkedReadFetch(
-  client: DAVClient, calendar: DAVCalendar, onAnswer?: (body: string, status: number, contentType: string | null) => void,
+  client: DAVClient, calendar: DAVCalendar, onAnswer?: (entries: DAVResponse[]) => void,
 ): typeof globalThis.fetch {
   const baseFetch = client.fetchOverride ?? globalThis.fetch;
   return async (input, init) => {
@@ -6560,42 +6560,79 @@ function checkedReadFetch(
     if (response.status < 200 || response.status > 299) return response;
     // The original goes back to tsdav: a clone loses a `url` defined on it (see discovery).
     const body = await response.clone().text();
-    if (!await parsesAsMultistatus(body, response.status, response.headers.get('content-type'), calendar.url)
-      || !multistatusClosesWhole(body)) {
-      throw new UnreadableDavAnswerError(calendar);
-    }
-    onAnswer?.(body, response.status, response.headers.get('content-type'));
+    const entries = await readMultistatus(body, response.status, response.headers.get('content-type'), calendar.url);
+    if (entries === undefined || !multistatusClosesWhole(body)) throw new UnreadableDavAnswerError(calendar);
+    onAnswer?.(entries);
     return response;
   };
 }
 
-/** An answer already received, as tsdav's own `davRequest` reads it. */
-function readMultistatus(body: string, status: number, contentType: string | null, url: string): Promise<DAVResponse[]> {
-  return davRequest({
-    url,
-    init: { method: 'REPORT', body: undefined },
-    convertIncoming: false,
-    // The `Response` constructor throws on a body for a null-body status.
-    fetch: async () => new Response(status === 204 || status === 205 ? null : body, {
-      status,
-      headers: contentType === null ? {} : { 'content-type': contentType },
-    }),
-  });
+/**
+ * An answer already received, as tsdav's own `davRequest` reads it; undefined when it does not read
+ * as a multistatus. `davRequest` returns one stand-in entry, with `raw` and no `props`, for a parse
+ * that throws, no `multistatus`, an empty body or a content type without "xml". An empty
+ * multistatus gives an entry with neither, and passes.
+ */
+async function readMultistatus(body: string, status: number, contentType: string | null, url: string): Promise<DAVResponse[] | undefined> {
+  let entries: DAVResponse[];
+  try {
+    entries = await davRequest({
+      url,
+      init: { method: 'REPORT', body: undefined },
+      convertIncoming: false,
+      // The `Response` constructor throws on a body for a null-body status.
+      fetch: async () => new Response(status === 204 || status === 205 ? null : body, {
+        status,
+        headers: contentType === null ? {} : { 'content-type': contentType },
+      }),
+    });
+  } catch {
+    return undefined;
+  }
+  return entries.some(entry => 'raw' in entry && !('props' in entry)) ? undefined : entries;
 }
 
 /**
- * Whether tsdav's own `davRequest` reads these bytes as a multistatus: it returns one stand-in
- * entry, with `raw` and no `props`, for a parse that throws, no `multistatus`, an empty body or a
- * content type without "xml". An empty multistatus gives an entry with neither, and passes.
+ * The etag of a fetched object, given its parsed `getetag` (#274). tsdav makes it with `String()`,
+ * so an element it parsed as an object (an empty one, or one whose text is in CDATA) arrives as
+ * "[object Object]", which a write would send as `If-Match`. Any other value stays as tsdav gave it.
  */
-async function parsesAsMultistatus(body: string, status: number, contentType: string | null, url: string): Promise<boolean> {
-  let entries: DAVResponse[];
-  try {
-    entries = await readMultistatus(body, status, contentType, url);
-  } catch {
-    return false;
-  }
-  return !entries.some(entry => 'raw' in entry && !('props' in entry));
+function readEtag(raw: unknown, etag: string | undefined): string | undefined {
+  if (![raw].flat().some(value => typeof value === 'object')) return etag;
+  const text = (raw as { _cdata?: unknown })._cdata;
+  return typeof text === 'string' ? text : undefined;
+}
+
+/**
+ * EVERY `fetchCalendarObjects` read goes through here, for `checkedReadFetch` and `readEtag`.
+ *
+ * tsdav makes the objects from its last answer, one per entry in order. Only an expanded query
+ * drops entries first, by the url filter on an absolute href as sent and on a relative one
+ * resolved, so the same filter here leaves entry and object at the same index. Where the counts
+ * differ, or an object's url is not its entry's, another tsdav has paired them some other way and
+ * the object gets no etag, which the writes refuse. Exported for tests.
+ */
+export async function readCalendarObjects(
+  client: DAVClient, calendar: DAVCalendar, options: Omit<Parameters<DAVClient['fetchCalendarObjects']>[0], 'calendar' | 'urlFilter' | 'fetch'>,
+  onAnswer?: (entries: DAVResponse[]) => void,
+): Promise<DAVCalendarObject[]> {
+  const urlFilter = calendarResourceUrlFilter(calendar.url);
+  // Stays undefined only for a stubbed client that never calls the fetch.
+  let entries: DAVResponse[] | undefined;
+  const objects = await client.fetchCalendarObjects({
+    ...options,
+    calendar,
+    urlFilter,
+    fetch: checkedReadFetch(client, calendar, (read) => { entries = read; onAnswer?.(read); }),
+  });
+  if (entries === undefined) return objects;
+  const kept = options.expand && !options.objectUrls
+    ? entries.filter(({ href = '' }) => urlFilter(href.startsWith('http') ? href : new URL(href, calendar.url).href))
+    : entries;
+  return objects.map((obj, i) => {
+    const isPaired = kept.length === objects.length && resolveResponseHref(kept[i].href ?? '', calendar.url) === obj.url;
+    return { ...obj, etag: isPaired ? readEtag((kept[i].props as { getetag?: unknown } | undefined)?.getetag, obj.etag) : undefined };
+  });
 }
 
 /**
@@ -9797,12 +9834,7 @@ export class CalDAVCalendarClient {
 
     const allEvents: ParsedCalendarEvent[] = [];
     for (const cal of targetCalendars) {
-      const objects = await davCall(() => client.fetchCalendarObjects({
-        calendar: cal,
-        ...fetchOptions,
-        urlFilter: calendarResourceUrlFilter(cal.url),
-        fetch: checkedReadFetch(client, cal),
-      }));
+      const objects = await davCall(() => readCalendarObjects(client, cal, fetchOptions));
       // Read in one request per calendar, BEFORE the filter; see `readStoredRecords`.
       const toRead = new Map<string, StoredReadEntry>();
       const refuseTooMany = (blocks: string[], url: string | undefined) => {
@@ -9939,12 +9971,7 @@ export class CalDAVCalendarClient {
       // Where several fail, the first to fail is reported, so a failing call need not wait for all.
       const answers = await Promise.all(selectable.map(async calendar => ({
         calendar,
-        objects: await davCall(() => client.fetchCalendarObjects({
-          calendar,
-          filters: uidEqualsFilter(uid),
-          urlFilter: calendarResourceUrlFilter(calendar.url),
-          fetch: checkedReadFetch(client, calendar),
-        })),
+        objects: await davCall(() => readCalendarObjects(client, calendar, { filters: uidEqualsFilter(uid) })),
       })));
       for (const { calendar, objects } of answers) {
         for (const obj of objects) {
@@ -9965,12 +9992,7 @@ export class CalDAVCalendarClient {
     for (const { calendar, objectUrl } of urlTargets) {
       let objects: DAVCalendarObject[];
       try {
-        objects = await client.fetchCalendarObjects({
-          calendar,
-          objectUrls: [objectUrl],
-          urlFilter: calendarResourceUrlFilter(calendar.url),
-          fetch: checkedReadFetch(client, calendar),
-        });
+        objects = await readCalendarObjects(client, calendar, { objectUrls: [objectUrl] });
       } catch (err) {
         // NOT-FOUND ONLY IS SWALLOWED. Any other failure is about the collection, and swallowing
         // it would drop a copy from the ambiguity count so a write that should be refused goes
@@ -11590,18 +11612,14 @@ export class CalDAVCalendarClient {
   private async readRecord(client: DAVClient, { calendar, object }: Pick<CalendarObjectMatch, 'calendar' | 'object'>): Promise<{ held?: DAVCalendarObject; gone?: true }> {
     const wanted = addressComparisonKey(object.url);
     const isWanted = (url: unknown) => typeof url === 'string' && addressComparisonKey(resolveResponseHref(url, calendar.url)) === wanted;
-    let answer: [body: string, status: number, contentType: string | null] | undefined;
+    let answer: DAVResponse[] | undefined;
     try {
-      const objects = await client.fetchCalendarObjects({
-        calendar, objectUrls: [object.url], urlFilter: calendarResourceUrlFilter(calendar.url),
-        fetch: checkedReadFetch(client, calendar, (body, status, contentType) => { answer = [body, status, contentType]; }),
-      });
+      const objects = await readCalendarObjects(client, calendar, { objectUrls: [object.url] }, (entries) => { answer = entries; });
       const held = objects.find(o => isWanted(o.url));
       return held ? { held } : answer && objects.length === 0 ? { gone: true } : {};
     } catch (err) {
       if (!answer || !isAddressedResourceMissing(err)) throw err;
-      const entries = await readMultistatus(...answer, calendar.url);
-      if (entries.some(entry => isWanted(entry.href) && (entry.status === 404 || entry.status === 410))) return { gone: true };
+      if (answer.some(entry => isWanted(entry.href) && (entry.status === 404 || entry.status === 410))) return { gone: true };
       throw err;
     }
   }
@@ -11948,13 +11966,7 @@ export class CalDAVCalendarClient {
   private async expandSeries(
     client: DAVClient, calendar: DAVCalendar, url: string, timeRange: { start: string; end: string },
   ): Promise<ExpandedSeries> {
-    const objects = await davCall(() => client.fetchCalendarObjects({
-      calendar,
-      timeRange,
-      expand: true,
-      urlFilter: calendarResourceUrlFilter(calendar.url),
-      fetch: checkedReadFetch(client, calendar),
-    }));
+    const objects = await davCall(() => readCalendarObjects(client, calendar, { timeRange, expand: true }));
     const wanted = resolveResponseHref(url, calendar.url);
     const own = objects.find(o => typeof o.url === 'string' && resolveResponseHref(o.url, calendar.url) === wanted);
     if (!own) return { absent: true };
