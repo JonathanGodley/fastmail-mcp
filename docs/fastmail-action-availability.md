@@ -1397,6 +1397,31 @@ Three things follow.
 - **The web client.** This row is the mobile app only. Whether the web client prefills the same way
   was not looked at.
 
+## Authoring: what the compose box makes of a typed recipient
+
+Typed into the web app's compose box on **29 December 2026**, one text at a time, and read back as the
+recipients the box showed (#330, #336). The last column is what a recipient field of `draft_email` and
+`edit_draft` does with the same text, as a string or as one array entry: the same, except where the box
+loses a name or a recipient, which is refused.
+
+| Typed | The compose box | This server |
+| --- | --- | --- |
+| `a@example.com; b@example.com` | two | two |
+| `a@example.com b@example.com` | two | two |
+| `a@example.com; Ann <b@example.com>` | `a@example.com`, and Ann at `b@example.com` | the same |
+| `a@example.com Ann <b@example.com>` | `a@example.com`, and Ann at `b@example.com` | the same |
+| `Ann <a@example.com>; b@example.com` | two | two |
+| `Ann <a@example.com> Bob <b@example.com>` | Ann only; Bob is dropped | refused |
+| `ann@example.com via List <l@example.com>` | `ann@example.com`, and "via List" at `l@example.com` | the same |
+| `bob@example.com <bob@example.com>` | `bob@example.com`, once | the same |
+| `Ann a@example.com <b@example.com>` | `a@example.com` and `b@example.com`; the word Ann is dropped | refused |
+| `a@example.com <b@example.com>` | two | two |
+| `'ann@example.com' via List <l@example.com>` | one | one |
+| `root@server1 <alerts@example.com>` | one | one |
+| `Ann Lee (ann@example.com) <l@example.com>` | one, named Ann Lee | one, with the name kept whole |
+| `"old@example.com" <new@example.com>` | one, named `old@example.com` | the same |
+| `Acme; Sales <s@example.com>` | Sales at `s@example.com`, and `Acme;` left as invalid text | refused |
+
 ## The platform: answering an invitation
 
 `respond_to_calendar_event` (#198) answers an invitation by changing only this account's `PARTSTAT`

@@ -1,9 +1,10 @@
 import { getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
 import { projectListEmail } from './field-projection.js';
-import { describeUntrusted, describeUntrustedAt, echoCallerText, parseAddress, toolJson } from './coerce.js';
-import type { RelativeDateResolution } from './coerce.js';
+import { describeUntrusted, describeUntrustedAt, echoCallerText, parseAddress, quoteDisplayName, toolJson } from './coerce.js';
+import type { RecipientField, RelativeDateResolution } from './coerce.js';
 import { nonDefaultContactKind, simplifyEntryMap } from './contact-card.js';
-import type { ArchiveEmailResult, ArchiveResult, QueryResult, SavedBodySizes, UpdateDraftResult } from './jmap-client.js';
+import type { ArchiveEmailResult, ArchiveResult, QueryResult, SavedBodySizes } from './jmap-client.js';
+import type { EditDraftResult } from './edit-draft-handler.js';
 import { CALENDAR_OPEN_WINDOW_DAYS, buildEtcGmtZoneNote, buildMalformedStructureNote, buildUnreadableEventNote, describeEventCopies, describeUnusableCopies, summariseBrokenCollections } from './caldav-client.js';
 import type { CalendarEvent, CalendarEventCopy, CalendarEventQueryResult, CalendarWindowClamp, UnusableCopy } from './caldav-client.js';
 import type { SendDraftResult } from './send-draft-handler.js';
@@ -106,7 +107,8 @@ export function formatInlineNotes(notes?: string[]): string {
 //
 // A reply's display names come out of the original, and its sender wrote them. The name and
 // the address are neutralised and bounded apart, so however long the name, the address the
-// draft goes to still prints.
+// draft goes to still prints. The name is quoted last, so what is printed reads back as one
+// recipient.
 const RECIPIENT_NAME_ECHO_LIMIT = 128;
 // Above RFC 5321's 254-character address maximum, so no valid address is ever cut.
 const RECIPIENT_ADDRESS_ECHO_LIMIT = 320;
@@ -115,17 +117,19 @@ const echoRecipients = (list: string[]): string =>
     const { name, email } = parseAddress(r);
     const address = describeUntrustedAt(email, RECIPIENT_ADDRESS_ECHO_LIMIT);
     return name
-      ? `${describeUntrustedAt(name, RECIPIENT_NAME_ECHO_LIMIT)} <${address}>`
+      ? `${quoteDisplayName(describeUntrustedAt(name, RECIPIENT_NAME_ECHO_LIMIT))} <${address}>`
       : address;
   }).join(', ');
+
+const recipientLines = (lists: Partial<Record<RecipientField, string[]>>): (string | null)[] =>
+  ([['To', lists.to], ['CC', lists.cc], ['BCC', lists.bcc], ['Reply-To', lists.replyTo]] as const)
+    .map(([label, list]) => (list?.length ? `${label}: ${echoRecipients(list)}` : null));
 
 export function formatDraftEmailResult(result: ComposeDraftEmailResult): string {
   const summary = [
     `Draft saved successfully (Email ID: ${result.emailId}, mode: ${result.mode}). Use send_draft to transmit it.`,
     result.subject ? `Subject: "${describeUntrustedAt(result.subject, SUBJECT_ECHO_LIMIT)}"` : null,
-    result.to?.length ? `To: ${echoRecipients(result.to)}` : null,
-    result.cc?.length ? `CC: ${echoRecipients(result.cc)}` : null,
-    result.bcc?.length ? `BCC: ${echoRecipients(result.bcc)}` : null,
+    ...recipientLines(result),
   ].filter(Boolean).join(' ') + formatBodyHash(result) + formatInlineNotes(result.notes);
 
   return (result.tokens === undefined
@@ -170,7 +174,7 @@ export function formatBodyHash(result: { bodyHash?: string; bodyHashWithheld?: s
 
 // Deleting the replaced draft is the normal outcome and is not reported; only a delete that
 // did not happen as expected is.
-export function formatEditDraftResult(result: UpdateDraftResult): string {
+export function formatEditDraftResult(result: EditDraftResult): string {
   // Server/exception text on a RETURNED result, which the CallTool catch never redacts, so it
   // is neutralised here (#134): at the one render site, so a new assignment site in
   // jmap-client.ts is covered without anyone remembering.
@@ -180,7 +184,9 @@ export function formatEditDraftResult(result: UpdateDraftResult): string {
       ? ` Warning: the previous draft (id ${result.vanishedOldDraftId}) was already gone when this edit went to delete it, so something else replaced or deleted it during the edit. If another client saved this draft, Drafts now holds a second copy without this edit; check with search_emails before editing further.`
       : ` Warning: the previous draft (id ${result.orphanedOldDraftId}) could not be deleted (${describeUntrusted(result.orphanedOldDraftReason ?? 'reason unknown')}), so it remains in place as a duplicate holding the pre-edit content; delete it if you don't want it.`;
   return `Draft updated successfully. New Email ID: ${result.id}.${disposal}${formatSavedBodies(result.savedBodies)}${formatBodyHash(result)}` +
-    `${formatBodyEditsReceipt(result.bodyEdits)}${formatInlineNotes(result.notes)}${formatJoins(result.joins)}`;
+    formatBodyEditsReceipt(result.bodyEdits) +
+    formatInlineNotes(recipientLines(result.recipients ?? {}).filter((line) => line !== null)) +
+    `${formatInlineNotes(result.notes)}${formatJoins(result.joins)}`;
 }
 
 /** The bodyEdits receipt as one result line, sizes in the `chars` the replaced-draft sizes use. */

@@ -620,6 +620,9 @@ const MAILBOX_LIST_COMMA_DESC =
 const RECIPIENT_LIST_STRICT_DESC =
   ' A value that cannot be read as a list of addresses rejects the whole call naming this parameter; it is never ignored. A non-string or blank entry is rejected by index.';
 
+const RECIPIENT_SPLIT_DESC =
+  ' A string or an array entry naming several is split at each ";" or comma between them, and after an address that starts a recipient (ann@example.com via List <list@example.com> is two), so put a display name holding a comma, a ";" or an address in double quotes: "Smith, John" <john@example.com>.';
+
 // The denial is spelled out: a caller who has just read the comma-separated form on a sibling
 // parameter is exactly the one who will try it here.
 const LENIENT_OBJECT_LIST_DESC =
@@ -993,7 +996,7 @@ const TOOLS = [
             to: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'Recipients. Required on a forward. On a reply it defaults to the original\'s Reply-To, else its From, and naming to turns reply-all off: no cc or Bcc is carried, so pass it to answer one person and omit it to answer everyone. On every recipient field here an empty value ([] or "") counts as omitted. Each entry is "Name <email>" or a bare address; in a comma-separated string, quote a display name that holds a comma ("Smith, John" <john@example.com>).' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'Recipients. Required on a forward. On a reply it defaults to the original\'s Reply-To, else its From, and naming to turns reply-all off: no cc or Bcc is carried, so pass it to answer one person and omit it to answer everyone. On every recipient field here an empty value ([] or "") counts as omitted. Each entry is "Name <email>" or a bare address.' + RECIPIENT_SPLIT_DESC + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
             },
             cc: {
               type: ['array', 'string'],
@@ -1072,7 +1075,7 @@ const TOOLS = [
             to: {
               type: ['array', 'string'],
               items: { type: 'string' },
-              description: 'Replacement recipients. Each entry is "Name <email>" or a bare address; in a comma-separated string, quote a display name that holds a comma ("Smith, John" <john@example.com>).' + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
+              description: 'Replacement recipients. Each entry is "Name <email>" or a bare address.' + RECIPIENT_SPLIT_DESC + LENIENT_LIST_DESC + RECIPIENT_LIST_STRICT_DESC,
             },
             cc: {
               type: ['array', 'string'],

@@ -2256,6 +2256,18 @@ describe("draft_email — mode:'reply' carries the original's Bcc", () => {
     }
   });
 
+  it('reports replyTo only when reading it split or collapsed what the caller wrote', async () => {
+    for (const [replyTo, stored, reported] of [
+      ['b@example.com; Ann <c@example.com>', ['b@example.com', 'Ann <c@example.com>'], true],
+      ['b@example.com, Ann <c@example.com>', ['b@example.com', 'Ann <c@example.com>'], false],
+    ] as [string, string[], boolean][]) {
+      const { client, calls } = plainClient();
+      const r = await compose({ mode: 'new', to: ['a@example.com'], subject: 'Hi', textBody: 'x', replyTo }, client);
+      assert.deepEqual(calls.draft.replyTo, stored);
+      assert.deepEqual(r.replyTo, reported ? stored : undefined, replyTo);
+    }
+  });
+
   it('never hands createDraft an empty cc array, and never reports one', async () => {
     for (const empty of [[], '']) {
       const { client, calls } = plainClient();

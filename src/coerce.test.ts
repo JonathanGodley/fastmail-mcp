@@ -204,60 +204,75 @@ describe('coerceRecipients', () => {
     }
   });
 
-  it('tells a comma-split piece holding several complete addresses to use a comma or an array', () => {
-    for (const piece of [
-      'a@example.com; b@example.com', 'a@example.com b@example.com', 'a@example.com;b@example.com',
-      'a@example.com; b@example.com; c@example.com', 'a@example.com; b@example.com c@example.com',
-      'Ann a@example.com; b@example.com', '"odd"@example.com; b@example.com',
-      'Team <a@example.com; b@example.com>',
-    ]) {
+  it('splits a comma-split piece holding several complete addresses', () => {
+    for (const [piece, expected] of [
+      ['a@example.com;b@example.com', ['a@example.com', 'b@example.com']],
+      ['a@example.com; b@example.com; c@example.com', ['a@example.com', 'b@example.com', 'c@example.com']],
+      ['a@example.com; b@example.com c@example.com', ['a@example.com', 'b@example.com', 'c@example.com']],
+      ['"odd"@example.com; b@example.com', ['"odd"@example.com', 'b@example.com']],
+    ] as [string, string[]][]) {
+      assert.deepEqual(coerceRecipients({ to: piece }).to, expected);
+      assert.deepEqual(coerceRecipients({ to: `ada@example.com, ${piece}` }).to, ['ada@example.com', ...expected]);
+    }
+  });
+
+  it('refuses a comma-split piece holding several complete addresses it does not split', () => {
+    for (const piece of ['Ann a@example.com b@example.com', 'Team <a@example.com; b@example.com>']) {
       for (const value of [piece, `ada@example.com, ${piece}`]) {
         assert.throws(
           () => coerceRecipients({ to: value }),
           (e: any) => e instanceof InvalidInputError
-            && e.message === `to "${piece.replaceAll('"', "'")}" holds more than one email address. Separate recipients with a comma, or pass an array.`,
+            && e.message === `to "${piece}" holds more than one email address. Separate recipients with a comma or ";", and put a display name that holds an address in double quotes.`,
           value,
         );
       }
     }
-    // A display-name form first is refused earlier, for the text after its ">".
     assert.throws(
-      () => coerceRecipients({ to: 'Ann <a@example.com>; b@example.com' }),
-      (e: any) => e instanceof InvalidInputError
-        && e.message === 'to "Ann <a@example.com>; b@example.com" has text after its closing ">", which would be '
-          + 'dropped. Give each recipient its own entry (or separate them with a comma).',
+      () => coerceRecipients({ to: 'Ann a@example.com; b@example.com' }),
+      (e: any) => e instanceof InvalidInputError && e.message.startsWith('to "Ann a@example.com" names no email address.'),
     );
   });
 
   it('counts an address directly before "<" as a recipient when the <…> holds no address', () => {
     for (const to of [
-      'a@example.com; bob@example.com <bob@@example.com>', 'a@example.com; bob@example.com <>',
       ['a@example.com; bob@example.com <bob'], ['a@example.com; b@example.com <'],
       // The second address is after the ">", not inside the <…>.
-      'a@example.com <>; b@example.com>', ['a@example.com <>; b@example.com>'],
-      'a@example.com <> b@example.com>', ['a@example.com <> b@example.com>'],
+      ['a@example.com <>; b@example.com>'], ['a@example.com <> b@example.com>'],
       // The second address is after a separator, so it is another recipient's.
       ['bob@example.com <bob, ann@example.com <ann@example.com'], ['a@example.com <; b@example.com'],
-      ['a@example.com <, b@example.com>'], 'a@example.com <; b@example.com>',
-      'bob@example.com <bob; ann@example.com <ann@example.com>>',
+      ['a@example.com <, b@example.com>'],
       ['Ann <ann@example.com; bob@example.com'], ['ann@example.com <ann@example.com; bob@example.com'],
     ]) {
-      const advice = Array.isArray(to)
-        ? ' is not one email address. Give each recipient its own entry.'
-        : ' holds more than one email address. Separate recipients with a comma, or pass an array.';
       assert.throws(
         () => coerceRecipients({ to }),
-        (e: any) => e instanceof InvalidInputError && e.message.endsWith(advice),
+        (e: any) => e instanceof InvalidInputError && e.message.endsWith(' is not one email address. Give each recipient its own entry.'),
         JSON.stringify(to),
+      );
+    }
+  });
+
+  it('refuses in a string the <…> that holds no single address, once the address before it is split off', () => {
+    for (const [to, fault] of [
+      ['a@example.com; bob@example.com <bob@@example.com>', '"<bob@@example.com>" names no email address.'],
+      ['a@example.com; bob@example.com <>', '"<>" names no email address.'],
+      ['a@example.com <>; b@example.com>', '"<>" names no email address.'],
+      ['a@example.com <> b@example.com>', '"<> b@example.com>" names no email address.'],
+      ['a@example.com <; b@example.com>', '"<; b@example.com>" names no email address.'],
+      ['bob@example.com <bob; ann@example.com <ann@example.com>>', '"<bob; ann@example.com <ann@example.com>>" is not a valid email address.'],
+    ]) {
+      assert.throws(
+        () => coerceRecipients({ to }),
+        (e: any) => e instanceof InvalidInputError && e.message.startsWith(`to ${fault}`),
+        to,
       );
     }
   });
 
   it('reads an address directly before "<" as the display name, not another recipient', () => {
     assert.throws(
-      () => coerceRecipients({ to: 'ann@example.com <ann@example.com>>' }),
+      () => coerceRecipients({ to: 'root@server1 <ann@example.com>>' }),
       (e: any) => e instanceof InvalidInputError
-        && e.message === 'to "ann@example.com <ann@example.com>>" is not a valid email address. Write one address, alone or as Name <user@example.com>.',
+        && e.message === 'to "root@server1 <ann@example.com>>" is not a valid email address. Write one address, alone or as Name <user@example.com>.',
     );
     // The comma inside <…> is the fault here.
     assert.throws(
@@ -266,7 +281,7 @@ describe('coerceRecipients', () => {
     );
     assert.throws(
       () => coerceRecipients({ to: 'a@example.com; b@example.com <b@example.com>>' }),
-      (e: any) => e instanceof InvalidInputError && / holds more than one email address\./.test(e.message),
+      (e: any) => e instanceof InvalidInputError && e.message.startsWith('to "<b@example.com>>" names no email address.'),
     );
   });
 
@@ -328,7 +343,7 @@ describe('coerceRecipients', () => {
     };
     assert.match(
       refusal({ to: 'Smith, John <john@example.com>' }),
-      / A comma separates recipients unless it is inside double quotes or <…>, so quote a display name that carries one \("Smith, John" <john@example\.com>\), or pass an array\.$/,
+      / A comma or ";" separates recipients unless it is inside double quotes or <…>, so put a display name that carries one in double quotes \("Smith, John" <john@example\.com>\)\.$/,
     );
     assert.match(
       refusal({ to: '"Smith, John <john@example.com>, bob@example.com' }),
@@ -371,77 +386,185 @@ describe('coerceRecipients', () => {
     assert.deepEqual(coerceRecipients({ to: ['"Bob <x>" <bob@example.com>'] }).to, ['"Bob <x>" <bob@example.com>']);
   });
 
-  const addressBeforeName = (to: string | string[]) => typeof to === 'string'
-    ? `to "${to}" holds more than one email address. Separate recipients with a comma, or pass an array, `
-      + 'or put a display name that holds an address in double quotes.'
-    : `to[0] "${to[0]}" is not one email address. Give each recipient its own entry, `
-      + 'or put a display name that holds an address in double quotes.';
-
-  for (const [form, to] of [
-    ['before a Name <address>, separated by a semicolon', 'a@example.com; Ann <b@example.com>'],
-    ['before a Name <address>, separated by a space', 'a@example.com Ann <b@example.com>'],
-    ['before a Name <address>, separated by a semicolon in an array entry', ['a@example.com; Ann <b@example.com>']],
-    ['before a Name <address>, separated by a comma in an array entry', ['a@example.com, Ann <b@example.com>']],
-    ['before an <address> with no name, separated by a semicolon', 'a@example.com; <b@example.com>'],
-    ['before an <address> with no name, separated by a semicolon in an array entry', ['a@example.com; <b@example.com>']],
-    ['before an <address> with no name, separated by a comma in an array entry', ['a@example.com, <b@example.com>']],
-  ] as [string, string | string[]][]) {
-    it(`refuses an address ${form}`, () => {
+  // A text reads the same as a whole string and as one entry of an array.
+  const readsAs = (text: string, expected: string[]) => {
+    for (const to of [text, [text]]) {
+      assert.doesNotThrow(() => coerceRecipients({ to }), JSON.stringify(to));
+      assert.deepEqual(coerceRecipients({ to }).to, expected, JSON.stringify(to));
+    }
+  };
+  const refuses = (text: string, inString: RegExp, inEntry: RegExp = inString) => {
+    for (const [to, message] of [[text, inString], [[text], inEntry]] as const) {
       assert.throws(
         () => coerceRecipients({ to }),
-        (e: any) => e instanceof InvalidInputError && e.message === addressBeforeName(to),
+        (e: any) => e instanceof InvalidInputError && message.test(e.message),
+        JSON.stringify(to),
+      );
+    }
+  };
+  const SEVERAL_OR_QUOTE = /holds more than one email address\. Separate recipients with a comma or ";", and put a display name that holds an address in double quotes\.$/;
+  const OWN_ENTRY_OR_QUOTE = / is not one email address\. Give each recipient its own entry, and put a display name that holds an address or a ";" in double quotes\.$/;
+  const NO_ADDRESS = / names no email address\. A comma or ";" separates recipients/;
+
+  // What the Fastmail web app's compose box made of each text, and what is read here
+  // (docs/fastmail-action-availability.md, "what the compose box makes of a typed recipient").
+  describe('the forms measured in the web app', () => {
+    for (const [row, text, expected] of [
+      [1, 'a@example.com; b@example.com', ['a@example.com', 'b@example.com']],
+      [2, 'a@example.com b@example.com', ['a@example.com', 'b@example.com']],
+      [3, 'a@example.com; Ann <b@example.com>', ['a@example.com', 'Ann <b@example.com>']],
+      [4, 'a@example.com Ann <b@example.com>', ['a@example.com', 'Ann <b@example.com>']],
+      [5, 'Ann <a@example.com>; b@example.com', ['Ann <a@example.com>', 'b@example.com']],
+      [7, 'ann@example.com via List <l@example.com>', ['ann@example.com', 'via List <l@example.com>']],
+      [8, 'bob@example.com <bob@example.com>', ['bob@example.com']],
+      [10, 'a@example.com <b@example.com>', ['a@example.com', '<b@example.com>']],
+      [11, "'ann@example.com' via List <l@example.com>", ["'ann@example.com' via List <l@example.com>"]],
+      [12, 'root@server1 <alerts@example.com>', ['root@server1 <alerts@example.com>']],
+      [13, 'Ann Lee (ann@example.com) <l@example.com>', ['Ann Lee (ann@example.com) <l@example.com>']],
+      [14, '"old@example.com" <new@example.com>', ['"old@example.com" <new@example.com>']],
+    ] as [number, string, string[]][]) {
+      it(`row ${row}: reads ${text}`, () => readsAs(text, expected));
+    }
+    it('row 6: refuses a second Name <address> with no separator before it', () =>
+      refuses('Ann <a@example.com> Bob <b@example.com>', / holds more than one <address>, and only the last would be used\. /));
+    it('row 9: refuses a display name that ends in an address', () =>
+      refuses('Ann a@example.com <b@example.com>', SEVERAL_OR_QUOTE, OWN_ENTRY_OR_QUOTE));
+    it('row 15: refuses text that is no recipient before a semicolon and a recipient', () =>
+      refuses('Acme; Sales <s@example.com>', NO_ADDRESS, OWN_ENTRY_OR_QUOTE));
+  });
+
+  describe('where one recipient ends', () => {
+    it('reads " as part of a name unless it opens a word', () => {
+      readsAs('5" Pipe <a@example.com>, 6" Pipe <b@example.com>', ['5" Pipe <a@example.com>', '6" Pipe <b@example.com>']);
+      readsAs('5" Pipe <a@example.com>; 6" Pipe <b@example.com>', ['5" Pipe <a@example.com>', '6" Pipe <b@example.com>']);
+      readsAs('Ann <c@example.com>; 5" Pipe <a@example.com>; 6" Pipe <b@example.com>',
+        ['Ann <c@example.com>', '5" Pipe <a@example.com>', '6" Pipe <b@example.com>']);
+      readsAs('5" Pipe <a@example.com>; 6" Pipe <b@example.com>; c@example.com',
+        ['5" Pipe <a@example.com>', '6" Pipe <b@example.com>', 'c@example.com']);
+      readsAs('Pat O"Brien <p@example.com>', ['Pat O"Brien <p@example.com>']);
+    });
+
+    it('refuses 5" Pipe with a bare address, before another recipient', () => {
+      refuses('5" Pipe a@example.com; 6" Pipe <b@example.com>', NO_ADDRESS, OWN_ENTRY_OR_QUOTE);
+    });
+
+    it('refuses an <address> swallowed by double quotes that open partway through', () => {
+      refuses('5 " Pipe <a@example.com>, 6 " Pipe <b@example.com>', / has an <address> inside double quotes that open partway through it\. /);
+      // The same quotes round the whole name hide nothing.
+      readsAs('"Bob <x@example.com>" <bob@example.com>', ['"Bob <x@example.com>" <bob@example.com>']);
+    });
+
+    it('closes a quoted name at the next " that no backslash escapes', () => {
+      readsAs('"a \\"b@example.com; c\\" d" <e@example.com>; f@example.com', ['"a \\"b@example.com; c\\" d" <e@example.com>', 'f@example.com']);
+    });
+
+    it('takes an unclosed " at the start of a word as part of the name in an array entry only', () => {
+      const to = ['5 " Pipe <a@example.com>; b@example.com'];
+      assert.doesNotThrow(() => coerceRecipients({ to }));
+      assert.deepEqual(coerceRecipients({ to }).to, ['5 " Pipe <a@example.com>', 'b@example.com']);
+      assert.throws(
+        () => coerceRecipients({ to: '5 " Pipe <a@example.com>' }),
+        (e: any) => e instanceof InvalidInputError && e.message.startsWith('to has an unclosed double quote, '),
       );
     });
-  }
 
-  it('refuses an unquoted display name that starts with an address, and accepts it in double quotes', () => {
-    for (const name of ["'ann@example.com' via List", '(a@example.com) List', 'P@ss List']) {
-      for (const to of [`${name} <b@example.com>`, [`${name} <b@example.com>`]]) {
-        assert.throws(
-          () => coerceRecipients({ to }),
-          (e: any) => e instanceof InvalidInputError && e.message === addressBeforeName(to),
-          JSON.stringify(to),
-        );
+    it('refuses a " inside the address, in a string and in an array', () => {
+      refuses('<a"b@example.com>', /^to(\[0\])? has an unclosed double quote in the address of "<a'b@example\.com>"\. Write one address, alone or as Name <user@example\.com>\.$/);
+      refuses('a"b@example.com', /^to(\[0\])? has an unclosed double quote in the address of /);
+      readsAs('Ops <"odd"@example.com>', ['Ops <"odd"@example.com>']);
+    });
+
+    it('splits at any whitespace after a leading address, and never inside <…>', () => {
+      for (const space of ['\t', '\n', '\u00a0', '  ']) {
+        readsAs(`a@example.com${space}Ann <b@example.com>`, ['a@example.com', 'Ann <b@example.com>']);
       }
-      const quoted = `"${name}" <b@example.com>`;
-      for (const to of [quoted, [quoted]]) {
-        assert.doesNotThrow(() => coerceRecipients({ to }), JSON.stringify(to));
-        assert.deepEqual(coerceRecipients({ to }).to, [quoted]);
+      readsAs('< a@example.com >', ['< a@example.com >']);
+    });
+
+    it('splits before a < directly after an address', () => {
+      readsAs('a@example.com<b@example.com>', ['a@example.com', '<b@example.com>']);
+    });
+
+    it('passes over separators at the start, at the end and in a row', () => {
+      readsAs(', a@example.com Ann <b@example.com>', ['a@example.com', 'Ann <b@example.com>']);
+      readsAs('a@example.com ;; , b@example.com;', ['a@example.com', 'b@example.com']);
+    });
+
+    it('splits an array entry at a comma only after a whole recipient', () => {
+      const entry = (text: string) => {
+        assert.doesNotThrow(() => coerceRecipients({ to: [text] }), text);
+        return coerceRecipients({ to: [text] }).to;
+      };
+      assert.deepEqual(entry('Smith, Ann <a@example.com>'), ['Smith, Ann <a@example.com>']);
+      assert.deepEqual(entry('Smith, Ann <a@example.com>, Bob <b@example.com>'), ['Smith, Ann <a@example.com>', 'Bob <b@example.com>']);
+      assert.deepEqual(entry('a@example.com, b@example.com'), ['a@example.com', 'b@example.com']);
+      assert.deepEqual(entry("'ann@example.com', Bob <b@example.com>"), ["'ann@example.com'", 'Bob <b@example.com>']);
+      assert.deepEqual(entry('root@server1, Bob <b@example.com>'), ['root@server1', 'Bob <b@example.com>']);
+      assert.deepEqual(coerceRecipients({ to: '"Smith, John" <j@example.com>' }).to, ['"Smith, John" <j@example.com>']);
+    });
+
+    it('keeps the order across array entries', () => {
+      assert.deepEqual(coerceRecipients({ to: ['c@example.com', 'a@example.com; b@example.com', 'd@example.com'] }).to,
+        ['c@example.com', 'a@example.com', 'b@example.com', 'd@example.com']);
+    });
+
+    it('splits after an address in any script, and not after one with no dotted domain', () => {
+      readsAs('jörg@bücher.example Ann <b@example.com>', ['jörg@bücher.example', 'Ann <b@example.com>']);
+      for (const word of ['P@ss', 'a@-x.example', 'a@x-.example', 'a@x..example', '.a@x.example']) {
+        readsAs(`${word} Ann <b@example.com>`, [`${word} Ann <b@example.com>`]);
       }
+    });
+  });
+
+  describe('an address followed by itself in <…>', () => {
+    it('is one bare recipient, spelled as inside the <…>', () => {
+      readsAs('Bob@Example.com <bob@example.com>', ['bob@example.com']);
+      readsAs('bob@example.com<Bob@example.com>; c@example.com', ['Bob@example.com', 'c@example.com']);
+    });
+
+    it('leaves every other duplicate alone', () => {
+      readsAs('Ann <a@example.com>, Bob <a@example.com>', ['Ann <a@example.com>', 'Bob <a@example.com>']);
+      readsAs('a@example.com; Ann <a@example.com>', ['a@example.com', 'Ann <a@example.com>']);
+      readsAs('a@example.com; <a@example.com>', ['a@example.com', '<a@example.com>']);
+    });
+  });
+
+  it('refuses a display name holding an address, an address with a trailing . or :, or a mailto: address', () => {
+    for (const text of [
+      'Ann a@example.com Lee <b@example.com>', 'a@example.com. Bob <b@example.com>', 'a@example.com: Bob <b@example.com>',
+      'mailto:a@example.com Bob <b@example.com>', 'Ann MAILTO:a@example.com <b@example.com>',
+    ]) {
+      refuses(text, SEVERAL_OR_QUOTE, OWN_ENTRY_OR_QUOTE);
     }
   });
 
-  it('accepts a display name ending in an address', () => {
-    const entry = 'Ann a@example.com <b@example.com>';
-    for (const to of [entry, [entry]]) {
-      assert.doesNotThrow(() => coerceRecipients({ to }), JSON.stringify(to));
-      assert.deepEqual(coerceRecipients({ to }).to, [entry]);
-    }
+  it('refuses a bare address with a colon in it', () => {
+    refuses('Team:a@example.com', / is not a valid email address\. Write one address, alone or as Name <user@example\.com>\.$/);
+    refuses('mailto:a@example.com', / is not a valid email address\. /);
+    readsAs('"a:b"@example.com', ['"a:b"@example.com']);
   });
 
-  it('accepts a display name that is exactly one address', () => {
-    for (const entry of ['bob@example.com <bob@example.com>', 'a@example.com <b@example.com>']) {
-      for (const to of [entry, [entry]]) {
-        assert.doesNotThrow(() => coerceRecipients({ to }), JSON.stringify(to));
-        assert.deepEqual(coerceRecipients({ to }).to, [entry]);
-      }
-    }
+  it('refuses separators alone, and still reads a blank value as the empty list', () => {
+    for (const text of [',', ';', ' , ; ']) refuses(text, NO_ADDRESS, / is not a valid email address\. /);
+    assert.deepEqual(coerceRecipients({ to: '', cc: ' ', bcc: [] }), { to: [], cc: [], bcc: [], replyTo: undefined });
   });
 
-  it('accepts a quoted display name holding an address and other text', () => {
-    for (const entry of ['"a@example.com; Ann" <b@example.com>', '"a@example.com Ann" <b@example.com>']) {
-      for (const to of [entry, [entry]]) {
-        assert.doesNotThrow(() => coerceRecipients({ to }), JSON.stringify(to));
-        assert.deepEqual(coerceRecipients({ to }).to, [entry]);
-      }
-    }
+  it('names the fields it split or collapsed, a string split at commas aside', () => {
+    assert.deepEqual(
+      coerceRecipients({ to: 'a@example.com; b@example.com', cc: 'a@example.com, b@example.com', bcc: ['a@example.com, b@example.com'], replyTo: 'a@example.com <a@example.com>' }).reread,
+      ['to', 'bcc', 'replyTo'],
+    );
+    assert.equal('reread' in coerceRecipients({ to: 'a@example.com, Ann <b@example.com>', cc: ['a@example.com', 'b@example.com'], bcc: 'a@example.com;' }), false);
   });
 
-  it('refuses an array entry holding several recipients', () => {
+  it('splits an entry of a JSON array string as it does an entry of an array', () => {
+    assert.deepEqual(coerceRecipients({ to: '["a@example.com, b@example.com"]' }).to, ['a@example.com', 'b@example.com']);
+  });
+
+  it('refuses an array entry holding several recipients that are not all readable', () => {
     for (const to of [
-      ['a@example.com, b@example.com'], ['x@example.com; y@example.com'], ['x@example.com y@example.com'],
-      '["a@example.com, b@example.com"]', ['a, b'], ['x; y'], ['Team <a, b>'],
-      // Told only to mend the "<" or the bad address, these would then be read as the last recipient alone.
+      ['a, b'],['x; y'], ['Team <a, b>'],
+      // Told only of the "<" or the bad address, a caller would not learn that the entry names several.
       ['a@example.com, John <b@example.com'], ['a@example.com,John <b@example.com'], ['a@example.com; Bob <b@@example.com>'],
       ['a@example.com John <b@example.com'], ['a@example.com; <b@example.com'], ['bob@; Ann <a@example.com'],
       ['a@example.com b@example.com <c@example.com'],
@@ -476,7 +599,6 @@ describe('coerceRecipients', () => {
       ['a@@example.com', `is not a valid email address. ${invalid}`],
       ['a@b@example.com', `is not a valid email address. ${invalid}`],
       ['a b@example.com', `is not a valid email address. ${invalid}`],
-      ['a@example.com;', `is not a valid email address. ${invalid}`],
       ['Smith, John <a@@example.com>', `is not a valid email address. ${invalid}`],
       ['"Smith, John"', `is not a valid email address. ${invalid}`],
       ['"x<y" a@@example.com', `is not a valid email address. ${invalid}`],

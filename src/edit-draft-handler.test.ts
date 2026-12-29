@@ -47,6 +47,18 @@ describe('editDraft — coercion and delegation', () => {
     assert.equal(calls.upload, undefined);
   });
 
+  it('states the recipients of a field it split, and of no other', async () => {
+    const { client, calls } = spyClient();
+    const r = await editDraft(
+      { emailId: 'd1', to: 'a@example.com; Ann <b@example.com>', cc: 'c@example.com, d@example.com', bcc: ['bob@example.com <bob@example.com>'] },
+      client, undefined, false,
+    );
+    assert.deepEqual(calls.update.updates.to, ['a@example.com', 'Ann <b@example.com>']);
+    assert.deepEqual(r, {
+      ...RESULT, recipients: { to: ['a@example.com', 'Ann <b@example.com>'], bcc: ['bob@example.com'] },
+    });
+  });
+
   it('refuses an uncoercible recipient field rather than reading it as "leave unchanged"', async () => {
     // On an edit, a dropped recipient value is indistinguishable from an omitted one: the
     // draft keeps whatever it already had, and the caller who meant to CHANGE the field is
