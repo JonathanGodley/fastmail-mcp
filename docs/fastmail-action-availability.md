@@ -1126,6 +1126,8 @@ Another time zone or another clock is a change of start there even at the same m
 | Single | one day later at the same time and zone | one tentative, one declined | reset |
 | Series with no end | "All occurrences", Australia/Sydney to Australia/Brisbane, the first at the same moment | both accepted | reset on the series' own block |
 | The same series, in Australia/Brisbane | one occurrence, "This event only", to Australia/Sydney at the same clock and moment | both accepted | reset on that occurrence's block, kept on the series' own |
+| Single, stored by CalDAV in UTC | the end only; the app also rewrote the start in Australia/Sydney, the same moment | both accepted | reset, `SEQUENCE` raised by one |
+| Weekly series, stored by CalDAV in UTC | "All occurrences", the end only; the start stayed as stored, in UTC | both accepted | kept, `SEQUENCE` raised by one |
 
 **The server stores a reset sent over CalDAV exactly as sent.** Measured by probe on 2026-12-29 (`reset`), on
 a single event and on a series. It did not raise `SEQUENCE` beyond what was sent.
@@ -1135,9 +1137,6 @@ a single event and on a series. It did not raise `SEQUENCE` beyond what was sent
 table: it refuses the switch to floating time
 ([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)), and it does not raise `SEQUENCE` when
 only the title of a single event changes.
-
-Not measurable in the app: a start stored in UTC and rewritten in a time zone at the same moment. This server
-keeps the answers there.
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
