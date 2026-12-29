@@ -1127,7 +1127,7 @@ function changesUnseen(before: string, after: string): boolean {
     const [start, end] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(block, name)[0]);
     return [start, end ?? start].map(line => line && zoneState(line)).join('\n');
   };
-  return zones(before) !== zones(after) || peopleState(before).join() !== peopleState(after).join() || ['SUMMARY', 'DESCRIPTION', 'LOCATION'].some((name) => {
+  return zones(before) !== zones(after) || JSON.stringify(peopleState(before)) !== JSON.stringify(peopleState(after)) || ['SUMMARY', 'DESCRIPTION', 'LOCATION'].some((name) => {
     const [was, is] = [fieldValue(before, name), fieldValue(after, name)];
     return was !== is && was.trim() === is.trim();
   });
@@ -3092,13 +3092,17 @@ function untilState(until: string, start: DatePropertyFrame): string {
   return Number.isNaN(ms) ? until : icalUtc(ms);
 }
 
-/** The repeat rules of `block` in a form two spellings of one share: the server writes its parts in an order of its own and leaves defaults out. */
-const ruleState = (block: string) => (line: string) => line.slice(findValueBoundary(line) + 1).trim().toUpperCase().split(';')
+/**
+ * The repeat rules of `block` in a form two spellings of one share: the server writes its parts in an order of its own and leaves defaults out.
+ * This and the states below are JSON, not joined text: free text in one can hold any separator, and would then read as other parts.
+ */
+const ruleState = (block: string) => (line: string) => JSON.stringify(line.slice(findValueBoundary(line) + 1).trim().toUpperCase().split(';')
   .filter(part => part !== 'INTERVAL=1' && part !== 'WKST=MO').map((part) => {
-    const [name, values = ''] = part.split('=');
-    if (name === 'UNTIL') return `UNTIL=${untilState(values, describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:'))}`;
-    return `${name}=${values.split(',').map(value => value.replace(/^\+/, '')).sort().join()}`;
-  }).sort().join(';');
+    const [name, ...rest] = part.split('=');
+    const values = rest.join('=');
+    if (name === 'UNTIL') return JSON.stringify([name, untilState(values, describeDateProperty(parseAllICalProperties(block, 'DTSTART')[0] ?? 'DTSTART:'))]);
+    return JSON.stringify([name, ...values.split(',').map(value => value.replace(/^\+/, '')).sort()]);
+  }).sort());
 
 const zoneState = (line: string) => {
   const { frame, tzid } = describeDateProperty(line);
@@ -3111,7 +3115,7 @@ const zoneState = (line: string) => {
  */
 const timesState = (block: string) => {
   const [start, end, length] = ['DTSTART', 'DTEND', 'DURATION'].map(name => parseAllICalProperties(block, name)[0]);
-  return [start && `${zoneState(start)}:${describeDateProperty(start).value}`, start && zoneState(end ?? start), blockTimes(block)?.lengthMs ?? end ?? length].join('\n');
+  return JSON.stringify([start && [zoneState(start), describeDateProperty(start).value], start && zoneState(end ?? start), blockTimes(block)?.lengthMs ?? end ?? length]);
 };
 
 /** A block's lines named `name`, each in the form `stateOf` gives it, in one order and none twice. */
@@ -3119,15 +3123,15 @@ const linesState = (block: string, name: string, stateOf: (line: string) => stri
   [...new Set(parseAllICalProperties(block, name).map(line => `${name} ${stateOf(line)}`))].sort();
 
 /** What a block says apart from its reminders and free/busy, whose change alone raises no number. */
-const mainState = (block: string) => [
+const mainState = (block: string) => JSON.stringify([
   timesState(block),
-  ...['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(block, name)),
-  ...linesState(block, 'RRULE', ruleState(block)),
-  ...[...new Set(exclusionLines(block).map(occurrenceNameKey))].sort(),
-  ...peopleState(block),
-].join('\n');
+  ['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(block, name)),
+  linesState(block, 'RRULE', ruleState(block)),
+  [...new Set(exclusionLines(block).map(occurrenceNameKey))].sort(),
+  peopleState(block),
+]);
 
-const quietState = (block: string, login: string) => [readTransparency(block), reminderState(block, login, true)].join('\n');
+const quietState = (block: string, login: string) => JSON.stringify([readTransparency(block), reminderState(block, login, true)]);
 
 /** Whether a change of `before` to `after` is one the web app raises the number for: judged by value, not by what a call passed. */
 const raisesNumber = (before: string, after: string) => mainState(before) !== mainState(after);
@@ -3142,7 +3146,7 @@ const personState = (line: string) => {
   if (!split) return line;
   const params = split.head.slice(1).filter(p => paramName(p) !== 'SCHEDULE-STATUS').map(p => `${paramName(p)}=${paramValue(p)}`)
     .filter(p => asciiLower(p) !== 'partstat=needs-action');
-  return [...params.sort(), asciiLower(split.value)].join(';');
+  return JSON.stringify([...params.sort(), asciiLower(split.value)]);
 };
 
 const peopleState = (block: string) => ['ORGANIZER', 'ATTENDEE'].flatMap(name => linesState(block, name, personState));
@@ -3155,15 +3159,15 @@ const peopleState = (block: string) => ['ORGANIZER', 'ATTENDEE'].flatMap(name =>
  * occurrences there are and who is on the event, beside the fields a change can set.
  */
 function storesSeriesAs(held: string, written: string, login: string): boolean {
-  const state = (data: string) => extractVEventBlocks(data).map(block => [
-    ...linesState(block, 'RECURRENCE-ID', occurrenceNameKey),
+  const state = (data: string) => JSON.stringify(extractVEventBlocks(data).map(block => JSON.stringify([
+    linesState(block, 'RECURRENCE-ID', occurrenceNameKey),
     appliesToRange(block),
     mainState(block),
     quietState(block, login),
-    ...linesState(block, 'EXRULE', ruleState(block)),
+    linesState(block, 'EXRULE', ruleState(block)),
     // A series that has one is refused, so any here is the server's.
-    ...linesState(block, 'RDATE', line => line),
-  ].join('\n')).sort().join('\n\n');
+    linesState(block, 'RDATE', line => line),
+  ])).sort());
   return state(held) === state(written);
 }
 
@@ -8471,7 +8475,7 @@ function changeSeriesPeople(
   const decided = decideSeriesNotify(request, scope, left(next), gainsFirst);
   const { cn, login } = request.organizer;
   const organizer = organizerOn([...scope.stored, ...(scope.others ?? [])]) ?? `ORGANIZER${cn}:mailto:${login}`;
-  const listOf = (block: string) => guestsOn([block], isSelf).map(([key]) => key).sort().join('\n');
+  const listOf = (block: string) => JSON.stringify(guestsOn([block], isSelf).map(([key]) => key).sort());
   const list = listOf(was[main]);
   const [silenced, unsilenced] = [new Set<string>(), new Set<string>()];
 
@@ -8621,8 +8625,8 @@ function saysAsSeries(block: string, series: string, contentOf: (block: string) 
  */
 const holdsInvitation = (isOwn: IsOwn) => (held: string, written: string, login: string): boolean => {
   const texts = (block: string) => ['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(block, name));
-  const ownPart = (block: string) => [...texts(block), ...[...answersOn(block, isOwn)].map(answer => answer.join('=')).sort(), quietState(block, login)].join('\n');
-  const state = (block: string) => [timesState(block), ownPart(block), ...linesState(block, 'RRULE', ruleState(block)), ...[...new Set(exclusionLines(block).map(occurrenceNameKey))].sort()].join('\n');
+  const ownPart = (block: string) => JSON.stringify([texts(block), [...answersOn(block, isOwn)].map(answer => JSON.stringify(answer)).sort(), quietState(block, login)]);
+  const state = (block: string) => JSON.stringify([timesState(block), ownPart(block), linesState(block, 'RRULE', ruleState(block)), [...new Set(exclusionLines(block).map(occurrenceNameKey))].sort()]);
   const nameOf = (block: string) => { const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0]; return line === undefined ? undefined : occurrenceNameKey(line); };
   const byName = new Map(extractVEventBlocks(held).map(block => [nameOf(block), block]));
   const series = byName.get(undefined);
@@ -9517,7 +9521,7 @@ type OccurrenceCheck = { mismatch?: string; isUnchanged?: boolean } | { unusable
  * the series does, since such a block may be gone (see `holdsInvitation`).
  */
 function heldAsEdited(record: string, target: OccurrenceKey, block: string, login: string, seen: { mismatch?: string; isUnchanged: boolean }): OccurrenceCheck {
-  const content = (of: string) => [...['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(of, name)), ...peopleState(of), quietState(of, login)].join('\n');
+  const content = (of: string) => JSON.stringify([['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(of, name)), peopleState(of), quietState(of, login)]);
   const held = extractVEventBlocks(record);
   const series = held.find(of => !hasRecurrenceId(of));
   const isHeld = held.some(of => hasRecurrenceId(of) && isNamed(of, expandedMs(target))) || (series !== undefined && saysAsSeries(block, series, content));
@@ -11558,7 +11562,7 @@ export class CalDAVCalendarClient {
       if ('unusable' in after) return after;
       return { mismatch: (action === 'update' ? undefined : answerMismatch(after.shown)) ?? occurrenceMismatch(proven.shown, after.shown, targetKey, undefined, wanted, contentOf), isUnchanged };
     };
-    const answerOf = (shown: string | undefined) => shown && [...answersOn(shown, isOwn)].map(answer => answer.join('=')).sort().join();
+    const answerOf = (shown: string | undefined) => shown && JSON.stringify([...answersOn(shown, isOwn)].map(answer => JSON.stringify(answer)).sort());
     const answerMismatch = (shown: Map<string, string>) => {
       const given = answerOf(block);
       if (answerOf(shown.get(targetKey)) !== given) return words.unlisted;

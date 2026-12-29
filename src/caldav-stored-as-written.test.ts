@@ -70,9 +70,9 @@ describe('a change to a whole series is not confirmed', () => {
   const ending = (block: string[], line: string) => with_(block, 'DURATION', line);
   // 13,600,000 ms long in Etc/GMT+1, held as 3,600,000 ms in Etc/GMT+11: the digits run together are the same.
   const longEnd = ending(SERIES, 'DTEND;TZID=Etc/GMT+1:20270107T004640');
-  /** One edited occurrence, which repeats; its description reads as the end of its own state, `flags` and all, and the start of the series'. */
-  const seriesInDescription = (...flags: string[]) => record([inserted(OWN,
-    `DESCRIPTION:${['', '', 'busy', ...flags, `zoned:${SYDNEY}:20270107T090000`, `zoned:${SYDNEY}`, '3600000', 'New', ''].join('\\n')}`, 'RRULE:FREQ=WEEKLY', at('EXDATE', '20270121T090000'))]);
+  /** One edited occurrence, which repeats; its description reads as the rest of its own state and the start of the series', were each written a part to a line. */
+  const seriesInDescription = () => record([inserted(OWN,
+    `DESCRIPTION:${['', '', 'busy', 'false', 'false', '', 'false', `zoned:${SYDNEY}:20270107T090000`, `zoned:${SYDNEY}`, '3600000', 'New', ''].join('\\n')}`, 'RRULE:FREQ=WEEKLY', at('EXDATE', '20270121T090000'))]);
   const differs: Record<string, [string[][], Respell, UpdateEventFields?]> = {
     'where an edited occurrence stands for another one': [[SERIES, OWN], replacing(at('RECURRENCE-ID', '20270211'), at('RECURRENCE-ID', '20270204'))],
     'where an end is in another time zone, at the same moment': [[ending(SERIES, at('DTEND', '20270107T100000'))], replacing(at('DTEND', '20270107T100000'), 'DTEND;TZID=Australia/Brisbane:20270107T090000')],
@@ -80,6 +80,9 @@ describe('a change to a whole series is not confirmed', () => {
     'where a length that cannot be read is another': [[ending(SERIES, 'DURATION:SHORT')], replacing('DURATION:SHORT', 'DURATION:LONG')],
     'where the end of the title is at the start of the description': [[inserted(SERIES, 'DESCRIPTION:Agenda')], sent => sent.replace('SUMMARY:New', 'SUMMARY:NewAg').replace('DESCRIPTION:Agenda', 'DESCRIPTION:enda')],
     'where the parts of a rule run together': [[rule(SERIES, 'FREQ=WEEKLY;WKST=SU')], replacing('FREQ=WEEKLY;WKST', 'FREQ=WEEK;LYWKST')],
+    'where a guest\'s quoted name holds what reads as another parameter, and is not quoted': [[with_(PEOPLED, ANN, 'ATTENDEE;CN="Ann;ROLE=CHAIR":mailto:ann@example.com')], replacing('"Ann;ROLE=CHAIR"', 'Ann;ROLE=CHAIR'), { title: 'New', notify: false }],
+    'where the end of the time zone of a start is at the start of its value': [[with_(ending(SERIES, 'DTEND;TZID=A:X'), 'DTSTART', 'DTSTART;TZID="A:B":C')], replacing('TZID="A:B":C', 'TZID=A:B:C')],
+    'where a part of a rule has another text after a second equals sign': [[rule(SERIES, 'FREQ=WEEKLY;X-A=1=2')], replacing('X-A=1=2', 'X-A=1=3')],
     'where the parameters of a guest run together': [[with_(PEOPLED, ANN, 'ATTENDEE;CN=Ann;ROLE=CHAIR:mailto:ann@example.com')], replacing('Ann;ROLE', 'AnnROLE'), { title: 'New', notify: false }],
     'where the end of a rule that cannot be read has lost a letter': [[rule(FLOATING, 'FREQ=WEEKLY;UNTIL=Z20270225T235959')], replacing('UNTIL=Z', 'UNTIL=')],
     'where the end of a rule was a day that does not exist and is one that does': [[rule(UTC, 'FREQ=WEEKLY;UNTIL=20270230T090000Z')], replacing('20270230', '20270302')],
@@ -88,8 +91,7 @@ describe('a change to a whole series is not confirmed', () => {
     'where one name that cannot be read is two': [[SERIES, with_(OWN, 'RECURRENCE-ID', 'RECURRENCE-ID:aRECURRENCE-ID RECURRENCE-ID:b')], replacing('RECURRENCE-ID:aRECURRENCE-ID RECURRENCE-ID:b', 'RECURRENCE-ID:a\r\nRECURRENCE-ID:b')],
     'where a reminder this server cannot write goes to someone else': [[inserted(SERIES, ...EMAILED)], replacing('mailto:ann@', 'mailto:bob@')],
     'where a component inside such a reminder is another': [[inserted(SERIES, ...EMAILED.slice(0, -1), 'BEGIN:X-PART', 'X-A:1', 'END:X-PART', 'END:VALARM')], replacing('X-A:1', 'X-A:2')],
-    'where the series is gone, and an edited occurrence repeats and has the times and title of the series in its description': [[SERIES, OWN], () => seriesInDescription('false', 'falsefalse')],
-    'where that description runs the last two parts of its reminders together': [[SERIES, OWN], () => seriesInDescription('falsefalse', '', 'false')],
+    'where the series is gone, and an edited occurrence repeats and has the times and title of the series in its description': [[SERIES, OWN], seriesInDescription],
   };
   for (const [name, [blocks, respell, fields]] of Object.entries(differs)) {
     it(name, async () => assert.match(await unconfirmed(blocks, respell, fields) ?? 'confirmed', /neither the series as it was nor what was asked for/));
