@@ -239,6 +239,18 @@ describe('an occurrence on floating time with another edited one at its clock in
     assert.equal(occurrence!.failure, undefined);
   });
 
+  const later = '20270211T130000';
+  for (const [what, blocks] of [
+    ['with extra dates', [inserted(SERIES, at('RDATE', '20270303T130000'))]],
+    ['with an exclusion rule', [inserted(SERIES, 'EXRULE:FREQ=YEARLY')]],
+    ['with an occurrence edited together with every later one', [SERIES, edited(at('RECURRENCE-ID;RANGE=THISANDFUTURE', later), at('DTSTART', '20270211T150000'))]],
+    ['with an occurrence whose start cannot be read', [SERIES, edited(at('RECURRENCE-ID', later), 'DTSTART:20270230T130000')]],
+  ] as Array<[string, string[][]]>) {
+    it(`keeps the row the server lists for its date in a series ${what}`, async () => {
+      assert.deepEqual(await listed(serve([...blocks, SAME, moved]), '2027-01-28', '2027-01-29'), [[FOURTH, '2027-01-28T02:00:00', 'Planning', true], both[1]]);
+    });
+  }
+
   for (const [who, people] of [['without guests', []], ['with guests', [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com']]] as Array<[string, string[]]>) {
     it(`is no obstacle to the move that puts the other there, ${who}`, async () => {
       const { result, server } = await change([SERIES, SAME].map(block => inserted(block, ...people)), { occurrence: FIFTH, start: '2027-01-29T00:00:00' });

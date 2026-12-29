@@ -1076,9 +1076,10 @@ function expandedOccurrenceKey(block: string): OccurrenceKey | undefined {
  * Which of the blocks in an answer of the server's expansion are the series' own, at the original
  * moment of an occurrence stored on floating time in a series that is not
  * (docs/fastmail-action-availability.md, "One occurrence on floating time"). Only where the edited block is
- * in the answer too, starts outside `window`, or starts where another stands, or the occurrence would be lost.
+ * in the answer too, starts outside `window`, or starts where another stands and is one `hiddenOccurrences`
+ * gives, or the occurrence would be lost.
  */
-function leftoversIn(answer: string[], record: string, window?: { start: string; end: string }): Set<number> {
+function leftoversIn(answer: string[], record: string, configuredZone: string, window?: { start: string; end: string }): Set<number> {
   const leftovers = new Set<number>();
   const blocks = extractVEventBlocks(record);
   const series = blocks.find(block => !hasRecurrenceId(block));
@@ -1098,11 +1099,12 @@ function leftoversIn(answer: string[], record: string, window?: { start: string;
   });
   const elsewhere = new Set(shown.filter(({ start, original }) => start !== original).map(({ name }) => name));
   const taken = new Set(shown.map(({ start }) => start));
-  const isAccountedFor = (start: number | undefined) => start !== undefined
-    && (taken.has(start) || (window !== undefined && (start < Date.parse(window.start) || start >= Date.parse(window.end))));
+  const hidden = new Set(hiddenOccurrences(record, configuredZone).map(({ key }) => key));
+  const isOutside = (start: number) => window !== undefined && (start < Date.parse(window.start) || start >= Date.parse(window.end));
   shown.forEach(({ name, original, start }, at) => {
     const of = name === undefined ? undefined : edited.get(name);
     if (!of?.isFloating || start !== original || of.starts.includes(original)) return;
+    const isAccountedFor = (own: number | undefined) => own !== undefined && (isOutside(own) || (taken.has(own) && hidden.has(name!)));
     if (elsewhere.has(name) || of.starts.every(isAccountedFor)) leftovers.add(at);
   });
   return leftovers;
@@ -6865,21 +6867,21 @@ async function readStoredRecords(
 }
 
 /** In place, since the listing holds these rows already. */
-function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'>, record: string, window: { start: string; end: string }): void {
+function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'>, record: string, configuredZone: string, window: { start: string; end: string }): void {
   if (rows.length !== blocks.length) return;
-  for (const at of [...leftoversIn(blocks, record, window)].reverse()) {
+  for (const at of [...leftoversIn(blocks, record, configuredZone, window)].reverse()) {
     blocks.splice(at, 1);
     rows.splice(at, 1);
   }
 }
 
 /** The blocks of one resource that `dropLeftovers` would keep; all of them where its stored record cannot be read. */
-async function withoutLeftovers(client: DAVClient, calendar: DAVCalendar, object: DAVCalendarObject, blocks: string[], window: { start: string; end: string }): Promise<string[]> {
+async function withoutLeftovers(client: DAVClient, calendar: DAVCalendar, object: DAVCalendarObject, blocks: string[], configuredZone: string, window: { start: string; end: string }): Promise<string[]> {
   if (!object.url) return blocks;
   const url = resolveResponseHref(object.url, calendar.url);
   const entry = { requestHref: toRequestHref(object.url, calendar.url), blocks, rows: [], object };
   const record = (await readStoredRecords(client, calendar, new Map([[url, entry]])).catch(() => undefined))?.get(url);
-  const leftovers = record === undefined ? undefined : leftoversIn(blocks, record, window);
+  const leftovers = record === undefined ? undefined : leftoversIn(blocks, record, configuredZone, window);
   return leftovers?.size ? blocks.filter((_, at) => !leftovers.has(at)) : blocks;
 }
 
@@ -10015,7 +10017,7 @@ export class CalDAVCalendarClient {
         // Not a string for an empty calendar-data element; see isReadableHit.
         const blocks = extractVEventBlocks(typeof obj.data === 'string' ? obj.data : '');
         if (blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) {
-          const kept = await withoutLeftovers(client, cal, obj, blocks, fetchOptions.timeRange);
+          const kept = await withoutLeftovers(client, cal, obj, blocks, configuredZone, fetchOptions.timeRange);
           if (kept.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) refuseTooMany(kept, obj.url);
         }
         // `expanded` is passed rather than sniffed; see parseCalendarObjects.
@@ -10036,7 +10038,7 @@ export class CalDAVCalendarClient {
       const stored = await readStoredRecords(client, cal, toRead);
       for (const [url, entry] of toRead) {
         const record = stored.get(url)!;
-        dropLeftovers(entry, record, fetchOptions.timeRange);
+        dropLeftovers(entry, record, configuredZone, fetchOptions.timeRange);
         applyStoredRecord(entry, record, !!fetchOptions.expand, configuredZone);
         const listed = new Set(entry.blocks.map((block) => { const key = expandedOccurrenceKey(block); return key && occurrenceMapKey(key); }));
         const blocks = hiddenOccurrences(record, configuredZone).filter(o => !listed.has(o.key) && isWithin(o, fetchOptions.timeRange)).map(o => o.block);
@@ -11175,7 +11177,7 @@ export class CalDAVCalendarClient {
       if ('absent' in expanded) continue;
       const answered = new Set<string>();
       // By the record from before too: a write that was not stored leaves what that one is listed as.
-      const leftovers = new Set([...leftoversIn(expanded.blocks, record, window), ...leftoversIn(expanded.blocks, match.object.data ?? '')]);
+      const leftovers = new Set([...leftoversIn(expanded.blocks, record, configuredZone, window), ...leftoversIn(expanded.blocks, match.object.data ?? '', configuredZone)]);
       for (const [at, given] of expanded.blocks.entries()) {
         const occurrence = expandedOccurrenceKey(given)!;
         if (!hasRecurrenceId(given) && !sameOccurrence(occurrence, seriesStart)) {
@@ -11730,8 +11732,7 @@ export class CalDAVCalendarClient {
     const isFloating = proven.series.frame === 'floating';
     const contentOf = (shown: string) => occurrenceContent(shown, configuredZone, username, isFloating);
     const targetKey = occurrenceMapKey(proven.resolved.target);
-    const was = contentOf(proven.shown.get(targetKey)!);
-    const [given, asked] = [proven.block, block].map(of => storedContent(of, configuredZone, username, isFloating));
+    const [was, given, asked] = [proven.shown.get(targetKey)!, proven.block, block].map(contentOf);
     // Only what this call changed: an expansion need not say the rest as the record does.
     const wanted = { ...was, transparency: asked.transparency, ...(asked.reminders === given.reminders ? {} : { reminders: asked.reminders }) };
     const words = {
