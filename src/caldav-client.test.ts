@@ -4280,6 +4280,32 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
     assert.ok(updatedData.includes('SEQUENCE:3')); // Was 2, now 3
   });
 
+  it('a stored location passed back as a read gives it stays as stored and does NOT increment SEQUENCE', async () => {
+    for (const text of ['Room A', 'Room A ', 'Room A\\n']) {
+      const ical = makeRichIcal('kept@fm').replace('LOCATION:Room A', `LOCATION:${text}`);
+      const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/kept.ics' }]);
+      const { location } = (await client.getCalendarEventById('kept@fm')).event;
+
+      await client.updateCalendarEvent('kept@fm', { location });
+
+      const lines = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data.split('\r\n');
+      assert.deepEqual(lines.filter((l: string) => /^(LOCATION|SEQUENCE)/.test(l)), [`LOCATION:${text}`, 'SEQUENCE:2']);
+    }
+  });
+
+  it('a stored title and description passed back as a read gives them stay as stored', async () => {
+    for (const end of [' ', '\\n']) {
+      const ical = makeRichIcal('kept@fm').replace('Original Title', `Original Title${end}`).replace('Original description', `Original description${end}`);
+      const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/kept.ics' }]);
+      const { title, description } = (await client.getCalendarEventById('kept@fm')).event;
+
+      await client.updateCalendarEvent('kept@fm', { title, description });
+
+      const lines = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data.split('\r\n');
+      assert.deepEqual(lines.filter((l: string) => /^(SUMMARY|DESCRIPTION):Orig/.test(l)), [`SUMMARY:Original Title${end}`, `DESCRIPTION:Original description${end}`]);
+    }
+  });
+
   it('does NOT increment SEQUENCE for title-only changes', async () => {
     const ical = makeRichIcal('evt4@fm');
     const objects = [{ data: ical, url: '/cal/evt4.ics' }];
