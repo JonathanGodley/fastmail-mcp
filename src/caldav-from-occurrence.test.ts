@@ -446,6 +446,16 @@ describe('fromOccurrence: the change on the new series', () => {
     assert.ok(!later[0].some(l => l.startsWith('LOCATION') || l === 'BEGIN:VALARM'));
     assert.ok(earlier[0].includes('LOCATION:Room 1') && earlier[0].includes('UID:alarm-1'));
   });
+
+  it('a switch to all-day takes a reminder this server cannot write off the new series alone, and returns it', async () => {
+    const odd = ['BEGIN:VALARM', 'UID:odd-1', 'TRIGGER;RELATED=START:-PT90S', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'END:VALARM'];
+    for (const [reminders, left] of [[undefined, []], [[{ daysBefore: 1, at: '18:00' }], ['TRIGGER;RELATED=START:-PT6H']]] as const) {
+      const { later, earlier, result } = await split(record([inserted(SERIES, ...odd)]), THURSDAYS, { fromOccurrence: FOURTH, start: '2027-01-28', ...(reminders && { reminders: [...reminders] }) });
+      assert.deepEqual(later[0].filter(l => l.startsWith('TRIGGER')), left);
+      assert.ok(earlier[0].includes('UID:odd-1'), 'the original keeps it');
+      assert.deepEqual(JSON.parse(updateCalendarEventContent(result, '')[1].text).removedReminders, [ALARM, odd].map(a => a.join('\r\n')));
+    }
+  });
 });
 
 describe('fromOccurrence: values the event already has', () => {
