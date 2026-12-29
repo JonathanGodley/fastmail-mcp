@@ -419,6 +419,25 @@ of them:
 - Two edited occurrences that shared the start `20120306T140000` still did. The server's expansion listed
   such a one with `DTSTART:20120306T140000Z` and `DURATION:PT86400S`.
 
+### One occurrence on floating time
+
+Measured on 2026-12-29, on weekly series at 13:00 in Sydney, one occurrence of each given "Floating
+time" with "This event only" ([#337](https://github.com/JonathanGodley/fastmail-mcp/issues/337)). It was
+stored with a start that has no zone, under a name that has one: `DTSTART:20121010T130000` and
+`RECURRENCE-ID;TZID=Australia/Sydney:20121010T130000`.
+
+| The occurrence's own clock | What the server's expansion holds for that date |
+| --- | --- |
+| 13:00, the one the series gave it (two records) | Two blocks, both `RECURRENCE-ID:20121010T020000Z`: one with `DTSTART:20121010T020000Z` and the series' own properties, and one with `DTSTART:20121010T130000Z` and the edited block's |
+| 15:00 (one record) | One block, the edited one: `DTSTART:20121010T150000Z` and `RECURRENCE-ID:20121010T020000Z` |
+| 13:00, once the whole series was floating too | One block for each date |
+
+**Derived, not measured.** In the Cyrus source an edited occurrence empties the moment it was made from
+only where its start differs from its name, and a start with no zone is compared by its digits alone. So
+the series' own block stays exactly where the digits are the same. By that reading a first occurrence's
+has no `RECURRENCE-ID`, and an occurrence of a floating series given a zone at the same clock leaves one
+too.
+
 ### The stored time zone definition
 
 Measured on 2026-12-25: a weekly event with no end, starting at 9:00 on 11 January 2027, was made in
