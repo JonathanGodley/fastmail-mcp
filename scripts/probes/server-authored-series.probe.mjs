@@ -3415,7 +3415,8 @@ async function runUtc(calendarUrl) {
   const records = [
     ['single', '20120904', []],
     ['weekly', '20121107', ['RRULE:FREQ=WEEKLY;COUNT=4']],
-  ].map(([word, day, rule]) => ({ word, day, rule, title: `MCP-146 utc ${word}` }));
+    // `dump` prints only titles that begin "MCP-146 app".
+  ].map(([word, day, rule]) => ({ word, day, rule, title: `MCP-146 app utc ${word}` }));
   const held = new Set((await fetchResources(calendarUrl)).flatMap(({ data }) => recordBlocks(data).map(titleOf)));
   const already = records.filter(({ title }) => held.has(title));
   check('neither event is in the calendar yet', already.length === 0,
@@ -3455,7 +3456,7 @@ async function runUtc(calendarUrl) {
   } finally {
     console.log('\nWhat was written is LEFT IN PLACE, for a person to edit in the web app. To read what was mailed, with');
     console.log('this prefix as spelled; a bounce can lag:');
-    console.log(`  ${SCRIPT} mail ${startedAt} "MCP-146 utc "`);
+    console.log(`  ${SCRIPT} mail ${startedAt} "MCP-146 app utc "`);
     console.log('To remove the calendar, with everything in it, scheduling off:');
     printCleanupCommand();
   }
