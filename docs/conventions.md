@@ -623,10 +623,11 @@ meant — it cannot prevent one. What makes a wrong write survivable is having t
 state in the response. Such a flag is the right tool when a write would drop stored data:
 refuse without it, echo what would be dropped, and echo it again on success. Do not treat the
 flag as the protection, and do not drop an echo as redundant. `update_calendar_event`'s
-`replaceReminders` (#200) is the second instance: without it a `reminders` list that leaves a
-stored reminder out is refused, listing what would go, and with it the response returns each
-removed reminder as it was stored. Making a series all-day or timed is the exception: it
-replaces every stored reminder without the flag, and returns them the same way.
+`replaceReminders` (#200) is the second instance: without it a `reminders` list that leaves out a
+stored reminder this server can write is refused, listing what would go, and with it the
+response returns each removed reminder as it was stored. Making a series all-day or timed is
+the exception: it replaces every stored reminder without the flag, and returns them the same
+way.
 
 **Where an empty array means "clear", and where it does not.** These diverge across the
 server on purpose, and the difference is which mistake is cheaper:
