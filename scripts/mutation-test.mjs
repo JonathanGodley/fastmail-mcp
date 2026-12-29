@@ -9,6 +9,9 @@
 //   node scripts/mutation-test.mjs --all --shard <i>/<n>
 //                                             mutate shard i of n, with an html report as well
 //
+// Any of these takes a trailing --concurrency <n>, the number of Stryker workers. Without it, a
+// run uses half the logical cores, or Stryker's own default when CI is set.
+//
 // Every mode writes a json report listing each mutant's status, the only place an errored
 // mutant is named: reports/mutation-commit.json (a commit or --base), reports/mutation.json or
 // reports/mutation-<i>-of-<n>.json.
@@ -16,11 +19,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const USAGE = 'Usage: node scripts/mutation-test.mjs <commit> | --base <ref> | --all [--shard <i>/<n>]';
+export const USAGE = 'Usage: node scripts/mutation-test.mjs (<commit> | --base <ref> | --all [--shard <i>/<n>]) [--concurrency <n>]';
 
 // These read src/ as text or run the built dist/, so under Stryker they either fail its initial
 // run (its instrumentation reads process.env and reprints the mutated file whole) or measure
@@ -39,8 +42,23 @@ export const EXCLUDED_TESTS = ['index-env', 'readme-inventory', 'tool-schema', '
 // these fit a 16 GB runner. The cap does not reach ArrayBuffer memory.
 export const TEST_HEAP_MB = 1024;
 
-/** Returns { all: true, shard? }, { commit }, { base }, or { error } for anything else. */
+/**
+ * Returns { all: true, shard? }, { commit } or { base }, each with concurrency when a trailing
+ * --concurrency gave one, or { error } for anything else.
+ */
 export function parseArgs(argv) {
+  const at = argv.indexOf('--concurrency');
+  if (at === -1 || at < argv.length - 2) return parseForm(argv);
+  const value = argv[at + 1];
+  const concurrency = /^\d+$/.test(value ?? '') ? Number(value) : Number.NaN;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    return { error: `--concurrency takes a whole number, 1 or more, got ${value === undefined ? 'nothing' : JSON.stringify(value)}` };
+  }
+  const form = parseForm(argv.slice(0, at));
+  return form.error ? form : { ...form, concurrency };
+}
+
+function parseForm(argv) {
   if (argv.length === 1 && argv[0] === '--all') return { all: true };
   if (argv.length === 3 && argv[0] === '--all' && argv[1] === '--shard') {
     const m = /^(\d+)\/(\d+)$/.exec(argv[2]);
@@ -115,6 +133,17 @@ export function reportOutputs(args) {
     reporters: ['clear-text', 'progress', 'json', ...(shard ? ['html'] : [])],
     tag: shard ? `-${shard.i}-of-${shard.n}` : args.commit || args.base ? '-commit' : '',
   };
+}
+
+/**
+ * Stryker's `concurrency` for a run, absent where Stryker's own default applies, and the text
+ * that tells the user the count and where it came from. `ci` is the CI environment variable.
+ */
+export function workerCount({ concurrency, ci, cores }) {
+  if (concurrency !== undefined) return { concurrency, source: `${concurrency} (--concurrency)` };
+  if (ci) return { source: "Stryker's default (CI is set)" };
+  const half = Math.max(1, Math.floor(cores / 2));
+  return { concurrency: half, source: `${half} (default: half of ${cores} logical cores)` };
 }
 
 function main() {
@@ -195,7 +224,12 @@ function main() {
   const depsRoot = [REPO, primary].find((dir) => existsSync(path.join(dir, 'node_modules')));
   if (!depsRoot) fail(`No node_modules in ${REPO} or ${primary}. Run \`npm install\` in the primary checkout.`);
 
+  const { concurrency, source } = workerCount({
+    concurrency: args.concurrency, ci: process.env.CI, cores: os.availableParallelism?.() ?? os.cpus().length,
+  });
   const config = {
+    // JSON.stringify drops an undefined value, which leaves Stryker its default.
+    concurrency,
     testRunner: 'tap',
     coverageAnalysis: 'perTest',
     tap: {
@@ -218,12 +252,13 @@ function main() {
     // Stryker's tsconfig rewriter calls an API TypeScript 7 removed; a missing file skips it.
     tsconfigFile: 'tsconfig.stryker-skip.json',
   };
-  const configFile = path.join(tmpdir(), `fastmail-mcp-stryker-${process.pid}.json`);
+  const configFile = path.join(os.tmpdir(), `fastmail-mcp-stryker-${process.pid}.json`);
   writeFileSync(configFile, JSON.stringify(config, null, 2));
 
   const corePkg = createRequire(path.join(depsRoot, 'package.json')).resolve('@stryker-mutator/core/package.json');
   const bin = path.join(path.dirname(corePkg), JSON.parse(readFileSync(corePkg, 'utf8')).bin.stryker);
   console.log(`mutating ${REPO}${depsRoot === REPO ? '' : ` with dependencies from ${depsRoot}`}`);
+  console.log(`workers: ${source}`);
   const run = spawnSync(process.execPath, [bin, 'run', configFile], { cwd: REPO, stdio: 'inherit' });
   rmSync(configFile, { force: true });
   if (run.error) fail(`Could not start Stryker: ${run.error.message}`);
