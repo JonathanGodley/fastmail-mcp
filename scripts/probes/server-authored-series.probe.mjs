@@ -27,6 +27,8 @@
 //           renames the event (#329).
 //   reset   Whether a guest's answer the organiser's write takes back to "not answered", with the start
 //           moved, is stored as sent (#329).
+//   utc     Nothing by itself: it leaves two events stored in UTC, which the web app cannot make, for a
+//           person to edit there and so show what the app does with one (#328).
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -39,6 +41,7 @@
 //   raw6 <calendarName> watch
 //   guests i-know-this-sends-mail [calendarName], and the same for guests2, answers and received
 //   reset i-know-this-sends-mail, which needs no calendar: it makes its own and deletes it
+//   utc i-know-this-sends-mail <calendarName>, which has no default
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   cleanup
@@ -60,15 +63,17 @@
 // mints a fresh collection on every run, with no fallback, and addresses its writes by that URL.
 // Anything else is refused, non-zero.
 //
-// `guests`, `guests2`, `answers`, `reset` AND `received` SEND MAIL ON PURPOSE, to invented addresses or, for `guests2`, to
+// `guests`, `guests2`, `answers`, `reset`, `utc` AND `received` SEND MAIL ON PURPOSE, to invented addresses or, for `guests2`, to
 // the one or two that PROBE_GUEST_ADDRESSES gives, which its operator must own. In code, before any
 // request that could mail, every person it writes, and every one on the record a tool is about to
 // change, is at `.invalid`, is one of those, or is this account (the organiser, but never for
 // `received`), or the phase ends there. Every other PUT and delete of theirs turns scheduling off, so
-// only the call under test, or the PUTs of `guests2`, `answers` and `reset`, can mail. `answers` makes 14, each of
+// only the call under test, or the PUTs of `guests2`, `answers`, `reset` and `utc`, can mail. `answers` makes 14, each of
 // an event with two guests: 7 invitations and 7 changes, so up to 28 messages. By Cyrus's source, a change
 // of `SEQUENCE` alone mails nobody, which leaves 26. `reset` makes 4, each of an event with one guest: up
-// to 4 messages.
+// to 4 messages. `utc` makes 2, each of an event with two guests: up to 4 messages. By Cyrus's
+// source an event more than a week past its end is not mailed about, which leaves none: both ended in
+// 2012. It leaves both events in place.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
 // `invite` and `invite3` write participants, always with an organiser at `.invalid`, never this
@@ -92,8 +97,8 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'invite', 'invite3', 'received', 'dump', 'cleanup', 'mail'];
-const MAILING_MODES = ['guests', 'guests2', 'answers', 'reset', 'received'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'invite', 'invite3', 'received', 'dump', 'cleanup', 'mail'];
+const MAILING_MODES = ['guests', 'guests2', 'answers', 'reset', 'utc', 'received'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 
 if (!USERNAME || !PASSWORD) {
@@ -106,8 +111,9 @@ const MODE = process.argv[2];
 if (!MODES.includes(MODE)) {
   console.error(`FAIL  first argument must be one of ${MODES.join(', ')}.`);
   console.error(`      ${SCRIPT} <phase> [calendarName]`);
-  console.error(`      ${SCRIPT} <${MAILING_MODES.filter(mode => mode !== 'reset').join('|')}> ${MAIL_CONFIRMATION} [calendarName]`);
+  console.error(`      ${SCRIPT} <${MAILING_MODES.filter(mode => !['reset', 'utc'].includes(mode)).join('|')}> ${MAIL_CONFIRMATION} [calendarName]`);
   console.error(`      ${SCRIPT} reset ${MAIL_CONFIRMATION}`);
+  console.error(`      ${SCRIPT} utc ${MAIL_CONFIRMATION} <calendarName>`);
   console.error(`      ${SCRIPT} guests2 ${MAIL_CONFIRMATION} <calendarName> swap`);
   console.error(`      ${SCRIPT} dump <calendarName> <fromISO> <toISO>`);
   console.error(`      ${SCRIPT} mail <sinceISO> [titlePrefix]`);
@@ -123,7 +129,12 @@ if (MODE === 'dump' && !isWindow) {
 const SENDS_MAIL = MAILING_MODES.includes(MODE);
 if (SENDS_MAIL && process.argv[3] !== MAIL_CONFIRMATION) {
   console.error(`FAIL  ${MODE} sends real mail from this account, which bounces back to it. Nothing was requested. To run it:`);
-  console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION}${MODE === 'reset' ? '' : ' [calendarName]'}`);
+  console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION}${{ reset: '', utc: ' <calendarName>' }[MODE] ?? ' [calendarName]'}`);
+  process.exit(1);
+}
+if (MODE === 'utc' && !process.argv[4]) {
+  console.error('FAIL  utc needs the name of a calendar this probe made, since it leaves two events there. Nothing was requested. To run it:');
+  console.error(`      ${SCRIPT} utc ${MAIL_CONFIRMATION} <calendarName>`);
   process.exit(1);
 }
 // Real addresses the operator owns, which `guests2` invites in place of invented ones and `mail` labels.
@@ -2966,7 +2977,7 @@ function guardPeople(data) {
 
 /** Refuse arguments that name an address: any for `received`, one other than the run's guests for the others. */
 function guardArguments({ eventId, calendarId, ...args }) {
-  const allowed = { guests: GUESTS, guests2: [...GUESTS2, UNMAILED_GUEST], answers: GUESTS, reset: GUESTS }[MODE] ?? [];
+  const allowed = { guests: GUESTS, guests2: [...GUESTS2, UNMAILED_GUEST], answers: GUESTS, reset: GUESTS, utc: GUESTS }[MODE] ?? [];
   const named = [...(args.participants ?? []).map(({ email }) => email), ...(JSON.stringify(args).match(ADDRESSES) ?? [])];
   if (!named.every(address => allowed.includes(address) && mayBeInvited(address))) throw new MailGuardError('a tool would be given an address that is not one of the run\'s guests');
 }
@@ -3126,7 +3137,7 @@ const shownPerson = line => shownLine(line, new Map([[addressOf(line), shownAddr
 /** The only raw write made with scheduling on, with everyone it names checked first: a new record, or
  *  given the `etag` of the stored one, a change to it. */
 async function putThatMails(url, body, etag) {
-  if (!['guests2', 'answers', 'reset'].includes(MODE)) throw new MailGuardError('not a phase that makes this write');
+  if (!['guests2', 'answers', 'reset', 'utc'].includes(MODE)) throw new MailGuardError('not a phase that makes this write');
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
   guardPeople(body);
   const invited = recordBlocks(body).flatMap(({ lines }) => linesNamed(lines, 'ATTENDEE')).map(addressOf)
@@ -3398,6 +3409,58 @@ async function runReset() {
   }
 }
 
+// --- utc: two events stored in UTC, which the web app cannot make, left for a person to edit there. CAN SEND MAIL.
+
+async function runUtc(calendarUrl) {
+  const records = [
+    ['single', '20120904', []],
+    ['weekly', '20121107', ['RRULE:FREQ=WEEKLY;COUNT=4']],
+  ].map(([word, day, rule]) => ({ word, day, rule, title: `MCP-146 utc ${word}` }));
+  const held = new Set((await fetchResources(calendarUrl)).flatMap(({ data }) => recordBlocks(data).map(titleOf)));
+  const already = records.filter(({ title }) => held.has(title));
+  check('neither event is in the calendar yet', already.length === 0,
+    already.length ? `${already.map(({ title }) => title).join(' and ')} is there from an earlier run; nothing was written` : '');
+  if (already.length) return;
+  const login = await organiserLogin(calendarUrl);
+  if (login === undefined) return;
+  const startedAt = new Date().toISOString();
+  try {
+    for (const { word, day, rule, title } of records) {
+      console.log(`\n${title}`);
+      const uid = `mcp-146-utc-${word}-${RUN}`.toLowerCase();
+      const url = new URL(`${uid}.ics`, calendarUrl).href;
+      const body = recordText(uid, [], [[
+        `DTSTART:${day}T090000Z`, `DTEND:${day}T100000Z`, ...rule, `SUMMARY:${title}`, 'SEQUENCE:0',
+        `ORGANIZER:mailto:${login}`, `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${login}`,
+        ...GUESTS.map(address => `ATTENDEE;RSVP=FALSE;PARTSTAT=ACCEPTED:mailto:${address}`),
+      ]]);
+      printAnswerBlocks('sent', body);
+      const put = await putThatMails(url, body);
+      check(`${word}: the PUT was accepted`, succeeded(put), outcomeOf(put));
+      if (!succeeded(put)) return;
+      const got = await dav('GET', url);
+      if (!succeeded(got)) throw new Error(`GET of a record just written answered ${outcomeOf(got)}`);
+      printAnswerBlocks('stored', got.text);
+      const [block] = recordBlocks(got.text);
+      for (const name of ['DTSTART', 'DTEND']) {
+        const line = prop(block, name);
+        const form = line === undefined ? 'no such line' : formOf(line);
+        check(`${word}: the stored ${name} ends in Z, with no TZID`, form === 'UTC', form);
+      }
+      for (const [i, address] of GUESTS.entries()) {
+        const answer = answerOf(guestLine(block, address));
+        check(`${word}: guest ${'ab'[i]} is stored accepted`, answer === 'ACCEPTED', answer);
+      }
+    }
+  } finally {
+    console.log('\nWhat was written is LEFT IN PLACE, for a person to edit in the web app. To read what was mailed, with');
+    console.log('this prefix as spelled; a bounce can lag:');
+    console.log(`  ${SCRIPT} mail ${startedAt} "MCP-146 utc "`);
+    console.log('To remove the calendar, with everything in it, scheduling off:');
+    printCleanupCommand();
+  }
+}
+
 // --- received: this server's own answers, edits and deletes of a repeating invitation. SENDS MAIL.
 
 const MAIL_GAP_MS = 10_000;
@@ -3576,6 +3639,7 @@ async function runWrites() {
   if (MODE === 'raw9') return runRaw9(calendarUrl);
   if (MODE === 'guests2') return runGuests2(calendarUrl);
   if (MODE === 'answers') return runAnswers(calendarUrl);
+  if (MODE === 'utc') return runUtc(calendarUrl);
   if (MODE === 'dump') return runDump(calendarUrl);
   if (MODE === 'invite') return runInvite(calendarUrl);
   if (MODE === 'invite3') return runInvite3(calendarUrl);
