@@ -63,7 +63,7 @@
 // mints a fresh collection on every run, with no fallback, and addresses its writes by that URL.
 // Anything else is refused, non-zero.
 //
-// `guests`, `guests2`, `answers`, `reset`, `utc` AND `received` SEND MAIL ON PURPOSE, to invented addresses or, for `guests2`, to
+// `guests`, `guests2`, `answers`, `reset` AND `received` SEND MAIL ON PURPOSE, AND `utc` CAN, to invented addresses or, for `guests2`, to
 // the one or two that PROBE_GUEST_ADDRESSES gives, which its operator must own. In code, before any
 // request that could mail, every person it writes, and every one on the record a tool is about to
 // change, is at `.invalid`, is one of those, or is this account (the organiser, but never for
@@ -72,8 +72,8 @@
 // an event with two guests: 7 invitations and 7 changes, so up to 28 messages. By Cyrus's source, a change
 // of `SEQUENCE` alone mails nobody, which leaves 26. `reset` makes 4, each of an event with one guest: up
 // to 4 messages. `utc` makes 2, each of an event with two guests: up to 4 messages. By Cyrus's
-// source an event more than a week past its end is not mailed about, which leaves none: both ended in
-// 2012.
+// source an event more than a week past its end is by default not mailed about; both ended in 2012, so if
+// Fastmail keeps that default, none. Not measured.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
 // `invite` and `invite3` write participants, always with an organiser at `.invalid`, never this
