@@ -229,7 +229,7 @@ describe('an edited occurrence whose own start the calendar server does not coun
     [[CAMP, onDay('DTSTART;VALUE=DATE:20270128T250000')], 'DTSTART;VALUE=DATE:20270128T250000', 'DTSTART;VALUE=DATE:20270128', '2027-01-28'],
     ...['20271330T000000', '20270129T240000', '20271316T090000'].map((clock): [string[][], string, string, string] =>
       [[CAMP, onDay(`DTSTART:${clock}`, UNTIMED)], `DTSTART:${clock}`, 'DTSTART:20270128T000000', '2027-01-28']),
-    ...[at('DTSTART', 'SOON'), 'DTSTART:', 'DTSTART:20270128T093000', 'DTSTART;TZID=Nowhere/Land:20270128T093000'].map((start): [string[][], string, string, string] =>
+    ...[at('DTSTART', 'SOON'), 'DTSTART:', 'DTSTART;TZID=Nowhere/Land:20270128T093000'].map((start): [string[][], string, string, string] =>
       [[SERIES, own(NAME, start)], start, at('DTSTART', '20270128T093000'), FOURTH]),
     ...[['DTSTART:20270113T350000Z', '20270114T110000Z'], ['DTSTART:20270230T090000Z', '20270302T090000Z'], ['DTSTART:20270128T250000', '20270129T010000Z'],
       ...IN_UTC.map(zone => [`DTSTART;TZID=${zone}:20270128T250000`, '20270129T010000Z'])].flatMap(([start, listed]) =>
@@ -286,7 +286,7 @@ describe('an edited occurrence whose own start the calendar server does not coun
       [allDay('DTSTART:20270230T090000Z'), 'DTSTART:20270230T090000Z', '2027-01-28', false, true],
       ...IN_UTC.map(zone => [allDay(`DTSTART;TZID=${zone}:20270230T090000`), `DTSTART;TZID=${zone}:20270230T090000`, '2027-01-28', false, true]),
       [timed('DTSTART;VALUE=DATE:20270230'), 'DTSTART;VALUE=DATE:20270230', FOURTH, false, true],
-      [allDay('DTSTART:20270130T100000'), 'DTSTART:20270130T100000', '2027-01-28', false, false],
+      [allDay('DTSTART:20270130T100000'), 'DTSTART:20270130T100000', '2027-01-28', true, false],
       [allDay('DTSTART:20270230T100000'), 'DTSTART:20270230T100000', '2027-01-28', false, true],
       [allDay('DTSTART:20270128T250000'), 'DTSTART:20270128T250000', '2027-01-28', false, true],
     ] as Array<[string[][], string, string, boolean, boolean]>) {
@@ -308,7 +308,9 @@ describe('an edited occurrence whose own start the calendar server does not coun
 
   it('stops a new start or rule of the series, and a new length where it has the series\' length', async () => {
     const PLACED = /: the start of the edited occurrence of 2027-01-28(T09:00:00)? cannot be placed among the series' occurrences, so whether the (move|new rule) would leave it and another occurrence on one start cannot be checked\./;
-    for (const [blocks, start, listed, occurrence] of UNREAD) {
+    // One at a clock with no zone can be read, and is placed among the others.
+    const FLOATS = 'DTSTART:20270128T093000';
+    for (const [blocks, start, listed, occurrence] of [...UNREAD, [[SERIES, own(NAME, FLOATS)], FLOATS, at('DTSTART', '20270128T093000'), FOURTH] as typeof UNREAD[number]]) {
       const allDay = occurrence.length === 10;
       const refused: Array<[UpdateEventFields, RegExp]> = [
         [allDay ? { start: '2027-01-08', moveSeriesTo: true } : { start: '2027-01-07T10:30:00' }, PLACED],
@@ -318,9 +320,9 @@ describe('an edited occurrence whose own start the calendar server does not coun
       for (const [fields, why] of refused) {
         const { client, writes } = listing(blocks, start, listed, occurrence);
         const call = client.updateCalendarEvent(UID, { series: true, ...fields });
-        if (start === 'DTSTART:20270128T093000') await call;
+        if (start === FLOATS) await call;
         else assert.match(await messageOf(call), why, start);
-        assert.equal(writes.length, start === 'DTSTART:20270128T093000' ? 1 : 0, start);
+        assert.equal(writes.length, start === FLOATS ? 1 : 0, start);
       }
     }
   });

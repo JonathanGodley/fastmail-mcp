@@ -652,7 +652,7 @@ describe('update_calendar_event occurrence: what is refused, with nothing writte
       [[as(NINE, RULE, 'EXRULE:FREQ=MONTHLY')], /it excludes occurrences by a rule/],
       [[edited(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`)], /it is not one series with a single repeat rule/],
       [[SERIES, edited(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`), edited('RECURRENCE-ID:20270127T220000Z')], /it stores more than one edited copy of that occurrence\./],
-      [[SERIES, edited(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, 'DTSTART:20270128T100000')], /that occurrence has been edited, and its own start cannot be read\./],
+      [[SERIES, edited(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, 'DTSTART:20270128T250000')], /that occurrence has been edited, and its own start cannot be read\./],
     ];
     for (const [blocks, pattern] of cases) await refuses(record(blocks), THURSDAYS, { occurrence: FOURTH, title }, pattern);
   });
@@ -1169,17 +1169,18 @@ describe('an edited occurrence of an all-day series stored as a clock with no zo
     assert.equal(scheduling.endMs, Date.parse('2027-02-08T13:00:00Z'), 'it ends with its day in Sydney');
   });
 
-  it('is read as before where the series is timed, the mark is missing or false, or the clock has a zone', async () => {
-    // Refused, as an edited start that cannot be placed.
+  it('is read at its clock where the series is timed, the mark is missing or false, or the clock has a zone', async () => {
     for (const block of [without(edited(), 'SHOW'), edited().map(l => l.replace('BOOLEAN:TRUE', 'BOOLEAN:FALSE'))]) {
-      await assert.rejects(() => makeServer(stored(block), DAYS).client.getCalendarEventById(UID, EIGHTH), /its own start cannot be read/);
+      const event = await read(stored(block));
+      assert.deepEqual([event.start, event.floating], ['2027-02-08T13:30:00', true]);
       assert.equal((await listed(stored(block), DAYS, EIGHTH))[0].floating, true);
     }
     const zoned = edited('DURATION:P1D', `DTSTART;TZID=${SYDNEY}:20270208T133000`);
     assert.equal((await read(stored(zoned))).start, '2027-02-08T13:30:00');
     assert.equal((await listed(stored(zoned), DAYS, EIGHTH))[0].start, '2027-02-08T13:30:00');
     const timed = [`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, 'DTSTART:20270128T133000', 'DURATION:P1D', MARK];
-    await assert.rejects(() => makeServer(record([SERIES, vevent(...timed)]), THURSDAYS).client.getCalendarEventById(UID, FOURTH), /its own start cannot be read/);
+    const event = await read(record([SERIES, vevent(...timed)]), THURSDAYS, FOURTH);
+    assert.deepEqual([event.start, event.floating], ['2027-01-28T13:30:00', true]);
     const [row] = (await listed(record([SERIES, vevent(...timed)]), THURSDAYS, '2027-01-28')).filter(r => r.recurrenceId === FOURTH);
     assert.deepEqual([row.start, row.floating], ['2027-01-28T13:30:00', true]);
   });
