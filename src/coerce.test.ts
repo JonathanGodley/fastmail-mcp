@@ -194,7 +194,7 @@ describe('coerceRecipients', () => {
   it('refuses a comma-split piece whose address half is not a single addr-spec', () => {
     for (const piece of [
       '@', 'Smith@', '@example.com', 'a@b@example.com',
-      'A <<a@example.com>>', 'Bob <bob@example.com>>', 'Ops <"odd,local"@example.com>', 'a b@example.com',
+      'A <<a@example.com>>', 'Bob <bob@example.com>>', 'Ops <"odd,local"@example.com>',
     ]) {
       assert.throws(
         () => coerceRecipients({ to: `ada@example.com, ${piece}` }),
@@ -227,10 +227,20 @@ describe('coerceRecipients', () => {
         );
       }
     }
-    assert.throws(
-      () => coerceRecipients({ to: 'Ann a@example.com; b@example.com' }),
-      (e: any) => e instanceof InvalidInputError && e.message.startsWith('to "Ann a@example.com" names no email address.'),
-    );
+  });
+
+  it('refuses in a string a bare address with text before it, with the advice to quote a name', () => {
+    for (const [to, piece] of [
+      ['Ann a@example.com; b@example.com', 'Ann a@example.com'], ['ada@example.com, a b@example.com', 'a b@example.com'],
+      ['"Ann a@example.com" b@example.com', "'Ann a@example.com' b@example.com"],
+    ]) {
+      assert.throws(
+        () => coerceRecipients({ to }),
+        (e: any) => e instanceof InvalidInputError
+          && e.message === `to "${piece}" is not one email address. Give each recipient its own entry, and put a display name that holds an address or a ";" in double quotes.`,
+        to,
+      );
+    }
   });
 
   it('counts an address directly before "<" as a recipient when the <…> holds no address', () => {
@@ -286,7 +296,7 @@ describe('coerceRecipients', () => {
   });
 
   it('does not count an address inside a quoted name, or inside one list written in <…>, as another recipient', () => {
-    for (const piece of ['"a@example.com b@example.com"', '"Ann a@example.com" b@example.com', '<a@example.com, b@example.com>']) {
+    for (const piece of ['"a@example.com b@example.com"', '<a@example.com, b@example.com>']) {
       assert.throws(
         () => coerceRecipients({ to: piece }),
         (e: any) => e instanceof InvalidInputError && / names no email address\./.test(e.message),
@@ -445,13 +455,16 @@ describe('coerceRecipients', () => {
     });
 
     it('refuses 5" Pipe with a bare address, before another recipient', () => {
-      refuses('5" Pipe a@example.com; 6" Pipe <b@example.com>', NO_ADDRESS, OWN_ENTRY_OR_QUOTE);
+      refuses('5" Pipe a@example.com; 6" Pipe <b@example.com>', OWN_ENTRY_OR_QUOTE);
     });
 
-    it('refuses an <address> swallowed by double quotes that open partway through', () => {
-      refuses('5 " Pipe <a@example.com>, 6 " Pipe <b@example.com>', / has an <address> inside double quotes that open partway through it\. /);
-      // The same quotes round the whole name hide nothing.
-      readsAs('"Bob <x@example.com>" <bob@example.com>', ['"Bob <x@example.com>" <bob@example.com>']);
+    it('refuses an <address> inside double quotes, wherever they open', () => {
+      const hidden = / has an <address> inside double quotes, and a quoted name may not hold an address in angle brackets\. Give each recipient its own entry, or take the angle brackets out of the name\.$/;
+      refuses('5 " Pipe <a@example.com>, 6 " Pipe <b@example.com>', hidden);
+      refuses('"Bob <b@example.com>; Ann "A" <a@example.com>', hidden);
+      refuses('"Bob <x@example.com>" <bob@example.com>', hidden);
+      readsAs('"Bob x@example.com" <bob@example.com>', ['"Bob x@example.com" <bob@example.com>']);
+      readsAs('"Bob <x>" <bob@example.com>', ['"Bob <x>" <bob@example.com>']);
     });
 
     it('closes a quoted name at the next " that no backslash escapes', () => {
@@ -510,8 +523,14 @@ describe('coerceRecipients', () => {
 
     it('splits after an address in any script, and not after one with no dotted domain', () => {
       readsAs('jörg@bücher.example Ann <b@example.com>', ['jörg@bücher.example', 'Ann <b@example.com>']);
-      for (const word of ['P@ss', 'a@-x.example', 'a@x-.example', 'a@x..example', '.a@x.example']) {
+      for (const word of ['P@ss', 'a@-x.example', 'a@x-.example', 'a@x..example']) {
         readsAs(`${word} Ann <b@example.com>`, [`${word} Ann <b@example.com>`]);
+      }
+    });
+
+    it('splits after an address whose local part starts with or holds punctuation', () => {
+      for (const address of ['_x@example.com', '+x@example.com', "o'neil@example.com", 'a.b-c+d_e@example.com', '.a@example.com']) {
+        readsAs(`${address} Ann <b@example.com>`, [address, 'Ann <b@example.com>']);
       }
     });
   });
@@ -535,6 +554,21 @@ describe('coerceRecipients', () => {
       'mailto:a@example.com Bob <b@example.com>', 'Ann MAILTO:a@example.com <b@example.com>',
     ]) {
       refuses(text, SEVERAL_OR_QUOTE, OWN_ENTRY_OR_QUOTE);
+    }
+  });
+
+  it('refuses a display name with an address in any word of it, however punctuated', () => {
+    for (const word of [
+      'a@example.com!', '*a@example.com*', '[a@example.com]', "a@example.com's", "'a@example.com", "'a@example.com'.", '(a@example.com', '(a@example.com):',
+    ]) {
+      refuses(`${word} Bob <b@example.com>`, SEVERAL_OR_QUOTE, OWN_ENTRY_OR_QUOTE);
+      refuses(`Bob ${word} <b@example.com>`, SEVERAL_OR_QUOTE, OWN_ENTRY_OR_QUOTE);
+    }
+  });
+
+  it('keeps as part of a name an address wholly in apostrophes or round brackets, or with no dot in its domain', () => {
+    for (const word of ["'a@example.com'", '(a@example.com)', 'root@server1']) {
+      for (const text of [`${word} Bob <b@example.com>`, `Bob ${word} <b@example.com>`]) readsAs(text, [text]);
     }
   });
 

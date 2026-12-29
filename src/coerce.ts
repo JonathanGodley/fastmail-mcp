@@ -403,6 +403,8 @@ function notOneAddressInString(piece: string): string {
   // Two addresses but one recipient: the first is the display name, so the fault is in the <…>.
   // A comma there is what the last refusal is about.
   if (!text.includes(',') && text.split(/[\s;<>]+/).filter(complete).length > 1) return NOT_VALID_ADDRESS;
+  const words = text.split(/\s+/);
+  if (words.length > 1 && !/[<>]/.test(text) && words.some(carriesAddress)) return OWN_ENTRY_OR_QUOTE;
   return NO_ADDRESS_IN_STRING;
 }
 
@@ -450,15 +452,22 @@ function refuseSeveralAngleAddrs(entry: string, label: string): void {
   }
 }
 
-// Quotes round a whole name may hold anything. Ones that open later can close at a " the caller
-// meant as part of the next name (5 " Pipe <a@x.example>, 6 " Pipe <b@x.example>).
+// The quotes may close at a " meant as part of a later name, which hides the recipient between
+// (5 " Pipe <a@x.example>, 6 " Pipe <b@x.example>).
 function refuseHiddenAngleAddr(piece: string, label: string): void {
   const hides = maskQuotedSpans(piece).spans
-    .some(([open, close]) => open > 0 && /<[^<>@]*@[^<>]*>/.test(piece.slice(open, close)));
+    .some(([open, close]) => /<[^<>@]*@[^<>]*>/.test(piece.slice(open, close)));
   if (hides) {
-    refuseRecipient(label, piece, 'has an <address> inside double quotes that open partway through it. ' +
-      'Put the whole display name in double quotes, with a backslash before any double quote in it.');
+    refuseRecipient(label, piece, 'has an <address> inside double quotes, and a quoted name may not hold an ' +
+      'address in angle brackets. Give each recipient its own entry, or take the angle brackets out of the name.');
   }
+}
+
+// Whether a word carries an address, however it is punctuated. One wholly wrapped in apostrophes or
+// round brackets is part of a name, as in the web app.
+function carriesAddress(word: string): boolean {
+  const wrapped = /^'.*'$/s.test(word) || /^\(.*\)$/s.test(word);
+  return !wrapped && ADDRESS_WITHIN.test(word);
 }
 
 // A piece that passes for one recipient but was probably meant as something else.
@@ -466,7 +475,7 @@ function refuseMisreadAddress(piece: string, label: string, inEntry: boolean): v
   const masked = maskQuoted(piece);
   const open = masked.indexOf('<');
   const nameWords = masked.slice(0, Math.max(open, 0)).split(/[\s;,]+/);
-  if (nameWords.some((word) => PUNCTUATED_ADDRESS.test(word))) {
+  if (nameWords.some(carriesAddress)) {
     refuseRecipient(label, piece, inEntry ? OWN_ENTRY_OR_QUOTE : SEVERAL_IN_STRING);
   }
   if (open === -1 && masked.includes(':')) refuseRecipient(label, piece, NOT_VALID_ADDRESS);
@@ -486,10 +495,9 @@ const SINGLE_ADDR_SPEC = /^[^@\s<>;,]+@[^@\s<>;,]+$/;
 // Narrower than SINGLE_ADDR_SPEC, because it splits a recipient off with no separator to say so:
 // root@server1 and 'ann@example.com' stay names, as in the web app.
 const DOMAIN_LABEL = String.raw`[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?`;
-const DOTTED_ADDRESS = String.raw`[\p{L}\p{N}][^\s@<>()[\]\\",;:]*@${DOMAIN_LABEL}(?:\.${DOMAIN_LABEL})+`;
-const SPLITTABLE_ADDRESS = new RegExp(`^${DOTTED_ADDRESS}$`, 'u');
-// The same address as prose or a link writes it: "a@example.com." or "mailto:a@example.com".
-const PUNCTUATED_ADDRESS = new RegExp(`^(?:mailto:)?${DOTTED_ADDRESS}[.:]*$`, 'iu');
+const AT_DOTTED_DOMAIN = `@${DOMAIN_LABEL}(?:${String.raw`\.`}${DOMAIN_LABEL})+`;
+const SPLITTABLE_ADDRESS = new RegExp(String.raw`^(?!')[^\s@<>()[\]\\",;:]+${AT_DOTTED_DOMAIN}$`, 'u');
+const ADDRESS_WITHIN = new RegExp(`[^@]${AT_DOTTED_DOMAIN}`, 'u');
 
 function isJsonArrayString(value: unknown): boolean {
   if (typeof value !== 'string') return false;
