@@ -8752,8 +8752,7 @@ function unsilencedLine(line: string, isSelf: (key: string) => boolean): { key: 
 
 /**
  * Whether a write stores a block's start in another zone, or at another clock or date, or in
- * another form, the same moment included, as the web app counts it. A change of the end alone can
- * do so to a single event stored in UTC.
+ * another form, the same moment included, as the web app counts it.
  */
 function changesStart(was: string, is: string): boolean {
   const [from, to] = [was, is].map(block => startLineOf(withItsDates(block)));

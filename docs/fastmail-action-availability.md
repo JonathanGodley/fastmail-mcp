@@ -1115,9 +1115,8 @@ after its save. "Reset" is a line stored `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`, and 
 The organiser's own line stayed accepted in every case on a single event, and each save of one raised
 `SEQUENCE` by one.
 
-Another time zone or another clock is a change of start there even at the same moment, and so is a start
-stored in UTC (`Z`) that a change of the end alone rewrites in a time zone. Web app, 2026-12-29, with two
-invented guests, each save read back over CalDAV:
+Another time zone or another clock is a change of start there even at the same moment. Web app,
+2026-12-29, with two invented guests, each save read back over CalDAV:
 
 | Event | Change | Guests before | Answers |
 | --- | --- | --- | --- |
