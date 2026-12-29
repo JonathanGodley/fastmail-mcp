@@ -151,7 +151,10 @@ mutation run, a build, tests started with `tsx --test` directly) gets little
 processor, and a test with a deadline can then fail on correct code: the ones
 in `test-run-limit.test.ts` and `built-server.test.ts` are the likeliest. Re-run
 with `TEST_RUN_PRIORITY=normal` in the environment to tell that from a real
-failure.
+failure. `test-load.test.ts` is the exception: its inner runs test the lower
+priority, so they keep it. The whole run can also reach the ten-minute limit
+without being stuck (one took 520 seconds on a busy machine); `TEST_RUN_LIMIT_MS`
+raises the limit.
 
 Handler logic must be unit-testable. The `CallTool` switch in `src/index.ts`
 has no test harness, so a handler that does more than destructure and delegate

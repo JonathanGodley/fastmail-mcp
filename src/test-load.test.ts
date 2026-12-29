@@ -51,11 +51,11 @@ function envWith(ci: string | undefined): NodeJS.ProcessEnv {
 }
 
 /** Runs the fixtures through run-tests.mjs, `last` after the files as npm places it, and returns what each recorded. */
-function runFixtures(ci: string | undefined, last: string[] = []): { running: number; priority: number }[] {
+function runFixtures(ci: string | undefined, last: string[] = [], more: NodeJS.ProcessEnv = {}): { running: number; priority: number }[] {
   for (const f of readdirSync(dir)) if (!f.endsWith('.test.mjs')) rmSync(join(dir, f));
   const files = readdirSync(dir).filter((f) => f.endsWith('.test.mjs')).map((f) => join(dir, f));
   const run = spawnSync(process.execPath, [join(REPO, 'scripts', 'run-tests.mjs'), ...files, ...last],
-    { cwd: REPO, env: envWith(ci), encoding: 'utf8', timeout: RUN_LIMIT_MS });
+    { cwd: REPO, env: { ...envWith(ci), ...more }, encoding: 'utf8', timeout: RUN_LIMIT_MS });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const seen = readdirSync(dir).filter((f) => f.startsWith('seen-')).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')));
   assert.equal(seen.length, FILES);
@@ -77,7 +77,7 @@ test('runnerArgs moves a caller\'s --test-concurrency ahead of the files, where 
     assert.deepEqual(runnerArgs({ args: ['--watch', 'src/a.test.ts', '--test-concurrency', '9', 'src/b.test.ts'], ci, cores: 12 }),
       ['--test-concurrency=9', '--watch', 'src/a.test.ts', 'src/b.test.ts']);
   }
-  // With no number after it, the option stays where it was for the runner to refuse.
+  // With no number after it, the option stays where it was, and the runner there ignores it.
   assert.deepEqual(runnerArgs({ args: ['src/a.test.ts', '--test-concurrency'], ci: 'true', cores: 12 }), ['src/a.test.ts', '--test-concurrency']);
 });
 
@@ -111,7 +111,13 @@ test('npm test -- --test-concurrency=<n> sets the number of files in progress', 
   assert.ok(Math.max(...seen.map((s) => s.running)) <= 2, JSON.stringify(seen));
 });
 
+// Like the "left alone" cases above, these two can only fail in CI or when this file is run directly.
 test('with CI set, a run keeps the priority it was started at', opts, () => {
   const seen = runFixtures('true');
+  assert.deepEqual(seen.map((s) => s.priority), seen.map(() => os.getPriority()));
+});
+
+test('with TEST_RUN_PRIORITY=normal, a run keeps the priority it was started at', opts, () => {
+  const seen = runFixtures(undefined, [], { TEST_RUN_PRIORITY: 'normal' });
   assert.deepEqual(seen.map((s) => s.priority), seen.map(() => os.getPriority()));
 });

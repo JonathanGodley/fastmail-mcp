@@ -8,7 +8,8 @@
 // spins forever in its drain loop when a file's process stops partway through a report
 // message, holding a core and growing without bound; that loop is synchronous, so no timer
 // inside the runner, `--test-timeout` included, ever fires. The suite takes about two minutes, so
-// ten minutes ends only a run that is stuck.
+// ten minutes usually ends only a run that is stuck; a local run beside heavy work has taken
+// nearly nine.
 //
 // Off Windows, a SIGKILL to this process leaves the run's process group running: look for it
 // before treating the run as gone.

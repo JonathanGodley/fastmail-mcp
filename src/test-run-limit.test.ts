@@ -18,8 +18,9 @@ import { DETACHED, killTree } from '../scripts/kill-tree.mjs';
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_GLOB = 'src/*.test.ts';
 const LIMIT_MS = 3000;
-// Past the limit by far more than tsx's start-up, so only a run nothing ended reaches it.
-const DEADLINE_MS = LIMIT_MS + 30_000;
+// Past the limit by far more than tsx's start-up, so only a run nothing ended reaches it. The
+// inner run is at below normal priority locally, and beside other work it starts slowly.
+const DEADLINE_MS = LIMIT_MS + 100_000;
 
 const FIXTURES = {
   'never-ends.test.mjs': `import { test } from 'node:test';
