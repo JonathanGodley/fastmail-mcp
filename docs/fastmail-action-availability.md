@@ -1115,8 +1115,8 @@ after its save. "Reset" is a line stored `RSVP=TRUE;PARTSTAT=NEEDS-ACTION`, and 
 The organiser's own line stayed accepted in every case on a single event, and each save of one raised
 `SEQUENCE` by one.
 
-A start changes there whenever its zone, clock, date or form does, even at the same moment. Web app,
-2026-12-29, with two invented guests, each save read back over CalDAV:
+Another time zone is a change of start there even at the same moment. Web app, 2026-12-29, with two invented
+guests, each save read back over CalDAV:
 
 | Event | Change | Guests before | Answers |
 | --- | --- | --- | --- |
@@ -1132,10 +1132,13 @@ a single event and on a series. It did not raise `SEQUENCE` beyond what was sent
 `update_calendar_event` resets and keeps the answers in the same cases
 ([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)), with two differences from the first
 table: it refuses the switch to floating time
-([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)), and it does not raise `SEQUENCE` when only the title of a single event changes.
+([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)), and it does not raise `SEQUENCE` when
+only the title of a single event changes.
 
 Not measurable in the app: a start stored in UTC and rewritten in a time zone at the same moment. This server
-keeps the answers there.
+keeps the answers there. Nor is a change of the clock alone at the same moment: a start stored at a clock that
+daylight saving skips, rewritten an hour later. This server resets the answers there, *inferred* from the
+cases above, where what is stored changes though the moment does not.
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
