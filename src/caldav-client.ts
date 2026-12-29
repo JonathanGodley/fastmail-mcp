@@ -1656,7 +1656,7 @@ const keepsStartTime = (rule: CalendarRecurrenceRule | undefined) => rule !== un
 
 /** Two rules of the same parts, in whatever order and with a part left out as good as undefined. */
 function sameRule(a: CalendarRecurrenceRule, b: CalendarRecurrenceRule): boolean {
-  const parts = (rule: CalendarRecurrenceRule) => Object.entries(rule).filter(([, value]) => value !== undefined).map(part => part.join('=')).sort().join(';');
+  const parts = (rule: CalendarRecurrenceRule) => comparisonState(Object.entries(rule).filter(([, value]) => value !== undefined).map(comparisonState).sort());
   return parts(a) === parts(b);
 }
 

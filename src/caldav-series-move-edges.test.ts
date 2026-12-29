@@ -94,6 +94,21 @@ describe('a repeat rule passed back for a series', () => {
       'recurrenceRule "byMonth" is not supported. A new series takes frequency, interval, byDay, and count or until.');
     await refused(ruled(SERIES, 'FREQ=WEEKLY;INTERVAL=2'), { series: true, recurrenceRule: { frequency: 'weeklyinterval=2' } }, 'recurrenceRule.frequency must be daily, weekly, monthly or yearly.');
   });
+
+  describe('is refused where the text of one part spells others of the stored rule', () => {
+    const NOT_A_FREQUENCY = 'recurrenceRule.frequency must be daily, weekly, monthly or yearly.';
+    const FORTNIGHTLY = 'FREQ=WEEKLY;INTERVAL=2';
+    const spelled = { frequency: 'weekly;interval=2' };
+    const cases: Array<[title: string, stored: string, fields: UpdateEventFields, message: string]> = [
+      ['a frequency, for the whole series', FORTNIGHTLY, { series: true, recurrenceRule: spelled }, NOT_A_FREQUENCY],
+      ['a frequency beside a new title', FORTNIGHTLY, { series: true, title: 'New', recurrenceRule: spelled }, NOT_A_FREQUENCY],
+      ['a frequency, from an occurrence on', FORTNIGHTLY, { fromOccurrence: '2027-02-04T09:00:00', recurrenceRule: spelled }, NOT_A_FREQUENCY],
+      ['a count', 'FREQ=WEEKLY;COUNT=8', { series: true, recurrenceRule: { count: '8;frequency=weekly' } }, NOT_A_FREQUENCY],
+      ['one weekday that is two', 'FREQ=WEEKLY;BYDAY=TH,FR', { series: true, recurrenceRule: { ...weekly, byDay: ['thursday,friday'] } },
+        'recurrenceRule.byDay must list weekdays by name, such as "monday", on a weekly rule.'],
+    ];
+    for (const [title, stored, fields, message] of cases) it(title, () => refused(ruled(SERIES, stored), fields, message));
+  });
 });
 
 describe('a series stored in UTC', () => {
