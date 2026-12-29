@@ -139,6 +139,8 @@ const raised = (block: string[], n: number) => {
 /** The same series with no deleted occurrence, so that no one occurrence of it was ever changed. */
 const UNTOUCHED = SERIES.filter(l => !l.startsWith('EXDATE'));
 const FOURTH = '2027-01-28T09:00:00';
+/** Texts that, run on a line each, read the same with "Room 2" moved to the start of the location. */
+const SHIFTED = ['DESCRIPTION:Agenda\\nRoom 2', 'LOCATION:Level 3'];
 
 describe('update_calendar_event occurrence: what is stored', () => {
   it('a title change on an untouched occurrence adds a whole block for it, with the number and stamps the series has', async () => {
@@ -385,6 +387,27 @@ describe('update_calendar_event occurrence: what is stored', () => {
       assert.deepEqual(plan.unchanged, { of: 'occurrence' });
       assert.ok(plan.occurrence);
     }
+  });
+
+  describe('a line moved from the end of the description to the start of the location', () => {
+    const moved = { occurrence: FOURTH, description: 'Agenda', location: 'Room 2\nLevel 3' };
+    /** The series and that occurrence, already edited, so that only a change of its own text raises the number. */
+    const stored = (...lines: string[]) => record([UNTOUCHED, vevent(`RECURRENCE-ID;TZID=${SYDNEY}:20270128T090000`, `DTSTART;TZID=${SYDNEY}:20270128T090000`,
+      'DURATION:PT1H', 'SUMMARY:Mine', 'SEQUENCE:3', ...SHIFTED)].map(block => [...block.slice(0, -1), ...lines, 'END:VEVENT']));
+
+    it('is a change', async () => {
+      const { client, dav } = makeServer(stored(), THURSDAYS);
+      const { unchanged } = await accepted(client.updateCalendarEvent(UID, moved));
+      assert.deepEqual([unchanged, putCount(dav)], [undefined, 1]);
+      const [, block] = eventBlocks(putObject(dav).calendarObject.data as string);
+      assert.deepEqual(['DESCRIPTION', 'LOCATION', 'SEQUENCE'].map(name => property(block, name)), ['DESCRIPTION:Agenda', 'LOCATION:Room 2\\nLevel 3', 'SEQUENCE:4']);
+    });
+
+    it('raises the number and is mailed beside a change of reminders', async () => {
+      const { blocks, result, dav } = await change(stored(`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE:mailto:ann@example.com'), THURSDAYS, { ...moved, reminders: [{ amount: 1, unit: 'hours' }], notify: true });
+      assert.deepEqual([result.scheduling, putObject(dav).headers?.['Scheduling-Enabled'], ...blocks.map(b => property(b, 'SEQUENCE'))],
+        [{ notify: true, source: 'caller', role: 'organised' }, undefined, 'SEQUENCE:4', 'SEQUENCE:4']);
+    });
   });
 
   it('levels blocks that differ at the highest number on any of them', async () => {
@@ -1590,6 +1613,22 @@ describe('two occurrences at one start', () => {
     await assert.rejects(() => client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' }), /Nothing was changed: .* after the write the calendar server does not show the change on it/);
     const offline = makeServer(over, THURSDAYS, { reread: 'fails' });
     assert.match((await accepted(offline.client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' }))).unconfirmed?.failure ?? '', /^Not confirmed: /);
+  });
+
+  it('a write whose block is gone from the record is not confirmed where the series has a line of its location in its description', async () => {
+    const texts = ['DESCRIPTION:Agenda', 'LOCATION:Room 2\\nLevel 3'];
+    const series = [...SERIES.slice(0, -1), ...SHIFTED, 'END:VEVENT'];
+    const mine = at('20270128', '20270128T090000', 'SUMMARY:Mine', 'TRANSP:OPAQUE', 'SEQUENCE:3', ...texts, ...ALARM);
+    // Two others at one start, so that the check reads the record.
+    const over = at('20270211', '20270204T090000', 'SUMMARY:Moved', 'SEQUENCE:3');
+    const { client } = makeServer(record([series, mine, over]), THURSDAYS, {
+      stores: () => record([series, over]),
+      // The listing still has the block.
+      shows: (blocks, puts) => (puts === 0 ? blocks : blocks.map(b => (property(b, 'RECURRENCE-ID') === 'RECURRENCE-ID:20270127T220000Z'
+        ? b.map(l => (l.startsWith('LOCATION:') ? texts[1] : l === SHIFTED[0] ? texts[0] : l)) : b))),
+    });
+    const { unconfirmed } = await accepted(client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'Planning' }));
+    assert.match(unconfirmed?.failure ?? 'taken as done', /the record read back does not hold that occurrence as an edited one/);
   });
 
   it('a write after which the server shows one more at the old start than the rule gives there is undone', async () => {

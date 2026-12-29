@@ -10,11 +10,12 @@ import { spawnSync } from 'node:child_process';
 import {
   copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   EXCLUDED_TESTS, MUTATE_ALL, TEST_HEAP_MB, diffToRanges, isMutable, parseArgs, partition, pruneIncremental, reportOutputs, testFiles,
+  workerCount,
 } from '../scripts/mutation-test.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,6 +46,49 @@ test('parseArgs accepts --all --shard i/n and rejects a bad i/n', () => {
   }
   for (const argv of [['--shard', '1/4'], ['abc', '--shard', '1/4'], ['--all', '--shard'], ['--shard', '1/4', '--all']]) {
     assert.ok('error' in parseArgs(argv), argv.join(' '));
+  }
+});
+
+test('parseArgs accepts --concurrency n after every form', () => {
+  assert.deepEqual(parseArgs(['abc123', '--concurrency', '4']), { commit: 'abc123', concurrency: 4 });
+  assert.deepEqual(parseArgs(['--base', 'main', '--concurrency', '1']), { base: 'main', concurrency: 1 });
+  assert.deepEqual(parseArgs(['--all', '--concurrency', '12']), { all: true, concurrency: 12 });
+  assert.deepEqual(parseArgs(['--all', '--shard', '1/4', '--concurrency', '4']),
+    { all: true, shard: { i: 1, n: 4 }, concurrency: 4 });
+});
+
+test('parseArgs refuses a --concurrency that is not a whole number of 1 or more, naming what it got', () => {
+  const refusal = (argv: string[]) => {
+    const r = parseArgs(argv);
+    return 'error' in r ? r.error : `accepted: ${JSON.stringify(r)}`;
+  };
+  for (const n of ['0', '-1', '1.5', '4x', '1e3', '0x4', ' 4', '50%', 'four', '', '9'.repeat(400)]) {
+    assert.equal(refusal(['HEAD', '--concurrency', n]), `--concurrency takes a whole number, 1 or more, got ${JSON.stringify(n)}`);
+  }
+  assert.equal(refusal(['--all', '--concurrency']), '--concurrency takes a whole number, 1 or more, got nothing');
+});
+
+test('parseArgs refuses --concurrency before, without or repeated after a form', () => {
+  for (const argv of [
+    ['--concurrency', '4'], ['--concurrency', '4', 'HEAD'], ['--base', '--concurrency', '4'],
+    ['--all', '--concurrency', '4', '--shard', '1/4'], ['HEAD', '--concurrency', '4', '--concurrency', '5'],
+    ['a', 'b', '--concurrency', '4'],
+  ]) {
+    assert.ok('error' in parseArgs(argv), argv.join(' '));
+  }
+});
+
+test('workerCount takes the option first, then leaves CI to Stryker, then halves the cores', () => {
+  assert.deepEqual(workerCount({ concurrency: 6, ci: 'true', cores: 4 }), { concurrency: 6, source: '6 (--concurrency)' });
+  assert.deepEqual(workerCount({ concurrency: 6, ci: undefined, cores: 4 }), { concurrency: 6, source: '6 (--concurrency)' });
+  for (const ci of ['true', '1', 'false']) {
+    assert.deepEqual(workerCount({ ci, cores: 16 }), { source: "Stryker's default (CI is set)" });
+  }
+  for (const ci of [undefined, '']) {
+    assert.deepEqual(workerCount({ ci, cores: 16 }), { concurrency: 8, source: '8 (default: half of 16 logical cores)' });
+  }
+  for (const [cores, expected] of [[0, 1], [1, 1], [2, 1], [3, 1], [5, 2], [8, 4]]) {
+    assert.equal(workerCount({ ci: undefined, cores }).concurrency, expected, `${cores} cores`);
   }
 });
 
@@ -329,4 +373,35 @@ test('both diff modes find their lines whatever the user\'s diff.noprefix says',
   const base = run(branch, ['--base', 'main'], noprefix);
   assert.equal(base.status, 2, base.out);
   assert.match(base.out, /No node_modules/);
+});
+
+test('the worker count reaches the config Stryker is started with, and is printed', () => {
+  // A stand-in for Stryker that prints the config file it is given.
+  const stubbed = join(root, 'stubbed');
+  initRepo(stubbed);
+  const core = join(stubbed, 'node_modules', '@stryker-mutator', 'core');
+  mkdirSync(core, { recursive: true });
+  writeFileSync(join(core, 'package.json'), JSON.stringify({ name: '@stryker-mutator/core', bin: { stryker: 'stub.cjs' } }));
+  writeFileSync(join(core, 'stub.cjs'),
+    "console.log('CONFIG ' + JSON.stringify(JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8'))));\n");
+  const start = (args: string[], CI: string) => {
+    const r = run(stubbed, args, { CI });
+    assert.equal(r.status, 0, r.out);
+    const config = /^CONFIG (.*)$/m.exec(r.out);
+    assert.ok(config, r.out);
+    return { out: r.out, config: JSON.parse(config[1]) };
+  };
+
+  const option = start(['--all', '--concurrency', '3'], 'true');
+  assert.equal(option.config.concurrency, 3);
+  assert.match(option.out, /^workers: 3 \(--concurrency\)$/m);
+
+  const half = Math.max(1, Math.floor(availableParallelism() / 2));
+  const local = start(['--all'], '');
+  assert.equal(local.config.concurrency, half);
+  assert.match(local.out, new RegExp(`^workers: ${half} \\(`, 'm'));
+
+  const ci = start(['--all'], 'true');
+  assert.ok(!('concurrency' in ci.config), JSON.stringify(ci.config));
+  assert.match(ci.out, /^workers: Stryker's default/m);
 });

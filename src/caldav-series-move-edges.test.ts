@@ -79,6 +79,22 @@ describe('a repeat rule passed back for a series', () => {
     }
   });
 
+  it('is no change where a number is passed as text, one value as a list, or a list as text', async () => {
+    const cases: Array<[stored: string, recurrenceRule: UpdateEventFields['recurrenceRule']]> = [
+      ['FREQ=MONTHLY;BYMONTHDAY=7', { frequency: 'monthly', byMonthDay: ['7'] }],
+      ['FREQ=MONTHLY;BYMONTHDAY=7', { frequency: 'monthly', byMonthDay: '7' }],
+      ['FREQ=MONTHLY;BYMONTHDAY=7,21', { frequency: 'monthly', byMonthDay: ['7', '21'] }],
+      ['FREQ=MONTHLY;BYMONTHDAY=7,21', { frequency: 'monthly', byMonthDay: '7,21' }],
+      ['FREQ=YEARLY;BYMONTH=1', { frequency: 'yearly', byMonth: 'january' }],
+      ['FREQ=YEARLY;BYMONTH=1,7', { frequency: 'yearly', byMonth: 'january,july' }],
+      ['FREQ=WEEKLY;INTERVAL=2', { frequency: ['weekly'], interval: [2] }],
+    ];
+    for (const [stored, recurrenceRule] of cases) {
+      const { result, writes } = await change(ruled(SERIES, stored), { recurrenceRule });
+      assert.deepEqual([result.unchanged, writes.length], [{ of: 'series' }, 0], JSON.stringify(recurrenceRule));
+    }
+  });
+
   it('replaces a stored one that has no value, or ends too far on to be written', async () => {
     for (const block of [swapped(CAMP, { RRULE: 'RRULE;X-NOTE=1' }), ruled(CAMP, 'FREQ=YEARLY;COUNT=500')]) {
       assert.equal(property((await change(block, { recurrenceRule: { ...weekly, count: 4 } })).sent, 'RRULE'), 'RRULE:FREQ=WEEKLY;COUNT=4');
@@ -93,6 +109,24 @@ describe('a repeat rule passed back for a series', () => {
     await refused(ruled(SERIES, 'FREQ=MONTHLY;BYMONTHDAY=7'), { series: true, recurrenceRule: { frequency: 'monthly', byMonth: ['Day7'] } },
       'recurrenceRule "byMonth" is not supported. A new series takes frequency, interval, byDay, and count or until.');
     await refused(ruled(SERIES, 'FREQ=WEEKLY;INTERVAL=2'), { series: true, recurrenceRule: { frequency: 'weeklyinterval=2' } }, 'recurrenceRule.frequency must be daily, weekly, monthly or yearly.');
+  });
+
+  describe('is refused where the text of one part spells others of the stored rule', () => {
+    const NOT_A_FREQUENCY = 'recurrenceRule.frequency must be daily, weekly, monthly or yearly.';
+    const FORTNIGHTLY = 'FREQ=WEEKLY;INTERVAL=2';
+    const spelled = { frequency: 'weekly;interval=2' };
+    const cases: Array<[title: string, stored: string, fields: UpdateEventFields, message: string]> = [
+      ['a frequency, for the whole series', FORTNIGHTLY, { series: true, recurrenceRule: spelled }, NOT_A_FREQUENCY],
+      ['a frequency beside a new title', FORTNIGHTLY, { series: true, title: 'New', recurrenceRule: spelled }, NOT_A_FREQUENCY],
+      ['a frequency, from an occurrence on', FORTNIGHTLY, { fromOccurrence: '2027-02-04T09:00:00', recurrenceRule: spelled }, NOT_A_FREQUENCY],
+      ['a count', 'FREQ=WEEKLY;COUNT=8', { series: true, recurrenceRule: { count: '8;frequency=weekly' } }, NOT_A_FREQUENCY],
+      ['one weekday that is two', 'FREQ=WEEKLY;BYDAY=TH,FR', { series: true, recurrenceRule: { ...weekly, byDay: ['thursday,friday'] } },
+        'recurrenceRule.byDay must list weekdays by name, such as "monday", on a weekly rule.'],
+      ['the name of a part', FORTNIGHTLY, { series: true, recurrenceRule: { 'frequency=weekly;interval': 2 } }, NOT_A_FREQUENCY],
+      ['an empty entry, by the word null', 'FREQ=YEARLY;RSCALE=NULL', { series: true, title: 'New', recurrenceRule: { frequency: 'yearly', rscale: [null] } },
+        'recurrenceRule "rscale" is not supported. A new series takes frequency, interval, byDay, and count or until.'],
+    ];
+    for (const [title, stored, fields, message] of cases) it(title, () => refused(ruled(SERIES, stored), fields, message));
   });
 });
 

@@ -464,6 +464,15 @@ describe('fromOccurrence: values the event already has', () => {
     await unchanged(COUNTED, { ...shown, recurrenceRule: { frequency: 'weekly', count: 8 } }, 'series');
   });
 
+  it('a line moved from the end of the description to the start of the location is a change', async () => {
+    const stored = inserted(SERIES, 'DESCRIPTION:Agenda\\nRoom 2', 'LOCATION:Level 3');
+    const { client, log, creates } = makeServer(record([stored]), THURSDAYS);
+    const { unchanged: same } = await accepted(client.updateCalendarEvent(UID, { fromOccurrence: FOURTH, description: 'Agenda', location: 'Room 2\nLevel 3' }));
+    assert.deepEqual([same, log], [undefined, ['create', 'update']]);
+    const [later] = eventBlocks(creates[0].iCalString);
+    assert.ok(later.includes('DESCRIPTION:Agenda') && later.includes('LOCATION:Room 2\\nLevel 3'));
+  });
+
   it('goes by the series, and not by an edited occurrence', async () => {
     const own = vevent(at('RECURRENCE-ID', '20270128T090000'), at('DTSTART', '20270128T140000'), 'DURATION:PT1H', 'SUMMARY:own', 'SEQUENCE:3');
     const stored = record([SERIES, own]);

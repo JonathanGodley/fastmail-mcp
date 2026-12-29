@@ -353,6 +353,12 @@ describe('changing who is on a repeating event', () => {
     assert.deepEqual(people(gone.writes[0]), [[ORGANIZER], [ORGANIZER], sorted(ORGANIZER, ANN, 'ATTENDEE:mailto:cat@example.com')]);
   });
 
+  it('a new list of the series does not reach an edited occurrence with one guest whose address holds a line break between the two', async () => {
+    const one = 'ATTENDEE:mailto:ann@example.com%0Abob@example.com';
+    const { writes: [sent] } = await update([inserted(WITH_ANN, BOB), inserted(OWN, ORGANIZER, one)], { series: true, participants: [ann], notify: false });
+    assert.deepEqual(people(sent), [sorted(...PEOPLE), sorted(ORGANIZER, one)]);
+  });
+
   it('the first guests are invited, with this account as organizer on every block', async () => {
     const [organizer, accepted] = [`ORGANIZER;CN=${LOGIN}:mailto:${LOGIN}`, `ATTENDEE;CN=${LOGIN};PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
     const whole = await update([SERIES, OWN], { series: true, participants: [{ ...bob, name: 'Bob' }] });
