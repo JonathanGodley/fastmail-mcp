@@ -38,7 +38,7 @@ function hasDigitsOfName(edited: string[]): boolean {
 }
 
 /**
- * The expansion in the form Fastmail's was measured in: UTC values, no rule, and a RECURRENCE-ID
+ * The expansion in the form Fastmail's was measured in: UTC values, no rule or extra dates, and a RECURRENCE-ID
  * on every block but an unedited first instance. `starts` are the rule's own occurrences. As in
  * the Cyrus source, one thing stands at any instant: an edited block replaces whatever started
  * there, and empties the start it was moved from. One whose start has no zone and the digits its name
@@ -74,7 +74,7 @@ export function expand(data: string, starts: string[], from: number, to: number)
     let inReminder = false;
     const rest = source.slice(1).filter((line) => {
       if (/^(BEGIN|END):VALARM$/.test(line)) inReminder = line.startsWith('BEGIN');
-      return inReminder || without([line], 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'EXDATE', 'RECURRENCE-ID').length > 0;
+      return inReminder || without([line], 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID').length > 0;
     });
     const zone = /TZID=([^:;]+)/.exec(property(source, 'DTSTART')!)?.[1];
     const endMs = start + length(source);

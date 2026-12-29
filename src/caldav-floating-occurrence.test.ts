@@ -88,6 +88,57 @@ describe('a listing of a series with one occurrence on floating time', () => {
     assert.equal(rows.length, 2, JSON.stringify(rows));
   });
 
+  it('loses no row of two stored copies on floating time at one clock', async () => {
+    const copies = [SAME, edited(NAME, 'DTSTART:20270128T130000', 'Second')];
+    assert.deepEqual(await listed(serve([SERIES, ...copies]), '2027-01-28'), [[FOURTH, FOURTH, 'Second', true]]);
+    // With both hidden, the server lists only the series' own.
+    const over = edited(at('RECURRENCE-ID', '20270204T130000'), at('DTSTART', '20270129T000000'), 'Moved');
+    assert.deepEqual(await listed(serve([SERIES, ...copies, over]), '2027-01-28'), [[FOURTH, FOURTH, 'Planning', undefined]]);
+  });
+
+  it('keeps the series\' own where one of two hidden copies is before the window and the other is not', async () => {
+    const copies = [SAME, edited(NAME, 'DTSTART:20270105T130000', 'Second')];
+    const over = edited(at('RECURRENCE-ID', '20270204T130000'), at('DTSTART', '20270129T000000'), 'Moved');
+    const own = vevent('RECURRENCE-ID:20270128T020000Z', 'DTSTART:20270128T020000Z', 'DTEND:20270128T030000Z', 'SUMMARY:Planning');
+    assert.deepEqual(await listed(serve([SERIES, ...copies, over], { shows: all => [...all, own] }), '2027-01-28'), [[FOURTH, FOURTH, 'Planning', undefined]]);
+  });
+
+  it('has the series\' row where the server gives the record as it is stored', async () => {
+    const first = edited(at('RECURRENCE-ID', '20270107T130000'), 'DTSTART:20270107T130000');
+    for (const carries of ['RRULE:FREQ=WEEKLY', at('RDATE', '20270128T130000')]) {
+      const series = SERIES.map(line => (line.startsWith('RRULE') ? carries : line));
+      const rows = await listed(serve([series, first], { shows: () => [series, first] }), '2027-01-07');
+      assert.deepEqual(rows.map(([, , title]) => title).sort(), ['Offsite', 'Planning'], carries);
+    }
+  });
+
+  it('has no row for a long original whose edited one is over before the window', async () => {
+    // 13:00 in New York is 18:00 in UTC, and the server puts the edited one at 13:00 in UTC. It is asked from 14 hours before the window.
+    const newYork = (block: string[]) => block.map(line => line.replace(SYDNEY, 'America/New_York'));
+    const series = newYork(SERIES).map(line => line.replace('PT1H', 'PT12H'));
+    const [same, over] = [SAME, edited(at('RECURRENCE-ID', '20270204T130000'), 'DTSTART:20270128T130000Z', 'Moved')].map(newYork);
+    const titles = async (blocks: string[][], from: string) => (await listed(serve(blocks), from, '2027-01-29T08:00:00Z')).map(([, , title]) => title);
+    assert.deepEqual(await titles([series, same], '2027-01-29T04:30:00Z'), []);
+    const extra = inserted(series, ...newYork([at('RDATE', '20270303T130000')]));
+    assert.deepEqual(await titles([extra, same, over], '2027-01-29T03:00:00Z'), ['Planning']);
+  });
+
+  it('is not of one whose zone has a fault, which has no zone and is not read', async () => {
+    const fault = edited(NAME, 'DTSTART;TZID ="Australia/Sydney":20270128T130000');
+    const server = serve([SERIES, fault]);
+    assert.equal((await listed(server, '2027-01-28')).length, 2);
+    assert.match(await messageOf(server.client.getCalendarEventById(UID, FOURTH)), /its own start cannot be read/);
+  });
+
+  it('takes an empty zone for none', async () => {
+    const empty = edited(NAME, 'DTSTART;TZID=:20270128T130000');
+    assert.deepEqual(await listed(serve([SERIES, empty]), '2027-01-28'), [[FOURTH, FOURTH, 'Offsite', true]]);
+    const { event } = await accepted(serve([SERIES, empty]).client.getCalendarEventById(UID, FOURTH));
+    assert.deepEqual([event.start, event.floating], [FOURTH, true]);
+    const { sent } = await change([SERIES, empty], { occurrence: FOURTH, title: 'New' });
+    assert.deepEqual(sent.map(linesOf), [[NAME, 'DTSTART;TZID=:20270128T130000', HOUR, 'SUMMARY:New']]);
+  });
+
   it('keeps the one row of an occurrence whose clock is its original moment in UTC', async () => {
     const utc = SERIES.map(line => line.replace(at('DTSTART', '20270107T130000'), 'DTSTART:20270107T020000Z'));
     const block = edited('RECURRENCE-ID:20270128T020000Z', 'DTSTART:20270128T020000');
@@ -247,7 +298,7 @@ describe('an occurrence on floating time with another edited one at its clock in
     ['with an occurrence whose start cannot be read', [SERIES, edited(at('RECURRENCE-ID', later), 'DTSTART:20270230T130000')]],
   ] as Array<[string, string[][]]>) {
     it(`keeps the row the server lists for its date in a series ${what}`, async () => {
-      assert.deepEqual(await listed(serve([...blocks, SAME, moved]), '2027-01-28', '2027-01-29'), [[FOURTH, '2027-01-28T02:00:00', 'Planning', true], both[1]]);
+      assert.deepEqual(await listed(serve([...blocks, SAME, moved]), '2027-01-28', '2027-01-29'), [[FOURTH, FOURTH, 'Planning', undefined], both[1]]);
     });
   }
 
@@ -258,6 +309,83 @@ describe('an occurrence on floating time with another edited one at its clock in
       assert.deepEqual((await listed(server, '2027-01-28', '2027-01-29')).map(([name, start]) => [name, start]), [[FOURTH, FOURTH], [FIFTH, '2027-01-29T00:00:00']]);
     });
   }
+});
+
+describe('a write to a hidden occurrence on floating time', () => {
+  const GUESTS = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com'];
+  const INVITED = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:${LOGIN}`];
+  const fifth = (start: string) => edited(at('RECURRENCE-ID', '20270204T130000'), start, 'Moved');
+  const moved = fifth(at('DTSTART', '20270129T000000'));
+  const ZONED = { occurrence: FOURTH, start: FOURTH, end: '2027-01-28T14:00:00', timeZone: SYDNEY };
+
+  for (const [who, people] of [['without guests', []], ['with guests', GUESTS]] as Array<[string, string[]]>) {
+    for (const [what, blocks] of [
+      ['at the clock the series gave it', [SAME, moved]],
+      ['at another clock', [OTHER, fifth(at('DTSTART', '20270129T020000'))]],
+      ['behind a second one on floating time', [SAME, fifth('DTSTART:20270128T130000')]],
+    ] as Array<[string, string[][]]>) {
+      it(`gives it its zone again, ${what}, ${who}`, async () => {
+        const { sent } = await change([SERIES, ...blocks].map(block => inserted(block, ...people)), ZONED);
+        assert.ok(sent.some(block => property(block, 'DTSTART') === at('DTSTART', '20270128T130000')));
+      });
+    }
+  }
+
+  it('deletes it, and sees where the server goes on listing it', async () => {
+    const own = vevent('RECURRENCE-ID:20270128T020000Z', 'DTSTART:20270128T020000Z', 'DTEND:20270128T030000Z', 'SUMMARY:Planning');
+    for (const blocks of [[SERIES, SAME], [SERIES, SAME, moved]]) {
+      const server = serve(blocks, { shows: (all, writes) => (writes === 1 ? [...all, own] : all) });
+      assert.match(await messageOf(server.client.deleteCalendarEvent(UID, FOURTH)), /^Nothing was deleted: .* still lists that occurrence/);
+      assert.equal(server.writes.length, 2);
+    }
+  });
+
+  it('reads as unchanged where one that gave an error was not stored', async () => {
+    const refuses: Options = { onWrite: () => ({ status: 412 }) };
+    for (const call of [
+      (it: Server) => it.client.updateCalendarEvent(UID, ZONED),
+      (it: Server) => it.client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' }),
+      (it: Server) => it.client.deleteCalendarEvent(UID, FOURTH),
+    ]) assert.match(await messageOf(call(serve([SERIES, SAME, moved], refuses))), /the series read as unchanged just afterwards/);
+  });
+
+  const unread = edited(at('RECURRENCE-ID', '20270211T130000'), 'DTSTART:20270230T130000');
+  for (const [what, people, call] of [
+    ['a new title', [], c => c.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' })],
+    ['a new title, with guests', GUESTS, c => c.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' })],
+    ['an answer', INVITED, c => c.respondToCalendarEvent(UID, 'accepted', { occurrence: FOURTH })],
+    ['a decline', INVITED, c => c.deleteCalendarEvent(UID, FOURTH)],
+    ['a free or busy change on an own copy', INVITED, c => c.updateCalendarEvent(UID, { occurrence: FOURTH, transparency: 'free' })],
+    ['a delete', [], c => c.deleteCalendarEvent(UID, FOURTH)],
+    ['a read', [], c => c.getCalendarEventById(UID, FOURTH)],
+  ] as Array<[string, string[], (client: Server['client']) => Promise<unknown>]>) {
+    it(`is refused before ${what} where the occurrence cannot be worked out from the record`, async () => {
+      for (const over of [moved, fifth('DTSTART:20270128T130000')]) {
+        const server = serve([SERIES, SAME, over, unread].map(block => inserted(block, ...people)));
+        assert.match(await messageOf(call(server.client)), /another occurrence of the series is stored at the same start, and the calendar server shows only one of them/);
+        assert.equal(server.writes.length, 0);
+      }
+    });
+  }
+});
+
+describe('an occurrence on floating time whose moment a later one was moved from', () => {
+  // Twice a day in Sydney. 9:00 in UTC on the 10th is 20:00 there, which the block stored later leaves empty.
+  const TWICE = SERIES.map(line => line.replace('T130000', 'T090000').replace('FREQ=WEEKLY', 'FREQ=DAILY;BYHOUR=9,20'));
+  const starts = [...clocks(FIRST, 30, 1, 'T090000'), ...clocks(FIRST, 30, 1, 'T200000')];
+  const float = edited(at('RECURRENCE-ID', '20270110T090000'), 'DTSTART:20270110T090000');
+  const away = edited(at('RECURRENCE-ID', '20270110T200000'), at('DTSTART', '20270110T213000'), 'Moved');
+  const TENTH = '2027-01-10T09:00:00';
+
+  it('is listed, retitled and deleted', async () => {
+    const rows = [[TENTH, TENTH, 'Offsite', true], ['2027-01-10T20:00:00', '2027-01-10T21:30:00', 'Moved', undefined]];
+    assert.deepEqual(await listed(serve([TWICE, float, away], { starts }), '2027-01-10'), rows);
+    const { sent } = await change([TWICE, float, away], { occurrence: TENTH, title: 'New' }, { starts });
+    assert.equal(property(sent[0], 'SUMMARY'), 'SUMMARY:New');
+    const server = serve([TWICE, float, away], { starts });
+    assert.equal((await accepted(server.client.deleteCalendarEvent(UID, TENTH))).occurrence!.failure, undefined);
+    assert.deepEqual(await listed(server, '2027-01-10'), rows.slice(1));
+  });
 });
 
 describe('an occurrence on floating time moved to where another is', () => {
