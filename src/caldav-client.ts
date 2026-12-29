@@ -2672,7 +2672,7 @@ function planWholeSeries(
   const people = changeSeriesPeople(request.people, {
     of: from ? 'fromOccurrence' : 'series', stored: from ? extractVEventBlocks(from.stored) : blocks, others: from && extractVEventBlocks(from.earlier),
     end: after => seriesOver(from ? from.stored : stored, [after.join('\n'), ...(from ? [from.earlier] : [])], configuredZone, request.nowMs),
-  }, blocks, next, blocks.indexOf(master), !from && changesStart(master, block, !endsRepeat), after => (endsRepeat ? after.filter(b => !hasRecurrenceId(b)) : after));
+  }, blocks, next, blocks.indexOf(master), !from && changesStart(master, block), after => (endsRepeat ? after.filter(b => !hasRecurrenceId(b)) : after));
   next = people.next;
   const sharedStarts = !(moves || rule) ? undefined : countSharedStarts(blocks, next, moves ? 'move' : 'rule', request.fromOccurrence ? 'fromOccurrence' : 'series', configuredZone, refuse);
   const raises = endsRepeat || next.some((b, i) => raisesNumber(blocks[i], b));
@@ -8751,17 +8751,17 @@ function unsilencedLine(line: string, isSelf: (key: string) => boolean): { key: 
 }
 
 /**
- * Whether a write gives a block another kind of start, or another moment, or, where there is none
- * to compare, another date or clock. On a block that `repeats` another zone or clock counts at the
- * same moment too, since later occurrences then move.
+ * Whether a write stores a block's start in another zone, or at another clock or date, or in
+ * another form, the same moment included, as the web app counts it. Only a start stored in UTC
+ * keeps its answers at the same moment, since a change of the end alone can put it in a zone.
  */
-function changesStart(was: string, is: string, repeats: boolean): boolean {
+function changesStart(was: string, is: string): boolean {
   const [from, to] = [was, is].map(block => startLineOf(withItsDates(block)));
   if (from === undefined || to === undefined) return from !== to;
   const [stored, written] = [from, to].map(line => `${zoneState(line)}:${describeDateProperty(line).value}`);
   if (stored === written) return false;
   const moment = readOccurrenceKey(to);
-  return repeats || moment === undefined || !sameOccurrence(readOccurrenceKey(from), moment);
+  return describeDateProperty(from).frame !== 'utc' || moment === undefined || !sameOccurrence(readOccurrenceKey(from), moment);
 }
 
 /**
@@ -10586,7 +10586,7 @@ export class CalDAVCalendarClient {
       data = insertBeforeEndVEvent(data, lines.join(lineEnding));
     }
     let answersReset = 0;
-    if (changesStart(originalVevent, extractVEvent(data) ?? '', false)) {
+    if (changesStart(originalVevent, extractVEvent(data) ?? '')) {
       const reset = withAnswersReset(originalVevent, data, isSelf);
       data = reset.data;
       answersReset = reset.answered.size;
@@ -11228,7 +11228,7 @@ export class CalDAVCalendarClient {
     const peopled = changeSeriesPeople(people, {
       of: 'occurrence', stored: [proven.block], others: stored.filter((_, at) => at !== editedAt),
       end: ([after]) => veventEnd(withItsDates(after), configuredZone, this.nowMs()),
-    }, [proven.block], [block], 0, changesStart(proven.block, block, false));
+    }, [proven.block], [block], 0, changesStart(proven.block, block));
     [block] = peopled.next;
     const eventUid = ownUid(obj) || eventId;
     const { username } = this.config;

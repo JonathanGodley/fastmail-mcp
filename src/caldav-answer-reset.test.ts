@@ -101,6 +101,20 @@ describe('a single event whose start changes', () => {
     expectLines(change([SINGLE], { start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00', participants: [ann] }),
       [[`ATTENDEE;CN=${LOGIN};PARTSTAT=ACCEPTED:mailto:${LOGIN}`, 'ATTENDEE;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com']], 'none'));
 
+  it('resets them where the same clock in another time zone is the same moment', async () => {
+    const winter = vevent(at('DTSTART', '20270708T110000'), at('DTEND', '20270708T120000'), 'SUMMARY:Once', 'SEQUENCE:3', ...PEOPLE);
+    const call = change([winter], { start: '2027-07-08T11:00:00', end: '2027-07-08T12:00:00', timeZone: 'Australia/Brisbane' });
+    await expectLines(call, [RESET], 'two');
+    assert.equal(property((await call).sent[0][0], 'DTSTART'), 'DTSTART;TZID=Australia/Brisbane:20270708T110000');
+  });
+
+  it('resets them where another clock in another time zone is the same moment', async () => {
+    const brisbane = vevent('DTSTART;TZID=Australia/Brisbane:20270708T110000', 'DTEND;TZID=Australia/Brisbane:20270708T120000', 'SUMMARY:Once', 'SEQUENCE:3', ...PEOPLE);
+    const call = change([brisbane], { start: '2027-07-08T10:00:00', end: '2027-07-08T11:00:00', timeZone: 'Asia/Tokyo' });
+    await expectLines(call, [RESET], 'two');
+    assert.equal(property((await call).sent[0][0], 'DTSTART'), 'DTSTART;TZID=Asia/Tokyo:20270708T100000');
+  });
+
   it('resets them on a floating event', () =>
     expectLines(change([inserted(FLOATING, ...PEOPLE)], { start: '2027-01-07T09:30:00' }), [RESET], 'two'));
 
@@ -159,6 +173,9 @@ describe('a whole series whose start changes', () => {
 describe('one occurrence whose start changes', () => {
   it('resets the answers on a new block for it, and none on the series', () =>
     expectLines(change([inserted(SERIES, ...PEOPLE)], { occurrence: FOURTH, start: '2027-01-28T10:00:00' }), [KEPT, RESET], 'two'));
+
+  it('resets them on its block alone at the same moment in another time zone', () =>
+    expectLines(change([inserted(SERIES, ...PEOPLE)], { occurrence: FOURTH, start: '2027-01-28T08:00:00', end: '2027-01-28T09:00:00', timeZone: 'Australia/Brisbane' }), [KEPT, RESET], 'two'));
 
   it('resets those on the block it has, and no other\'s', () =>
     expectLines(change([inserted(SERIES, ...PEOPLE), inserted(OWN, ORGANIZER, ME, ANN)], { occurrence: SIXTH, start: '2027-02-11T14:00:00' }), [KEPT, [ME, ANN_RESET]], 'one'));
@@ -225,10 +242,9 @@ describe('answers stay as stored', () => {
   it('when the stored start of a floating event is passed back beside another change', () =>
     expectLines(change([inserted(FLOATING, ...PEOPLE)], { start: '2027-01-07T09:00:00', title: 'New' }), [KEPT], 'none'));
 
-  it('when a single event or one occurrence is given the same moment in another time zone', async () => {
-    await expectLines(change([single(...PEOPLE)], { start: '2027-01-07T08:00:00', end: '2027-01-07T09:00:00', timeZone: 'Australia/Brisbane' }), [KEPT], 'none');
-    await expectLines(change([inserted(SERIES, ...PEOPLE)], { occurrence: FOURTH, start: '2027-01-28T08:00:00', end: '2027-01-28T09:00:00', timeZone: 'Australia/Brisbane' }), [KEPT, KEPT], 'none');
-  });
+  it('when an event stored in UTC is given the same moment in a time zone', () =>
+    expectLines(change([vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'SUMMARY:Once', 'SEQUENCE:3', ...PEOPLE)],
+      { start: '2027-01-07T08:00:00', end: '2027-01-07T09:00:00', timeZone: 'Australia/Brisbane' }), [KEPT], 'none'));
 
   it('when an event stored in UTC gets another end, though its start is then written in a time zone', async () => {
     const utc = vevent('DTSTART:20270106T220000Z', 'DTEND:20270106T230000Z', 'SUMMARY:Once', 'SEQUENCE:3', ...PEOPLE);
