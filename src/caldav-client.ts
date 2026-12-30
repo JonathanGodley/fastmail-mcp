@@ -2275,7 +2275,6 @@ function sharesClock(block: string, start: string, series: OccurrenceSeries, sto
     const isFloating = own === undefined ? series.frame === 'floating' : isOnFloatingTime(own);
     if (isFloating === isOnFloatingTime(block)) return undefined;
     const at = blockStart(shown, false);
-    // The server gives a floating clock as that clock in UTC.
     return at !== undefined && clockOf(displayOccurrence(at, isFloating ? 'UTC' : configuredZone)) === clockOf(start);
   };
 }

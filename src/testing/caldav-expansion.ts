@@ -44,8 +44,8 @@ function hasDigitsOfName(edited: string[]): boolean {
  * the Cyrus source, one thing stands at any instant: an edited block replaces whatever started
  * there, and empties the start it was moved from. One whose start has the digits of its name empties
  * nothing where either of the two has no zone: the series' own stays listed beside it
- * (docs/fastmail-action-availability.md, "One occurrence on floating time"). An end in the second pass of an hour that comes
- * twice is given in the first, as a length of less than nothing where that is before the start
+ * (docs/fastmail-action-availability.md, "One occurrence on floating time"). An end in the second
+ * pass of an hour that comes twice is given in the first, as a length of less than nothing where that is before the start
  * (docs/fastmail-action-availability.md, "An occurrence in an hour that comes twice").
  */
 export function expand(data: string, starts: string[], from: number, to: number): string[][] {

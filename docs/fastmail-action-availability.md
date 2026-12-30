@@ -451,7 +451,8 @@ date and `D-1` the day before.
 
 A range that held the series' own moment and not the edited block's returned the series' own block alone:
 for the Sydney one, a range that began at 00:00 UTC on `D`; for the New York one (one run), a range from
-08:00 to 11:00 UTC on `D`. The web app showed one event for each, at its real moment, and nothing at the series' clock.
+08:00 to 11:00 UTC on `D`. The web app showed one event for each, at its real moment, and nothing at the
+series' clock.
 
 **Derived, not measured.** In the Cyrus source an edited occurrence empties the moment it was made from
 only where its start differs from its name, and where either has no zone the two are compared by their

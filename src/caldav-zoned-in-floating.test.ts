@@ -279,8 +279,6 @@ describe('an occurrence in a time zone, in a series on floating time', () => {
       }
     });
 
-    // The 29th's pair is in the answer read for each of these that starts late enough on the 28th.
-    const next = on(29, zoned(SYDNEY, '20270129T090000'), 'Next');
     for (const [what, blocks, move] of [
       ['at another clock', [on(28, zoned('Asia/Tokyo', '20270128T070000'))]],
       ['in a zone at UTC that day', [on(28, zoned('Europe/London'))]],
@@ -297,7 +295,9 @@ describe('an occurrence in a time zone, in a series on floating time', () => {
     }
 
     it('leaves one to be deleted whose neighbour the server lists the series\' own for', async () => {
+      // At 20:00 UTC on the 28th, near enough to the 29th's two blocks for both to be in the answer read.
       const late = on(28, zoned('Asia/Tokyo', '20270129T050000'));
+      const next = on(29, zoned(SYDNEY, '20270129T090000'), 'Next');
       const server = serve([DAILY, late, next, unread]);
       assert.equal(await told(server.client.deleteCalendarEvent(UID, TARGET)), 'done');
       assert.equal(server.writes.length, 1);
