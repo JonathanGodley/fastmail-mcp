@@ -1090,18 +1090,22 @@ interface Leftover {
   starts: number[];
 }
 
+const isStartIn = (ms: number, range: { start: string; end: string }) => ms >= Date.parse(range.start) && ms < Date.parse(range.end);
+
 /**
  * The blocks in an answer of the server's expansion that are the series' own, at the original
  * moment of an occurrence stored on floating time in a series that is not, or in a time zone in a
  * series on floating time (docs/fastmail-action-availability.md, "One occurrence on floating time").
- * None is a block that still carries its rule or extra dates, which stands for more than one date, or,
- * where no edited copy's start can be read, one with no other beside it: it may be the edited one.
+ * None is a block that still carries its rule or extra dates, which stands for more than one date. Nor,
+ * in a series on floating time, is one with no other beside it where no edited copy's start can be read,
+ * or one starts in the `range` asked for with nothing listed there: it may be the edited one.
  */
-function leftoversIn(answer: string[], record: string): Leftover[] {
+function leftoversIn(answer: string[], record: string, range: { start: string; end: string }): Leftover[] {
   const blocks = extractVEventBlocks(record);
   const series = blocks.find(block => !hasRecurrenceId(block));
   if (series === undefined) return [];
-  const isOtherwise = isOnFloatingTime(series) ? isInNamedZone : isOnFloatingTime;
+  const isFloating = isOnFloatingTime(series);
+  const isOtherwise = isFloating ? isInNamedZone : isOnFloatingTime;
   if (!blocks.some(isOtherwise)) return [];
   const edited = new Map<string | undefined, string[]>();
   for (const block of blocks.filter(hasRecurrenceId)) {
@@ -1114,11 +1118,14 @@ function leftoversIn(answer: string[], record: string): Leftover[] {
     return { block, name: key && occurrenceMapKey(key), original: placed(key), start: placed(placedKey(parseAllICalProperties(block, 'DTSTART')[0] ?? '')) };
   });
   const elsewhere = new Set(shown.filter(({ start, original }) => start !== original).map(({ name }) => name));
+  const taken = new Set(shown.map(({ start }) => start));
+  const isMissing = (start: number) => isStartIn(start, range) && !taken.has(start);
   return shown.flatMap(({ block, name, original, start }, at): Leftover[] => {
     const own = edited.get(name);
     if (!own?.some(isOtherwise) || start !== original) return [];
     const starts = own.map(of => placed(expandedStart(of, true)));
-    if (starts.includes(original) || (starts.every(Number.isNaN) && !elsewhere.has(name))) return [];
+    if (starts.includes(original)) return [];
+    if (isFloating && !elsewhere.has(name) && (starts.every(Number.isNaN) || starts.some(isMissing))) return [];
     if (hasICalProperty(block, 'RRULE') || hasICalProperty(block, 'RDATE')) return [];
     return [{ at, name: name!, isBesideEdited: elsewhere.has(name), starts }];
   });
@@ -6915,10 +6922,9 @@ async function readStoredRecords(
  * which the server was asked for. The edited block can be on either side of the leftover, by its zone.
  */
 function sortedLeftovers(blocks: string[], record: string, configuredZone: string, range: { start: string; end: string }): { dropped: Set<number>; all: Set<string> } {
-  const leftovers = leftoversIn(blocks, record);
+  const leftovers = leftoversIn(blocks, record, range);
   const hidden = new Set(leftovers.length === 0 ? [] : hiddenOccurrences(record, configuredZone).map(({ key }) => key));
-  const isOutside = (start: number) => start < Date.parse(range.start) || start >= Date.parse(range.end);
-  const isKept = ({ isBesideEdited, name, starts }: Leftover) => !isBesideEdited && !hidden.has(name) && !starts.every(isOutside);
+  const isKept = ({ isBesideEdited, name, starts }: Leftover) => !isBesideEdited && !hidden.has(name) && starts.some(start => Number.isNaN(start) || isStartIn(start, range));
   return {
     dropped: new Set(leftovers.filter(of => !isKept(of)).map(({ at }) => at)),
     all: new Set(leftovers.map(({ at }) => blocks[at])),
@@ -11245,12 +11251,12 @@ export class CalDAVCalendarClient {
       if ('unusable' in expanded) return expanded;
       if ('absent' in expanded) continue;
       const answered = new Set<string>();
-      if (mayReread && either.some(of => leftoversIn(expanded.blocks, of).length > 0)) {
+      if (mayReread && either.some(of => leftoversIn(expanded.blocks, of, window).length > 0)) {
         held = await mayReread('which occurrences have been edited');
         if ('unusable' in held) return held;
         mayReread = undefined;
       }
-      const leftBeside = new Set(leftoversIn(expanded.blocks, held.record).map(({ at }) => at));
+      const leftBeside = new Set(leftoversIn(expanded.blocks, held.record, window).map(({ at }) => at));
       for (const [at, given] of expanded.blocks.entries()) {
         const occurrence = expandedOccurrenceKey(given)!;
         if (!hasRecurrenceId(given) && !sameOccurrence(occurrence, seriesStart)) {

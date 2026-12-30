@@ -82,6 +82,12 @@ describe('a listing of a series on floating time with one occurrence in a time z
     assert.deepEqual(await listed(serve([DAILY, WEST]), TARGET, '2027-01-28T10:00:00'), []);
   });
 
+  it('has no row for a long original, still on in a window that begins after the edited one is over', async () => {
+    // The edited one ends at 23:00 UTC on the 27th, 14 hours before the window, and the series' own at 21:00 UTC on the 28th.
+    const long = DAILY.map(line => line.replace('PT1H', 'PT12H'));
+    assert.deepEqual(await listed(serve([long, EAST]), '2027-01-28T13:00:00Z', '2027-01-28T14:00:00Z'), []);
+  });
+
   it('has one row for the first occurrence, whose series\' own block has no name', async () => {
     const first = on(7, zoned(SYDNEY, '20270107T090000'));
     assert.deepEqual(await listed(serve([DAILY, first]), '2027-01-07'), [['2027-01-07T09:00:00', '2027-01-07T09:00:00', 'Offsite', undefined]]);
