@@ -1353,9 +1353,9 @@ enumerated — only that `/dav/` does, and that two root paths do not.
 
 ## The platform: what a task collection declares
 
-This server tells a task collection from an event calendar by its display name alone
-(`DEFAULT_TASK_CALENDAR_NAME`); #197 asks whether the collection's declared component set would be
-the better signal.
+The calendar tools tell a task collection from an event calendar by the component set it declares:
+they offer a collection only when it declares no set or one that includes `VEVENT` (#197). They also
+hide a collection named `DEFAULT_TASK_CALENDAR_NAME`, whatever it declares.
 
 **Measured on 16 November 2026** by `scripts/probes/calendar-component-set.probe.mjs` — raw
 `PROPFIND` over bare `fetch`, one account, read-only. Every calendar collection in the calendar home

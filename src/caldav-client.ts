@@ -7379,9 +7379,14 @@ export function unwrapDisplayName(raw: unknown): string | undefined {
   return undefined;
 }
 
-/** The calendars a caller is able to name, which is the only set worth listing back at them. */
+/**
+ * The collections the event tools read, write and name: not one that declares a component set
+ * without events (a task list), nor the one hidden by name. A collection that declares no set is
+ * kept, since CalDAV lets it hold any component, events included.
+ */
 function selectableCalendars(calendars: DAVCalendar[]): DAVCalendar[] {
-  return calendars.filter(c => unwrapDisplayName(c.displayName) !== HIDDEN_TASK_CALENDAR_NAME);
+  return calendars.filter(({ displayName, components }) =>
+    unwrapDisplayName(displayName) !== HIDDEN_TASK_CALENDAR_NAME && (!components?.length || components.includes('VEVENT')));
 }
 
 /**

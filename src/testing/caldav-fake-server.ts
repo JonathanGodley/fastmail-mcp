@@ -4,7 +4,7 @@
 // Every value here is synthetic: hosts under `.invalid`, invented UIDs and paths.
 
 import { mock } from 'node:test';
-import { calendarMultiGet, fetchCalendarObjects } from 'tsdav';
+import { calendarMultiGet, fetchCalendarObjects, fetchCalendars } from 'tsdav';
 import { makeMockDAVClient } from './caldav-mock.js';
 
 /**
@@ -34,10 +34,25 @@ export interface FakeResource {
   rawData?: string;
 }
 
+/** A calendar collection as the home lists it. */
+export interface FakeCollection {
+  /** Absolute url. */
+  href: string;
+  displayName: string;
+  /** What it declares it can hold; no component set in the answer when absent. */
+  components?: string[];
+}
+
+/** The calendar home, by absolute url, and what it lists. */
+export interface FakeHome {
+  href: string;
+  collections: FakeCollection[];
+}
+
 export interface FakeRequest {
   /** The request url, which for a REPORT is the calendar's url. */
   url: string;
-  kind: 'query' | 'multiget';
+  kind: 'query' | 'multiget' | 'propfind';
   /** The UID text-match of a UID query. */
   uid?: string;
   /** Whether a query asked for calendar-data expanded over a time range. */
@@ -62,6 +77,7 @@ export interface FakeCalDAVServer {
   fetch: typeof globalThis.fetch;
   /** Every request the server received, in order. */
   requests: FakeRequest[];
+  home?: FakeHome;
 }
 
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
@@ -114,17 +130,32 @@ function answerWithData(path: string, o: FakeResource, mode: FakeAnswerMode, dat
   return r + '</d:response>';
 }
 
+/** What a home answers a Depth 1 PROPFIND with: itself, then each collection. */
+function homeListing(home: FakeHome): string {
+  const path = (href: string) => xmlEscape(new URL(href).pathname);
+  const componentSet = (names: string[]) => {
+    const comps = names.map(name => `<c:comp name="${name}"/>`).join('');
+    return `<c:supported-calendar-component-set>${comps}</c:supported-calendar-component-set>`;
+  };
+  return resp(path(home.href), '<d:resourcetype><d:collection/></d:resourcetype>') + home.collections.map(c => resp(path(c.href),
+    `<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>${xmlEscape(c.displayName)}</d:displayname>`
+    + (c.components ? componentSet(c.components) : ''),
+  )).join('');
+}
+
 /**
  * A fake server over `store`, keyed by calendar url. A UID query answers each resource whose
  * stored UID matches case-insensitively, as Fastmail does; a query without a UID answers every
  * resource in the calendar whatever its time range, with data when it asked for expand. A
- * multiget answers each href asked for, or a 404 response for an unknown one.
+ * multiget answers each href asked for, or a 404 response for an unknown one. With `home`, a
+ * PROPFIND of its url lists it, and one of a collection in it names nothing.
  *
  * `override(request, n)`, where `n` counts requests from 0, replaces the answer to that request.
  */
 export function makeFakeCalDAVServer(
   store: Record<string, FakeResource[]>,
   override?: (request: FakeRequest, n: number) => FakeOverride | undefined,
+  home?: FakeHome,
 ): FakeCalDAVServer {
   const requests: FakeRequest[] = [];
   // Resources the last UID query matched, so the multiget it starts answers in `query` mode.
@@ -168,6 +199,9 @@ export function makeFakeCalDAVServer(
         viaQuery.delete(o);
         out.push(answerWithData(h, o, mode, o.data));
       }
+    } else if (home && init?.method === 'PROPFIND' && [home, ...home.collections].some(c => c.href === url)) {
+      request = { url, kind: 'propfind', expand: false, hrefs: [] };
+      if (url === home.href) out.push(homeListing(home));
     } else {
       throw new Error(`fake CalDAV server: unexpected request to ${url}`);
     }
@@ -185,14 +219,15 @@ export function makeFakeCalDAVServer(
     Object.defineProperty(response, 'url', { value: url });
     return response;
   };
-  return { fetch: fetch as typeof globalThis.fetch, requests };
+  return { fetch: fetch as typeof globalThis.fetch, requests, home };
 }
 
 /**
  * A DAVClient stand-in whose reads are tsdav's real `fetchCalendarObjects` and
  * `calendarMultiGet` against `server`. The server is the client's `fetchOverride`, and each read
  * merges the caller's params over it exactly as DAVClient's own methods do, so a `fetch` the
- * production code passes per call still wins.
+ * production code passes per call still wins. Discovery answers `calendars`, unless the server has
+ * a `home`: then it is tsdav's real `fetchCalendars` over that listing, and `calendars` is not read.
  */
 export function makeFakeServerDAVClient<Calendar, Rest extends object & { login?: never; fetchCalendars?: never }>(
   calendars: Calendar[],
@@ -200,7 +235,7 @@ export function makeFakeServerDAVClient<Calendar, Rest extends object & { login?
   rest: Rest,
 ) {
   const fetchOverride = server.fetch;
-  return makeMockDAVClient(calendars, {
+  const client = makeMockDAVClient(calendars, {
     fetchOverride,
     fetchCalendarObjects: mock.fn(async (p: Parameters<typeof fetchCalendarObjects>[0]) =>
       fetchCalendarObjects({ fetch: fetchOverride, ...p })),
@@ -208,4 +243,13 @@ export function makeFakeServerDAVClient<Calendar, Rest extends object & { login?
       calendarMultiGet({ fetch: fetchOverride, ...p })),
     ...rest,
   });
+  if (server.home) {
+    const url = server.home.href;
+    const account = { accountType: 'caldav' as const, serverUrl: url, rootUrl: url, principalUrl: url, homeUrl: url };
+    Object.assign(client, {
+      account,
+      fetchCalendars: mock.fn(async (p: Parameters<typeof fetchCalendars>[0]) => fetchCalendars({ fetch: fetchOverride, account, ...p })),
+    });
+  }
+  return client;
 }

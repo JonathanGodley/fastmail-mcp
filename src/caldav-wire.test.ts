@@ -809,6 +809,25 @@ describe('a listed row learns its zone from the stored record, through tsdav (#2
   });
 });
 
+describe('the calendar home as the library lists it (#197)', () => {
+  it('gives list_calendars the event calendar and not the collection that declares tasks only', async () => {
+    const TASKS = `${ORIGIN}/dav/calendars/user/probe/reminders/`;
+    const server = makeFakeCalDAVServer({}, undefined, {
+      href: `${ORIGIN}/dav/calendars/user/probe/`,
+      collections: [
+        { href: PERSONAL, displayName: 'Personal', components: ['VEVENT'] },
+        { href: TASKS, displayName: 'Reminders', components: ['VTODO'] },
+      ],
+    });
+    const client = new CalDAVCalendarClient({ username: 'test', password: 'test' });
+    (client as any).client = makeFakeServerDAVClient([], server, {});
+    const { calendars } = await client.getCalendars();
+    // The library asks each collection it keeps for its reports, so it kept the task list.
+    assert.ok(server.requests.some(r => r.url === TASKS), 'the library kept the task list');
+    assert.deepEqual(calendars.map(c => [c.displayName, c.url]), [['Personal', PERSONAL]]);
+  });
+});
+
 describe('the record a write hands back (#146)', () => {
   it('is the stored bytes, its final line ending included, which the library\'s read trims', async () => {
     const master = ['DTSTART:20260401T100000Z', 'DTEND:20260401T110000Z', 'RRULE:FREQ=DAILY'];
