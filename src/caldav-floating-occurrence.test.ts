@@ -410,6 +410,8 @@ describe('a write to a hidden occurrence on floating time', () => {
 });
 
 describe('a series with one on floating time and one whose start cannot be read', () => {
+  const GUESTS = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com'];
+  const PEOPLE: Array<[string, string[]]> = [['without guests', []], ['with guests', GUESTS]];
   const unread = edited(at('RECURRENCE-ID', '20270216T130000'), 'DTSTART:20270230T130000');
   const options = { starts: DAYS };
   const told = (call: Promise<{ unconfirmed?: { failure: string }; occurrence?: { failure?: string } }>) =>
@@ -445,6 +447,62 @@ describe('a series with one on floating time and one whose start cannot be read'
     const { client } = serve([DAILY, SAME], { ...options, onRead: writes => (writes.length > 0 ? { body: multistatus('') } : undefined) });
     assert.match(await told(client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' })),
       /^Not confirmed: .* was written, but the read that would show which occurrences are on floating time did not return the event, /);
+  });
+
+  // 2:00 in UTC is 13:00 in Sydney, where the 11th's is.
+  const TWELFTH = '2027-01-12T13:00:00';
+  const hiding = edited(at('RECURRENCE-ID', '20270112T130000'), 'DTSTART:20270111T020000');
+  const LEAVES: Array<[string, (client: Server['client'], occurrence?: string) => Promise<any>]> = [
+    ['a move', (c, occurrence = TWELFTH) => c.updateCalendarEvent(UID, { occurrence, start: '2027-01-12T18:00:00' })],
+    ['a delete', (c, occurrence = TWELFTH) => c.deleteCalendarEvent(UID, occurrence)],
+  ];
+  for (const [who, people] of PEOPLE) for (const [what, call] of LEAVES) {
+    const blocks = [DAILY, hiding].map(block => inserted(block, ...people));
+    it(`is refused before ${what} that would uncover another, ${who}`, async () => {
+      const server = serve([...blocks, inserted(unread, ...people)], options);
+      assert.match(await told(call(server.client)), /cannot be (changed|deleted) here: the calendar server puts it and another occurrence .* Nothing was (changed|deleted)\.$/);
+      assert.equal(server.writes.length, 0);
+      const readable = serve(blocks, options);
+      assert.equal(await told(call(readable.client)), 'done');
+    });
+  }
+
+  it('is refused before them where the other is an edited one, in London, and in a preview', async () => {
+    const third = edited(at('RECURRENCE-ID', '20270113T130000'), at('DTSTART', '20270111T130000'), 'Third');
+    const says = /cannot be (changed|deleted) here: .* beside the edited occurrence of 2027-02-16T(13|00):00:00, whose start cannot be read\. Give that one a start in Fastmail first\./;
+    const unsteppable = DAILY.map(line => line.replace('FREQ=DAILY', 'FREQ=DAILY;WKST=SU'));
+    for (const [, call] of LEAVES) {
+      for (const series of [DAILY, unsteppable]) assert.match(await told(call(serve([series, third, hiding, unread], options).client)), says);
+      const london = [DAILY, edited(at('RECURRENCE-ID', '20270112T130000'), 'DTSTART:20270202T130000'), unread].map(block => block.map(line => line.replace(SYDNEY, 'Europe/London')));
+      assert.match(await told(call(serve(london, options).client, '2027-01-12T13:00:00Z')), /cannot be (changed|deleted) here: the calendar server puts it/);
+    }
+    const { client } = serve([DAILY, hiding, unread], options);
+    assert.match(await messageOf(client.planCalendarUpdate(UID, { occurrence: TWELFTH, start: '2027-01-12T18:00:00' })), says);
+    assert.match(await messageOf(client.planCalendarDelete(UID, undefined, undefined, TWELFTH)), says);
+  });
+
+  it('is changed where it stays at that moment, and moved or deleted where it hides none, or only one the rule cannot be stepped to', async () => {
+    const zone = { start: '2027-01-11T13:00:00', end: '2027-01-11T14:00:00', timeZone: SYDNEY };
+    for (const fields of [{ title: 'New' }, zone]) await change([DAILY, hiding, unread], { occurrence: TWELFTH, ...fields }, options);
+    const alone = edited(at('RECURRENCE-ID', '20270112T130000'), 'DTSTART:20270111T030000');
+    const unsteppable = DAILY.map(line => line.replace('FREQ=DAILY', 'FREQ=DAILY;WKST=SU'));
+    for (const [, call] of LEAVES) for (const blocks of [[DAILY, alone], [unsteppable, hiding]]) {
+      assert.equal(await told(call(serve([...blocks, unread], options).client)), 'done');
+    }
+  });
+
+  it('is listed and read there', async () => {
+    const server = serve([DAILY, hiding, unread], options);
+    assert.deepEqual(await listed(server, '2027-01-11', '2027-01-12'), [[TWELFTH, '2027-01-11T02:00:00', 'Offsite', true]]);
+    assert.equal((await server.client.getCalendarEventById(UID, TWELFTH)).event.start, '2027-01-11T02:00:00');
+  });
+
+  it('leaves one in a zone, and one of a series on floating time, to the check after the write', async () => {
+    const zoned = edited(at('RECURRENCE-ID', '20270112T130000'), at('DTSTART', '20270111T130000'));
+    const floating = [DAILY, zoned, unread].map(block => block.map(line => line.replace(`;TZID=${SYDNEY}`, '')));
+    for (const blocks of [[DAILY, zoned, unread], floating]) for (const [, call] of LEAVES) {
+      assert.match(await told(call(serve(blocks, options).client)), /The series was put back as it was\.$/);
+    }
   });
 });
 

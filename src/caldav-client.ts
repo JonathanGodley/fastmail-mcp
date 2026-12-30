@@ -2216,6 +2216,22 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
   });
 }
 
+/** The edited occurrence whose start cannot be read, which stops every hidden one from being worked out, whatever the rule. */
+const unreadStart = (blocks: string[]) => blocks.find(block => hasRecurrenceId(block) && expandedStart(block, true) === undefined);
+
+/**
+ * Refuses to delete an occurrence on floating time in a series that is not, or to move it to `to`, where that
+ * would uncover one that could not be worked out beforehand, and so would read as another one changed.
+ */
+function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series, currentStart }: ProvenOccurrence, configuredZone: string, to?: OccurrenceKey): void {
+  if (editedAt === undefined || series.frame === 'floating' || !isOnFloatingTime(blocks[editedAt]) || startsTogether(currentStart, to)) return;
+  const unread = unreadStart(blocks);
+  // Where the rule cannot be stepped the check after the write allows for its own occurrence there.
+  if (unread === undefined || !hiddenStarts(blocks, configuredZone).some(({ at, why }) => at === editedAt && why !== 'unchecked')) return;
+  throw occurrenceSeriesRefusal(action, title, 'the calendar server puts it and another occurrence of the series at one moment and shows only this one, '
+    + `and the other cannot be worked out beside the edited occurrence of ${shownName(unread, configuredZone)}, whose start cannot be read. Give that one a start in Fastmail first`);
+}
+
 /** The clock of a start as it is shown: a date's is midnight, and one in the second pass of a repeated hour is shown with its offset. */
 const clockOf = (shown: string) => (shown.length === 10 ? `${shown}T00:00:00` : shown.slice(0, 19));
 
@@ -11406,6 +11422,7 @@ export class CalDAVCalendarClient {
 
     const newStart = blockStart(block, true)!;
     const shownNewStart = displayStart(newStart, block, configuredZone);
+    refuseUncovering('update', title, stored, proven, configuredZone, newStart);
     if (startSide) {
       const nameAt = (all: string[]) => (at: number) => parseAllICalProperties(all[at], 'RECURRENCE-ID')[0];
       const was = unlistedInAnyOrder(stored, configuredZone).map(nameAt(stored));
@@ -11433,8 +11450,7 @@ export class CalDAVCalendarClient {
       const told = others.filter(([key, shown]) => onOneClock(key, shown) ?? sharing.includes(key)).map(([key]) => key);
       sharesStart = told.length > 0;
       if ([...sharing, targetKey].filter(key => !recovered.has(key)).length > 1) {
-        // One with no start stops every hidden occurrence from being worked out, whatever the rule.
-        const unread = extractVEventBlocks(data).find(b => hasRecurrenceId(b) && expandedStart(b, true) === undefined);
+        const unread = unreadStart(extractVEventBlocks(data));
         const cause = unread === undefined ? 'the repeat rule is not one this server can work the other out from'
           : `the other cannot be worked out beside the edited occurrence of ${shownName(unread, configuredZone)}, whose start cannot be read`;
         throw new InvalidInputError(
@@ -12330,6 +12346,7 @@ export class CalDAVCalendarClient {
     if (gate.isReceived) return this.declineOccurrence(client, match, eventId, occurrence, notify, gate.own!, dryRun, brokenCollections);
     const proven = await this.proveOccurrence(client, match, occurrence, 'delete', eventId, configuredZone);
     const { resolved, series, editedAt, currentStart, block, master } = proven;
+    refuseUncovering('delete', title, extractVEventBlocks(previousICalendar), proven, configuredZone);
     const people = await this.seriesPeopleRequest(client, match, eventId, gate.own, notify);
     // The exclusion goes on the series, so each guest of it is reached, on this occurrence or not.
     const mail = seriesDeleteMail(people, {
