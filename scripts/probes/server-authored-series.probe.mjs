@@ -35,9 +35,12 @@
 //           and the floating one (measured 2026-12-29). What the two tools gave for one is in README.md.
 //           The lookup behind get_calendar_event asks every calendar in the account, not only this one.
 //   retitle Whether update_calendar_event's change of one occurrence stored on a floating clock, in a series
-//           stored in a time zone, is stored by the real server and reads back (#337).
+//           stored in a time zone, is stored by the real server and reads back (#337). It puts the title back
+//           but not the whole record: both writes can raise the event's revision number and its stamps, which
+//           stay raised, and no check looks at them.
 //
-// Usage (via the token launcher; `npm run build` first):
+// Usage (via the token launcher; `npm run build` first, since no phase checks that this checkout's
+// `dist/index.js` is newer than its `src/`):
 //
 //   python scripts/probes/run-probe.py server-authored-series.probe.mjs <phase> [calendarName]
 //
@@ -154,6 +157,7 @@ if (SENDS_MAIL && process.argv[3] !== MAIL_CONFIRMATION) {
   if (MODE === 'retitle') {
     console.error(`      It would add ${JSON.stringify(RETITLE_SUFFIX)} to the title of the one occurrence on floating time that day, read it back,`);
     console.error('      then put the title back and read it again: two update_calendar_event calls, each of which can mail that occurrence\'s guests.');
+    console.error('      Run `npm run build` first: whether the build is newer than src/ is not checked.');
   }
   process.exit(1);
 }
@@ -3809,7 +3813,8 @@ async function readEvent(client, row, occurrence) {
   return undefined;
 }
 
-/** The day as it stands, with the one occurrence to retitle; undefined, having said why, when there is not exactly one. */
+/** The day as it stands, with the one occurrence to retitle; undefined, having said why, when there is not exactly one or
+ *  its title could not be put back. */
 async function findRetitled(client, calendarUrl) {
   const rows = await rowsListed(client, calendarUrl, RETITLE_DAY, RETITLE_DAY);
   if (rows === undefined) return undefined;
@@ -3826,8 +3831,16 @@ async function findRetitled(client, calendarUrl) {
   const [row] = found;
   const isClean = !row.title.endsWith(RETITLE_SUFFIX);
   check('its title is not one a stopped run left', isClean, isClean ? '' : `take ${JSON.stringify(RETITLE_SUFFIX)} off it first`);
+  // The title to put back must be the stored one: a listing shows "Untitled" for none, and trims the rest.
+  const stored = recordBlocks((await readRecord(row)).text).filter((block) => {
+    const start = prop(block, 'DTSTART');
+    return isOccurrence(block) && start !== undefined && formOf(start) === 'floating' && occurrenceNamed(start) === row.start;
+  }).map(titleOf);
+  const canPutBack = stored.length === 1 && stored[0] !== '' && stored[0] === stored[0].trim() && stored[0] === row.title;
+  check('the stored occurrence has a title, with no space at either end, and the row shows it', canPutBack,
+    canPutBack ? '' : `so it could not be put back as stored; ${stored.length} stored occurrence(s) start on that floating clock`);
   const read = await readEvent(client, row, row.recurrenceId);
-  if (!isClean || read === undefined) return undefined;
+  if (!isClean || !canPutBack || read === undefined) return undefined;
   console.log(`  ${shownRead(read)}`);
   const isSame = ['title', 'start', 'end', 'floating'].every(name => read[name] === row[name]);
   check('get_calendar_event gives the title, start, end and floating of the row', isSame);
