@@ -10,7 +10,7 @@ import { CalDAVCalendarClient, SeriesWriteError, readCalendarObjects } from './c
 import { setDefaultTimezone } from './email-formatter.js';
 import { buildUnusableCopiesNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
 import { readTask } from './task-record.js';
-import { completeTaskTool, deleteTaskTool, updateTaskTool } from './task-tools.js';
+import { completeTaskTool, createTaskTool, deleteTaskTool, updateTaskTool } from './task-tools.js';
 import {
   dataProp,
   etagProp,
@@ -1020,13 +1020,57 @@ describe('the task calls on the wire (#197)', () => {
     assert.deepEqual(server.requests.at(-1)!.hrefs, [outside]);
   });
 
-  it('a write answered with a list of results is not taken as done', async () => {
-    const refused = `<d:response><d:href>/dav/calendars/user/probe/reminders/t.ics</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response>`;
-    const { client } = taskSetup(r => (r.kind === 'put' || r.kind === 'delete' ? { status: 207, body: multistatus(refused) } : undefined));
-    const { task: read } = await client.findTask('t@fm');
-    await assert.rejects(client.replaceTask(read, task('t@fm')), /change the task: the server answered with a list of results \(207\).* Nothing was changed\.$/);
-    await assert.rejects(client.deleteTask(read), /delete the task: .*\(207\).* It was not deleted\.$/);
-    await assert.rejects(client.createTask(read.list, 'n@fm', task('n@fm')), /store the task: .*\(207\).* Nothing was stored\.$/);
+  it('a task answered under another spelling of the address asked for is found, and written where it was answered', async () => {
+    for (const [asked, answered] of [
+      ['t@fm', 't%40fm'], ['t%40fm', 't@fm'], ['t~1', 't%7e1'], ['t+1', 't%2B1'], ['t%2f1', 't%2F1'],
+    ]) {
+      const href = `${REMINDERS}${answered}`;
+      const { client, server, store } = taskSetup(r => (r.kind === 'multiget'
+        ? { body: multistatus(resp(new URL(href).pathname, etagProp('"t1"') + dataProp(task('t1')))) } : undefined));
+      store[REMINDERS] = [{ href, data: task('t1'), etag: '"t1"' }];
+      assert.equal(await foundAt(client, `${REMINDERS}${asked}`), href);
+      await deleteTaskTool({ taskId: `${REMINDERS}${asked}` }, client);
+      assert.deepEqual([sent(server.requests), store[REMINDERS]], [[`delete ${href}`], []]);
+    }
+  });
+
+  it('an encoded slash or a last slash makes another address, and nothing is written', async () => {
+    for (const [asked, answered] of [['a%2Fb', 'a/b'], ['a/b', 'a%2Fb'], ['t.ics', 't.ics/'], ['t.ics', '']]) {
+      const { client, server } = taskSetup(r => (r.kind === 'multiget'
+        ? { body: multistatus(resp(new URL(`${REMINDERS}${answered}`).pathname, etagProp('"t1"') + dataProp(task('t1')))) } : undefined));
+      await assert.rejects(deleteTaskTool({ taskId: `${REMINDERS}${asked}` }, client), /with an address it was not asked for, so nothing was changed/, `${asked} answered as ${answered}`);
+      assert.deepEqual(sent(server.requests), []);
+    }
+  });
+
+  it('a write answered with a list of results may have been done, whatever the list says', async () => {
+    const weekly = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO', 'UID:w1', 'DTSTART;VALUE=DATE:20360102', 'DUE;VALUE=DATE:20360102',
+      'RRULE:FREQ=WEEKLY', 'STATUS:NEEDS-ACTION', 'END:VTODO', 'END:VCALENDAR'].join('\r\n');
+    const clock = { now: Date.UTC(2036, 0, 1), configuredZone: 'UTC' };
+    for (const status of ['200 OK', '403 Forbidden']) {
+      const body = multistatus(`<d:response><d:href>/dav/calendars/user/probe/reminders/w.ics</d:href><d:status>HTTP/1.1 ${status}</d:status></d:response>`);
+      const { client, store } = taskSetup(r => (r.kind === 'put' || r.kind === 'delete' ? { status: 207, body } : undefined));
+      store[REMINDERS] = [{ href: `${REMINDERS}w.ics`, data: weekly, etag: '"w1"' }];
+
+      await assert.rejects(completeTaskTool({ taskId: 'w1' }, client, clock),
+        /change the task: the server answered with a list of results \(207\).* The task may have been changed all the same\. Look at it with list_tasks before trying again\.$/);
+      assert.match(store[REMINDERS][0].data, /DUE;VALUE=DATE:20360109/, 'the server did move it on');
+
+      await assert.rejects(createTaskTool({ listId: 'Reminders', title: 'New' }, client, clock), (error: Error) => {
+        const id = /^UID:(.*)$/m.exec(store[REMINDERS][1].data)![1].trim();
+        assert.match(error.message, /store the task: .*\(207\).* The task may be stored all the same: look for the id /);
+        assert.ok(error.message.includes(`"${id}" with list_tasks before trying again`), error.message);
+        return true;
+      });
+
+      const held = store[REMINDERS][0].data;
+      await assert.rejects(deleteTaskTool({ taskId: 'w1' }, client), (error: unknown) => {
+        assert.ok(error instanceof SeriesWriteError);
+        assert.match(error.message, /delete the task: .*\(207\).* The task may have been deleted all the same\. Look at it with list_tasks/);
+        assert.equal(error.previousICalendar.trimEnd(), held.trimEnd());
+        return true;
+      });
+    }
   });
 
   it('a list name that would read back as another is refused, and one that would not can be used once', async () => {

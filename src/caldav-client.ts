@@ -7602,23 +7602,34 @@ function taskReadError(err: unknown, list: DAVCalendar): unknown {
 }
 
 /**
+ * A task's address as compared with the one asked for: its origin, then each path segment decoded
+ * on its own, for the reasons at `collectionPathSegments`. An empty segment counts, so a last slash
+ * makes another address. Query and fragment are dropped, as in `addressComparisonKey`.
+ */
+function taskAddressKey(url: string): string {
+  const parsed = resolveCollectionUrl(url, CALDAV_URL_MATCH_BASE);
+  if (parsed === undefined) return url;
+  return JSON.stringify([parsed.origin, ...parsed.pathname.split('/').map(segment => collectionPathSegments(segment)[0] ?? '')]);
+}
+
+/**
  * EVERY read of stored tasks: those one list answers with. A write goes to the address a record
  * came under, so a record from any address but those asked for, or outside the list, fails the
  * read. A url with nothing at it gives none, and a record that holds an event and no task is left out.
  */
 async function readTaskRecords(client: DAVClient, list: DAVCalendar, options: { objectUrls: string[] } | { filters: CalendarQueryFilters }): Promise<TaskRecord[]> {
   // A query is answered first with addresses alone, which the library then asks for. Undefined after it only for a stubbed client.
-  let asked = 'objectUrls' in options ? new Set(options.objectUrls.map(addressComparisonKey)) : undefined;
+  let asked = 'objectUrls' in options ? new Set(options.objectUrls.map(taskAddressKey)) : undefined;
   let objects: DAVCalendarObject[];
   try {
     objects = await readCalendarObjects(client, list, options, (entries) => {
-      asked ??= new Set(entries.map(({ href }) => addressComparisonKey(resolveResponseHref(href ?? '', list.url))));
+      asked ??= new Set(entries.map(({ href }) => taskAddressKey(resolveResponseHref(href ?? '', list.url))));
     });
   } catch (err) {
     if ('objectUrls' in options && isAddressedResourceMissing(err)) return [];
     throw taskReadError(err, list);
   }
-  const isAskedFor = ({ url }: DAVCalendarObject) => (asked?.has(addressComparisonKey(url)) ?? true) && resolveEventUrlTargets(url, [list]).length > 0;
+  const isAskedFor = ({ url }: DAVCalendarObject) => (asked?.has(taskAddressKey(url)) ?? true) && resolveEventUrlTargets(url, [list]).length > 0;
   if (!objects.every(isAskedFor)) {
     throw new Error(
       `The server answered a read of the task list "${echoCallerText(calendarLabel(list), CALENDAR_URL_ECHO_LIMIT)}" with an address it was not asked for, `
@@ -7642,8 +7653,8 @@ function taskVersion(task: TaskRecord): string {
 /**
  * Send one write of a task or a task list: undefined once the server has accepted it, else what
  * went wrong. `none` closes the message of a write the server refused, and `unsure` that of one it
- * may yet have done. `refusals` words a status of its own. A 207 counts as refused: it lists results,
- * and a server gives one for a write of a single resource to say what failed.
+ * may yet have done. `refusals` words a status of its own. A 207 is one it may have done: it should
+ * list what failed, but a server can send one after doing the write.
  */
 async function taskWriteFailure(
   action: string, send: () => Promise<unknown>, { none, unsure, refusals = {} }: { none: string; unsure: string; refusals?: Record<number, string> },
@@ -7653,7 +7664,7 @@ async function taskWriteFailure(
     answer = await davCall(send);
     assertDavOk(answer, action);
     if (![answer].flat().some(result => (result as { status?: unknown }).status === 207)) return undefined;
-    return `Failed to ${action}: the server answered with a list of results (207), as it does where a part was refused. ${none}`;
+    return `Failed to ${action}: the server answered with a list of results (207), which does not settle whether it was done. ${unsure}`;
   } catch (err) {
     const status = ([answer].flat()[0] as { status?: unknown } | undefined)?.status;
     const { message } = err as Error;
