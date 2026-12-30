@@ -40,7 +40,8 @@
 // its own invented lines. No href, ETag or login is printed; server text goes through redact.
 // A `MEASURED` line is a fact about Fastmail and never fails the run.
 //
-// RESULT: not yet run.
+// RESULT, 2026-12-31: this probe's row in README.md, and "The platform: what a task collection declares" in
+// docs/fastmail-action-availability.md.
 //
 // Run: python scripts/probes/run-probe.py calendar-task-shape.probe.mjs
 

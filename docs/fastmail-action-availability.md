@@ -1417,13 +1417,33 @@ one-off, the control; each has `DTSTART` and `DUE` carrying a `TZID`, and a pop-
 - The fourth repeating task, never rewritten, read byte for byte the same after the other writes,
   under the same ETag.
 
+**A task whose `DTSTART` equals its `DUE` is stored as sent, with its `VTIMEZONE` beside it. Measured
+on 31 December 2026** by `scripts/probes/calendar-task-shape.probe.mjs`: one run, nine invented tasks
+dated 2036 and with no alarm, in a scratch collection deleted afterwards. Each was stored (`201`) and
+read back with every sent line unchanged and none added.
+
+- **Start equal to due:** a one-off task and a weekly one with no end, each with `DTSTART` and `DUE`
+  at the same time under a `TZID`.
+- **Zone definition:** the `VTIMEZONE` sent in the same record, for all five tasks with a `TZID`.
+- **A clock time daylight saving skips:** `DTSTART` and `DUE` both at 02:30 on 2036-10-05 in
+  Australia/Sydney kept that clock time.
+- **The collection:** `MKCALENDAR` as tsdav's `makeCalendar` builds it, with a display name and a
+  component set of `VTODO` alone, was accepted (`201`). The collection declared exactly `VTODO`, and
+  its display name, plain ASCII, read back as sent.
+- **Dates and rule ends:** a date-only `DTSTART` equal to its `DUE`; and a weekly rule with a `COUNT`
+  and one with an `UNTIL`, each on a start with a `TZID` and on a date-only one. On the date-only start
+  the `UNTIL` was a UTC date-time (`20360304T000000Z`), and it was stored that way.
+- **No dates:** a task with neither `DTSTART` nor `DUE` was given neither.
+- **Done:** the one-off task rewritten with `If-Match` to `STATUS:COMPLETED`, `COMPLETED` and
+  `PERCENT-COMPLETE:100` was accepted (`204`) and stored as sent, `VTIMEZONE` included.
+- **Alarms:** no stored task carried a `VALARM`, so the server added none.
+
 **Still `unmeasured`:** what a task collection made by a third-party to-do app declares, and one
-carrying the name `DEFAULT_TASK_CALENDAR_NAME`, since the account had neither when read; whether the
-display name sent on `MKCALENDAR` is stored as sent (`calendar-vtodo-write.probe.mjs`'s comparison printed false, and the
-run cannot tell a changed name from a faulty comparison); anything the server does to a task later
+carrying the name `DEFAULT_TASK_CALENDAR_NAME`, since the account had neither when read; whether a
+display name outside plain ASCII is stored as sent; anything the server does to a task later
 than the read that follows a write; whether an alarm on a task ever fires or is mailed; a task with
-an `EXDATE`, a rule with an end, an all-day task, an email alarm. Nothing here says what any Fastmail
-screen shows.
+an `EXDATE`, an email alarm; what a `time-range` or `<C:expand>` makes of a rule with an end, a
+date-only task or an undated one. Nothing here says what any Fastmail screen shows.
 
 **Dated, not permanent.** One account, and each write probe has run once. A task list that a CalDAV
 to-do app creates later would change what the read-only probe finds, so re-run it rather than cite
