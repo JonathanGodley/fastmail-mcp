@@ -1359,13 +1359,48 @@ run, in a scratch collection deleted afterwards.
 - The collection's sync-token and ctag changed with each write, and a `sync-collection` `REPORT`
   from each earlier token named the one changed resource.
 
+**A repeating task with a reminder is stored as sent, and a `time-range` follows its rule. Measured on
+30 December 2026** by `scripts/probes/calendar-vtodo-repeat.probe.mjs`: the same method, one run, five
+invented tasks dated 2036 in a scratch collection deleted afterwards. Four repeat weekly and one is a
+one-off, the control; each has `DTSTART` and `DUE` carrying a `TZID`, and a pop-up `VALARM`.
+
+- Each was stored (`201`) and read back with every sent line unchanged and none added, `RRULE` and
+  `VALARM` included.
+- One occurrence was completed two ways, each on its own task with `If-Match` (`204`), and each
+  read back as sent with nothing added: `DTSTART` and `DUE` moved to the next occurrence on the
+  series block; and a second block with `RECURRENCE-ID` carrying `STATUS:COMPLETED`, `COMPLETED` and
+  `PERCENT-COMPLETE:100`. A third task was given `STATUS:COMPLETED` on the series block itself with
+  the rule kept, and was stored the same way; that completes the whole series, as the expansion
+  below shows. The alarm stayed on every block that was sent with one.
+- A `time-range` inside the `VTODO` filter matches by occurrence. A window before the first
+  occurrence matched nothing, one on it all five tasks, one wholly between the second and third
+  nothing, and one on the third alone, and one 52 weeks on, the four repeating tasks and not the
+  one-off. After the completions, the task whose series was moved on no longer matched the window on
+  its old first occurrence; the other two matched every window as before.
+- A filter for `COMPLETED` not defined matched all five open tasks. Afterwards it left out only the
+  task completed on its series block. A task whose one occurrence is completed in a `RECURRENCE-ID`
+  block still matches.
+- `<C:expand>` returns one block per occurrence in the window, with `RRULE` stripped, `DTSTART` and
+  `RECURRENCE-ID` in UTC at that occurrence, and the alarm on each. The first occurrence has no
+  `RECURRENCE-ID`, unless it is a stored occurrence block. A stored occurrence block that is
+  completed comes back `STATUS:COMPLETED` and the rest of its series `NEEDS-ACTION`; a series
+  completed on its series block comes back `STATUS:COMPLETED` on every occurrence. **`DUE` is not
+  moved**: every occurrence made from the rule carries the stored `DUE` line of its series, so a
+  later occurrence's `DUE` is earlier than its `DTSTART`, and its due time has to be worked out by
+  the reader. The stored occurrence block's own `DUE` equalled its series', so the run does not
+  show which of the two an expanded stored block carries.
+- The fourth repeating task, never rewritten, read byte for byte the same after the other writes,
+  under the same ETag.
+
 **Still `unmeasured`:** what a task collection made by a third-party to-do app declares, and one
 carrying the name `DEFAULT_TASK_CALENDAR_NAME`, since the account had neither when read; whether the
-display name sent on `MKCALENDAR` is stored as sent (the probe's comparison printed false, and the
-run cannot tell a changed name from a faulty comparison); a filter for open tasks against an open
-task; repeating tasks and alarms. Nothing here says what any Fastmail screen shows.
+display name sent on `MKCALENDAR` is stored as sent (`calendar-vtodo-write.probe.mjs`'s comparison printed false, and the
+run cannot tell a changed name from a faulty comparison); anything the server does to a task later
+than the read that follows a write; whether an alarm on a task ever fires or is mailed; a task with
+an `EXDATE`, a rule with an end, an all-day task, an email alarm. Nothing here says what any Fastmail
+screen shows.
 
-**Dated, not permanent.** One account, and the write probe has run once. A task list that a CalDAV
+**Dated, not permanent.** One account, and each write probe has run once. A task list that a CalDAV
 to-do app creates later would change what the read-only probe finds, so re-run it rather than cite
 this as settled.
 
