@@ -450,7 +450,7 @@ describe('a series with one on floating time and one whose start cannot be read'
   it('is not confirmed where the record that would tell does not come back', async () => {
     const { client } = serve([DAILY, SAME], { ...options, onRead: writes => (writes.length > 0 ? { body: multistatus('') } : undefined) });
     assert.match(await told(client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' })),
-      /^Not confirmed: .* was written, but the read that would show which occurrences are on floating time did not return the event, /);
+      /^Not confirmed: .* was written, but the read that would show which occurrences have been edited did not return the event, /);
   });
 
   // 2:00 in UTC is 13:00 in Sydney, where the 11th's is.

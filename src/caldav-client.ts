@@ -1003,6 +1003,12 @@ const isOnFloatingTime = (block: string) => {
   return line !== undefined && describeDateProperty(line).frame === 'floating' && placedKey(line) !== undefined && !isDayStoredAsClock(block);
 };
 
+/** Whether a stored block starts in a time zone it names, one this server cannot resolve included. */
+const isInNamedZone = (block: string) => {
+  const line = parseAllICalProperties(block, 'DTSTART')[0];
+  return line !== undefined && describeDateProperty(line).frame === 'zoned' && storedParamFault(line) === undefined;
+};
+
 /** `blockStart` where the server's expansion puts it, which shows one occurrence at any instant: a clock with no zone is at that clock in UTC. */
 function expandedStart(block: string, readsClock: boolean): OccurrenceKey | undefined {
   if (!isDayStoredAsClock(block)) return blockStart(block, readsClock);
@@ -1063,6 +1069,9 @@ interface RecordBeside {
   reread?: (what: string) => Promise<HeldRecord>;
 }
 
+/** The occurrences an expansion shows, by `occurrenceMapKey`, and the names it also held the series' own block for. */
+interface ShownOccurrences { shown: Map<string, string>; leftovers: Set<string> }
+
 /** What `CalDAVCalendarClient.expandSeries` read of one series. */
 type ExpandedSeries = { blocks: string[] } | { absent: true } | { unusable: string };
 
@@ -1072,7 +1081,7 @@ function expandedOccurrenceKey(block: string): OccurrenceKey | undefined {
   return line === undefined ? undefined : readOccurrenceKey(line);
 }
 
-/** A block of the server's expansion that is the series' own, though that occurrence is stored elsewhere on floating time. */
+/** A block of the server's expansion that is the series' own, though that occurrence is stored elsewhere as an edited one. */
 interface Leftover {
   at: number;
   name: string;
@@ -1083,14 +1092,17 @@ interface Leftover {
 
 /**
  * The blocks in an answer of the server's expansion that are the series' own, at the original
- * moment of an occurrence stored on floating time in a series that is not
- * (docs/fastmail-action-availability.md, "One occurrence on floating time"). None is a block that still
- * carries its rule or extra dates, which stands for more than one date.
+ * moment of an occurrence stored on floating time in a series that is not, or in a time zone in a
+ * series on floating time (docs/fastmail-action-availability.md, "One occurrence on floating time").
+ * None is a block that still carries its rule or extra dates, which stands for more than one date, or,
+ * where no edited copy's start can be read, one with no other beside it: it may be the edited one.
  */
 function leftoversIn(answer: string[], record: string): Leftover[] {
   const blocks = extractVEventBlocks(record);
   const series = blocks.find(block => !hasRecurrenceId(block));
-  if (series === undefined || isOnFloatingTime(series) || !blocks.some(isOnFloatingTime)) return [];
+  if (series === undefined) return [];
+  const isOtherwise = isOnFloatingTime(series) ? isInNamedZone : isOnFloatingTime;
+  if (!blocks.some(isOtherwise)) return [];
   const edited = new Map<string | undefined, string[]>();
   for (const block of blocks.filter(hasRecurrenceId)) {
     const name = placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0]);
@@ -1104,9 +1116,9 @@ function leftoversIn(answer: string[], record: string): Leftover[] {
   const elsewhere = new Set(shown.filter(({ start, original }) => start !== original).map(({ name }) => name));
   return shown.flatMap(({ block, name, original, start }, at): Leftover[] => {
     const own = edited.get(name);
-    if (!own?.some(isOnFloatingTime) || start !== original) return [];
+    if (!own?.some(isOtherwise) || start !== original) return [];
     const starts = own.map(of => placed(expandedStart(of, true)));
-    if (starts.includes(original)) return [];
+    if (starts.includes(original) || (starts.every(Number.isNaN) && !elsewhere.has(name))) return [];
     if (hasICalProperty(block, 'RRULE') || hasICalProperty(block, 'RDATE')) return [];
     return [{ at, name: name!, isBesideEdited: elsewhere.has(name), starts }];
   });
@@ -2165,7 +2177,7 @@ interface HiddenStart {
  * record's order, which clears the start it was made from and takes its own. The rule's own
  * occurrences go where nothing is held. That the blocks' order counts is measured
  * (docs/fastmail-action-availability.md, "Two occurrences at one start"); the rest is the Cyrus source's.
- * One on floating time with the digits its name has clears nothing there (`leftoversIn`) and does here, on
+ * One with the digits its name has, where either has no zone, clears nothing there (`leftoversIn`) and does here, on
  * purpose: one taken for hidden that is listed is not added again, and one taken for listed would be lost.
  * The blocks are those of a record `wholeSeries` accepts. Undefined where no edited one can hide another.
  */
@@ -2223,9 +2235,10 @@ const unreadStart = (blocks: string[]) => blocks.find(block => hasRecurrenceId(b
  * Refuses to delete an occurrence on floating time in a series that is not, or to give it times, where the series
  * holds an edited start that cannot be read: one that came into view would read as another one changed. Times
  * that leave it at its moment can bring one into view too, since they put the edited blocks in another order (`inListedOrder`).
+ * In a series on floating time, only one the server listed the series' own for is refused (#341 is about the rest).
  */
-function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series }: ProvenOccurrence, configuredZone: string): void {
-  if (editedAt === undefined || series.frame === 'floating' || !isOnFloatingTime(blocks[editedAt])) return;
+function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series, hasLeftover }: ProvenOccurrence, configuredZone: string): void {
+  if (editedAt === undefined || !(series.frame === 'floating' ? hasLeftover : isOnFloatingTime(blocks[editedAt]))) return;
   const unread = unreadStart(blocks);
   if (unread === undefined) return;
   throw occurrenceSeriesRefusal(action, title, 'whether that occurrence hides another one of the series cannot be worked out, because the edited occurrence of '
@@ -3346,6 +3359,8 @@ interface ProvenOccurrence {
   currentStart: OccurrenceKey;
   /** The server's expansion around both, by `occurrenceMapKey`. */
   shown: Map<string, string>;
+  /** Whether that held the series' own block for it too (`leftoversIn`). */
+  hasLeftover: boolean;
   master: string;
 }
 
@@ -6896,14 +6911,14 @@ async function readStoredRecords(
 /**
  * `leftoversIn`, as a listing takes them: `all` as they are, and `dropped` by place, but for one whose
  * date would have no row without it. An occurrence has its row where its edited block is in the answer
- * too, or `hiddenOccurrences` gives it, and needs none where it is before `windowStart`. One after the
- * window needs none either, but its leftover, if kept, is after the caller's window too. That rests on
- * the measured rule that only one with the digits the series gave it leaves one, at most 14 hours earlier.
+ * too, or `hiddenOccurrences` gives it, and needs none where each edited copy starts outside `range`,
+ * which the server was asked for. The edited block can be on either side of the leftover, by its zone.
  */
-function sortedLeftovers(blocks: string[], record: string, configuredZone: string, windowStart: string): { dropped: Set<number>; all: Set<string> } {
+function sortedLeftovers(blocks: string[], record: string, configuredZone: string, range: { start: string; end: string }): { dropped: Set<number>; all: Set<string> } {
   const leftovers = leftoversIn(blocks, record);
   const hidden = new Set(leftovers.length === 0 ? [] : hiddenOccurrences(record, configuredZone).map(({ key }) => key));
-  const isKept = ({ isBesideEdited, name, starts }: Leftover) => !isBesideEdited && !hidden.has(name) && !starts.every(start => start < Date.parse(windowStart));
+  const isOutside = (start: number) => start < Date.parse(range.start) || start >= Date.parse(range.end);
+  const isKept = ({ isBesideEdited, name, starts }: Leftover) => !isBesideEdited && !hidden.has(name) && !starts.every(isOutside);
   return {
     dropped: new Set(leftovers.filter(of => !isKept(of)).map(({ at }) => at)),
     all: new Set(leftovers.map(({ at }) => blocks[at])),
@@ -6911,8 +6926,8 @@ function sortedLeftovers(blocks: string[], record: string, configuredZone: strin
 }
 
 /** In place, since the listing holds these rows already. Returns every leftover, those dropped too. */
-function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'>, record: string, configuredZone: string, windowStart: string): Set<string> {
-  const { dropped, all } = sortedLeftovers(blocks, record, configuredZone, windowStart);
+function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'>, record: string, configuredZone: string, range: { start: string; end: string }): Set<string> {
+  const { dropped, all } = sortedLeftovers(blocks, record, configuredZone, range);
   for (const at of [...dropped].reverse()) {
     blocks.splice(at, 1);
     rows.splice(at, 1);
@@ -6921,13 +6936,13 @@ function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'
 }
 
 /** The blocks `dropLeftovers` would keep; all of them where the stored record cannot be read. */
-async function withoutLeftovers(client: DAVClient, calendar: DAVCalendar, object: DAVCalendarObject, blocks: string[], configuredZone: string, windowStart: string): Promise<string[]> {
+async function withoutLeftovers(client: DAVClient, calendar: DAVCalendar, object: DAVCalendarObject, blocks: string[], configuredZone: string, range: { start: string; end: string }): Promise<string[]> {
   if (!object.url) return blocks;
   const url = resolveResponseHref(object.url, calendar.url);
   const asked = new Map([[url, { requestHref: toRequestHref(object.url, calendar.url) }]]);
   const record = (await readStoredRecords(client, calendar, asked).catch(() => undefined))?.get(url);
   if (record === undefined) return blocks;
-  const { dropped } = sortedLeftovers(blocks, record, configuredZone, windowStart);
+  const { dropped } = sortedLeftovers(blocks, record, configuredZone, range);
   return blocks.filter((_, at) => !dropped.has(at));
 }
 
@@ -10068,7 +10083,7 @@ export class CalDAVCalendarClient {
         // Not a string for an empty calendar-data element; see isReadableHit.
         const blocks = extractVEventBlocks(typeof obj.data === 'string' ? obj.data : '');
         if (blocks.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) {
-          const kept = await withoutLeftovers(client, cal, obj, blocks, configuredZone, fetchOptions.timeRange.start);
+          const kept = await withoutLeftovers(client, cal, obj, blocks, configuredZone, fetchOptions.timeRange);
           if (kept.length > CALENDAR_MAX_OCCURRENCES_PER_SERIES) refuseTooMany(kept, obj.url);
         }
         // `expanded` is passed rather than sniffed; see parseCalendarObjects.
@@ -10089,7 +10104,7 @@ export class CalDAVCalendarClient {
       const stored = await readStoredRecords(client, cal, toRead);
       for (const [url, entry] of toRead) {
         const record = stored.get(url)!;
-        const leftovers = dropLeftovers(entry, record, configuredZone, fetchOptions.timeRange.start);
+        const leftovers = dropLeftovers(entry, record, configuredZone, fetchOptions.timeRange);
         applyStoredRecord(entry, record, !!fetchOptions.expand, configuredZone, leftovers);
         const listed = new Set(entry.blocks.map((block) => { const key = expandedOccurrenceKey(block); return key && occurrenceMapKey(key); }));
         const blocks = hiddenOccurrences(record, configuredZone).filter(o => !listed.has(o.key) && isWithin(o, fetchOptions.timeRange)).map(o => o.block);
@@ -11168,7 +11183,7 @@ export class CalDAVCalendarClient {
     // A delete makes no block, nor does a cut, so an end that cannot be read does not stop either.
     const block = editedAt !== undefined ? blocks[editedAt] : ['delete', 'update-from', 'delete-from'].includes(action) ? master
       : occurrenceBlock(givesEnd && unreadableSide(master) ? removeAllICalProperties(master, 'DTEND') : master, resolved, expandedBlock, configuredZone);
-    return { named, resolved, series, editedAt, master, block, currentStart, shown: around.shown };
+    return { named, resolved, series, editedAt, master, block, currentStart, shown: around.shown, hasLeftover: around.leftovers.has(occurrenceMapKey(target)) };
   }
 
   /**
@@ -11180,7 +11195,7 @@ export class CalDAVCalendarClient {
   private async expandAround(
     client: DAVClient, match: CalendarObjectMatch, keys: OccurrenceKey[], seriesStart: OccurrenceKey, configuredZone: string,
     record = match.object.data ?? '', target?: string,
-  ): Promise<{ shown: Map<string, string> } | { unusable: string }> {
+  ): Promise<ShownOccurrences | { unusable: string }> {
     return this.expandWindows(client, match, occurrenceWindows(keys), seriesStart, configuredZone, { record }, target);
   }
 
@@ -11205,12 +11220,13 @@ export class CalDAVCalendarClient {
    * `expandAround` for windows already worked out. Two occurrences of one name make the answer
    * unusable, or, for a delete, which passes its `target`, only where they have that name: any
    * other two are both kept, the second under a key of its own. The series' own block in place of an
-   * occurrence stored on floating time (`leftoversIn`) is left out, so it proves nothing of that one.
+   * edited occurrence (`leftoversIn`) is left out, so it proves nothing of that one, which `leftovers` names.
    */
   private async expandWindows(
     client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, { record, reread }: RecordBeside, target?: string,
-  ): Promise<{ shown: Map<string, string>; record: string } | { unusable: string }> {
+  ): Promise<ShownOccurrences & { record: string } | { unusable: string }> {
     const shown = new Map<string, string>();
+    const leftovers = new Set<string>();
     let held: HeldRecord = { record };
     let mayReread = reread;
     // A write that was not stored leaves the record there was before it.
@@ -11230,18 +11246,21 @@ export class CalDAVCalendarClient {
       if ('absent' in expanded) continue;
       const answered = new Set<string>();
       if (mayReread && either.some(of => leftoversIn(expanded.blocks, of).length > 0)) {
-        held = await mayReread('which occurrences are on floating time');
+        held = await mayReread('which occurrences have been edited');
         if ('unusable' in held) return held;
         mayReread = undefined;
       }
-      const leftovers = new Set(leftoversIn(expanded.blocks, held.record).map(({ at }) => at));
+      const leftBeside = new Set(leftoversIn(expanded.blocks, held.record).map(({ at }) => at));
       for (const [at, given] of expanded.blocks.entries()) {
         const occurrence = expandedOccurrenceKey(given)!;
         if (!hasRecurrenceId(given) && !sameOccurrence(occurrence, seriesStart)) {
           return { unusable: 'the answer does not say which occurrence one of its entries is' };
         }
-        if (leftovers.has(at)) continue;
         const name = occurrenceMapKey(occurrence);
+        if (leftBeside.has(at)) {
+          leftovers.add(name);
+          continue;
+        }
         const block = withItsClock(name, given);
         let key = name;
         while (target !== undefined && name !== target && answered.has(key)) key += '+';
@@ -11261,7 +11280,7 @@ export class CalDAVCalendarClient {
     for (const hidden of hiddenOccurrences(held.record, configuredZone)) {
       if (!shown.has(hidden.key) && windows.some(window => isWithin(hidden, window))) shown.set(hidden.key, withItsClock(hidden.key, hidden.block));
     }
-    return { shown, ...held };
+    return { shown, leftovers, ...held };
   }
 
   /**

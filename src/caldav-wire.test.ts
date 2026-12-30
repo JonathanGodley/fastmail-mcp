@@ -807,6 +807,57 @@ describe('a listed row learns its zone from the stored record, through tsdav (#2
       assert.deepEqual(events.map(e => [e.recurrenceId, e.start, e.floating]), [['2012-10-10T13:00:00', start, true]]);
     }
   });
+
+  describe('an occurrence in a time zone, at the clock of a series on floating time (#343)', () => {
+    // As Fastmail was measured to store and expand one: 9:00 there on 10 June 2027, listed where the range asked for holds it.
+    const answer = (zone: string, start: string) => {
+      const blocks = [start, '20270610T09'].sort().map(hour =>
+        ({ hour, lines: vevent('UID:round@fm', 'RECURRENCE-ID:20270610T090000Z', `DTSTART:${hour}0000Z`, 'DURATION:PT1H') }));
+      const digits = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 11);
+      const round = {
+        href: `${PERSONAL}round.ics`,
+        etag: '"e1"',
+        data: vcal(
+          vevent('UID:round@fm', 'DTSTART:20270607T090000', 'DURATION:PT1H', 'RRULE:FREQ=DAILY'),
+          vevent('UID:round@fm', 'RECURRENCE-ID:20270610T090000', `DTSTART;TZID=${zone}:20270610T090000`, 'DURATION:PT1H'),
+        ),
+      };
+      return setup({ [PERSONAL]: [round] }, ({ expand, range }) => {
+        if (!expand) return undefined;
+        const held = blocks.filter(({ hour }) => hour >= digits(range![0]) && hour < digits(range![1])).map(({ lines }) => lines);
+        return { body: multistatus(held.length === 0 ? '' : resp(new URL(round.href).pathname, etagProp(round.etag) + dataProp(vcal(...held)))) };
+      }, CALENDARS.slice(0, 1)).client;
+    };
+
+    for (const [side, zone, start, shown] of [
+      ['east', 'Australia/Sydney', '20270609T23', '2027-06-10T09:00:00'],
+      ['west', 'America/New_York', '20270610T13', '2027-06-10T23:00:00'],
+    ]) {
+      it(`is listed once, at its real moment, ${side} of UTC`, async () => {
+        const { events } = await answer(zone, start).getCalendarEvents(undefined, 50, '2027-06-10', '2027-06-10');
+        assert.deepEqual(events.map(e => [e.recurrenceId, e.start, e.floating]), [['2027-06-10T09:00:00', shown, undefined]]);
+      });
+
+      it(`is read there by its recurrenceId, ${side} of UTC`, async () => {
+        const { event } = await answer(zone, start).getCalendarEventById('round@fm', '2027-06-10T09:00:00')
+          .catch((err: Error) => assert.fail(`refused: ${err.message}`));
+        assert.deepEqual([event.start, event.floating], [shown, undefined]);
+      });
+    }
+
+    for (const [side, zone, start, configured, from, to] of [
+      ['before', 'Australia/Sydney', '20270609T23', 'America/Los_Angeles', '2027-06-10T07:00:00', '2027-06-10T10:00:00'],
+      ['after', 'America/New_York', '20270610T13', 'Pacific/Auckland', '2027-06-10T08:30:00', '2027-06-10T10:00:00'],
+    ]) {
+      it(`has no row at the series' clock where the edited one is ${side} the range the server is asked for`, async () => {
+        setDefaultTimezone(configured);
+        try {
+          const { events } = await answer(zone, start).getCalendarEvents(undefined, 50, from, to);
+          assert.deepEqual(events.map(e => e.start), []);
+        } finally { setDefaultTimezone('Australia/Sydney'); }
+      });
+    }
+  });
 });
 
 describe('the record a write hands back (#146)', () => {
