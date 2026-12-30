@@ -45,8 +45,8 @@ function hasDigitsOfName(edited: string[]): boolean {
  * there, and empties the start it was moved from. One whose start has the digits of its name empties
  * nothing where either of the two has no zone: the series' own stays listed beside it
  * (docs/fastmail-action-availability.md, "One occurrence on floating time"). In a series with no zone that is
- * measured for Sydney and New York: both in a range that holds both, and the series' own alone in one
- * that holds only its moment. For any other zone it is derived from the Cyrus source. An end in the second
+ * measured for Sydney and New York: both in a range that holds both, and either alone in one that
+ * holds only its moment. For any other zone it is derived from the Cyrus source. An end in the second
  * pass of an hour that comes twice is given in the first, as a length of less than nothing where that is before the start
  * (docs/fastmail-action-availability.md, "An occurrence in an hour that comes twice").
  */

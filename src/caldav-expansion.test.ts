@@ -33,8 +33,8 @@ describe('the test server\'s answer for an edited occurrence with the digits of 
       .map(zone => (from: number, to: number) => shown('090000', '', 'RECURRENCE-ID:20270610T090000', `DTSTART;TZID=${zone}:20270610T090000`, [Date.UTC(2027, 5, 10, from), Date.UTC(2027, 5, 10, to)]));
     assert.deepEqual(sydney(0, 24), [own]);
     assert.deepEqual(newYork(8, 11), [own]);
-    // Not measured: by the same rule.
-    assert.deepEqual(newYork(11, 24), [['20270610T130000Z', '20270610T090000Z', 'Offsite']]);
+    assert.deepEqual(sydney(-2, 0), [['20270609T230000Z', '20270610T090000Z', 'Offsite']]);
+    assert.deepEqual(newYork(12, 14), [['20270610T130000Z', '20270610T090000Z', 'Offsite']]);
   });
 
   it('has the series\' own beside one with no zone in a series with one', () => {
