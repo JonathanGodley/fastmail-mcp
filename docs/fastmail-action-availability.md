@@ -1365,9 +1365,9 @@ display name sent on `MKCALENDAR` is stored as sent (the probe's comparison prin
 run cannot tell a changed name from a faulty comparison); a filter for open tasks against an open
 task; repeating tasks and alarms. Nothing here says what any Fastmail screen shows.
 
-**Dated, not permanent.** One account, and the write probe has run once. A task list that a CalDAV to-do app
-creates later would change what the read-only probe finds, so re-run it rather than cite this as
-settled.
+**Dated, not permanent.** One account, and the write probe has run once. A task list that a CalDAV
+to-do app creates later would change what the read-only probe finds, so re-run it rather than cite
+this as settled.
 
 ## Authoring: what a reply prefills as recipients
 

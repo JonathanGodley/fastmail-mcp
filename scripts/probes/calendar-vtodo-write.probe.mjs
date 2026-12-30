@@ -230,9 +230,14 @@ async function cleanup() {
     cleanupFailed = true;
     console.log(`  LEFT BEHIND: the calendar collection with path segment ${SEGMENT} in the calendar home, display name "${DISPLAY_NAME}"`);
   }
-  const entriesAfter = await homeEntryCount(homeUrl);
-  check('7. the calendar home lists as many entries as before the run', entriesAfter === entriesBefore,
-    `before ${entriesBefore}, after ${entriesAfter}`);
+  // Caught here: by now the collection's fate is known, and the caller's catch reads a throw as unknown.
+  try {
+    const entriesAfter = await homeEntryCount(homeUrl);
+    check('7. the calendar home lists as many entries as before the run', entriesAfter === entriesBefore,
+      `before ${entriesBefore}, after ${entriesAfter}`);
+  } catch (err) {
+    check('7. the calendar home could be listed after the delete', false, redact(err?.message ?? String(err)));
+  }
 }
 
 try {
