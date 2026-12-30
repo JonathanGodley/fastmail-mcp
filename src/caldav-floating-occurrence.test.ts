@@ -504,6 +504,16 @@ describe('a series with one on floating time and one whose start cannot be read'
       assert.match(await told(call(serve(blocks, options).client)), /The series was put back as it was\.$/);
     }
   });
+
+  it('has the marked one refused as at another time', async () => {
+    const CAMP = vevent('DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Camp', 'SEQUENCE:3');
+    const date = (day: string, ...lines: string[]) => edited(`RECURRENCE-ID;VALUE=DATE:${day}`, 'DTSTART:20270128T133000', 'Offsite', ...lines);
+    const [marked, plain] = [date('20270128', 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE'), date('20270204')];
+    const bad = edited('RECURRENCE-ID;VALUE=DATE:20270211', 'DTSTART:20270230T130000');
+    for (const [blocks, name] of [[[marked, plain], '2027-01-28'], [[plain, marked], '2027-02-04']] as const) {
+      assert.match(await messageOf(serve([CAMP, ...blocks, bad], { starts: clocks(FIRST, 8, 7, '') }).client.getCalendarEventById(UID, name)), /at one moment, though they start at different times/, name);
+    }
+  });
 });
 
 describe('an unedited occurrence hidden by one on floating time', () => {

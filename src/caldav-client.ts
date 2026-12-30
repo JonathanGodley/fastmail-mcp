@@ -2238,7 +2238,7 @@ const clockOf = (shown: string) => (shown.length === 10 ? `${shown}T00:00:00` : 
 /** Why the server does not list an occurrence, where edited ones are put at its moment: the block at `editedAt`, or one not edited. */
 function hiddenReason(blocks: string[], editedAt: number | undefined, { target, display }: ResolvedOccurrence, configuredZone: string): string | undefined {
   const own = editedAt === undefined ? blocks.find(block => !hasRecurrenceId(block))! : blocks[editedAt];
-  const [standsAt, start] = editedAt === undefined ? [target, display] : [expandedStart(own, true), shownStart(own, configuredZone)];
+  const [standsAt, start] = editedAt === undefined ? [target, display] : [expandedStart(own, true), shownStart(withItsDates(own), configuredZone)];
   const over = blocks.filter((block, at) => at !== editedAt && hasRecurrenceId(block) && startsTogether(expandedStart(block, true), standsAt));
   if (over.length === 0) return undefined;
   const startsApart = (block: string) => [own, block].some(isOnFloatingTime) && clockOf(shownStart(withItsDates(block), configuredZone)) !== clockOf(start);
