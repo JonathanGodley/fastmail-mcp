@@ -95,6 +95,7 @@ const HANDLER_FILES = [
   'calendar-list-handler.ts',
   'email-list-handler.ts',
   'email-get-handler.ts',
+  'task-tools.ts',
 ];
 
 function readLines(file: string): string[] {
@@ -324,10 +325,11 @@ function collectTimeZoneNullableParams(): { nullable: string[]; narrow: string[]
 describe('timeZone parameter accepts null (#157)', () => {
   it('declares every timeZone parameter as type: [string, null], not narrowed to string', () => {
     const { nullable, narrow } = collectTimeZoneNullableParams();
-    // A sanity floor matching the two tools that declare timeZone today (create_calendar_event,
-    // update_calendar_event): if the scan ever matches nothing, this would pass vacuously.
+    // A sanity floor matching the four tools that declare timeZone today (create_calendar_event,
+    // update_calendar_event, create_task, update_task): if the scan ever matches nothing, this
+    // would pass vacuously.
     assert.ok(
-      nullable.length >= 2,
+      nullable.length >= 4,
       `found only ${nullable.length} timeZone parameters declared type: ['string', 'null']; ` +
         'the schema scan has probably stopped matching.',
     );
@@ -764,9 +766,11 @@ describe('the limit bound is owned by the handlers', () => {
   });
 
   // The email tools' cap; `position` reaches the rest.
-  it('caps list_calendar_events at 100', () => {
-    assert.deepEqual(collectClamps().get('list_calendar_events'), { fallback: 50, max: 100 });
-  });
+  for (const tool of ['list_calendar_events', 'list_tasks']) {
+    it(`caps ${tool} at 100`, () => {
+      assert.deepEqual(collectClamps().get(tool), { fallback: 50, max: 100 });
+    });
+  }
 });
 
 // Handler wiring in the untestable CallTool switch. archive_email's contract says `notFound`
@@ -1218,6 +1222,7 @@ const NON_PAYLOAD_STRINGIFY: Record<string, { count: number; why: string }> = {
   'jmap-client.ts': { count: 1, why: 'the HTTP request body POSTed to the JMAP endpoint' },
   'response-formatters.ts': { count: 1, why: 'builds a Map key from a value tuple, never emitted' },
   'snooze.ts': { count: 1, why: 'the HTTP request body POSTed to the JMAP endpoint on the web session' },
+  'task-record.ts': { count: 1, why: 'contentOf, the form two versions of a task are compared in, never emitted' },
 };
 
 describe('result payloads are serialised compact', () => {
@@ -1601,9 +1606,9 @@ describe('check_function_availability lists every tool', () => {
 // `nextPosition` to pass back as `position`, and assertKnownParams rejects any key the
 // schema does not declare. A newly paged tool is added to this list.
 describe('the listed paged tools declare position', () => {
-  it('declares position on list_emails, search_emails, list_contacts, search_contacts and list_calendar_events', () => {
+  it('declares position on list_emails, search_emails, list_contacts, search_contacts, list_calendar_events and list_tasks', () => {
     const params = collectToolParams();
-    const missing = ['list_emails', 'search_emails', 'list_contacts', 'search_contacts', 'list_calendar_events']
+    const missing = ['list_emails', 'search_emails', 'list_contacts', 'search_contacts', 'list_calendar_events', 'list_tasks']
       .filter((tool) => !params.get(tool)?.has('position'));
     assert.deepEqual(
       missing,

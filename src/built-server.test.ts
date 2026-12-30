@@ -34,6 +34,8 @@ import { listContactsTool, searchContactsTool } from './contacts-handler.js';
 import type { ContactsReadClient } from './contacts-handler.js';
 import { listCalendarEventsTool } from './calendar-list-handler.js';
 import type { CalendarListClient } from './calendar-list-handler.js';
+import { listTasksTool } from './task-tools.js';
+import type { TaskToolsClient } from './task-tools.js';
 import { listEmailsTool, searchEmailsTool } from './email-list-handler.js';
 import type { EmailListClient } from './email-list-handler.js';
 import type { QueryResult } from './jmap-client.js';
@@ -507,6 +509,9 @@ const ARRAY_PARAM_COERCERS: Record<string, string> = {
   'update_calendar_event.reminders': 'caldav-client.ts updateCalendarEvent() -> coerceReminders',
   'update_calendar_event.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
   'update_calendar_event.clearFields': 'index.ts coerceStringArrayStrict',
+  'create_task.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
+  'update_task.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
+  'update_task.clearFields': 'task-record.ts coerceStringArrayStrict',
   'archive_email.emailIds': 'index.ts coerceStringArrayStrict',
   'add_labels.mailboxes': 'index.ts coerceStringArrayStrict',
   'remove_labels.mailboxes': 'index.ts coerceStringArrayStrict',
@@ -564,7 +569,7 @@ describe('array-side schema drift guard (#98)', () => {
     return out;
   }
 
-  it('sees all 44 tools on the wire', () => {
+  it('sees all 51 tools on the wire', () => {
     // Checked first, so a boot/list failure caught in before() reads as this test's failure
     // rather than every test below blaming an empty tool set on the wrong thing.
     assert.equal(
@@ -580,8 +585,8 @@ describe('array-side schema drift guard (#98)', () => {
     // added tool, so raise this floor in the same change that adds one, or it loses
     // single-removal sensitivity.
     assert.ok(
-      tools.length >= 44,
-      `found only ${tools.length} tools (expected 44); either tools/list stopped returning the ` +
+      tools.length >= 51,
+      `found only ${tools.length} tools (expected 51); either tools/list stopped returning the ` +
         'real surface, or a tool was removed with this floor not yet lowered to match',
     );
   });
@@ -593,6 +598,18 @@ describe('array-side schema drift guard (#98)', () => {
       assert.ok(tool.description.length < 4096, `the description runs to ${tool.description.length} characters`);
     });
   }
+
+  // Read here, where each description is whole: the source holds shared constants by name.
+  it('says nothing of an event, or of a start or end parameter, in any task tool', () => {
+    const names = ['list_task_lists', 'create_task_list', 'list_tasks', 'create_task', 'update_task', 'complete_task', 'delete_task'];
+    const textsIn = (value: any): string[] => (value === null || typeof value !== 'object' ? []
+      : Object.entries(value).flatMap(([key, held]) => (key === 'description' && typeof held === 'string' ? [held] : textsIn(held))));
+    for (const name of names) {
+      const texts = textsIn(tools.find((t: any) => t.name === name));
+      assert.ok(texts.length > 0, `${name} has no description on the wire`);
+      for (const text of texts) assert.doesNotMatch(text, /\bevents?\b|\bseries\b|\bstart(s|ing)?\b|\bend(s|ing)?\b|\battendee|calendarId|eventId|list_calendar/i);
+    }
+  });
 
   it('says the download_attachment URL needs the API token as a Bearer header', () => {
     const { description } = tools.find((t: any) => t.name === 'download_attachment');
@@ -608,8 +625,8 @@ describe('array-side schema drift guard (#98)', () => {
     // exact count, like the tool floor above.
     const arrayAdmitting = params.filter((p) => admittedTypes(p.declared).includes('array'));
     assert.ok(
-      arrayAdmitting.length >= 45,
-      `found only ${arrayAdmitting.length} array-admitting parameters (expected 45); ` +
+      arrayAdmitting.length >= 49,
+      `found only ${arrayAdmitting.length} array-admitting parameters (expected 49); ` +
         'either admittedTypes() has stopped matching the live schema, or an array-admitting ' +
         'parameter was removed or narrowed with this floor not yet lowered to match',
     );
@@ -1327,7 +1344,7 @@ describe('the home .env file', () => {
 
 // The number of tools that declare `position`, pinned exact so a dropped or added declaration
 // trips it. Change it in the same change that pages or unpages a tool.
-const DECLARING_COUNT = 5;
+const DECLARING_COUNT = 6;
 
 // Each page holds 2 of 10 results, so every page below leaves more to fetch.
 const POSITIONS = [0, 4];
@@ -1357,6 +1374,13 @@ function calendarClient(position: number): CalendarListClient {
   };
 }
 
+/** Pages its own rows, so it gives all of them. */
+function tasksClient(): TaskToolsClient {
+  const list = { name: 'Reminders', url: 'https://cal.example/reminders/' };
+  const tasks = Array.from({ length: TOTAL }, (_, i) => ({ list, url: `${list.url}${i}.ics` }));
+  return { readTasks: async () => ({ lists: [list], tasks }) } as Partial<TaskToolsClient> as TaskToolsClient;
+}
+
 type Runner = (position: number) => Promise<string>;
 
 const emailRunners = (run: typeof listEmailsTool): Record<string, Runner> => ({
@@ -1377,6 +1401,7 @@ const RUNNERS: Record<string, Record<string, Runner>> = {
   list_calendar_events: {
     default: async (position) => (await listCalendarEventsTool({ position }, 2, calendarClient(position)))[0].text,
   },
+  list_tasks: { default: async (position) => (await listTasksTool({ position }, 2, tasksClient()))[0].text },
 };
 
 describe('every tool that declares position offers nextPosition (#212)', () => {
@@ -1455,7 +1480,7 @@ describe('approval preview wiring', () => {
 
   it('answers the hook without being listed as a tool', async () => {
     const { tools } = await client.list() as any;
-    assert.ok(tools.length >= 44);
+    assert.ok(tools.length >= 51);
     assert.ok(!tools.some((t: any) => t.name === 'approval_preview'));
     // A declared parameter that starts with a digit would be taken for a preview field.
     const params = tools.flatMap((t: any) => Object.keys(t.inputSchema.properties ?? {}));
@@ -1474,6 +1499,12 @@ describe('approval preview wiring', () => {
     await assert.rejects(client.call('delete_calendar_event', forged), /CalDAV not configured\."/);
     const marked = { eventId: 'e1', '1_lookup_failed': 'Could not look this up, so nothing here says what it affects.' };
     await assert.rejects(client.call('delete_calendar_event', marked), /CalDAV not configured\. Set FASTMAIL_CALDAV_USERNAME/);
+  });
+
+  it('looks a task up before delete_task acts', async () => {
+    // The check's own error, not the tool's, and not the one a missing lookup gives.
+    await assert.rejects(client.call('delete_task', { taskId: 't1', '1_delete': 'nothing important' }), /CalDAV not configured\."/);
+    await assert.rejects(client.call('delete_task', { taskId: 't1' }), /CalDAV not configured\. Set FASTMAIL_CALDAV_USERNAME/);
   });
 
   it('still refuses a numbered field on a tool with no preview', async () => {
@@ -1503,7 +1534,7 @@ describe('experimental snooze flag', () => {
   it('hides the snooze tools when the flag is unset or not "1"', async () => {
     for (const flag of [undefined, 'true']) {
       const names: string[] = await withServer(flag, listed);
-      assert.ok(names.length >= 44, `tools/list returned only ${names.length} tools`);
+      assert.ok(names.length >= 51, `tools/list returned only ${names.length} tools`);
       assert.deepEqual(names.filter((n) => SNOOZE_NAMES.includes(n)), [], `flag ${flag}`);
     }
   });

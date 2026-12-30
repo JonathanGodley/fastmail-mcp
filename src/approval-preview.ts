@@ -8,7 +8,9 @@ import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
 import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
-import type { CalDAVCalendarClient, CalendarEvent, CalendarObjectLookup, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, WritePlan } from './caldav-client.js';
+import type { CalDAVCalendarClient, CalendarEvent, CalendarObjectLookup, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, TaskRecord, WritePlan } from './caldav-client.js';
+import { namesPeople, readTask } from './task-record.js';
+import type { TaskRow } from './task-record.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
 import { memoCallState } from './memo.js';
@@ -37,6 +39,8 @@ export interface PreviewSources {
     planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
+  /** A preview without it says that the lookup failed; built-server.test.ts checks that the server's own has it. */
+  tasks?(): { findTask(id: unknown): Promise<{ task: TaskRecord }> };
 }
 
 // A phone shows about seven lines of a call's input before it scrolls.
@@ -463,6 +467,33 @@ async function contactFields(
   };
 }
 
+const WORDED_RULE_PARTS = new Set(['frequency', 'interval', 'byDay', 'count', 'until']);
+const WORDED_FREQUENCIES = new Set(['daily', 'weekly', 'monthly', 'yearly']);
+
+/** A stored task's repeat in words. One written by another app can say more than the words do. */
+function taskRepeats({ recurrenceRule: rule, timeZone }: TaskRow): string | undefined {
+  if (rule === undefined) return undefined;
+  if (typeof rule === 'string' || !WORDED_FREQUENCIES.has(rule.frequency) || !Object.keys(rule).every(part => WORDED_RULE_PARTS.has(part))) {
+    return 'on a rule these tools cannot put in words';
+  }
+  return shown(repeatWords(rule, timeZone), OPENING_MAX);
+}
+
+async function taskFields(args: any, sources: PreviewSources): Promise<Record<string, string | undefined>> {
+  const { task } = await sources.tasks!().findTask(args.taskId);
+  const read = readTask(task.data);
+  const row = read.kind === 'task' ? read.row : undefined;
+  const zone = row?.timeZone === undefined ? '' : ` (${shown(row.timeZone)} time)`;
+  const noDue = row?.outOfShape === undefined ? 'no due date' : 'none that this server can read';
+  return {
+    '1_delete': row ? shown(row.title, TEXT_MAX) || 'a task with no title' : 'a task this server cannot read',
+    '2_list': shown(task.list.name, TEXT_MAX),
+    '3_due': row && (row.due === undefined ? noDue : `${shown(row.due)}${zone}`),
+    '4_repeats': row && taskRepeats(row),
+    '5_may_email': namesPeople(task.data) ? 'the people this task names, which another app put on it' : undefined,
+  };
+}
+
 function mailboxPath(mailboxes: any[], input: string): string {
   const mailbox = resolveMailbox(mailboxes, input);
   return shown(buildMailboxPathMap(mailboxes).paths.get(mailbox.id) ?? mailbox.name, MAILBOX_PATH_MAX)
@@ -485,6 +516,7 @@ const PREVIEWS: Record<string, (args: any, sources: PreviewSources) => Promise<B
   delete_calendar_event: (args, sources) => eventFields('delete', args, sources),
   update_calendar_event: (args, sources) => eventFields('change', args, sources),
   respond_to_calendar_event: respondFields,
+  delete_task: taskFields,
   set_email_memo: memoFields,
   delete_mailbox: async (args, sources) => (
     { '1_delete': mailboxPath(await sources.mail().getMailboxes(), args.mailbox) }

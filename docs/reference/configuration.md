@@ -113,7 +113,7 @@ You can install this server as a Desktop Extension for Claude Desktop using the 
    export FASTMAIL_CALDAV_DISPLAY_NAME="Your Name"
    ```
 
-When these variables are set, all calendar tools are available. When they are not set, calendar tools will return an error with setup instructions.
+When these variables are set, all calendar and task tools are available. When they are not set, those tools will return an error with setup instructions.
 
 ## Readable permission prompts in Claude Code
 
@@ -124,7 +124,7 @@ If you have Claude Code ask before it sends or deletes, its prompt shows only th
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^mcp__fastmail__(send_draft|delete_email|bulk_delete|delete_contact|delete_calendar_event|respond_to_calendar_event|set_email_memo|delete_mailbox)$",
+        "matcher": "^mcp__fastmail__(send_draft|delete_email|bulk_delete|delete_contact|delete_calendar_event|respond_to_calendar_event|delete_task|set_email_memo|delete_mailbox)$",
         "hooks": [
           {
             "type": "mcp_tool",
@@ -152,6 +152,7 @@ Claude Code asks about every tool the `matcher` names, except a `create_calendar
 | `create_calendar_event` | the calendar's name; the attendees, under "will email" unless `notify` is false; the repeat rule in words; the reminders it sets; and why the call would be refused, for a repeat rule or reminders the write would not take |
 | `delete_calendar_event`, `update_calendar_event` | the current title and time of the event, or of the one occurrence it names, whether the call will email and why, what it does to each attendee, how many attendees the server cannot read, and whether the organizer is you |
 | `respond_to_calendar_event` | the event's title and time, or which part of a repeating one, the answer being sent, how many occurrences keep an answer given to them alone, and the organizer, who would be emailed |
+| `delete_task` | the task's title, its list, when it is due and how it repeats, and whether deleting it may email people another app put on it |
 | `set_email_memo` | the message's sender, date and subject, each memo the call would remove (the first five, 300 characters each, and how many more), and the new memo's text or "clear the memo" |
 | `delete_mailbox` | the mailbox's full path |
 

@@ -29,7 +29,7 @@
 // AVAILABILITY REPORT CONTRACT - what `check_function_availability` has to list:
 //
 //   Every tool the server ships appears in exactly ONE of the report's `functions: [...]`
-//   arrays (email / identity / contacts / calendar), so a caller planning off the report
+//   arrays (email / identity / contacts / calendar / tasks), so a caller planning off the report
 //   sees the whole surface and no tool claimed by two groups. The two meta-tools are
 //   exempt: they report on the server rather than acting on an account.
 //

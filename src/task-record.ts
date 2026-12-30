@@ -347,6 +347,11 @@ export function readTask(data: string | undefined): TaskRead {
   return 'unreadable' in task ? { kind: 'unreadable', reason: task.unreadable } : { kind: 'task', row: task.row };
 }
 
+/** Whether a stored record names an organizer or a guest, which only another app writes: the server may mail them about a delete. */
+export function namesPeople(data: string | undefined): boolean {
+  return icalProperties((data ?? '').split(/\r?\n/)).some(({ name }) => name === 'ORGANIZER' || name === 'ATTENDEE');
+}
+
 /**
  * Rows by when they are due, undated last. A date-only task is due as its day begins in the
  * configured zone, before a timed one of the same moment. Ties go by title, then id.

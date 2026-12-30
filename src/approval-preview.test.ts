@@ -42,7 +42,7 @@ const MAILBOXES = [
   { id: 'mb-b', name: 'Receipts', parentId: 'mb-a' },
 ];
 
-interface Stub { email?: any; summaries?: any[]; contact?: any; event?: any; scheduling?: SchedulingFacts; plan?: WritePlan | Error; createGuests?: unknown[] | Error; asked?: string[][]; memos?: Array<string | null>; memoTarget?: Record<string, unknown>; memoUsername?: string; noMemosMailbox?: true; memoLookupFails?: true }
+interface Stub { task?: string | Error; email?: any; summaries?: any[]; contact?: any; event?: any; scheduling?: SchedulingFacts; plan?: WritePlan | Error; createGuests?: unknown[] | Error; asked?: string[][]; memos?: Array<string | null>; memoTarget?: Record<string, unknown>; memoUsername?: string; noMemosMailbox?: true; memoLookupFails?: true }
 
 /** An account holding message m1 and one memo per text, oldest first; null is a memo whose text cannot be read. */
 function memoAccount(
@@ -122,7 +122,19 @@ function sources(stub: Stub = {}): PreviewSources {
         return (stub.createGuests as T[] | undefined) ?? participants;
       },
     }),
+    tasks: () => ({
+      findTask: async () => {
+        if (stub.task instanceof Error) throw stub.task;
+        const list = { name: 'Reminders', url: 'https://cal.example.com/reminders/' };
+        return { task: { list, url: `${list.url}t1.ics`, version: '"v1"', data: stub.task ?? storedTask() } };
+      },
+    }),
   };
+}
+
+/** A weekly task as this server stores it, with other lines in place of its own where given. */
+function storedTask(lines = ['SUMMARY:Bins', 'DTSTART;TZID=Australia/Sydney:20360121T090000', 'DUE;TZID=Australia/Sydney:20360121T090000', 'RRULE:FREQ=WEEKLY;COUNT=3'], ...extra: string[]): string {
+  return ['BEGIN:VCALENDAR', 'BEGIN:VTODO', 'UID:t1', ...lines, 'STATUS:NEEDS-ACTION', ...extra, 'END:VTODO', 'END:VCALENDAR'].join('\r\n');
 }
 
 const failing: PreviewSources = {
@@ -204,7 +216,51 @@ const CALLS: Record<string, { input: Record<string, unknown>; shows: Record<stri
     input: { mailbox: 'mb-b' },
     shows: { '1_delete': 'Archive/Receipts' },
   },
+  delete_task: {
+    input: { taskId: 't1' },
+    shows: {
+      '1_delete': 'Bins', '2_list': 'Reminders', '3_due': '2036-01-21T09:00:00 (Australia/Sydney time)', '4_repeats': 'weekly, 3 times',
+    },
+  },
 };
+
+describe('a task\'s approval (#197)', () => {
+  const shown = async (task: string | Error) => {
+    const out = await preview('delete_task', { taskId: 't1' }, sources({ task }));
+    assert.equal(out.permissionDecision, 'ask');
+    const { taskId, ...fields } = out.updatedInput;
+    assert.equal(taskId, 't1');
+    return fields;
+  };
+  const dated = ['DTSTART;VALUE=DATE:20360121', 'DUE;VALUE=DATE:20360121'];
+
+  it('shows an undated one, one with no title, and one due on a date', async () => {
+    assert.deepEqual(await shown(storedTask(['SUMMARY:Milk'])), { '1_delete': 'Milk', '2_list': 'Reminders', '3_due': 'no due date' });
+    assert.deepEqual(await shown(storedTask(dated)), { '1_delete': 'a task with no title', '2_list': 'Reminders', '3_due': '2036-01-21' });
+  });
+
+  it('gives the end of a repeat on the task\'s clock', async () => {
+    assert.equal((await shown(storedTask([...dated, 'RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20360301T000000Z'])))['4_repeats'], 'every 2 days, until 2036-03-01');
+  });
+
+  it('does not put a repeat it cannot say whole into words, nor an unreadable due down as none', async () => {
+    for (const rule of ['FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=21', 'FREQ=HOURLY', 'FREQ=NEVER']) {
+      assert.equal((await shown(storedTask([...dated, `RRULE:${rule}`])))['4_repeats'], 'on a rule these tools cannot put in words', rule);
+    }
+    assert.equal((await shown(storedTask(['DUE:soon'])))['3_due'], 'none that this server can read');
+  });
+
+  it('says that a delete may mail the people a task names', async () => {
+    for (const line of ['ORGANIZER:mailto:sam@example.com', 'ATTENDEE:mailto:sam@example.com']) {
+      assert.equal((await shown(storedTask(['SUMMARY:Call'], line)))['5_may_email'], 'the people this task names, which another app put on it');
+    }
+  });
+
+  it('still asks about one that cannot be read or found', async () => {
+    assert.deepEqual(await shown('BEGIN:VCALENDAR\r\nBEGIN:VTODO'), { '1_delete': 'a task this server cannot read', '2_list': 'Reminders' });
+    assert.deepEqual(await shown(new Error('Task not found')), { '1_lookup_failed': 'Could not look this up, so nothing here says what it affects.' });
+  });
+});
 
 describe('a create\'s approval states its repeat rule', () => {
   const event = { calendarId: 'Work', title: 'x', start: '2027-01-02T09:00:00Z', end: '2027-01-02T10:00:00Z' };
