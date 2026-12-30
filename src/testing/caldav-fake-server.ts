@@ -36,7 +36,6 @@ export interface FakeResource {
   rawData?: string;
 }
 
-/** A calendar collection as the home lists it. */
 export interface FakeCollection {
   /** Absolute url. */
   href: string;
@@ -146,7 +145,6 @@ function answerWithData(path: string, o: FakeResource, mode: FakeAnswerMode, dat
   return r + '</d:response>';
 }
 
-/** One collection as a PROPFIND describes it. */
 function collectionEntry(c: FakeCollection): string {
   const comps = (c.components ?? []).map(name => `<c:comp name="${name}"/>`).join('');
   return resp(xmlEscape(new URL(c.href).pathname),
@@ -154,12 +152,10 @@ function collectionEntry(c: FakeCollection): string {
     + (c.components ? `<c:supported-calendar-component-set>${comps}</c:supported-calendar-component-set>` : ''));
 }
 
-/** What a home answers a Depth 1 PROPFIND with: itself, then each collection. */
 function homeListing(home: FakeHome): string {
   return resp(xmlEscape(new URL(home.href).pathname), '<d:resourcetype><d:collection/></d:resourcetype>') + home.collections.map(collectionEntry).join('');
 }
 
-/** Do a write to `store` or `home`, and give the status it is answered with. */
 function applyWrite({ kind, url, body = '', ifMatch, ifNoneMatch }: FakeRequest, store: Record<string, FakeResource[]>, home: FakeHome, etag: string): number {
   if (kind === 'mkcalendar') {
     const displayName = xmlUnescape(/<d:displayname>([\s\S]*?)<\/d:displayname>/.exec(body)?.[1] ?? '');
@@ -189,7 +185,6 @@ function parseQuery(url: string, body: string): FakeRequest {
   return { url, kind: 'query', component, uid, expand: body.includes('expand'), ...(bounds && { range: [utc(bounds.slice(0, 6)), utc(bounds.slice(6))] }), hrefs: [] };
 }
 
-/** Whether a stored resource holds the component a query filters on, and the UID where it names one. */
 function isMatch({ data }: FakeResource, { component = '', uid }: FakeRequest): boolean {
   return data.toUpperCase().split(/\r?\n/).includes(`BEGIN:${component}`)
     && (uid === undefined || storedUids(data, component).includes(uid.toLowerCase()));

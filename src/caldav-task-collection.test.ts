@@ -34,7 +34,6 @@ function clientOver(...collections: Collection[]) {
   return { client, dav, searched };
 }
 
-/** The message a call was refused with, or that it was not. */
 const refusal = (call: Promise<unknown>) => call.then(() => 'not refused', (err: Error) => err.message);
 const names = async (client: CalDAVCalendarClient) => (await client.getCalendars()).calendars.map(c => c.displayName);
 

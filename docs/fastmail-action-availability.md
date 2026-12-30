@@ -1420,7 +1420,7 @@ one-off, the control; each has `DTSTART` and `DUE` carrying a `TZID`, and a pop-
 **A task whose `DTSTART` equals its `DUE` is stored as sent, with its `VTIMEZONE` beside it. Measured
 on 31 December 2026** by `scripts/probes/calendar-task-shape.probe.mjs`: one run, nine invented tasks
 dated 2036 and with no alarm, in a scratch collection deleted afterwards. Each was stored (`201`) and
-read back with every sent line unchanged and none added.
+read back with every sent line unchanged and none added, so no `VALARM` either.
 
 - **Start equal to due:** a one-off task and a weekly one with no end, each with `DTSTART` and `DUE`
   at the same time under a `TZID`.
@@ -1436,7 +1436,6 @@ read back with every sent line unchanged and none added.
 - **No dates:** a task with neither `DTSTART` nor `DUE` was given neither.
 - **Done:** the one-off task rewritten with `If-Match` to `STATUS:COMPLETED`, `COMPLETED` and
   `PERCENT-COMPLETE:100` was accepted (`204`) and stored as sent, `VTIMEZONE` included.
-- **Alarms:** no stored task carried a `VALARM`, so the server added none.
 
 **Still `unmeasured`:** what a task collection made by a third-party to-do app declares, and one
 carrying the name `DEFAULT_TASK_CALENDAR_NAME`, since the account had neither when read; whether a

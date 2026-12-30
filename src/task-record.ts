@@ -192,7 +192,6 @@ function ruleLineOf(rule: CalendarRecurrenceRule, due: Due): { line: string } | 
   }
 }
 
-/** The line of a rule a caller passed. */
 function newRuleLine(rule: CalendarRecurrenceRule, due: Due): string {
   const written = ruleLineOf(rule, due);
   if ('problem' in written) return refuse(`${written.problem}.`);
@@ -250,7 +249,6 @@ function taskSpans(lines: string[]): Array<{ first: number; last: number }> | un
 
 type BlockProperties = (name: string) => string[];
 
-/** What a second copy of each property makes unclear. */
 const SINGLE: Array<[string, string]> = [
   ['DUE', 'due'], ['DTSTART', 'time to begin'], ['RRULE', 'repeat rule'], ['STATUS', 'status'],
   ['COMPLETED', 'completion time'], ['PERCENT-COMPLETE', 'percentage done'],
@@ -296,7 +294,6 @@ function stateFault(lines: BlockProperties): string | undefined {
 
 const isCompletionTime = (value: string | undefined): value is string => value !== undefined && value.endsWith('Z') && isStoredTime(value);
 
-/** The block of a record that is its task, or why there is none. */
 function findTask(data: string | undefined): { data: string; block: string[]; at: number; blockCount: number } | { unreadable: string } {
   if (!data?.trim()) return { unreadable: 'the server gave no record for it' };
   const lines = data.split(/\r?\n/);
@@ -323,7 +320,6 @@ function readTimes(lines: BlockProperties) {
   };
 }
 
-/** What is wrong with a task before its rule and state are looked at. */
 function basicFault(data: string, lines: BlockProperties, blockCount: number): string | undefined {
   if (countBlocks(data, 'VEVENT') > 0) return 'its record also holds a calendar event';
   if (blockCount > 1) return `it is stored in ${blockCount} parts, where a task here has one`;
@@ -397,7 +393,6 @@ export function orderTasks<T extends Partial<TaskRow>>(rows: T[], configuredZone
 
 // ---- Writing ----
 
-/** A title or notes a caller passed, as its line. */
 function textLine(field: 'title' | 'notes', value: unknown, hint: string): string {
   assertTextType(field, value);
   const size = typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0;
@@ -432,7 +427,6 @@ export function buildTask(task: NewTask, uid: string, { now, configuredZone }: T
   return { data: lines.join('\r\n'), ...skippedNote(due) };
 }
 
-/** A stored record that can be ticked or edited; refused, saying why, otherwise. */
 function changeableTask(data: string | undefined): StoredTask {
   const task = parseTask(data);
   if ('unreadable' in task) return refuse(`This task cannot be read (${task.unreadable}), so it cannot be changed here.`);
@@ -532,7 +526,6 @@ const CLEARABLE = new Set(['due', 'notes', 'recurrenceRule']);
 const contentOf = ({ row, due, ruleLine }: StoredTask) =>
   JSON.stringify([row.title, row.notes, due?.start, due?.zone && canonicalZoneName(due.zone), ruleLine].map(part => part?.trim()));
 
-/** What an edit names: the fields it passes a value for, the ones it clears, and its rule. */
 function readChanges(changes: TaskChanges): { given: Set<string>; clear: Set<string>; rule?: CalendarRecurrenceRule } {
   const clear = coerceStringArrayStrict(changes.clearFields, 'clearFields') ?? [];
   const rule = coerceRecurrenceRule(changes.recurrenceRule);

@@ -1,6 +1,6 @@
 // What this probe settles
 // -----------------------
-// #197: whether Fastmail's CalDAV server stores a task in the shape the planned task tools will write.
+// #197: whether Fastmail's CalDAV server stores a task in the shape the task tools write.
 // The two probes before it (calendar-vtodo-write, calendar-vtodo-repeat) sent a DUE later than DTSTART,
 // or no DTSTART, and no VTIMEZONE. In one tasks-only scratch collection, by letter:
 //
@@ -24,9 +24,6 @@
 //
 // The VTIMEZONE comes from src/vtimezone.ts and the RRULE line from src/caldav-client.ts, loaded from
 // source through tsx, so no build is needed.
-//
-// tsdav's request body holds these elements: c:mkcalendar, d:set, d:prop, d:displayname,
-// c:supported-calendar-component-set, c:comp. The run prints them again from the body it sent.
 //
 // SAFETY. MKCALENDAR goes through tsdav with this server's Basic credential and `redirect: 'error'`,
 // but without its login(), so no service discovery runs; everything else is raw CalDAV over `fetch`,

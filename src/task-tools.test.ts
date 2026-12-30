@@ -52,7 +52,6 @@ function stub({ lists = [LIST], tasks = [], brokenCollections, replace = async (
 }
 type StubClient = ReturnType<typeof stub>;
 
-/** The JSON a tool answered with, and the text after it. */
 function parsed(content: ToolContent): { value: any; notes: string } {
   assert.equal(content.length, 1);
   const [json, ...notes] = content[0].text.split('\n\n');

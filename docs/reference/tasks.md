@@ -82,7 +82,7 @@ There is no `EXDATE`, `RDATE` or `EXRULE`, and no second block with a `RECURRENC
 ## Ticking
 
 - **A task that does not repeat** takes the done form. Unticking writes the open form back.
-- **A repeating task moves on and stays open.** `DTSTART` and `DUE` become the next occurrence that has not passed: later than now for a task due at a time; today or later, in the configured zone, for one due on a date. Always at least one occurrence on from the stored one, so a task ticked early moves one step, and one ticked three weeks late lands on its next date still to come. The clock time in the zone stays the same, even on a date where daylight saving skips it.
+- **A repeating task moves on and stays open.** `DTSTART` and `DUE` become the next occurrence that has not passed: later than now for a task due at a time; today or later, in the configured zone, for one due on a date. It is always at least one occurrence on from the stored one, so a task ticked early moves one step. The clock time in the zone stays the same, even on a date where daylight saving skips it.
 - **A rule with a `COUNT`** has it lowered by the number of occurrences passed. `UNTIL` stays as it is.
 - **When the rule has no such occurrence left**, the task takes the done form with its dates and rule unchanged; unticking it then opens it at those dates. A rule with no end never gets there. Where this server cannot follow a rule far enough to find the next occurrence, the tick is refused and nothing is written.
 - **The occurrence done is not recorded**: no list of past completions is kept.

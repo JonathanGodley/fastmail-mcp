@@ -503,7 +503,6 @@ const CALENDAR_RECURRENCE_RULE =
 const CALENDAR_READ_TIMES =
   `Times are on the ${CONFIGURED_TIMEZONE} clock: \`start\`/\`end\` is a plain local time, or a date when all-day, whatever zone the event is stored in. Only a time in the second pass of an hour repeated when daylight saving ends carries an offset; a year outside 0001-9999 is UTC with Z; a series master stored in UTC keeps its UTC times with Z. An event stored in that zone, in UTC or as all-day carries nothing more. A side stored in another named zone adds \`native\` ({ timeZone, start, end, endTimeZone }: that side on its own clock). \`floating: true\` means \`start\` has no zone and is shown as written, as is \`end\` unless zoned; \`endFloating: true\` means only \`end\` is. \`recurrenceId\` follows the same rule and is what \`occurrence\` takes.`;
 
-// How a task tool shows a time (#197).
 const TASK_TIMES_DESC =
   `Every time shown is on the task's own \`timeZone\` clock, as stored and with no offset, unlike the calendar tools, which show the configured zone's (${CONFIGURED_TIMEZONE}); a \`due\` that is a date alone has no zone, and \`completedAt\` is in UTC. `;
 

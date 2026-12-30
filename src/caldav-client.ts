@@ -7544,7 +7544,6 @@ export interface TaskList {
 export interface TaskRecord {
   list: TaskList;
   url: string;
-  /** What a write must present to prove the task is unchanged since this read. */
   version?: string;
   data?: string;
 }
@@ -7594,7 +7593,6 @@ function resolveTaskListTarget(listId: unknown, lists: DAVCalendar[], broken: Br
   );
 }
 
-/** A failed read of a task list, for the caller. */
 function taskReadError(err: unknown, list: DAVCalendar): unknown {
   if (!(err instanceof UnreadableDavAnswerError)) return renderDavRejection(err);
   return new Error(
@@ -7630,7 +7628,6 @@ async function readTaskRecords(client: DAVClient, list: DAVCalendar, options: { 
   return objects.map(obj => asTaskRecord(list, obj)).filter(({ data }) => countBlocks(data, 'VTODO') > 0 || countBlocks(data, 'VEVENT') === 0);
 }
 
-/** A task's name in a refusal to write it. */
 const quotedTask = ({ url }: TaskRecord) => `The task at "${echoCallerText(url, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}"`;
 
 /**
@@ -7667,7 +7664,6 @@ async function taskWriteFailure(
 
 const LOOK_FIRST = 'Look at it with list_tasks before trying again.';
 
-/** What a write of a stored task says where the server finds another version, or none. */
 const changedSince = (task: TaskRecord, undone: string): Record<number, string> => {
   const gone = `${quotedTask(task)} is no longer there, so ${undone}. List the tasks again.`;
   return { 412: `${quotedTask(task)} has changed since it was read, so ${undone}. Read it again with list_tasks, then repeat the call.`, 404: gone, 410: gone };
@@ -10110,7 +10106,6 @@ export class CalDAVCalendarClient {
     return { all: calendars, lists: taskLists(calendars), brokenCollections };
   }
 
-  /** Every task list; none is an empty list, not an error. */
   async listTaskLists(): Promise<{ lists: TaskList[]; brokenCollections?: BrokenCollections }> {
     const { lists, brokenCollections } = await this.discoverTaskLists(await this.getClient());
     return { lists: lists.map(asTaskList), brokenCollections: asBrokenCollectionsField(brokenCollections) };
@@ -10166,7 +10161,7 @@ export class CalDAVCalendarClient {
     return { list: asTaskList(made), brokenCollections: asBrokenCollectionsField(brokenCollections) };
   }
 
-  /** The tasks of the list `listId` names, or of every list where it is left out, as stored. A task that came without its data or version is among them. */
+  /** A task that came without its data or version is among them. */
   async readTasks(listId?: unknown): Promise<{ lists: TaskList[]; tasks: TaskRecord[]; brokenCollections?: BrokenCollections }> {
     const client = await this.getClient();
     const { lists, brokenCollections } = await this.discoverTaskLists(client);
@@ -10176,7 +10171,6 @@ export class CalDAVCalendarClient {
     return { lists: read.map(asTaskList), tasks, brokenCollections: asBrokenCollectionsField(brokenCollections) };
   }
 
-  /** What each list answers to one query, in the lists' order. A list that fails, fails the call. */
   private async queryTasks(client: DAVClient, lists: DAVCalendar[], filters: CalendarQueryFilters): Promise<TaskRecord[]> {
     return (await Promise.all(lists.map(list => readTaskRecords(client, list, { filters })))).flat();
   }
@@ -10223,7 +10217,7 @@ export class CalDAVCalendarClient {
     return undefined;
   }
 
-  /** Store a new task, whose id is `uid`, in a list. */
+  /** `uid` is the id in `data`. */
   async createTask(list: TaskList, uid: string, data: string): Promise<{ url: string }> {
     const client = await this.getClient();
     const filename = `${uid}.ics`;
@@ -10241,7 +10235,6 @@ export class CalDAVCalendarClient {
     return { url: new URL(filename, home).href };
   }
 
-  /** Replace a task with `data`, only while it is still the version `task` was read as. */
   async replaceTask(task: TaskRecord, data: string): Promise<void> {
     const etag = taskVersion(task);
     const client = await this.getClient();
@@ -10251,10 +10244,7 @@ export class CalDAVCalendarClient {
     if (failure !== undefined) throw new Error(failure);
   }
 
-  /**
-   * Delete a task, only while it is still the version `task` was read as, and give back the record.
-   * Any failure once the request was sent is a `SeriesWriteError`, which carries the record too.
-   */
+  /** Any failure once the request was sent is a `SeriesWriteError`, which carries the record too. */
   async deleteTask(task: TaskRecord): Promise<{ previousICalendar: string }> {
     const etag = taskVersion(task);
     if (task.data === undefined) {
