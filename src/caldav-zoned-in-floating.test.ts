@@ -304,3 +304,34 @@ describe('an occurrence in a time zone, in a series on floating time', () => {
     });
   });
 });
+
+describe('whether an occurrence of a series on floating time is moved to where another starts', () => {
+  const FLOATING = '2027-01-27T09:00:00';
+  /** Whether the move says that another occurrence starts then, checked against a listing of the day it goes to. */
+  async function shares(blocks: string[][], occurrence: string, start: string) {
+    const server = serve(blocks);
+    const result = await accepted(server.client.updateCalendarEvent(UID, { occurrence, start }));
+    assert.equal(result.unconfirmed, undefined);
+    const rows = await listed(server, start.slice(0, 10));
+    assert.equal(rows.filter(([, shown]) => shown === start).length, result.sharesStart ? 2 : 1, `${start}: ${JSON.stringify(rows)}`);
+    return result.sharesStart;
+  }
+
+  it('is told by the clocks shown, for one in a time zone and one that is not edited', async () => {
+    // 20:00 in Sydney is 9:00 in UTC, where the calendar server puts the 29th's own.
+    assert.equal(await shares([DAILY, EAST], TARGET, '2027-01-29T20:00:00'), undefined);
+    assert.equal(await shares([DAILY, EAST], TARGET, '2027-01-29T09:00:00'), true);
+  });
+
+  it('is told by the clocks shown, for one on floating time and an edited one in a time zone', async () => {
+    // 9:00 in Sydney is 22:00 in UTC the day before.
+    assert.equal(await shares([DAILY, EAST], FLOATING, '2027-01-27T22:00:00'), undefined);
+    assert.equal(await shares([DAILY, on(28, zoned(SYDNEY, '20270128T150000'))], FLOATING, '2027-01-28T15:00:00'), true);
+  });
+
+  it('is told for two on floating time, and for two that are not', async () => {
+    assert.equal(await shares([DAILY], FLOATING, TARGET), true);
+    assert.equal(await shares([DAILY, on(28, 'DTSTART:20270128T150000')], FLOATING, '2027-01-28T15:00:00'), true);
+    assert.equal(await shares([DAILY, EAST, on(30, zoned(NEW_YORK, '20270130T120000'))], TARGET, '2027-01-31T04:00:00'), true);
+  });
+});

@@ -2262,7 +2262,7 @@ function hiddenReason(blocks: string[], editedAt: number | undefined, { target, 
 
 /**
  * Tells whether an occurrence starts at the same clock as `block`, whose start is shown as `start`,
- * where one of the two is on floating time in a series that is not: the server puts such a start at
+ * where one of the two is on floating time and the other is not: the server puts a floating start at
  * that clock in UTC, so its moments do not say. Undefined for any other pair.
  */
 function sharesClock(block: string, start: string, series: OccurrenceSeries, stored: string[], configuredZone: string) {
@@ -2272,10 +2272,11 @@ function sharesClock(block: string, start: string, series: OccurrenceSeries, sto
   }));
   return (key: string, shown: string): boolean | undefined => {
     const own = edited.get(key);
-    const isFloating = own !== undefined && isOnFloatingTime(own);
-    if (series.frame === 'floating' || !(isFloating || isOnFloatingTime(block))) return undefined;
+    const isFloating = own === undefined ? series.frame === 'floating' : isOnFloatingTime(own);
+    if (isFloating === isOnFloatingTime(block)) return undefined;
     const at = blockStart(shown, false);
-    return at !== undefined && clockOf(isFloating ? shownStart(own, configuredZone) : displayOccurrence(at, configuredZone)) === clockOf(start);
+    // The server gives a floating clock as that clock in UTC.
+    return at !== undefined && clockOf(displayOccurrence(at, isFloating ? 'UTC' : configuredZone)) === clockOf(start);
   };
 }
 
