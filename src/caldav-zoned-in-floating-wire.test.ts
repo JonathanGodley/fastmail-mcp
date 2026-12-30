@@ -85,16 +85,39 @@ describe('one block alone for an occurrence, in an answer whose range holds the 
 });
 
 describe('an occurrence in a time zone at a moment that one stored after it was moved away from', () => {
+  // The server empties the moment the second was moved from, 22:00 UTC on the 27th, where the zoned one was put.
+  const series = vevent('DTSTART:20270107T090000', HOUR, 'RRULE:FREQ=DAILY;BYHOUR=9,22', 'SUMMARY:Planning', 'SEQUENCE:3');
+  const moved = vevent('RECURRENCE-ID:20270127T220000', 'DTSTART:20270127T230000', HOUR, 'SUMMARY:Moved', 'SEQUENCE:3');
+  const starts = DAYS.flatMap(day => [day, day.replace('T09', 'T22')]);
+  const make = (...others: string[][]) => serve([series, on(28, `DTSTART;TZID=${SYDNEY}:20270128T090000`), ...others], (data, from, to) => expand(data, starts, from, to));
+
   it('is listed, read and retitled as it is stored', async () => {
-    // The server empties the moment the second was moved from, 22:00 UTC on the 27th, where the zoned one was put.
-    const series = vevent('DTSTART:20270107T090000', HOUR, 'RRULE:FREQ=DAILY;BYHOUR=9,22', 'SUMMARY:Planning', 'SEQUENCE:3');
-    const moved = vevent('RECURRENCE-ID:20270127T220000', 'DTSTART:20270127T230000', HOUR, 'SUMMARY:Moved', 'SEQUENCE:3');
-    const starts = DAYS.flatMap(day => [day, day.replace('T09', 'T22')]);
-    const make = () => serve([series, on(28, `DTSTART;TZID=${SYDNEY}:20270128T090000`), moved], (data, from, to) => expand(data, starts, from, to));
-    assert.deepEqual((await listed(make(), '2027-01-28')).filter(([name]) => name === TARGET), [[TARGET, TARGET, 'Offsite', undefined]]);
-    assert.equal((await make().client.getCalendarEventById(UID, TARGET)).event.title, 'Offsite');
-    const { client, writes } = make();
+    assert.deepEqual((await listed(make(moved), '2027-01-28')).filter(([name]) => name === TARGET), [[TARGET, TARGET, 'Offsite', undefined]]);
+    assert.equal((await make(moved).client.getCalendarEventById(UID, TARGET)).event.title, 'Offsite');
+    const { client, writes } = make(moved);
     assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: TARGET, title: 'New' })), 'done');
+    assert.equal(writes.length, 1);
+  });
+
+  it('is not brought into view by the order a move is stored in, beside a start that cannot be read', async () => {
+    const { client, writes } = make(moved, on(31, 'DTSTART:20270230T090000'));
+    assert.match(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-30T09:00:00', start: TARGET })), /cannot be worked out, because the edited occurrence of 2027-01-31T09:00:00 has a start that cannot be read/);
+    assert.equal(writes.length, 0);
+  });
+
+  it('stops no move that is not near it, edited or not, beside a start that cannot be read', async () => {
+    const calls: Array<[string, string[][]]> = [['2027-01-29T09:00:00', []], ['2027-01-30T09:00:00', [on(30, 'DTSTART:20270130T100000', 'Later')]]];
+    for (const [occurrence, blocks] of calls) {
+      const { client, writes } = make(moved, ...blocks, on(31, 'DTSTART:20270230T090000'));
+      assert.equal(await told(client.updateCalendarEvent(UID, { occurrence, start: occurrence.replace('T09', 'T12') })), 'done', occurrence);
+      assert.equal(writes.length, 1);
+    }
+  });
+
+  it('stays hidden behind one still at its own start, so that a third put there can be moved again beside a start that cannot be read', async () => {
+    const still = vevent('RECURRENCE-ID:20270127T220000', 'DTSTART:20270127T220000', HOUR, 'SUMMARY:Still', 'SEQUENCE:3');
+    const { client, writes } = make(still, on(30, 'DTSTART:20270127T220000', 'Over'), on(31, 'DTSTART:20270230T090000'));
+    assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-30T09:00:00', start: '2027-01-28T12:00:00' })), 'done');
     assert.equal(writes.length, 1);
   });
 });
@@ -123,6 +146,42 @@ describe('a change of times beside a start that cannot be read, in a series on f
     const { client, writes } = serve([DAILY, pair, on(23, 'DTSTART:20270121T150000', 'Over'), on(22, 'DTSTART:20270121T150000', 'Moved'), UNREAD]);
     assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-22T09:00:00', start: '2027-01-28T12:00:00' })), REFUSED);
     assert.equal(writes.length, 0);
+  });
+
+  for (const [zone, over] of [['America/New_York', '20270128T140000'], [SYDNEY, '20270127T220000']]) {
+    const hiding = [DAILY, on(28, `DTSTART;TZID=${zone}:20270128T090000`), on(30, `DTSTART:${over}`, 'Over'), UNREAD];
+    const occurrence = '2027-01-30T09:00:00';
+
+    it(`is refused before it is written, and in a preview, where it moves the one that hides an occurrence in ${zone}`, async () => {
+      for (const people of [[], GUESTS]) {
+        for (const start of [TARGET, '2027-01-28T12:00:00', '2027-02-05T09:00:00']) {
+          for (const dryRun of [true, false]) {
+            const { client, writes } = serve(hiding.map(block => inserted(block, ...people)));
+            assert.equal(await told(client.updateCalendarEvent(UID, { occurrence, start }, { dryRun })), REFUSED, `${start} ${dryRun}`);
+            assert.equal(writes.length, 0);
+          }
+        }
+      }
+    });
+
+    it(`is made where it leaves the one that hides an occurrence in ${zone} at its start, or is to another`, async () => {
+      const calls: Array<[string, UpdateEventFields]> = [
+        [occurrence, { end: `2027-01-${over.slice(6, 8)}T23:30:00` }],
+        ['2027-01-29T09:00:00', { start: '2027-01-29T12:00:00' }],
+      ];
+      for (const [named, fields] of calls) {
+        const { client, writes } = serve([...hiding, on(29, 'DTSTART:20270129T100000', 'Other')]);
+        assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: named, ...fields })), 'done', named);
+        assert.equal(writes.length, 1);
+      }
+    });
+  }
+
+  it('is made where it moves one that hides an occurrence whose clock is UTC, which has no other block', async () => {
+    const { client, writes } = serve([vevent('DTSTART:20270107T090000', HOUR, 'RRULE:FREQ=DAILY;WKST=SU', 'SUMMARY:Planning', 'SEQUENCE:3'),
+      on(28, 'DTSTART;TZID=Europe/London:20270128T090000'), on(30, 'DTSTART:20270128T090000', 'Over'), UNREAD]);
+    assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-30T09:00:00', start: '2027-01-28T12:00:00' })), 'done');
+    assert.equal(writes.length, 1);
   });
 
   it('leaves another occurrence to be deleted, and one with no edit to be moved', async () => {

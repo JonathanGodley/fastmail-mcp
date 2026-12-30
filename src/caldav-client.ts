@@ -2256,17 +2256,28 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
 /** The edited occurrence whose start cannot be read, which stops every hidden one from being worked out, whatever the rule. */
 const unreadStart = (blocks: string[]) => blocks.find(block => hasRecurrenceId(block) && expandedStart(block, true) === undefined);
 
+/** The hidden edited blocks that, in a series on floating time, the server lists the series' own for: those in a time zone with the digits the series gave them (`leftoversIn`). */
+function hiddenBesideOwn(blocks: string[]): Array<{ name?: number; start: number }> {
+  const edited = editedEntries(blocks);
+  const held = heldByEdited(edited);
+  const hasDigitsOfName = (block: string) => lineValue(parseAllICalProperties(block, 'DTSTART')[0]) === lineValue(parseAllICalProperties(block, 'RECURRENCE-ID')[0]);
+  return edited.flatMap(({ at, start, name }) => (
+    start !== undefined && start !== name && held.get(start) !== at && isInNamedZone(blocks[at]) && hasDigitsOfName(blocks[at]) ? [{ name, start }] : []));
+}
+
 /**
  * Refuses to delete an occurrence on floating time in a series that is not, or to give it times, where the series
  * holds an edited start that cannot be read: one that came into view would read as another one changed. Times
  * that leave it at its moment can bring one into view too, since they put the edited blocks in another order (`inListedOrder`).
  * In a series on floating time, only one the server gave the series' own beside is refused, or, for an update,
- * any whose answer held such a pair (#341 is about the rest).
+ * any whose answer held such a pair, or one, edited or not, that would bring one into view in what it is to
+ * write, where the read after that looks: `checked` (#341 is about the rest).
  */
-function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series, resolved, leftovers }: ProvenOccurrence, configuredZone: string): void {
-  if (editedAt === undefined) return;
-  const isBesidePair = action === 'delete' ? leftovers.get(occurrenceMapKey(resolved.target)) : [...leftovers.values()].includes(true);
-  if (!(series.frame === 'floating' ? isBesidePair : isOnFloatingTime(blocks[editedAt]))) return;
+function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series, resolved, leftovers }: ProvenOccurrence, configuredZone: string, written = blocks, checked: OccurrenceKey[] = []): void {
+  const isBesidePair = editedAt !== undefined && (action === 'delete' ? leftovers.get(occurrenceMapKey(resolved.target)) : [...leftovers.values()].includes(true));
+  const stillHidden = new Set(hiddenBesideOwn(written).map(({ name }) => name));
+  const uncovers = hiddenBesideOwn(blocks).some(({ name, start }) => !stillHidden.has(name) && occurrenceWindows(checked).some(window => isStartIn(start, window)));
+  if (!(series.frame === 'floating' ? isBesidePair || uncovers : editedAt !== undefined && isOnFloatingTime(blocks[editedAt]))) return;
   const unread = unreadStart(blocks);
   if (unread === undefined) return;
   throw occurrenceSeriesRefusal(action, title, 'whether that occurrence hides another one of the series cannot be worked out, because the edited occurrence of '
@@ -11506,7 +11517,7 @@ export class CalDAVCalendarClient {
     if (startSide) {
       const there = await this.expandAtNewStart(client, match, newStart, shownNewStart, proven.series.start, configuredZone);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
-      refuseUncovering('update', title, stored, { ...proven, leftovers: there.leftovers }, configuredZone);
+      refuseUncovering('update', title, stored, { ...proven, leftovers: there.leftovers }, configuredZone, extractVEventBlocks(data), checked);
       // The server's expansion holds one occurrence at any instant; the rest must come from the record.
       const [others, atClock] = [there.shown, there.atClock].map(of => [...of].filter(([key]) => key !== targetKey));
       const sharing = others.filter(([, shown]) => startsTogether(expandedStart(shown, isFloating), newStart)).map(([key]) => key);
