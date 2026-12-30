@@ -465,13 +465,16 @@ describe('a series with one on floating time and one whose start cannot be read'
     + `cannot be worked out, because the edited occurrence of ${when} has a start that cannot be read. Give that one a start in Fastmail first. Nothing was ${done}.`;
   const on = (day: string, start: string) => edited(at('RECURRENCE-ID', `202701${day}`), start);
   const UNSTEPPABLE = DAILY.map(line => line.replace('FREQ=DAILY', 'FREQ=DAILY;WKST=SU'));
+  const SEVENTH = '2027-01-07T13:00:00';
+  const MISSED_A = [DAILY, on('10T130000', at('DTSTART', '20270112T130000')), on('12T130000', 'DTSTART:20270112T170000')];
+  const MISSED_B = [DAILY, on('11T130000', 'DTSTART:20270112T020000'), on('07T130000', 'DTSTART:20270112T130000'), on('12T130000', at('DTSTART', '20270108T174500'))];
   for (const [which, blocks, occurrence, start] of [
     ['that hides the series\' own', [DAILY, hiding]],
     ['that hides an edited one', [DAILY, on('13T130000', at('DTSTART', '20270111T130000')), hiding]],
     ['that hides none', [DAILY, on('12T130000', 'DTSTART:20270111T030000')]],
     ['that hides one the rule cannot be stepped to', [UNSTEPPABLE, hiding]],
-    ['with another stored first at its original moment', [DAILY, on('10T130000', at('DTSTART', '20270112T130000')), on('12T130000', 'DTSTART:20270112T170000')], TWELFTH, '2027-01-14T18:00:00'],
-    ['at the original moment of one that hides a third', [DAILY, on('11T130000', 'DTSTART:20270112T020000'), on('07T130000', 'DTSTART:20270112T130000'), on('12T130000', at('DTSTART', '20270108T174500'))], '2027-01-07T13:00:00', '2027-01-07T17:30:00'],
+    ['with another stored first at its original moment', MISSED_A, TWELFTH, '2027-01-14T18:00:00'],
+    ['at the original moment of one that hides a third', MISSED_B, SEVENTH, '2027-01-07T17:30:00'],
   ] as Array<[string, string[][], string?, string?]>) for (const [who, people] of PEOPLE) for (const [what, done, call] of LEAVES) {
     it(`is refused before ${what} of one ${which}, ${who}`, async () => {
       const stored = blocks.map(block => inserted(block, ...people));
@@ -507,9 +510,28 @@ describe('a series with one on floating time and one whose start cannot be read'
     for (const [, done, call] of LEAVES) assert.equal(await told(call(serve(london, options).client, '2027-01-12T13:00:00Z')), refusal(done, '2027-02-17T00:00:00'));
   });
 
-  it('is changed where it stays at its moment', async () => {
-    const zone = { start: '2027-01-11T13:00:00', end: '2027-01-11T14:00:00', timeZone: SYDNEY };
-    for (const fields of [{ title: 'New' }, zone]) await change([DAILY, hiding, unread], { occurrence: TWELFTH, ...fields }, options);
+  for (const [what, blocks, fields] of [
+    ['an end', MISSED_A, { occurrence: TWELFTH, end: '2027-01-12T19:00:00' }],
+    ['an end and a title', MISSED_A, { occurrence: TWELFTH, end: '2027-01-12T19:00:00', title: 'New' }],
+    ['a zone at its moment', MISSED_A, { occurrence: TWELFTH, start: '2027-01-13T04:00:00', end: '2027-01-13T05:00:00', timeZone: SYDNEY }],
+    ['a zone at its moment, where it hides one', [DAILY, hiding], { occurrence: TWELFTH, start: '2027-01-11T13:00:00', end: '2027-01-11T14:00:00', timeZone: SYDNEY }],
+    ['an end, where one it hides hides a third', MISSED_B, { occurrence: SEVENTH, end: '2027-01-12T15:00:00' }],
+  ] as Array<[string, string[][], UpdateEventFields]>) for (const [who, people] of PEOPLE) {
+    it(`is refused before it is given ${what}, ${who}, and in a preview`, async () => {
+      const stored = blocks.map(block => inserted(block, ...people));
+      const server = serve([...stored, inserted(unread, ...people)], options);
+      assert.equal(await told(server.client.updateCalendarEvent(UID, fields)), refusal('changed'));
+      assert.equal(server.writes.length, 0);
+      assert.equal(await messageOf(server.client.planCalendarUpdate(UID, fields)), refusal('changed'));
+      assert.equal(await told(serve(stored, options).client.updateCalendarEvent(UID, fields)), 'done');
+    });
+  }
+
+  it('is changed where no time is given', async () => {
+    const free: UpdateEventFields[] = [{ title: 'New' }, { location: 'Room 2' }, { transparency: 'free' }, { reminders: [{ amount: 10, unit: 'minutes' }] }];
+    for (const [blocks, occurrence] of [[MISSED_A, TWELFTH], [MISSED_B, SEVENTH], [[DAILY, hiding], TWELFTH]] as const) for (const fields of free) {
+      await change([...blocks, unread], { occurrence, ...fields }, options);
+    }
   });
 
   it('is listed and read there', async () => {

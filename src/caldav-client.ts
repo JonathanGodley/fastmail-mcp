@@ -2220,11 +2220,12 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
 const unreadStart = (blocks: string[]) => blocks.find(block => hasRecurrenceId(block) && expandedStart(block, true) === undefined);
 
 /**
- * Refuses to delete an occurrence on floating time in a series that is not, or to move it to `to`, where the
- * series holds an edited start that cannot be read: one that came into view would read as another one changed.
+ * Refuses to delete an occurrence on floating time in a series that is not, or to give it times, where the series
+ * holds an edited start that cannot be read: one that came into view would read as another one changed. Times
+ * that leave it at its moment can bring one into view too, since they put the edited blocks in another order (`inListedOrder`).
  */
-function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series, currentStart }: ProvenOccurrence, configuredZone: string, to?: OccurrenceKey): void {
-  if (editedAt === undefined || series.frame === 'floating' || !isOnFloatingTime(blocks[editedAt]) || startsTogether(currentStart, to)) return;
+function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series }: ProvenOccurrence, configuredZone: string): void {
+  if (editedAt === undefined || series.frame === 'floating' || !isOnFloatingTime(blocks[editedAt])) return;
   const unread = unreadStart(blocks);
   if (unread === undefined) return;
   throw occurrenceSeriesRefusal(action, title, 'whether that occurrence hides another one of the series cannot be worked out, because the edited occurrence of '
@@ -11361,6 +11362,7 @@ export class CalDAVCalendarClient {
 
     const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone, fields.end !== undefined);
     const { resolved, editedAt, currentStart } = proven;
+    if (fields.start !== undefined || fields.end !== undefined) refuseUncovering('update', title, extractVEventBlocks(previousICalendar), proven, configuredZone);
     const isFloating = proven.series.frame === 'floating';
     if (isFloating) refuseZoneOnFloating(proven.block, fields);
     // The block of one not edited yet has the end the listing gave it.
@@ -11421,7 +11423,6 @@ export class CalDAVCalendarClient {
 
     const newStart = blockStart(block, true)!;
     const shownNewStart = displayStart(newStart, block, configuredZone);
-    refuseUncovering('update', title, stored, proven, configuredZone, newStart);
     if (startSide) {
       const nameAt = (all: string[]) => (at: number) => parseAllICalProperties(all[at], 'RECURRENCE-ID')[0];
       const was = unlistedInAnyOrder(stored, configuredZone).map(nameAt(stored));
