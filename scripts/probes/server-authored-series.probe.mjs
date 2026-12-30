@@ -3831,7 +3831,7 @@ async function findRetitled(client, calendarUrl) {
   const [row] = found;
   const isClean = !row.title.endsWith(RETITLE_SUFFIX);
   check('its title is not one a stopped run left', isClean, isClean ? '' : `take ${JSON.stringify(RETITLE_SUFFIX)} off it first`);
-  // The title to put back must be the stored one: a listing shows "Untitled" for none, and trims the rest.
+  // The title must go back as stored: a listing shows "Untitled" for none, and the tool trims a title it writes.
   const stored = recordBlocks((await readRecord(row)).text).filter((block) => {
     const start = prop(block, 'DTSTART');
     return isOccurrence(block) && start !== undefined && formOf(start) === 'floating' && occurrenceNamed(start) === row.start;
