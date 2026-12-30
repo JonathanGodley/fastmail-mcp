@@ -11211,6 +11211,21 @@ export class CalDAVCalendarClient {
   }
 
   /**
+   * `expandAround` for a new start, and what starts at its clock (`display`) read as UTC, where the server puts a
+   * floating start: with the configured zone at UTC+14 the window around the new start ends there.
+   */
+  private async expandAtNewStart(
+    client: DAVClient, match: CalendarObjectMatch, newStart: OccurrenceKey, display: string, seriesStart: OccurrenceKey, configuredZone: string,
+  ): Promise<ShownOccurrences & { atClock: Map<string, string> } | { unusable: string }> {
+    const around = await this.expandAround(client, match, [newStart], seriesStart, configuredZone);
+    const start = `${clockOf(display)}Z`;
+    if ('unusable' in around) return around;
+    if (isStartIn(Date.parse(start), occurrenceWindow(newStart))) return { ...around, atClock: new Map() };
+    const past = await this.expandWindows(client, match, [{ start, end: shiftIsoMs(start, 1000) }], seriesStart, configuredZone, { record: match.object.data ?? '' });
+    return 'unusable' in past ? past : { ...around, atClock: past.shown };
+  }
+
+  /**
    * `expandWindows` after a write, by the record the server now holds where the answer depends on
    * it; `record` is then the one read. `written` is what was sent, undefined where some occurrence
    * can be hidden and so only the record shows it.
@@ -11475,15 +11490,15 @@ export class CalDAVCalendarClient {
     const before = new Map(proven.shown);
     let sharesStart = false;
     if (startSide) {
-      const there = await this.expandAround(client, match, [newStart], proven.series.start, configuredZone);
+      const there = await this.expandAtNewStart(client, match, newStart, shownNewStart, proven.series.start, configuredZone);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
       refuseUncovering('update', title, stored, { ...proven, leftovers: there.leftovers }, configuredZone);
       // The server's expansion holds one occurrence at any instant; the rest must come from the record.
-      const others = [...there.shown].filter(([key]) => key !== targetKey);
+      const [others, atClock] = [there.shown, there.atClock].map(of => [...of].filter(([key]) => key !== targetKey));
       const sharing = others.filter(([, shown]) => startsTogether(expandedStart(shown, isFloating), newStart)).map(([key]) => key);
       const recovered = new Set(hiddenOccurrences(data, configuredZone).map(({ key }) => key));
       const onOneClock = sharesClock(block, shownNewStart, proven.series, stored, configuredZone);
-      const told = others.filter(([key, shown]) => onOneClock(key, shown) ?? sharing.includes(key)).map(([key]) => key);
+      const told = [...others, ...atClock].filter(([key, shown]) => onOneClock(key, shown) ?? sharing.includes(key)).map(([key]) => key);
       sharesStart = told.length > 0;
       if ([...sharing, targetKey].filter(key => !recovered.has(key)).length > 1) {
         const unread = unreadStart(extractVEventBlocks(data));

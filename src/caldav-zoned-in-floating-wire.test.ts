@@ -1,5 +1,5 @@
 // An occurrence in a time zone in a series on floating time, read and written through the calendar
-// library's own reads (#343). The answers Fastmail was measured to give are in caldav-wire.test.ts.
+// library's own reads (#343, #346). The answers Fastmail was measured to give are in caldav-wire.test.ts.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -137,5 +137,33 @@ describe('a change of times beside a start that cannot be read, in a series on f
       const { event } = await serve(blocks).client.getCalendarEventById(UID, TARGET).catch((err: Error) => assert.fail(`refused: ${err.message}`));
       assert.deepEqual([event.title, event.start, event.end], ['Offsite', TARGET, '2027-01-28T10:00:00'], over);
     }
+  });
+});
+
+describe('a move to the clock of an occurrence whose moment is 14 hours later (#346)', () => {
+  const EAST = 'Pacific/Kiritimati';
+  for (const [what, blocks, occurrence, start] of [
+    ['in a series on floating time', [DAILY, on(28, 'DTSTART;TZID=Asia/Tokyo:20270128T070000')], TARGET, '2027-01-29T09:00:00'],
+    ['in a series in a time zone', [daily(`DTSTART;TZID=${EAST}:20270107T090000`), on(30, 'DTSTART:20270131T150000', 'Offsite', `;TZID=${EAST}`)], TARGET, '2027-01-31T15:00:00'],
+  ] as Array<[string, string[][], string, string]>) {
+    it(`says that the two share a start, ${what}`, async () => {
+      setDefaultTimezone(EAST);
+      try {
+        const server = serve(blocks);
+        const { sharesStart, unconfirmed } = await server.client.updateCalendarEvent(UID, { occurrence, start }).catch((err: Error) => assert.fail(err.message));
+        assert.equal(unconfirmed, undefined);
+        assert.equal((await listed(server, start.slice(0, 10))).filter(row => row[1] === start).length, 2);
+        assert.equal(sharesStart, true);
+      } finally { setDefaultTimezone(SYDNEY); }
+    });
+  }
+
+  it('is not refused for what the server has at that clock alone', async () => {
+    setDefaultTimezone(EAST);
+    try {
+      const { client, writes } = serve([DAILY, on(28, 'DTSTART;TZID=Europe/London:20270128T090000'), on(29, `DTSTART;TZID=${SYDNEY}:20270129T090000`), on(31, 'DTSTART:20270230T090000')]);
+      assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: TARGET, start: '2027-01-29T09:00:00' })), 'done');
+      assert.equal(writes.length, 1);
+    } finally { setDefaultTimezone(SYDNEY); }
   });
 });
