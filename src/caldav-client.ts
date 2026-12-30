@@ -7609,7 +7609,7 @@ function taskReadError(err: unknown, list: DAVCalendar): unknown {
 function taskAddressKey(url: string): string {
   const parsed = resolveCollectionUrl(url, CALDAV_URL_MATCH_BASE);
   if (parsed === undefined) return url;
-  return JSON.stringify([parsed.origin, ...parsed.pathname.split('/').map(segment => collectionPathSegments(segment)[0] ?? '')]);
+  return comparisonState([parsed.origin,...parsed.pathname.split('/').map(segment => collectionPathSegments(segment)[0] ?? '')]);
 }
 
 /**
