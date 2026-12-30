@@ -39,8 +39,7 @@ export interface PreviewSources {
     planCalendarCreate<T extends { email: string }>(calendarId: string, participants: T[]): Promise<T[]>;
     getCalendars(): Promise<{ calendars: Array<{ id: string; displayName: string }> }>;
   };
-  /** A preview without it says that the lookup failed; built-server.test.ts checks that the server's own has it. */
-  tasks?(): { findTask(id: unknown): Promise<{ task: TaskRecord }> };
+  tasks(): { findTask(id: unknown): Promise<{ task: TaskRecord }> };
 }
 
 // A phone shows about seven lines of a call's input before it scrolls.
@@ -480,7 +479,7 @@ function taskRepeats({ recurrenceRule: rule, timeZone }: TaskRow): string | unde
 }
 
 async function taskFields(args: any, sources: PreviewSources): Promise<Record<string, string | undefined>> {
-  const { task } = await sources.tasks!().findTask(args.taskId);
+  const { task } = await sources.tasks().findTask(args.taskId);
   const read = readTask(task.data);
   const row = read.kind === 'task' ? read.row : undefined;
   const zone = row?.timeZone === undefined ? '' : ` (${shown(row.timeZone)} time)`;

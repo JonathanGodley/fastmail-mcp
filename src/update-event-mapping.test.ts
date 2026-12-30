@@ -88,7 +88,7 @@ async function previewFields(args: Record<string, unknown>): Promise<Record<stri
   const unused = () => { throw new Error('not used'); };
   await approvalPreview(
     { tool: TOOL, input: JSON.stringify({ eventId: 'e1', ...args }) },
-    { mail: unused, contacts: unused, calendar: () => calendar as ReturnType<PreviewSources['calendar']> },
+    { mail: unused, contacts: unused, tasks: unused, calendar: () => calendar as ReturnType<PreviewSources['calendar']> },
   );
   return planned;
 }

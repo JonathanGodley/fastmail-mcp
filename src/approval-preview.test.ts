@@ -141,6 +141,7 @@ const failing: PreviewSources = {
   mail: () => { throw new Error('offline'); },
   contacts: () => { throw new Error('offline'); },
   calendar: () => { throw new Error('offline'); },
+  tasks: () => { throw new Error('offline'); },
 };
 
 async function preview(tool: string, input: object, from: PreviewSources = sources()): Promise<any> {
