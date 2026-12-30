@@ -792,6 +792,21 @@ describe('a listed row learns its zone from the stored record, through tsdav (#2
     assert.equal(akl.start, '2026-04-01T07:00:00');
     assert.deepEqual(akl.native, { timeZone: 'Pacific/Auckland', start: '2026-04-01T09:00:00', end: '2026-04-01T10:00:00' });
   });
+
+  it('shows an occurrence on floating time in a zoned series once, at its own clock (#337)', async () => {
+    const stored = (clock: string) => vcal(
+      vevent('UID:dose@fm', 'DTSTART;TZID=Australia/Sydney:20121003T130000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=3'),
+      vevent('UID:dose@fm', 'RECURRENCE-ID;TZID=Australia/Sydney:20121010T130000', `DTSTART:20121010T${clock}`, 'DURATION:PT1H'),
+    );
+    const shown = (...times: string[]) => vcal(...times.map(time =>
+      vevent('UID:dose@fm', 'RECURRENCE-ID:20121010T020000Z', `DTSTART:20121010T${time}0000Z`, `DTEND:20121010T${String(+time + 1).padStart(2, '0')}0000Z`)));
+    // The same clock as the series' comes back beside the series' own, which another clock takes the place of.
+    for (const [clock, expandedData, start] of [['130000', shown('02', '13'), '2012-10-10T13:00:00'], ['150000', shown('15'), '2012-10-10T15:00:00']]) {
+      const { client } = setup({ [PERSONAL]: [{ href: `${PERSONAL}dose.ics`, data: stored(clock), expandedData, etag: '"e1"' }] });
+      const { events } = await client.getCalendarEvents(undefined, 50, '2012-10-10', '2012-10-10');
+      assert.deepEqual(events.map(e => [e.recurrenceId, e.start, e.floating]), [['2012-10-10T13:00:00', start, true]]);
+    }
+  });
 });
 
 describe('the record a write hands back (#146)', () => {
