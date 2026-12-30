@@ -1909,7 +1909,7 @@ const TOOLS = [
         name: 'create_task_list',
         description:
           'Make a task list, and return its `name` and `url` as the server then shows them. It cannot be renamed or removed by these tools once made, so check the name first. ' +
-          'Refused: a name that a calendar or a task list already has, compared case-sensitively. An error after which the list may have been made says so and names list_task_lists: look there before trying again. ' + TASK_BROKEN_DESC,
+          'Refused: a name that a calendar or a task list already has, compared case-sensitively, and one the server would read back differently, such as "1.0" as "1". An error after which the list may have been made says so and names list_task_lists: look there before trying again. ' + TASK_BROKEN_DESC,
         inputSchema: {
           type: 'object',
           properties: {
@@ -2059,7 +2059,7 @@ const TOOLS = [
         description:
           'Delete a task, a repeating one with all its dates. Irreversible: nothing goes to Trash. To mark one done, use complete_task instead. ' +
           'Any task can be deleted, also one list_tasks marks `outOfShape` or `unreadable`. ' +
-          'Returns `deletedTask`, the task as it was (left out when it could not be read), and `previousICalendar`, the stored record, raw, which is the only copy left. create_task can make the task again from `deletedTask`, under a new id, but not one that was out of shape, nor anything else another app stored on it. An error raised once the delete was sent carries `previousICalendar` too. ' + TASK_TIMES_DESC +
+          'Returns `deletedTask`, the task as it was (left out when it could not be read), and `previousICalendar`, the stored record, raw, which is the only copy left. A calendar entry another app stored in the same record is deleted with the task, and `alsoDeleted` then says so. create_task can make the task again from `deletedTask`, under a new id, but not one that was out of shape, nor anything else another app stored on it. An error raised once the delete was sent carries `previousICalendar` too. ' + TASK_TIMES_DESC +
           'A task that has changed since this call read it is refused. ' + TASK_BROKEN_DESC,
         inputSchema: {
           type: 'object',

@@ -182,7 +182,7 @@ All three read tools carry `kind` on a card that is not an ordinary person - see
 
 - **list_task_lists**: List the task lists, each as `{name, url}`; either is a `listId`. With none, the answer is `[]` and a `Note:` names `create_task_list`.
 - **create_task_list**: Make a task list. Returns its `name` and `url` as the server then shows them. **These tools cannot rename or remove a list.** An error after which the list may have been made says so and names `list_task_lists`.
-  - Parameters: `name` (required; trimmed, max 64KB; refused when a calendar or a task list already has it, compared case-sensitively, or when it holds a tab, a line break or another control or invisible formatting character)
+  - Parameters: `name` (required; trimmed, max 64KB; refused when a calendar or a task list already has it, compared case-sensitively, when the server would read it back differently, such as `1.0` as `1`, or when it holds a tab, a line break or another control or invisible formatting character)
 - **list_tasks**: List tasks from one list or all of them, soonest due first and undated last, one page at a time (see [Result counts and paging](responses.md#result-counts-and-paging-position)). **Completed tasks are hidden by default.**
   - Parameters: `listId` (optional; a list's `url` or `name`, omit to read every list; one that matches nothing, or an empty string, is refused), `status` (optional; `open` (default), `completed` or `all`), `limit` (default: 50, max: 100), `position` (optional offset)
   - A row holds `id`, `url`, `list` (the list's name), `title`, `notes`, `due`, `timeZone`, `recurrenceRule`, `status` and `completedAt`; what is empty is left out. A repeating task is one row, at the date it is now due.
