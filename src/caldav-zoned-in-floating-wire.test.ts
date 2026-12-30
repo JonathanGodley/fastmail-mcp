@@ -84,6 +84,21 @@ describe('one block alone for an occurrence, in an answer whose range holds the 
   });
 });
 
+describe('an occurrence in a time zone at a moment that one stored after it was moved away from', () => {
+  it('is listed, read and retitled as it is stored', async () => {
+    // The server empties the moment the second was moved from, 22:00 UTC on the 27th, where the zoned one was put.
+    const series = vevent('DTSTART:20270107T090000', HOUR, 'RRULE:FREQ=DAILY;BYHOUR=9,22', 'SUMMARY:Planning', 'SEQUENCE:3');
+    const moved = vevent('RECURRENCE-ID:20270127T220000', 'DTSTART:20270127T230000', HOUR, 'SUMMARY:Moved', 'SEQUENCE:3');
+    const starts = DAYS.flatMap(day => [day, day.replace('T09', 'T22')]);
+    const make = () => serve([series, on(28, `DTSTART;TZID=${SYDNEY}:20270128T090000`), moved], (data, from, to) => expand(data, starts, from, to));
+    assert.deepEqual((await listed(make(), '2027-01-28')).filter(([name]) => name === TARGET), [[TARGET, TARGET, 'Offsite', undefined]]);
+    assert.equal((await make().client.getCalendarEventById(UID, TARGET)).event.title, 'Offsite');
+    const { client, writes } = make();
+    assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: TARGET, title: 'New' })), 'done');
+    assert.equal(writes.length, 1);
+  });
+});
+
 describe('a change of times beside a start that cannot be read, in a series on floating time', () => {
   const GUESTS = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com'];
   const UNREAD = on(31, 'DTSTART:20270230T090000', 'Unread');

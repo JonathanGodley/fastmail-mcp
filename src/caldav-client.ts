@@ -1102,7 +1102,7 @@ const isStartIn = (ms: number, range: { start: string; end: string }) => ms >= D
  * series on floating time (docs/fastmail-action-availability.md, "One occurrence on floating time").
  * None is a block that still carries its rule or extra dates, which stands for more than one date. Nor,
  * in a series on floating time, is one with no other beside it where no edited copy's start can be read,
- * or one starts in the `range` asked for with nothing listed there: it may be the edited one.
+ * or one starts in the `range` asked for and the record has none in its place: it may be the edited one.
  */
 function leftoversIn(answer: string[], record: string, range: { start: string; end: string }): Leftover[] {
   const blocks = extractVEventBlocks(record);
@@ -1111,10 +1111,12 @@ function leftoversIn(answer: string[], record: string, range: { start: string; e
   const isFloating = isOnFloatingTime(series);
   const isOtherwise = isFloating ? isInNamedZone : isOnFloatingTime;
   if (!blocks.some(isOtherwise)) return [];
-  const edited = new Map<string | undefined, string[]>();
-  for (const block of blocks.filter(hasRecurrenceId)) {
-    const name = placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0]);
-    if (name !== undefined) edited.set(occurrenceMapKey(name), [...edited.get(occurrenceMapKey(name)) ?? [], block]);
+  const entries = editedEntries(blocks);
+  const held = heldByEdited(entries);
+  const edited = new Map<string | undefined, typeof entries>();
+  for (const entry of entries) {
+    const name = placedKey(parseAllICalProperties(blocks[entry.at], 'RECURRENCE-ID')[0]);
+    if (name !== undefined) edited.set(occurrenceMapKey(name), [...edited.get(occurrenceMapKey(name)) ?? [], entry]);
   }
   const placed = (key: OccurrenceKey | undefined) => (key ? expandedMs(key) : Number.NaN);
   const shown = answer.map((block) => {
@@ -1122,14 +1124,13 @@ function leftoversIn(answer: string[], record: string, range: { start: string; e
     return { block, name: key && occurrenceMapKey(key), original: placed(key), start: placed(placedKey(parseAllICalProperties(block, 'DTSTART')[0] ?? '')) };
   });
   const elsewhere = new Set(shown.filter(({ start, original }) => start !== original).map(({ name }) => name));
-  const taken = new Set(shown.map(({ start }) => start));
-  const isMissing = (start: number) => isStartIn(start, range) && !taken.has(start);
+  const isMissing = ({ at, start }: EditedEntry) => start !== undefined && isStartIn(start, range) && held.get(start) === at;
   return shown.flatMap(({ block, name, original, start }, at): Leftover[] => {
     const own = edited.get(name);
-    if (!own?.some(isOtherwise) || start !== original) return [];
-    const starts = own.map(of => placed(expandedStart(of, true)));
+    if (!own?.some(of => isOtherwise(blocks[of.at])) || start !== original) return [];
+    const starts = own.map(of => of.start ?? Number.NaN);
     if (starts.includes(original)) return [];
-    if (isFloating && !elsewhere.has(name) && (starts.every(Number.isNaN) || starts.some(isMissing))) return [];
+    if (isFloating && !elsewhere.has(name) && (starts.every(Number.isNaN) || own.some(isMissing))) return [];
     if (hasICalProperty(block, 'RRULE') || hasICalProperty(block, 'RDATE')) return [];
     return [{ at, name: name!, isBesideEdited: elsewhere.has(name), starts }];
   });
@@ -2182,6 +2183,29 @@ interface HiddenStart {
   why: 'shared' | 'cleared' | 'unchecked';
 }
 
+/** An edited block by its place in the record, where the server's expansion puts it and the start it was made from; undefined where one cannot be read. */
+interface EditedEntry { at: number; start?: number; name?: number }
+
+function editedEntries(blocks: string[]): EditedEntry[] {
+  const placed = (key: OccurrenceKey | undefined) => key && expandedMs(key);
+  return blocks.flatMap((block, at) => {
+    const named = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
+    if (named === undefined) return [];
+    const name = placed(placedKey(named));
+    return [{ at, start: isWrittenAlike(parseAllICalProperties(block, 'DTSTART')[0], named) ? name : placed(expandedStart(block, true)), name }];
+  });
+}
+
+/** Which edited block the server's expansion holds at each start one has or was made from (`expansionOf`): a block not held at its own start is hidden. */
+function heldByEdited(edited: EditedEntry[]): Map<number, number | undefined> {
+  const held = new Map<number, number | undefined>();
+  for (const { at, start, name } of edited) {
+    if (name !== undefined && name !== start) held.set(name, undefined);
+    if (start !== undefined) held.set(start, at);
+  }
+  return held;
+}
+
 /**
  * What the server's expansion holds at each instant. It holds one thing there and is filled in this order, a later
  * entry replacing an earlier one: each exclusion, as nothing; then each edited block in the
@@ -2194,12 +2218,7 @@ interface HiddenStart {
  */
 function expansionOf(blocks: string[], configuredZone: string) {
   const placed = (key: OccurrenceKey | undefined) => key && expandedMs(key);
-  const edited = blocks.flatMap((block, at) => {
-    const named = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
-    if (named === undefined) return [];
-    const name = placed(placedKey(named));
-    return [{ at, start: isWrittenAlike(parseAllICalProperties(block, 'DTSTART')[0], named) ? name : placed(expandedStart(block, true)), name }];
-  });
+  const edited = editedEntries(blocks);
   // One where the series puts it stands in for the rule's own occurrence there.
   const moved = edited.filter(({ start, name }) => start === undefined || start !== name);
   const taken = new Map<number, number>();
@@ -2216,12 +2235,7 @@ function expansionOf(blocks: string[], configuredZone: string) {
     : (start: number) => (onlyStart === undefined ? 'limit' : start === onlyStart ? 'occurrence' : 'none');
 
   const replaced = new Set([...edited.map(({ name }) => name), ...exclusionLines(master).map(line => placed(placedKey(line)))]);
-  const held = new Map<number, number | undefined>();
-  for (const { at, start, name } of edited) {
-    if (name !== undefined && name !== start) held.set(name, undefined);
-    if (start !== undefined) held.set(start, at);
-  }
-  return { edited, moved, joined, isShared, master, isListed: series !== undefined, given, replaced, held };
+  return { edited, moved, joined, isShared, master, isListed: series !== undefined, given, replaced, held: heldByEdited(edited) };
 }
 
 /** Each edited occurrence that the server's expansion would not list beside all the others. */
