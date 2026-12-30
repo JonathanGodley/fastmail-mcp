@@ -243,9 +243,13 @@ describe('an occurrence in a time zone, in a series on floating time', () => {
       }
     });
 
-    it('is refused as at another time where it cannot be worked out from the record', async () => {
+    it('is refused as at another time, but for a read, where it cannot be worked out from the record', async () => {
       const unread = on(31, 'DTSTART:20270230T090000');
-      for (const [what, call] of [...CALLS, ['a read', c => c.getCalendarEventById(UID, TARGET)]] as typeof CALLS) {
+      const from: typeof CALLS = [
+        ['a change from it on', c => c.updateCalendarEvent(UID, { fromOccurrence: TARGET, title: 'New' })],
+        ['a delete from it on', c => c.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: TARGET })],
+      ];
+      for (const [what, call] of [...CALLS, ...from]) {
         const server = serve([DAILY, EAST, over, unread]);
         assert.match(await told(call(server.client)), /the calendar server puts it and another occurrence of the series at one moment, though they start at different times, and shows only one of them/, what);
         assert.equal(server.writes.length, 0);

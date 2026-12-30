@@ -1069,8 +1069,12 @@ interface RecordBeside {
   reread?: (what: string) => Promise<HeldRecord>;
 }
 
-/** The occurrences an expansion shows, by `occurrenceMapKey`, and the names it also held the series' own block for. */
-interface ShownOccurrences { shown: Map<string, string>; leftovers: Set<string> }
+interface ShownOccurrences {
+  /** The occurrences an expansion shows, by `occurrenceMapKey`. */
+  shown: Map<string, string>;
+  /** Each name it held the series' own block for (`leftoversIn`), and whether it held the edited one too. */
+  leftovers: Map<string, boolean>;
+}
 
 /** What `CalDAVCalendarClient.expandSeries` read of one series. */
 type ExpandedSeries = { blocks: string[] } | { absent: true } | { unusable: string };
@@ -2242,10 +2246,13 @@ const unreadStart = (blocks: string[]) => blocks.find(block => hasRecurrenceId(b
  * Refuses to delete an occurrence on floating time in a series that is not, or to give it times, where the series
  * holds an edited start that cannot be read: one that came into view would read as another one changed. Times
  * that leave it at its moment can bring one into view too, since they put the edited blocks in another order (`inListedOrder`).
- * In a series on floating time, only one the server listed the series' own for is refused (#341 is about the rest).
+ * In a series on floating time, only one the server gave the series' own beside is refused, or, for an update,
+ * any whose answer held such a pair (#341 is about the rest).
  */
-function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series, hasLeftover }: ProvenOccurrence, configuredZone: string): void {
-  if (editedAt === undefined || !(series.frame === 'floating' ? hasLeftover : isOnFloatingTime(blocks[editedAt]))) return;
+function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series, resolved, leftovers }: ProvenOccurrence, configuredZone: string): void {
+  if (editedAt === undefined) return;
+  const isBesidePair = action === 'delete' ? leftovers.get(occurrenceMapKey(resolved.target)) : [...leftovers.values()].includes(true);
+  if (!(series.frame === 'floating' ? isBesidePair : isOnFloatingTime(blocks[editedAt]))) return;
   const unread = unreadStart(blocks);
   if (unread === undefined) return;
   throw occurrenceSeriesRefusal(action, title, 'whether that occurrence hides another one of the series cannot be worked out, because the edited occurrence of '
@@ -3352,8 +3359,8 @@ type JudgedWrite =
 const readAs = (isChanged?: true) => `read as ${isChanged ? 'still stored (changed since it was first read)' : 'unchanged'} just afterwards`;
 const changedNotDeleted = (noun: 'event' | 'series') => `The ${noun} has changed since it was first read, and nothing was deleted.`;
 
-/** One occurrence the server's own expansion has shown to exist, for a change or a read. */
-interface ProvenOccurrence {
+/** One occurrence the server's own expansion has shown to exist, for a change or a read, with that expansion around it and where it is now. */
+interface ProvenOccurrence extends ShownOccurrences {
   /** The caller's own value. */
   named: string;
   resolved: ResolvedOccurrence;
@@ -3364,10 +3371,6 @@ interface ProvenOccurrence {
   block: string;
   /** Where it is now, which for an edited one need not be near `resolved.target`. */
   currentStart: OccurrenceKey;
-  /** The server's expansion around both, by `occurrenceMapKey`. */
-  shown: Map<string, string>;
-  /** Whether that held the series' own block for it too (`leftoversIn`). */
-  hasLeftover: boolean;
   master: string;
 }
 
@@ -11179,7 +11182,9 @@ export class CalDAVCalendarClient {
     const around = await this.expandAround(client, match, [target, currentStart], series.start, configuredZone, data, action === 'delete' ? occurrenceMapKey(target) : undefined);
     if ('unusable' in around) throw unusableExpansion(action, title, named, around.unusable);
     const expandedBlock = around.shown.get(occurrenceMapKey(target));
-    if (expandedBlock === undefined) {
+    // The series' own block for it shows that it is there, and a read gives it as stored.
+    const isShownByOwn = action === 'read' && series.frame === 'floating' && around.leftovers.has(occurrenceMapKey(target));
+    if (expandedBlock === undefined && !isShownByOwn) {
       const hidden = hiddenReason(blocks, editedAt, resolved, configuredZone);
       if (hidden !== undefined) throw occurrenceSeriesRefusal(action, title, hidden);
       if (editedAt !== undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and the calendar server does not list it');
@@ -11188,8 +11193,8 @@ export class CalDAVCalendarClient {
     const master = blocks.find(b => !hasRecurrenceId(b))!;
     // A delete makes no block, nor does a cut, so an end that cannot be read does not stop either.
     const block = editedAt !== undefined ? blocks[editedAt] : ['delete', 'update-from', 'delete-from'].includes(action) ? master
-      : occurrenceBlock(givesEnd && unreadableSide(master) ? removeAllICalProperties(master, 'DTEND') : master, resolved, expandedBlock, configuredZone);
-    return { named, resolved, series, editedAt, master, block, currentStart, shown: around.shown, hasLeftover: around.leftovers.has(occurrenceMapKey(target)) };
+      : occurrenceBlock(givesEnd && unreadableSide(master) ? removeAllICalProperties(master, 'DTEND') : master, resolved, expandedBlock!, configuredZone);
+    return { named, resolved, series, editedAt, master, block, currentStart, ...around };
   }
 
   /**
@@ -11232,7 +11237,7 @@ export class CalDAVCalendarClient {
     client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, { record, reread }: RecordBeside, target?: string,
   ): Promise<ShownOccurrences & { record: string } | { unusable: string }> {
     const shown = new Map<string, string>();
-    const leftovers = new Set<string>();
+    const leftovers = new Map<string, boolean>();
     let held: HeldRecord = { record };
     let mayReread = reread;
     // A write that was not stored leaves the record there was before it.
@@ -11264,7 +11269,7 @@ export class CalDAVCalendarClient {
         }
         const name = occurrenceMapKey(occurrence);
         if (leftBeside.has(at)) {
-          leftovers.add(name);
+          leftovers.set(name, false);
           continue;
         }
         const block = withItsClock(name, given);
@@ -11278,6 +11283,7 @@ export class CalDAVCalendarClient {
         shown.set(key, block);
       }
     }
+    for (const name of leftovers.keys()) leftovers.set(name, shown.has(name));
     const isUnsure = either.some(of => [...shown.values()].some(endsAsStored(of, configuredZone).isUnsure));
     if (mayReread && isUnsure) held = await mayReread('the end as it is stored');
     if ('unusable' in held) return held;
@@ -11471,6 +11477,7 @@ export class CalDAVCalendarClient {
     if (startSide) {
       const there = await this.expandAround(client, match, [newStart], proven.series.start, configuredZone);
       if ('unusable' in there) throw unusableExpansion('update', title, proven.named, there.unusable);
+      refuseUncovering('update', title, stored, { ...proven, leftovers: there.leftovers }, configuredZone);
       // The server's expansion holds one occurrence at any instant; the rest must come from the record.
       const others = [...there.shown].filter(([key]) => key !== targetKey);
       const sharing = others.filter(([, shown]) => startsTogether(expandedStart(shown, isFloating), newStart)).map(([key]) => key);

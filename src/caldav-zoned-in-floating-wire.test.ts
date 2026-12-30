@@ -3,12 +3,12 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { CalDAVCalendarClient } from './caldav-client.js';
+import { CalDAVCalendarClient, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
 import { dataProp, etagProp, makeFakeCalDAVServer, makeFakeServerDAVClient, multistatus, resp } from './testing/caldav-fake-server.js';
 import { scheduleAddressStubs } from './testing/caldav-mock.js';
-import { CAL_URL, EVENT_URL, LOGIN, SYDNEY, UID, record, vevent } from './testing/caldav-series-server.js';
+import { CAL_URL, EVENT_URL, LOGIN, SYDNEY, UID, inserted, record, vevent } from './testing/caldav-series-server.js';
 
 let zoneBefore: string | undefined;
 before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
@@ -80,6 +80,62 @@ describe('one block alone for an occurrence, in an answer whose range holds the 
   it('has one row, at the time the server gives', async () => {
     for (const title of ['Offsite', 'Planning']) {
       assert.deepEqual(await listed(serve([DAILY, NEW_YORK], alone(title)), '2027-01-28'), [[TARGET, '2027-01-28T20:00:00', title, undefined]]);
+    }
+  });
+});
+
+describe('a change of times beside a start that cannot be read, in a series on floating time', () => {
+  const GUESTS = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com'];
+  const UNREAD = on(31, 'DTSTART:20270230T090000', 'Unread');
+  const pair = on(28, 'DTSTART;TZID=America/New_York:20270128T090000');
+
+  const REFUSED = '"Planning" is a repeating event, but one occurrence of it cannot be changed here: whether that occurrence hides another one of the series cannot be worked out, '
+    + 'because the edited occurrence of 2027-01-31T09:00:00 has a start that cannot be read. Give that one a start in Fastmail first. Nothing was changed.';
+
+  for (const [who, people] of [['without guests', []], ['with guests', GUESTS]] as Array<[string, string[]]>) {
+    it(`is refused before it is written to an occurrence listed beside one the server gives twice, ${who}`, async () => {
+      const blocks = [DAILY, pair, on(30, 'DTSTART:20270128T150000', 'Over'), on(29, 'DTSTART:20270128T150000', 'Moved'), UNREAD];
+      const { client, writes } = serve(blocks.map(block => inserted(block, ...people)));
+      const times: UpdateEventFields[] = [{ start: '2027-01-29T12:00:00' }, { end: '2027-01-28T17:00:00' }];
+      for (const fields of times) {
+        assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-29T09:00:00', ...fields })), REFUSED);
+      }
+      assert.equal(writes.length, 0);
+    });
+  }
+
+  it('is refused before it is written where it moves an occurrence from elsewhere to beside one given twice', async () => {
+    const { client, writes } = serve([DAILY, pair, on(23, 'DTSTART:20270121T150000', 'Over'), on(22, 'DTSTART:20270121T150000', 'Moved'), UNREAD]);
+    assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-22T09:00:00', start: '2027-01-28T12:00:00' })), REFUSED);
+    assert.equal(writes.length, 0);
+  });
+
+  it('leaves another occurrence to be deleted, and one with no edit to be moved', async () => {
+    const blocks = [DAILY, pair, on(29, 'DTSTART:20270128T170000', 'Moved'), UNREAD];
+    const calls: Array<[string, (client: Server['client']) => Promise<any>]> = [
+      ['a delete', c => c.deleteCalendarEvent(UID, '2027-01-29T09:00:00')],
+      ['a move', c => c.updateCalendarEvent(UID, { occurrence: '2027-01-27T09:00:00', start: '2027-01-27T12:00:00' })],
+    ];
+    for (const [what, call] of calls) {
+      const { client, writes } = serve(blocks);
+      assert.equal(await told(call(client)), 'done', what);
+      assert.equal(writes.length, 1, what);
+    }
+  });
+
+  it('is made where the answer around it holds only the series\' own of the zoned one', async () => {
+    // It reaches 11:00 UTC on the 28th: past the series' own at 09:00, short of the edited one at 14:00.
+    const { client, writes } = serve([DAILY, pair, on(27, 'DTSTART:20270127T210000', 'Moved'), UNREAD]);
+    assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-27T09:00:00', start: '2027-01-27T20:00:00' })), 'done');
+    assert.equal(writes.length, 1);
+  });
+
+  it('leaves a zoned occurrence that another hides to be read, as it is stored', async () => {
+    const sydney = on(28, `DTSTART;TZID=${SYDNEY}:20270128T090000`);
+    for (const over of ['DTSTART:20270127T220000', 'DTSTART:20270127T220000Z']) {
+      const blocks = [DAILY, sydney, on(30, over, 'Over'), UNREAD];
+      const { event } = await serve(blocks).client.getCalendarEventById(UID, TARGET).catch((err: Error) => assert.fail(`refused: ${err.message}`));
+      assert.deepEqual([event.title, event.start, event.end], ['Offsite', TARGET, '2027-01-28T10:00:00'], over);
     }
   });
 });
