@@ -2220,16 +2220,15 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
 const unreadStart = (blocks: string[]) => blocks.find(block => hasRecurrenceId(block) && expandedStart(block, true) === undefined);
 
 /**
- * Refuses to delete an occurrence on floating time in a series that is not, or to move it to `to`, where that
- * would uncover one that could not be worked out beforehand, and so would read as another one changed.
+ * Refuses to delete an occurrence on floating time in a series that is not, or to move it to `to`, where the
+ * series holds an edited start that cannot be read: one that came into view would read as another one changed.
  */
 function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series, currentStart }: ProvenOccurrence, configuredZone: string, to?: OccurrenceKey): void {
   if (editedAt === undefined || series.frame === 'floating' || !isOnFloatingTime(blocks[editedAt]) || startsTogether(currentStart, to)) return;
   const unread = unreadStart(blocks);
-  // Where the rule cannot be stepped the check after the write allows for its own occurrence there.
-  if (unread === undefined || !hiddenStarts(blocks, configuredZone).some(({ at, why }) => at === editedAt && why !== 'unchecked')) return;
-  throw occurrenceSeriesRefusal(action, title, 'the calendar server puts it and another occurrence of the series at one moment and shows only this one, '
-    + `and the other cannot be worked out beside the edited occurrence of ${shownName(unread, configuredZone)}, whose start cannot be read. Give that one a start in Fastmail first`);
+  if (unread === undefined) return;
+  throw occurrenceSeriesRefusal(action, title, 'whether that occurrence hides another one of the series cannot be worked out, because the edited occurrence of '
+    + `${shownName(unread, configuredZone)} has a start that cannot be read. Give that one a start in Fastmail first`);
 }
 
 /** The clock of a start as it is shown: a date's is midnight, and one in the second pass of a repeated hour is shown with its offset. */

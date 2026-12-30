@@ -456,43 +456,60 @@ describe('a series with one on floating time and one whose start cannot be read'
   // 2:00 in UTC is 13:00 in Sydney, where the 11th's is.
   const TWELFTH = '2027-01-12T13:00:00';
   const hiding = edited(at('RECURRENCE-ID', '20270112T130000'), 'DTSTART:20270111T020000');
-  const LEAVES: Array<[string, (client: Server['client'], occurrence?: string) => Promise<any>]> = [
-    ['a move', (c, occurrence = TWELFTH) => c.updateCalendarEvent(UID, { occurrence, start: '2027-01-12T18:00:00' })],
-    ['a delete', (c, occurrence = TWELFTH) => c.deleteCalendarEvent(UID, occurrence)],
+  type Leave = (client: Server['client'], occurrence?: string, start?: string) => Promise<any>;
+  const LEAVES: Array<[what: string, done: string, call: Leave]> = [
+    ['a move', 'changed', (c, occurrence = TWELFTH, start = '2027-01-12T18:00:00') => c.updateCalendarEvent(UID, { occurrence, start })],
+    ['a delete', 'deleted', (c, occurrence = TWELFTH) => c.deleteCalendarEvent(UID, occurrence)],
   ];
-  for (const [who, people] of PEOPLE) for (const [what, call] of LEAVES) {
-    const blocks = [DAILY, hiding].map(block => inserted(block, ...people));
-    it(`is refused before ${what} that would uncover another, ${who}`, async () => {
-      const server = serve([...blocks, inserted(unread, ...people)], options);
-      assert.match(await told(call(server.client)), /cannot be (changed|deleted) here: the calendar server puts it and another occurrence .* Nothing was (changed|deleted)\.$/);
+  const refusal = (done: string, when = '2027-02-16T13:00:00') => `"Planning" is a repeating event, but one occurrence of it cannot be ${done} here: whether that occurrence hides another one of the series `
+    + `cannot be worked out, because the edited occurrence of ${when} has a start that cannot be read. Give that one a start in Fastmail first. Nothing was ${done}.`;
+  const on = (day: string, start: string) => edited(at('RECURRENCE-ID', `202701${day}`), start);
+  const UNSTEPPABLE = DAILY.map(line => line.replace('FREQ=DAILY', 'FREQ=DAILY;WKST=SU'));
+  for (const [which, blocks, occurrence, start] of [
+    ['that hides the series\' own', [DAILY, hiding]],
+    ['that hides an edited one', [DAILY, on('13T130000', at('DTSTART', '20270111T130000')), hiding]],
+    ['that hides none', [DAILY, on('12T130000', 'DTSTART:20270111T030000')]],
+    ['that hides one the rule cannot be stepped to', [UNSTEPPABLE, hiding]],
+    ['with another stored first at its original moment', [DAILY, on('10T130000', at('DTSTART', '20270112T130000')), on('12T130000', 'DTSTART:20270112T170000')], TWELFTH, '2027-01-14T18:00:00'],
+    ['at the original moment of one that hides a third', [DAILY, on('11T130000', 'DTSTART:20270112T020000'), on('07T130000', 'DTSTART:20270112T130000'), on('12T130000', at('DTSTART', '20270108T174500'))], '2027-01-07T13:00:00', '2027-01-07T17:30:00'],
+  ] as Array<[string, string[][], string?, string?]>) for (const [who, people] of PEOPLE) for (const [what, done, call] of LEAVES) {
+    it(`is refused before ${what} of one ${which}, ${who}`, async () => {
+      const stored = blocks.map(block => inserted(block, ...people));
+      const server = serve([...stored, inserted(unread, ...people)], options);
+      assert.equal(await told(call(server.client, occurrence, start)), refusal(done));
       assert.equal(server.writes.length, 0);
-      const readable = serve(blocks, options);
-      assert.equal(await told(call(readable.client)), 'done');
+      assert.equal(await told(call(serve(stored, options).client, occurrence, start)), 'done');
     });
   }
 
-  it('is refused before them where the other is an edited one, in London, and in a preview', async () => {
-    const third = edited(at('RECURRENCE-ID', '20270113T130000'), at('DTSTART', '20270111T130000'), 'Third');
-    const says = /cannot be (changed|deleted) here: .* beside the edited occurrence of 2027-02-16T(13|00):00:00, whose start cannot be read\. Give that one a start in Fastmail first\./;
-    const unsteppable = DAILY.map(line => line.replace('FREQ=DAILY', 'FREQ=DAILY;WKST=SU'));
-    for (const [, call] of LEAVES) {
-      for (const series of [DAILY, unsteppable]) assert.match(await told(call(serve([series, third, hiding, unread], options).client)), says);
-      const london = [DAILY, edited(at('RECURRENCE-ID', '20270112T130000'), 'DTSTART:20270202T130000'), unread].map(block => block.map(line => line.replace(SYDNEY, 'Europe/London')));
-      assert.match(await told(call(serve(london, options).client, '2027-01-12T13:00:00Z')), /cannot be (changed|deleted) here: the calendar server puts it/);
-    }
+  for (const [order, days] of [['first', ['28', '29']], ['last', ['29', '28']]] as const) for (const [what, done, call] of LEAVES) {
+    it(`is refused before ${what} of one stored ${order} of two that are both listed`, async () => {
+      // 22:00 in UTC on the 28th is 9:00 in Sydney on the 29th.
+      const nine = DAILY.map(line => line.replace('T130000', 'T090000'));
+      const two = { 28: on('28T090000', 'DTSTART:20270128T220000'), 29: on('29T090000', 'DTSTART:20270129T090000') };
+      const blocks = [nine, ...days.map(day => two[day])];
+      const bad = edited(at('RECURRENCE-ID', '20270211T090000'), 'DTSTART:20270230T090000');
+      const starts = clocks(FIRST, 60, 1, 'T090000');
+      const server = serve([...blocks, bad], { starts });
+      assert.deepEqual((await listed(server, '2027-01-28', '2027-01-29')).map(row => row[1]), ['2027-01-28T22:00:00', '2027-01-29T09:00:00']);
+      const leave = (it: Server) => told(call(it.client, '2027-01-28T09:00:00', '2027-01-28T17:00:00'));
+      assert.equal(await leave(server), refusal(done, '2027-02-11T09:00:00'));
+      assert.equal(server.writes.length, 0);
+      assert.equal(await leave(serve(blocks, { starts })), 'done');
+    });
+  }
+
+  it('is refused in a preview, and in London', async () => {
     const { client } = serve([DAILY, hiding, unread], options);
-    assert.match(await messageOf(client.planCalendarUpdate(UID, { occurrence: TWELFTH, start: '2027-01-12T18:00:00' })), says);
-    assert.match(await messageOf(client.planCalendarDelete(UID, undefined, undefined, TWELFTH)), says);
+    assert.equal(await messageOf(client.planCalendarUpdate(UID, { occurrence: TWELFTH, start: '2027-01-12T18:00:00' })), refusal('changed'));
+    assert.equal(await messageOf(client.planCalendarDelete(UID, undefined, undefined, TWELFTH)), refusal('deleted'));
+    const london = [DAILY, on('12T130000', 'DTSTART:20270202T130000'), unread].map(block => block.map(line => line.replace(SYDNEY, 'Europe/London')));
+    for (const [, done, call] of LEAVES) assert.equal(await told(call(serve(london, options).client, '2027-01-12T13:00:00Z')), refusal(done, '2027-02-17T00:00:00'));
   });
 
-  it('is changed where it stays at that moment, and moved or deleted where it hides none, or only one the rule cannot be stepped to', async () => {
+  it('is changed where it stays at its moment', async () => {
     const zone = { start: '2027-01-11T13:00:00', end: '2027-01-11T14:00:00', timeZone: SYDNEY };
     for (const fields of [{ title: 'New' }, zone]) await change([DAILY, hiding, unread], { occurrence: TWELFTH, ...fields }, options);
-    const alone = edited(at('RECURRENCE-ID', '20270112T130000'), 'DTSTART:20270111T030000');
-    const unsteppable = DAILY.map(line => line.replace('FREQ=DAILY', 'FREQ=DAILY;WKST=SU'));
-    for (const [, call] of LEAVES) for (const blocks of [[DAILY, alone], [unsteppable, hiding]]) {
-      assert.equal(await told(call(serve([...blocks, unread], options).client)), 'done');
-    }
   });
 
   it('is listed and read there', async () => {
@@ -504,7 +521,7 @@ describe('a series with one on floating time and one whose start cannot be read'
   it('leaves one in a zone, and one of a series on floating time, to the check after the write', async () => {
     const zoned = edited(at('RECURRENCE-ID', '20270112T130000'), at('DTSTART', '20270111T130000'));
     const floating = [DAILY, zoned, unread].map(block => block.map(line => line.replace(`;TZID=${SYDNEY}`, '')));
-    for (const blocks of [[DAILY, zoned, unread], floating]) for (const [, call] of LEAVES) {
+    for (const blocks of [[DAILY, zoned, unread], floating]) for (const [, , call] of LEAVES) {
       assert.match(await told(call(serve(blocks, options).client)), /The series was put back as it was\.$/);
     }
   });
