@@ -306,6 +306,22 @@ export function buildBrokenCollectionNote(
 }
 
 /**
+ * `buildBrokenCollectionNote` for a task tool's result (#197). `create` is for a new task or a new
+ * task list, `write` for a change to a task found by its id or url.
+ */
+export function buildBrokenTaskListNote(paths: string[] | undefined, context: 'read' | 'create' | 'write'): string {
+  if (!paths || paths.length === 0) return '';
+  const { subject, paths: named, disclaimer, plural } = summariseBrokenCollections(paths, 'task list');
+  const [it, its] = plural ? ['them', 'their names were'] : ['it', 'its name was'];
+  const consequence = {
+    read: `Any task in ${it} is missing from this answer.`,
+    create: `Nothing in ${it} was read or written, and ${its} not compared with the name given here.`,
+    write: `Nothing in ${it} was read, written or checked for another copy of this task.`,
+  }[context];
+  return `\n\nNote: ${subject}: ${named}. ${disclaimer} ${consequence} Every task tool asks the server for the task lists again, so another call may find ${it}.`;
+}
+
+/**
  * The disclosure `get_calendar_event` carries when the id it was given named more than one
  * record (#101).
  *

@@ -4,6 +4,8 @@ import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
 import { CalDAVCalendarClient } from './caldav-client.js';
+import { makeFakeCalDAVServer, makeFakeServerDAVClient } from './testing/caldav-fake-server.js';
+import type { FakeCollection } from './testing/caldav-fake-server.js';
 import { makeMockDAVClient } from './testing/caldav-mock.js';
 
 type FetchObjectsParams = Parameters<DAVClient['fetchCalendarObjects']>[0];
@@ -75,6 +77,30 @@ describe('the event tools beside a tasks-only collection (#197)', () => {
     const said = await refusal(client.getCalendarEvents('Nowhere'));
     assert.match(said, /^Calendar not found: "Nowhere".* Available calendars: "Personal"\.$/);
   });
+});
+
+describe('a calendar home with nothing the event tools offer (#197)', () => {
+  const HOME = 'https://caldav.example.invalid/dav/calendars/user/probe/';
+  const TASK_LIST: FakeCollection = { href: `${HOME}reminders/`, displayName: 'Reminders', components: ['VTODO'] };
+  const HIDDEN: FakeCollection = { href: `${HOME}tasks/`, displayName: 'DEFAULT_TASK_CALENDAR_NAME', components: ['VEVENT'] };
+  const NO_CALENDARS = /^Calendar discovery returned no calendars\./;
+
+  const clientAt = (collections: FakeCollection[]) => {
+    const server = makeFakeCalDAVServer({}, undefined, { href: HOME, collections });
+    const client = new CalDAVCalendarClient({ username: 'test', password: 'test' });
+    (client as any).client = makeFakeServerDAVClient([], server, {});
+    return client;
+  };
+
+  for (const [what, collection] of [['a task list', TASK_LIST], ['the collection hidden by name', HIDDEN]] as const) {
+    it(`list_calendars fails when it holds only ${what}`, async () => {
+      assert.match(await refusal(clientAt([collection]).getCalendars()), NO_CALENDARS);
+    });
+
+    it(`list_calendar_events fails when it holds only ${what}`, async () => {
+      assert.match(await refusal(clientAt([collection]).getCalendarEvents(undefined, 50, '2027-01-01', '2027-01-31')), NO_CALENDARS);
+    });
+  }
 });
 
 describe('the collections the event tools still offer or hide (#197)', () => {

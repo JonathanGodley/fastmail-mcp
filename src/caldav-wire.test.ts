@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CalDAVCalendarClient, readCalendarObjects } from './caldav-client.js';
+import { CalDAVCalendarClient, SeriesWriteError, readCalendarObjects } from './caldav-client.js';
 import { setDefaultTimezone } from './email-formatter.js';
 import { buildUnusableCopiesNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
 import {
@@ -825,6 +825,145 @@ describe('the calendar home as the library lists it (#197)', () => {
     // The library asks each collection it keeps for its reports, so it kept the task list.
     assert.ok(server.requests.some(r => r.url === TASKS), 'the library kept the task list');
     assert.deepEqual(calendars.map(c => [c.displayName, c.url]), [['Personal', PERSONAL]]);
+  });
+});
+
+describe('the task calls on the wire (#197)', () => {
+  const HOME = `${ORIGIN}/dav/calendars/user/probe/`;
+  const REMINDERS = `${HOME}reminders/`;
+  const ERRANDS = `${HOME}errands/`;
+  const task = (uid: string) => ical(uid).replaceAll('VEVENT', 'VTODO');
+
+  /** An event calendar and a task list, each holding both an event and a task. */
+  function taskSetup(override?: (request: FakeRequest, n: number) => FakeOverride | undefined) {
+    const both = (list: string) => [{ href: `${list}t.ics`, data: task('t@fm'), etag: '"t1"' }, { href: `${list}e.ics`, data: ical('e@fm'), etag: '"e1"' }];
+    const store: Record<string, FakeResource[]> = { [PERSONAL]: both(PERSONAL), [REMINDERS]: both(REMINDERS) };
+    const home = {
+      href: HOME,
+      collections: [{ href: PERSONAL, displayName: 'Personal', components: ['VEVENT'] }, { href: REMINDERS, displayName: 'Reminders', components: ['VTODO'] }],
+    };
+    const server = makeFakeCalDAVServer(store, override, home);
+    const client = new CalDAVCalendarClient({ username: 'test', password: 'test' });
+    (client as any).client = makeFakeServerDAVClient([], server, {});
+    return { client, server, store, home };
+  }
+  const queries = (requests: FakeRequest[]) => requests.filter(r => r.kind === 'query').map(r => [r.url, r.component, r.uid]);
+
+  it('a read and an id lookup ask the task lists for tasks', async () => {
+    const { client, server } = taskSetup();
+    const { tasks } = await client.readTasks();
+    const found = await client.findTask('t@fm').catch(() => undefined);
+    assert.deepEqual(queries(server.requests), [[REMINDERS, 'VTODO', undefined], [REMINDERS, 'VTODO', 't@fm']]);
+    const stored = { list: { name: 'Reminders', url: REMINDERS }, url: `${REMINDERS}t.ics`, version: '"t1"', data: task('t@fm') };
+    assert.deepEqual([tasks, found?.task], [[stored], stored]);
+  });
+
+  it('a task is found by its url, and an event is not', async () => {
+    const { client } = taskSetup();
+    assert.equal((await client.findTask(`${REMINDERS}t.ics`)).task.version, '"t1"');
+    await assert.rejects(client.findTask(`${REMINDERS}e.ics`), /^InvalidInputError: Task not found/);
+  });
+
+  it('a list added after the first call is found by the next', async () => {
+    const { client, store, home } = taskSetup();
+    assert.deepEqual((await client.listTaskLists()).lists.map(l => l.name), ['Reminders']);
+    home.collections.push({ href: ERRANDS, displayName: 'Errands', components: ['VTODO'] });
+    store[ERRANDS] = [{ href: `${ERRANDS}new.ics`, data: task('new@fm'), etag: '"n1"' }];
+    assert.deepEqual((await client.readTasks()).tasks.map(t => t.url), [`${REMINDERS}t.ics`, `${ERRANDS}new.ics`]);
+  });
+
+  it('neither fills nor reads the list the event tools keep', async () => {
+    const { client, server, home } = taskSetup();
+    const listings = () => server.requests.filter(r => r.kind === 'propfind' && r.url === HOME).length;
+    const names = async () => (await client.getCalendars()).calendars.map(c => c.displayName);
+    await client.listTaskLists();
+    assert.deepEqual([await names(), listings()], [['Personal'], 2], 'a task call kept nothing for the event tools');
+    home.collections.push({ href: WORK, displayName: 'Work', components: ['VEVENT'] }, { href: ERRANDS, displayName: 'Errands', components: ['VTODO'] });
+    assert.deepEqual([(await client.listTaskLists()).lists.length, listings()], [2, 3], 'a task call asked for itself');
+    assert.deepEqual([await names(), listings()], [['Personal'], 3], 'the event tools still hold their own');
+  });
+
+  it('a new list is asked for as a collection of tasks alone, and is there to use', async () => {
+    const { client, server } = taskSetup();
+    const { list } = await client.createTaskList('Bills & <rent>');
+    const sent = server.requests.find(r => r.kind === 'mkcalendar')!;
+    assert.deepEqual([...sent.body!.matchAll(/<([a-z]+:[a-z-]+)/g)].map(m => m[1]),
+      ['c:mkcalendar', 'd:set', 'd:prop', 'd:displayname', 'c:supported-calendar-component-set', 'c:comp']);
+    assert.match(sent.body!, /<c:comp name="VTODO"\/>/);
+    assert.deepEqual(list, { name: 'Bills & <rent>', url: sent.url });
+    assert.deepEqual((await client.resolveTaskList('Bills & <rent>')).list, list);
+  });
+
+  it('a new task is sent on condition that nothing is there', async () => {
+    const { client, server } = taskSetup();
+    const list = { name: 'Reminders', url: REMINDERS };
+    const { url } = await client.createTask(list, 'n@fm', task('n@fm'));
+    assert.equal(server.requests.at(-1)!.ifNoneMatch, '*');
+    assert.equal((await client.findTask('n@fm')).task.url, url);
+    await assert.rejects(client.createTask(list, 'n@fm', task('n@fm')), /already stored.*look for the id "n@fm"/);
+  });
+
+  it('a replace and a delete go only on the version read', async () => {
+    const { client, server, store } = taskSetup();
+    const { task: read } = await client.findTask('t@fm');
+    const changed = task('t@fm').replace('Meeting', 'Changed');
+    await client.replaceTask(read, changed);
+    assert.equal(server.requests.at(-1)!.ifMatch, '"t1"');
+    for (const stale of [() => client.replaceTask(read, 'x'), () => client.deleteTask(read)]) await assert.rejects(stale, /has changed since it was read.*Read it again/);
+    assert.equal(store[REMINDERS][0].data, changed);
+
+    const { task: again } = await client.findTask('t@fm');
+    const before = server.requests.length;
+    for (const unversioned of [() => client.replaceTask({ ...again, version: '' }, 'x'), () => client.deleteTask({ ...again, version: '' })]) await assert.rejects(unversioned, /without the version/);
+    assert.equal(server.requests.length, before, 'refused before any request');
+
+    assert.deepEqual(await client.deleteTask(again), { previousICalendar: `${changed}\r\n` });
+    assert.equal(server.requests.at(-1)!.ifMatch, again.version);
+    assert.deepEqual((await client.readTasks()).tasks, []);
+    await assert.rejects(client.replaceTask(again, 'x'), /has changed since it was read/);
+  });
+
+  it('a delete that fails once sent still gives the record back', async () => {
+    const { client } = taskSetup(r => (r.kind === 'delete' ? { status: 502, body: '' } : undefined));
+    const { task: read } = await client.findTask('t@fm');
+    await assert.rejects(client.deleteTask(read), (error: unknown) => {
+      assert.ok(error instanceof SeriesWriteError);
+      assert.equal(error.previousICalendar, `${task('t@fm')}\r\n`);
+      assert.match(error.message, /returned 502.*may have been deleted all the same/);
+      return true;
+    });
+  });
+
+  it('a home that fails, or answers in part, is no answer that there are no task lists', async () => {
+    const own = (body: string) => ({ body: multistatus(body) });
+    const listed = resp('/dav/calendars/user/probe/reminders/',
+      '<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Reminders</d:displayname>'
+      + '<c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set>');
+    const failedEntry = (name: string) => `<d:response><d:href>/dav/calendars/user/probe/${name}</d:href><d:status>HTTP/1.1 500 Internal Server Error</d:status></d:response>`;
+    for (const [answer, message] of [
+      [{ status: 503, body: 'down' }, /could not be listed: the server returned 503/],
+      [{ status: 200, body: '<html>Sign in</html>' }, /could not be listed/],
+      [{ body: multistatus(listed).replace(/<\/d:multistatus>\s*$/, '') }, /not with a whole answer/],
+      [own(failedEntry('')), /could not list them/],
+    ] as Array<[FakeOverride, RegExp]>) {
+      const { client } = taskSetup(r => (r.url === HOME ? answer : undefined));
+      await assert.rejects(client.listTaskLists(), message);
+    }
+    const { client } = taskSetup(r => (r.url === HOME ? own(listed + failedEntry('lost/')) : undefined));
+    assert.deepEqual(await client.listTaskLists(), { lists: [{ name: 'Reminders', url: REMINDERS }], brokenCollections: [`${HOME}lost/`] });
+    for (const call of [client.readTasks(), client.findTask('t@fm'), client.resolveTaskList('Reminders')]) assert.deepEqual((await call).brokenCollections, [`${HOME}lost/`]);
+    for (const refused of [client.resolveTaskList('nope'), client.findTask('nope')]) {
+      await assert.rejects(refused, /not found.* Separately, a collection in the account failed to list.*whether it was a task list/);
+    }
+  });
+
+  it('a read cut short is an error in task words, not a short list', async () => {
+    const { client } = taskSetup(r => (r.kind === 'query' ? { body: '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">' } : undefined));
+    await assert.rejects(client.readTasks(), (error: Error) => {
+      assert.match(error.message, /a read of the task list "Reminders".*what the list holds is unknown/);
+      assert.doesNotMatch(error.message, /calendar|event/);
+      return true;
+    });
   });
 });
 
