@@ -34,6 +34,8 @@
 //           For one, Fastmail's expansion gave two blocks under one RECURRENCE-ID, the replaced occurrence
 //           and the floating one (measured 2026-12-29). What the two tools gave for one is in README.md.
 //           The lookup behind get_calendar_event asks every calendar in the account, not only this one.
+//   retitle Whether update_calendar_event's change of one occurrence stored on a floating clock, in a series
+//           stored in a time zone, is stored by the real server and reads back (#337).
 //
 // Usage (via the token launcher; `npm run build` first):
 //
@@ -50,6 +52,7 @@
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   read <from> <to> <calendarName>, two dates (YYYY-MM-DD), both included, and a name with no default
+//   retitle i-know-this-sends-mail <YYYY-MM-DD> <calendarName>, which has no default either
 //   cleanup
 //   mail <sinceISO> [titlePrefix], which needs neither the calendar nor a build
 //
@@ -69,7 +72,7 @@
 // mints a fresh collection on every run, with no fallback, and addresses its writes by that URL.
 // Anything else is refused, non-zero.
 //
-// `guests`, `guests2`, `answers`, `reset` AND `received` SEND MAIL ON PURPOSE, AND `utc` CAN, to invented addresses or, for `guests2`, to
+// `guests`, `guests2`, `answers`, `reset` AND `received` SEND MAIL ON PURPOSE, AND `utc` AND `retitle` CAN, to invented addresses or, for `guests2`, to
 // the one or two that PROBE_GUEST_ADDRESSES gives, which its operator must own. In code, before any
 // request that could mail, every person it writes, and every one on the record a tool is about to
 // change, is at `.invalid`, is one of those, or is this account (the organiser, but never for
@@ -79,7 +82,8 @@
 // of `SEQUENCE` alone mails nobody, which leaves 26. `reset` makes 4, each of an event with one guest: up
 // to 4 messages. `utc` makes 2, each of an event with two guests: up to 4 messages. By Cyrus's
 // source an event more than a week past its end is by default not mailed about; both ended in 2012, so if
-// Fastmail keeps that default, none. Not measured.
+// Fastmail keeps that default, none. Not measured. `retitle` makes 2 calls about one occurrence: up to 2
+// messages to each of its guests, and none where the tool finds that the occurrence has ended.
 //
 // EVERY OTHER PHASE IS EXPECTED TO SEND NONE; NOT MEASURED FOR A REPEATING INVITATION. Of them only
 // `invite` and `invite3` write participants, always with an organiser at `.invalid`, never this
@@ -103,9 +107,10 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'invite', 'invite3', 'received', 'dump', 'read', 'cleanup', 'mail'];
-const MAILING_MODES = ['guests', 'guests2', 'answers', 'reset', 'utc', 'received'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'invite', 'invite3', 'received', 'dump', 'read', 'retitle', 'cleanup', 'mail'];
+const MAILING_MODES = ['guests', 'guests2', 'answers', 'reset', 'utc', 'received', 'retitle'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
+const RETITLE_SUFFIX = ' (retitle probe)';
 
 if (!USERNAME || !PASSWORD) {
   console.error('FAIL  FASTMAIL_CALDAV_USERNAME / FASTMAIL_CALDAV_PASSWORD not set.');
@@ -117,9 +122,10 @@ const MODE = process.argv[2];
 if (!MODES.includes(MODE)) {
   console.error(`FAIL  first argument must be one of ${MODES.join(', ')}.`);
   console.error(`      ${SCRIPT} <phase> [calendarName]`);
-  console.error(`      ${SCRIPT} <${MAILING_MODES.filter(mode => !['reset', 'utc'].includes(mode)).join('|')}> ${MAIL_CONFIRMATION} [calendarName]`);
+  console.error(`      ${SCRIPT} <${MAILING_MODES.filter(mode => !['reset', 'utc', 'retitle'].includes(mode)).join('|')}> ${MAIL_CONFIRMATION} [calendarName]`);
   console.error(`      ${SCRIPT} reset ${MAIL_CONFIRMATION}`);
   console.error(`      ${SCRIPT} utc ${MAIL_CONFIRMATION} <calendarName>`);
+  console.error(`      ${SCRIPT} retitle ${MAIL_CONFIRMATION} <YYYY-MM-DD> <calendarName>`);
   console.error(`      ${SCRIPT} guests2 ${MAIL_CONFIRMATION} <calendarName> swap`);
   console.error(`      ${SCRIPT} dump <calendarName> <fromISO> <toISO>`);
   console.error(`      ${SCRIPT} read <from> <to> <calendarName>`);
@@ -144,7 +150,17 @@ if (MODE === 'read' && !(isDay(READ_FROM) && isDay(READ_TO) && READ_FROM <= READ
 const SENDS_MAIL = MAILING_MODES.includes(MODE);
 if (SENDS_MAIL && process.argv[3] !== MAIL_CONFIRMATION) {
   console.error(`FAIL  ${MODE} sends real mail from this account, which bounces back to it. Nothing was requested. To run it:`);
-  console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION}${{ reset: '', utc: ' <calendarName>' }[MODE] ?? ' [calendarName]'}`);
+  console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION}${{ reset: '', utc: ' <calendarName>', retitle: ' <YYYY-MM-DD> <calendarName>' }[MODE] ?? ' [calendarName]'}`);
+  if (MODE === 'retitle') {
+    console.error(`      It would add ${JSON.stringify(RETITLE_SUFFIX)} to the title of the one occurrence on floating time that day, read it back,`);
+    console.error('      then put the title back and read it again: two update_calendar_event calls, each of which can mail that occurrence\'s guests.');
+  }
+  process.exit(1);
+}
+const [RETITLE_DAY, RETITLE_NAME] = process.argv.slice(4, 6);
+if (MODE === 'retitle' && !(isDay(RETITLE_DAY) && RETITLE_NAME)) {
+  console.error('FAIL  retitle needs a date (YYYY-MM-DD), then the name of a calendar this probe made. Nothing was requested. To run it:');
+  console.error(`      ${SCRIPT} retitle ${MAIL_CONFIRMATION} <YYYY-MM-DD> <calendarName>`);
   process.exit(1);
 }
 if (MODE === 'utc' && !process.argv[4]) {
@@ -162,7 +178,7 @@ if (READS_GUESTS && (GIVEN_GUESTS.length > 2 || GIVEN_GUESTS.includes(USERNAME.t
   console.error('FAIL  PROBE_GUEST_ADDRESSES takes one or two different addresses with a comma between, neither of them this account\'s login, and the only word `guests2` takes after the calendar name is `swap`. Nothing was requested.');
   process.exit(1);
 }
-const CAL_NAME = (MODE === 'read' ? READ_NAME : process.argv[SENDS_MAIL ? 4 : 3]) || 'MCP series probe calendar';
+const CAL_NAME = ({ read: READ_NAME, retitle: RETITLE_NAME }[MODE] ?? process.argv[SENDS_MAIL ? 4 : 3]) || 'MCP series probe calendar';
 const printCleanupCommand = (print = console.log) => {
   print(`  ${SCRIPT} cleanup ${JSON.stringify(CAL_NAME)}`);
   print('  Once `invite` has run, use only a version of this probe that has that phase: the `cleanup` of an');
@@ -1344,6 +1360,12 @@ function numbersShown(blocks, startLine, stepDays = 7) {
 const recordText = (uid, definition, blocks) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//fastmail-mcp//probe//EN', ...definition,
   ...blocks.flatMap(lines => ['BEGIN:VEVENT', `UID:${uid}`, `DTSTAMP:${RUN}`, ...lines, 'END:VEVENT']), 'END:VCALENDAR', ''].join('\r\n');
 
+async function readRecord({ url }) {
+  const res = await dav('GET', url);
+  if (!succeeded(res)) throw new Error(`GET of a stored record answered ${outcomeOf(res)}`);
+  return res;
+}
+
 /** Run with a store for the probe's own records, and remove each of them afterwards. */
 async function withRawRecords(calendarUrl, run) {
   const urls = [];
@@ -1366,11 +1388,7 @@ async function withRawRecords(calendarUrl, run) {
       }
       return { url, uid, text, put };
     },
-    async read({ url }) {
-      const res = await dav('GET', url);
-      if (!succeeded(res)) throw new Error(`GET of a record just written answered ${outcomeOf(res)}`);
-      return res;
-    },
+    read: readRecord,
     expand: ({ url }, window = RAW_WINDOW) => expansionOf(calendarUrl, url, window),
   };
   try {
@@ -2990,17 +3008,23 @@ function guardPeople(data) {
   if (!people.every(({ address }) => mayBeInvited(address) || organisers.includes(address))) throw new MailGuardError('a record has a guest that is not at .invalid or one given');
 }
 
-/** Refuse arguments that name an address: any for `received`, one other than the run's guests for the others. */
+/** Refuse arguments that name an address: any for `received` and `retitle`, one other than the run's guests for the others. */
 function guardArguments({ eventId, calendarId, ...args }) {
   const allowed = { guests: GUESTS, guests2: [...GUESTS2, UNMAILED_GUEST], answers: GUESTS, reset: GUESTS, utc: GUESTS }[MODE] ?? [];
   const named = [...(args.participants ?? []).map(({ email }) => email), ...(JSON.stringify(args).match(ADDRESSES) ?? [])];
   if (!named.every(address => allowed.includes(address) && mayBeInvited(address))) throw new MailGuardError('a tool would be given an address that is not one of the run\'s guests');
 }
 
+const TOOLS_THAT_MAIL = {
+  guests: ['create_calendar_event', 'update_calendar_event', 'delete_calendar_event'],
+  received: ['respond_to_calendar_event', 'update_calendar_event', 'delete_calendar_event'],
+  retitle: ['update_calendar_event'],
+}[MODE] ?? [];
+
 /** The only way a phase that mails calls a tool: on its own calendar, with what the call and the
  *  stored record name checked first. Without a `record`, the call makes one. */
 async function callThatMails(client, raw, tool, args, record) {
-  if (![MODE === 'guests' ? 'create_calendar_event' : 'respond_to_calendar_event','update_calendar_event', 'delete_calendar_event'].includes(tool)) throw new MailGuardError('not a tool this phase calls');
+  if (!TOOLS_THAT_MAIL.includes(tool)) throw new MailGuardError('not a tool this phase calls');
   if (!isMinted(record ? new URL('.', record.url).href : args.calendarId)) throw new Error('refusing a write outside a collection this probe minted');
   const sent = record ? { ...args, eventId: record.url } : args;
   guardArguments(sent);
@@ -3667,12 +3691,11 @@ function shownRead({ start, end, floating, participants = [] }) {
     `participants: ${participants.length} (${having('ACCEPTED')} accepted, ${having('NEEDS-ACTION')} not answered)`;
 }
 
-/** The window's rows of every event with a row titled as `dump` wants, so that an occurrence given another
- *  title is still counted; undefined when the list is refused. */
-async function appRows(client, calendarUrl) {
+/** Every row listed from one date to another, both included; undefined, having said so, when the list is refused. */
+async function rowsListed(client, calendarUrl, startDate, endDate) {
   const rows = [];
   for (let position = 0; position !== undefined;) {
-    const answer = await callTool(client, 'list_calendar_events', { calendarId: calendarUrl, startDate: READ_FROM, endDate: READ_TO, limit: 100, position });
+    const answer = await callTool(client, 'list_calendar_events', { calendarId: calendarUrl, startDate, endDate, limit: 100, position });
     if (answer.failed) {
       check('list_calendar_events gave the window', false, shownError(answer.message));
       return undefined;
@@ -3683,6 +3706,14 @@ async function appRows(client, calendarUrl) {
     const next = /^[^\n]*? nextPosition: (\d+)/.exec(answer.message)?.[1];
     position = next && Number(next);
   }
+  return rows;
+}
+
+/** The window's rows of every event with a row titled as `dump` wants, so that an occurrence given another
+ *  title is still counted; undefined when the list is refused. */
+async function appRows(client, calendarUrl) {
+  const rows = await rowsListed(client, calendarUrl, READ_FROM, READ_TO);
+  if (rows === undefined) return undefined;
   const wanted = new Set(rows.filter(({ title }) => /^mcp-146 app/i.test(title)).map(({ url }) => url));
   check('list_calendar_events lists a row titled "MCP-146 app..."', wanted.size > 0, `${wanted.size} event(s) from ${READ_FROM} to ${READ_TO}`);
   return rows.filter(({ url }) => wanted.has(url));
@@ -3763,6 +3794,115 @@ async function runRead() {
   }
 }
 
+// --- retitle: one occurrence on floating time given another title through this server's tool, and its
+// own title back. CAN SEND MAIL.
+
+/** The names of the fields in which two rows or reads differ. */
+const fieldsDiffering = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])]
+  .filter(name => JSON.stringify(a[name]) !== JSON.stringify(b[name]));
+
+/** What get_calendar_event gives for the event of a row, or for one occurrence of it; undefined, having said so, when it is refused. */
+async function readEvent(client, row, occurrence) {
+  const answer = await callTool(client, 'get_calendar_event', { eventId: row.url, ...(occurrence === undefined ? {} : { occurrence }) });
+  if (!answer.failed) return jsonOf(answer.message);
+  check(`get_calendar_event read the ${occurrence === undefined ? 'series' : 'occurrence'}`, false, shownError(answer.message, row));
+  return undefined;
+}
+
+/** The day as it stands, with the one occurrence to retitle; undefined, having said why, when there is not exactly one. */
+async function findRetitled(client, calendarUrl) {
+  const rows = await rowsListed(client, calendarUrl, RETITLE_DAY, RETITLE_DAY);
+  if (rows === undefined) return undefined;
+  const found = [];
+  for (const row of rows.filter(({ url, floating, recurrenceId }) => floating && recurrenceId !== undefined && isUnder(calendarUrl, url))) {
+    const series = await readEvent(client, row);
+    if (series === undefined) return undefined;
+    if (!series.floating) found.push(row);
+  }
+  for (const row of found) console.log(`  ${shownRow(row)}`);
+  check(`${RETITLE_DAY} has exactly one occurrence on floating time in a series that is not`, found.length === 1,
+    `${found.length || 'none'} of ${rows.length} row(s) listed`);
+  if (found.length !== 1) return undefined;
+  const [row] = found;
+  const isClean = !row.title.endsWith(RETITLE_SUFFIX);
+  check('its title is not one a stopped run left', isClean, isClean ? '' : `take ${JSON.stringify(RETITLE_SUFFIX)} off it first`);
+  const read = await readEvent(client, row, row.recurrenceId);
+  if (!isClean || read === undefined) return undefined;
+  console.log(`  ${shownRead(read)}`);
+  const isSame = ['title', 'start', 'end', 'floating'].every(name => read[name] === row[name]);
+  check('get_calendar_event gives the title, start, end and floating of the row', isSame);
+  return isSame ? { row, read, others: rows.filter(other => other !== row) } : undefined;
+}
+
+async function setTitle(client, row, title) {
+  const answer = await callThatMails(client, { read: readRecord }, 'update_calendar_event', { occurrence: row.recurrenceId, title }, row);
+  const outcome = splitOutcome(answer);
+  check('update_calendar_event made the change', outcome === 'done', outcome);
+  console.log(`  its answer: ${shownError(answer.message, row)}`);
+  sayMail(answer);
+}
+
+/** Compare the day with how it stood in `before`, where nothing but the occurrence's title may differ.
+ *  Gives whether both tools show `title` on it. */
+async function checkDay(client, calendarUrl, before, title) {
+  const rows = await rowsListed(client, calendarUrl, RETITLE_DAY, RETITLE_DAY);
+  const read = await readEvent(client, before.row, before.row.recurrenceId);
+  if (rows === undefined || read === undefined) return false;
+  const isIt = ({ url, recurrenceId }) => url === before.row.url && recurrenceId === before.row.recurrenceId;
+  const mine = rows.filter(isIt);
+  for (const row of mine) console.log(`  ${shownRow(row)}`);
+  console.log(`  ${shownRead(read)}`);
+  check('one row is listed for that recurrenceId', mine.length === 1, `${mine.length} listed`);
+  const seen = [...mine.map(row => ['the row', before.row, row]), ['the read', before.read, read]];
+  for (const [what, was, is] of seen) {
+    check(`${what} has the title ${JSON.stringify(publishable(title))}`, is.title === title);
+    const changed = fieldsDiffering(was, is).filter(name => name !== 'title');
+    check(`${what} has the start, end, floating and every other field it had`, changed.length === 0, changed.length ? `differs in ${changed.join(', ')}` : '');
+  }
+  const others = rows.filter(row => !isIt(row));
+  check('every other row of the day is unchanged', JSON.stringify(others) === JSON.stringify(before.others), `${before.others.length} before, ${others.length} now`);
+  return mine.length === 1 && seen.every(([, , is]) => is.title === title);
+}
+
+async function runRetitle(client, calendarUrl) {
+  ownAddresses = new Set((await calendarAddresses(calendarUrl)).map(address => address.toLowerCase()));
+  console.log(`\nStep 0. ${RETITLE_DAY} as it stands`);
+  const before = await findRetitled(client, calendarUrl);
+  if (before === undefined) {
+    console.error('\nStopping: nothing was written.');
+    return;
+  }
+  const { title } = before.row;
+  const startedAt = new Date().toISOString();
+  console.log('\nStep 1. Give the occurrence another title');
+  // Outside the `try`: this throws only when a guard stopped it before the call.
+  await setTitle(client, before.row, title + RETITLE_SUFFIX);
+  try {
+    console.log('\nStep 2. Read the day again');
+    await checkDay(client, calendarUrl, before, title + RETITLE_SUFFIX);
+  } finally {
+    let isBack = false;
+    // A server of its own, since the first may be what failed.
+    const second = createClient({ env: process.env });
+    try {
+      await section('Step 3. Put the title back, whatever the steps before found', async () => {
+        await second.init();
+        await setTitle(second, before.row, title);
+      });
+      await section('Step 4. Read the day once more', async () => {
+        isBack = await checkDay(second, calendarUrl, before, title);
+      });
+    } finally {
+      second.close();
+    }
+    if (!isBack) console.error(`\nThe title was not shown to be back. If it still ends in ${JSON.stringify(RETITLE_SUFFIX)}, take that off in the web app, which can mail the invented guests again.`);
+    if (/^mcp-146 /i.test(title)) {
+      console.log('\nTo read what was mailed; a bounce can lag:');
+      console.log(`  ${SCRIPT} mail ${startedAt} ${JSON.stringify(title.slice(0, 'mcp-146 '.length))}`);
+    }
+  }
+}
+
 async function runWrites() {
   const calendarUrl = await theCollection();
   if (calendarUrl === undefined) {
@@ -3833,7 +3973,7 @@ async function runWrites() {
       console.error('\nStopping: nothing was written.');
       return;
     }
-    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3, raw4: runRaw4, split: runSplit, delete1: runDelete1, guests: runGuests, received: runReceived }[MODE](client, calendarUrl, zone);
+    await { tool: runTool, app: runApp, raw2: runRaw2, raw3: runRaw3, raw4: runRaw4, split: runSplit, delete1: runDelete1, guests: runGuests, received: runReceived, retitle: runRetitle }[MODE](client, calendarUrl, zone);
   } finally {
     client.close();
   }
