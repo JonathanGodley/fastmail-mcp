@@ -438,11 +438,26 @@ was set to floating 13:00, then that of the 28th was moved to midnight in Sydney
 expansion held the series' own block at the 21st's original moment, one block at 13:00 UTC on the 21st
 under the 28th's name, and none for the floating one. The other stored order is not measured.
 
+Measured on 2026-12-31, the other way round: occurrences of series on floating time, each given a time
+zone with "This event only" ([#343](https://github.com/JonathanGodley/fastmail-mcp/issues/343)). Each was
+stored with a start that has a zone, under a name that has none. In the table `D` is the occurrence's
+date and `D-1` the day before.
+
+| The series, and the occurrence's own clock | What the server's expansion holds for that date |
+| --- | --- |
+| Daily at 9:00; 9:00 in `Australia/Sydney` | Two blocks, both `RECURRENCE-ID:DT090000Z`: the edited one with `DTSTART:D-1T230000Z`, and the series' own with `DTSTART:DT090000Z` |
+| Daily at 9:00; 9:00 in `America/New_York` | Two blocks, both `RECURRENCE-ID:DT090000Z`: the series' own with `DTSTART:DT090000Z`, and the edited one with `DTSTART:DT130000Z` |
+| Weekly at 13:00; 11:00 in `Asia/Tokyo` | One block, the edited one |
+
+A range that held the series' own moment and not the edited block's returned the series' own block alone:
+for the Sydney one, a range that began at 00:00 UTC on `D`; for the New York one (one run), a range from
+08:00 to 11:00 UTC on `D`. The web app showed one event for each, at its real moment, and nothing at the series' clock.
+
 **Derived, not measured.** In the Cyrus source an edited occurrence empties the moment it was made from
-only where its start differs from its name, and a start with no zone is compared by its digits alone. So
-the series' own block stays exactly where the digits are the same. By that reading a first occurrence's
-has no `RECURRENCE-ID`, and an occurrence of a floating series given a zone at the same clock leaves one
-too.
+only where its start differs from its name, and where either has no zone the two are compared by their
+digits alone. So the series' own block stays exactly where the digits are the same. By that reading a
+first occurrence's has no `RECURRENCE-ID`, and an occurrence of a floating series stored in UTC with the
+series' digits leaves none, being at the series' own moment.
 
 ### The stored time zone definition
 

@@ -32,18 +32,19 @@ export function eventBlocks(data: string): string[][] {
   return blocks;
 }
 
+/** Whether an edited block's start has the digits of its name, one of the two having no zone. */
 function hasDigitsOfName(edited: string[]): boolean {
-  const [start, name] = ['DTSTART', 'RECURRENCE-ID'].map(line => property(edited, line)!);
-  return !start.includes(';TZID=') && valueOf(start) === valueOf(name);
+  const lines = ['DTSTART', 'RECURRENCE-ID'].map(name => property(edited, name)!);
+  return lines.some(line => !line.includes(';TZID=')) && valueOf(lines[0]) === valueOf(lines[1]);
 }
 
 /**
  * The expansion in the form Fastmail's was measured in: UTC values, no rule or extra dates, and a RECURRENCE-ID
  * on every block but an unedited first instance. `starts` are the rule's own occurrences. As in
  * the Cyrus source, one thing stands at any instant: an edited block replaces whatever started
- * there, and empties the start it was moved from. One whose start has no zone and the digits its name
- * has empties nothing: the series' own stays listed beside it (docs/fastmail-action-availability.md,
- * "One occurrence on floating time"). An end in the second pass of an hour that comes
+ * there, and empties the start it was moved from. One whose start has the digits of its name empties
+ * nothing where either of the two has no zone: the series' own stays listed beside it
+ * (docs/fastmail-action-availability.md, "One occurrence on floating time"). An end in the second pass of an hour that comes
  * twice is given in the first, as a length of less than nothing where that is before the start
  * (docs/fastmail-action-availability.md, "An occurrence in an hour that comes twice").
  */
