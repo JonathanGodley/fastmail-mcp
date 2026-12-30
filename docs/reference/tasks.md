@@ -91,14 +91,17 @@ There is no `EXDATE`, `RDATE` or `EXRULE`, and no second block with a `RECURRENC
 
 The tools list and delete any task. They tick and edit only one in the form above; for any other, `list_tasks` says what is different in `outOfShape`. A task is out of shape when:
 
+- its record also holds a calendar event (a `VEVENT`), which `delete_task` deletes with it;
 - its record holds more than one `VTODO`, or states `DUE`, `DTSTART`, `RRULE`, `STATUS`, `COMPLETED` or `PERCENT-COMPLETE` twice;
 - it has only one of `DTSTART` and `DUE`, or the two differ in time or in zone;
-- its due is in UTC (a `Z`) or has no zone;
+- its due is not a real date or time, is in UTC (a `Z`), or is a time with no zone;
 - its zone is not one this server can resolve, such as a Windows zone name;
-- it repeats with no due, by a rule outside the parts above, or with excluded or extra dates, or it is one changed occurrence stored by itself (a `RECURRENCE-ID`);
+- it repeats with no due, or by a rule that cannot be read or is not one of those above;
+- its rule ends before the due, or runs past the year 9999 or for more than 36600 days (about 100 years) from it. Write a rule that never ends with no `COUNT` or `UNTIL`, not with an end far ahead;
+- it has excluded or extra dates (`EXDATE`, `RDATE`, `EXRULE`), or it is one changed occurrence stored by itself (a `RECURRENCE-ID`);
 - it has no `STATUS`, or one other than the two above. RFC 5545 allows a task with none, so another app has to write it;
-- it is open but has `COMPLETED` or `PERCENT-COMPLETE`, or is done without both.
+- it is open but has `COMPLETED` or `PERCENT-COMPLETE`, or is done without a `COMPLETED` in UTC and a `PERCENT-COMPLETE` of `100`.
 
-A missing `VTIMEZONE` does not count, nor does any property not named here. A record whose blocks are not properly closed, or that holds no `VTODO`, is `unreadable` instead.
+A missing `VTIMEZONE` does not count, nor does any property not named here. A record is `unreadable` instead when its blocks are not properly closed, when a `BEGIN` or `END` line is folded, when it holds no `VTODO`, or when the server sent no contents for it.
 
 One limit: a zone spelled as an abbreviation (`EST`) or an offset can be ticked and edited where this server can resolve it, but `create_task` refuses that spelling as a `timeZone`, so it cannot make the same task again. Write a name such as `America/New_York`.

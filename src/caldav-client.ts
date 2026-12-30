@@ -10033,8 +10033,8 @@ export class CalDAVCalendarClient {
     await this.assertCalendarHomeReachable();
     throw new Error(
       'Calendar discovery returned no calendars. The CalDAV server answered successfully but listed ' +
-      'no calendar collections, so no calendar could be read — this is reported as an error rather ' +
-      'than an empty result, because an empty result would read as "there are no events".',
+      'no calendar these tools can use, so no calendar could be read — this is reported as an error rather ' +
+      `than an empty result, because an empty result would read as "there are no events".${describeBrokenCollections(brokenCollections)}`,
     );
   }
 
@@ -10245,7 +10245,7 @@ export class CalDAVCalendarClient {
   async replaceTask(task: TaskRecord, data: string): Promise<void> {
     const etag = taskVersion(task);
     const client = await this.getClient();
-    const failure = await taskWriteFailure('change the task', () => client.updateCalendarObject({ calendarObject: { url: task.url, etag, data } }), {
+    const failure = await taskWriteFailure('change the task', () => client.updateCalendarObject({ calendarObject: { url: task.url, etag, data: wholeRecord(data) } }), {
       none: 'Nothing was changed.', unsure: `The task may have been changed all the same. ${LOOK_FIRST}`, refusals: changedSince(task, 'nothing was changed'),
     });
     if (failure !== undefined) throw new Error(failure);

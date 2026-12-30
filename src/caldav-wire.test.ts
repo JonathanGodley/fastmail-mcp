@@ -912,7 +912,7 @@ describe('the task calls on the wire (#197)', () => {
     await client.replaceTask(read, changed);
     assert.equal(server.requests.at(-1)!.ifMatch, '"t1"');
     for (const stale of [() => client.replaceTask(read, 'x'), () => client.deleteTask(read)]) await assert.rejects(stale, /has changed since it was read.*Read it again/);
-    assert.equal(store[REMINDERS][0].data, changed);
+    assert.equal(store[REMINDERS][0].data, `${changed}\r\n`, 'with the last line break the library took off the read');
 
     const { task: again } = await client.findTask('t@fm');
     const before = server.requests.length;
@@ -956,6 +956,20 @@ describe('the task calls on the wire (#197)', () => {
     for (const call of [client.readTasks(), client.findTask('t@fm'), client.resolveTaskList('Reminders')]) assert.deepEqual((await call).brokenCollections, [`${HOME}lost/`]);
     for (const refused of [client.resolveTaskList('nope'), client.findTask('nope')]) {
       await assert.rejects(refused, /not found.* Separately, a collection in the account failed to list.*whether it was a task list/);
+    }
+  });
+
+  it('the calendar tools name a calendar the server failed to describe beside a task list', async () => {
+    const props = '<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Reminders</d:displayname>'
+      + '<c:supported-calendar-component-set><c:comp name="VTODO"/></c:supported-calendar-component-set>';
+    const body = multistatus(resp(new URL(REMINDERS).pathname, props) + resp(new URL(PERSONAL).pathname, '<d:resourcetype/>', '500 Internal Server Error'));
+    const { client } = taskSetup(r => (r.url === HOME ? { body } : undefined));
+    for (const call of [client.getCalendars(), client.getCalendarEvents()]) {
+      await assert.rejects(call, (error: Error) => {
+        assert.match(error.message, /listed no calendar these tools can use/);
+        assert.ok(error.message.includes(` Separately, a collection in the calendar list failed to list, so nothing in it could be read: "${PERSONAL}"`), error.message);
+        return true;
+      });
     }
   });
 

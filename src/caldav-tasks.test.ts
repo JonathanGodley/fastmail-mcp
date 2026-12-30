@@ -242,9 +242,9 @@ describe('writing a task (#197)', () => {
 
   it('replaces and deletes on the version read, a delete giving the record back', async () => {
     const { client, send } = writing(() => status(204));
-    await client.replaceTask(TASK, 'new');
+    await client.replaceTask(TASK, vtodo('new'));
     assert.deepEqual(await client.deleteTask(TASK), { previousICalendar: `${TASK.data}\r\n` });
-    assert.deepEqual(send.mock.calls.map(c => c.arguments[0].calendarObject), [{ url: TASK.url, etag: '"v1"', data: 'new' }, { url: TASK.url, etag: '"v1"' }]);
+    assert.deepEqual(send.mock.calls.map(c => c.arguments[0].calendarObject), [{ url: TASK.url, etag: '"v1"', data: `${vtodo('new')}\r\n` }, { url: TASK.url, etag: '"v1"' }]);
   });
 
   it('says what became of a replace or a delete that failed', async () => {

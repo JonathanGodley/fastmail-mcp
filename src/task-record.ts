@@ -120,6 +120,10 @@ function taskZone(value: unknown): string {
   if (typeof value === 'string' && value.trim().toLowerCase() === 'floating') {
     refuse('A task with a time always has a time zone, so timeZone cannot be "floating". Pass a zone such as "Australia/Sydney", or a due that is a date alone.');
   }
+  // What `validateCallerTimezone` refuses as an offset, in words about an event.
+  if (typeof value === 'string' && /^\/?([+-]|\d|(GMT|UTC?)[+-])/i.test(value.trim())) {
+    refuse(`timeZone must be the name of a zone, such as "Australia/Sydney" or "America/New_York", not an offset (${shownZone(value.trim())}). Pass the zone the due is in, or put the offset on the due itself.`);
+  }
   return validateCallerTimezone(value);
 }
 

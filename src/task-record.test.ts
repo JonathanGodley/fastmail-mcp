@@ -530,6 +530,8 @@ describe('what a task tool\'s caller is told', () => {
     [() => build({ due: START, timeZone: ' Floating ' }), 'A task with a time always has a time zone, so timeZone cannot be "floating". Pass a zone such as "Australia/Sydney", or a due that is a date alone.'],
     [() => build({ due: START, timeZone: 5 }), 'timeZone must be an IANA zone name string (e.g. "Australia/Sydney"), not number.'],
     [() => build({ due: START, timeZone: 'Mars/Base' }), 'timeZone "Mars/Base" is not a time zone this server can resolve. Pass a standard IANA name such as "Australia/Sydney" or "America/New_York".'],
+    ...['+10:00', '-0500', 'UTC+10', 'gmt-5', 'UT+1', '10:00', '/+10:00'].map((offset): [() => unknown, string] => [() => build({ due: START, timeZone: ` ${offset} ` }),
+      `timeZone must be the name of a zone, such as "Australia/Sydney" or "America/New_York", not an offset ("${offset}"). Pass the zone the due is in, or put the offset on the due itself.`]),
     [() => build({ recurrenceRule: rule }), NEEDS_DUE],
     [() => build({ due: START, recurrenceRule: 'weekly' }), 'recurrenceRule must be an object such as {"frequency": "weekly", "byDay": ["monday"], "count": 10}.'],
     [() => build({ due: START, recurrenceRule: { frequency: 'hourly' } }), 'recurrenceRule.frequency must be daily, weekly, monthly or yearly.'],
