@@ -34,10 +34,11 @@
 //           For one, Fastmail's expansion gave two blocks under one RECURRENCE-ID, the replaced occurrence
 //           and the floating one (measured 2026-12-29). What the two tools gave for one is in README.md.
 //           The lookup behind get_calendar_event asks every calendar in the account, not only this one.
+//           Every edited occurrence stored with a start in the window must have one row, at that start.
 //   retitle Whether update_calendar_event's change of one occurrence stored on a floating clock, in a series
-//           stored in a time zone, is stored by the real server and reads back (#337). It puts the title back
-//           but not the whole record: both writes can raise the event's revision number and its stamps, which
-//           stay raised, and no check looks at them.
+//           stored in a time zone (#337), or in a time zone in a series on a floating clock (#343), is stored
+//           by the real server and reads back. It puts the title back but not the whole record: both writes can
+//           raise the event's revision number and its stamps, which stay raised, and no check looks at them.
 //
 // Usage (via the token launcher; `npm run build` first, since no phase checks that this checkout's
 // `dist/index.js` is newer than its `src/`):
@@ -155,8 +156,8 @@ if (SENDS_MAIL && process.argv[3] !== MAIL_CONFIRMATION) {
   console.error(`FAIL  ${MODE} sends real mail from this account, which bounces back to it. Nothing was requested. To run it:`);
   console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION}${{ reset: '', utc: ' <calendarName>', retitle: ' <YYYY-MM-DD> <calendarName>' }[MODE] ?? ' [calendarName]'}`);
   if (MODE === 'retitle') {
-    console.error(`      It would add ${JSON.stringify(RETITLE_SUFFIX)} to the title of the one occurrence on floating time that day, read it back,`);
-    console.error('      then put the title back and read it again: two update_calendar_event calls, each of which can mail that occurrence\'s guests.');
+    console.error(`      It would add ${JSON.stringify(RETITLE_SUFFIX)} to the title of the one occurrence that day on floating time in a series that is not,`);
+    console.error('      or in a time zone in one that is, read it back, then put the title back and read it again: two update_calendar_event calls, each of which can mail that occurrence\'s guests.');
     console.error('      Run `npm run build` first: whether the build is newer than src/ is not checked.');
   }
   process.exit(1);
@@ -3713,14 +3714,60 @@ async function rowsListed(client, calendarUrl, startDate, endDate) {
   return rows;
 }
 
-/** The window's rows of every event with a row titled as `dump` wants, so that an occurrence given another
- *  title is still counted; undefined when the list is refused. */
-async function appRows(client, calendarUrl) {
+/** How the tools show the moment a stored date line names: a clock with no zone as it is, any other on the
+ *  clock of `zone`. Undefined for a time that does not exist, and for a zone this probe cannot read. */
+function clockShown(line, zone) {
+  const value = valueOf(line);
+  if (Number.isNaN(wallMs(value)) || isoOf(value).replace(/[-:Z]/g, '') !== value.replace('Z', '')) return undefined;
+  if (value.length === 8 || formOf(line) === 'floating') return isoOf(value).replace('Z', '');
+  try {
+    return clockIn(wallMs(keyOf(line)), zone);
+  } catch {
+    return undefined;
+  }
+}
+/** Whether a tool's time is that clock. One in the second pass of a repeated hour has an offset after it. */
+const isShownAs = (time, clock) => clock !== undefined && time?.slice(0, 19) === clock;
+
+/** The stored records with a title as `dump` wants. */
+const appRecords = async calendarUrl => (await fetchResources(calendarUrl))
+  .filter(({ data }) => recordBlocks(data).some(block => /^mcp-146 app/i.test(titleOf(block))));
+
+/** The window's rows of `records` and of every event with a row titled as `dump` wants, so that an occurrence
+ *  given another title is still counted; undefined when the list is refused. */
+async function appRows(client, calendarUrl, records) {
   const rows = await rowsListed(client, calendarUrl, READ_FROM, READ_TO);
   if (rows === undefined) return undefined;
   const wanted = new Set(rows.filter(({ title }) => /^mcp-146 app/i.test(title)).map(({ url }) => url));
   check('list_calendar_events lists a row titled "MCP-146 app..."', wanted.size > 0, `${wanted.size} event(s) from ${READ_FROM} to ${READ_TO}`);
-  return rows.filter(({ url }) => wanted.has(url));
+  const stored = new Set(records.map(({ href }) => pathOf(href)));
+  return rows.filter(({ url }) => wanted.has(url) || stored.has(pathOf(url)));
+}
+
+/** The edited occurrences of `records`, each with its name and start as the tools show them; `start` is
+ *  undefined where this probe cannot read one of the two. */
+const storedEdits = (records, zone) => records.flatMap(({ href, data }) => recordBlocks(data).filter(isOccurrence).map((block) => {
+  const [name, clock] = ['RECURRENCE-ID', 'DTSTART'].map(line => clockShown(prop(block, line), zone));
+  // One marked so is shown as all-day.
+  const start = prop(block, 'SHOW-WITHOUT-TIME') === undefined ? clock : clock?.slice(0, 10);
+  return { path: pathOf(href), title: titleOf(block), name, start: name && start };
+}));
+
+/** Check that each edited occurrence stored with a start in the window has one row, at that start: a row that
+ *  is missing is not seen by comparing the rows there are. */
+function checkEdited(records, rows, zone) {
+  const edited = storedEdits(records, zone);
+  const isInWindow = ({ start }) => start !== undefined && start.slice(0, 10) >= READ_FROM && start.slice(0, 10) <= READ_TO;
+  const expected = edited.filter(isInWindow).map(one =>
+    ({ ...one, listed: rows.filter(row => pathOf(row.url) === one.path && isShownAs(row.recurrenceId, one.name)) }));
+  const faults = expected.filter(({ start, listed }) => listed.length !== 1 || !isShownAs(listed[0].start, start));
+  check('every edited occurrence stored with a start in the window has one row, at that start', faults.length === 0, `${expected.length} compared`);
+  for (const { title, name, start, listed } of faults) {
+    console.log(`  ${publishable(title)}, occurrence ${name}, stored to start at ${start}: ` +
+      (listed.length ? `listed at ${listed.map(row => publishable(row.start ?? 'no start')).join(' and ')}` : 'no row'));
+  }
+  const unread = edited.filter(({ start }) => start === undefined).length;
+  if (unread) console.log(`Left out: ${unread} edited occurrence(s) whose stored start or name this probe cannot read.`);
 }
 
 const isUnder = (calendarUrl, url) => {
@@ -3791,15 +3838,19 @@ async function runRead() {
     // A build without it would drop it and read the series instead.
     const isTaken = 'occurrence' in (tool?.inputSchema?.properties ?? {});
     check('the built server\'s get_calendar_event takes occurrence', isTaken, isTaken ? '' : 'no call was made: build a version that has it first');
-    const rows = isTaken ? await appRows(client, calendarUrl) : undefined;
+    const zone = isTaken ? await configuredZoneOf(client) : undefined;
+    if (zone === undefined) return;
+    const records = await appRecords(calendarUrl);
+    const rows = await appRows(client, calendarUrl, records);
     if (rows?.length) await readRows({ client, calendarUrl }, rows);
+    if (rows) checkEdited(records, rows, zone);
   } finally {
     client.close();
   }
 }
 
-// --- retitle: one occurrence on floating time given another title through this server's tool, and its
-// own title back. CAN SEND MAIL.
+// --- retitle: one occurrence on floating time in a series that is not, or in a time zone in one that is,
+// given another title through this server's tool, and its own title back. CAN SEND MAIL.
 
 /** The names of the fields in which two rows or reads differ. */
 const fieldsDiffering = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])]
@@ -3815,17 +3866,18 @@ async function readEvent(client, row, occurrence) {
 
 /** The day as it stands, with the one occurrence to retitle; undefined, having said why, when there is not exactly one or
  *  its title could not be put back. */
-async function findRetitled(client, calendarUrl) {
+async function findRetitled(client, calendarUrl, zone) {
   const rows = await rowsListed(client, calendarUrl, RETITLE_DAY, RETITLE_DAY);
   if (rows === undefined) return undefined;
   const found = [];
-  for (const row of rows.filter(({ url, floating, recurrenceId }) => floating && recurrenceId !== undefined && isUnder(calendarUrl, url))) {
-    const series = await readEvent(client, row);
+  const isTimed = ({ start }) => start?.includes('T');
+  for (const [, listed] of grouped(rows.filter(({ url, recurrenceId }) => recurrenceId !== undefined && isUnder(calendarUrl, url)), ({ url }) => url)) {
+    const series = await readEvent(client, listed[0]);
     if (series === undefined) return undefined;
-    if (!series.floating) found.push(row);
+    found.push(...listed.filter(row => (row.floating ? !series.floating : series.floating && isTimed(row))));
   }
   for (const row of found) console.log(`  ${shownRow(row)}`);
-  check(`${RETITLE_DAY} has exactly one occurrence on floating time in a series that is not`, found.length === 1,
+  check(`${RETITLE_DAY} has exactly one occurrence on floating time in a series that is not, or in a time zone in one that is`, found.length === 1,
     `${found.length || 'none'} of ${rows.length} row(s) listed`);
   if (found.length !== 1) return undefined;
   const [row] = found;
@@ -3834,11 +3886,11 @@ async function findRetitled(client, calendarUrl) {
   // The title must go back as stored: a listing shows "Untitled" for none, and the tool trims a title it writes.
   const stored = recordBlocks((await readRecord(row)).text).filter((block) => {
     const start = prop(block, 'DTSTART');
-    return isOccurrence(block) && start !== undefined && formOf(start) === 'floating' && occurrenceNamed(start) === row.start;
+    return isOccurrence(block) && start !== undefined && formOf(start) === (row.floating ? 'floating' : 'TZID') && isShownAs(row.start, clockShown(start, zone));
   }).map(titleOf);
   const canPutBack = stored.length === 1 && stored[0] !== '' && stored[0] === stored[0].trim() && stored[0] === row.title;
   check('the stored occurrence has a title, with no space at either end, and the row shows it', canPutBack,
-    canPutBack ? '' : `so it could not be put back as stored; ${stored.length} stored occurrence(s) start on that floating clock`);
+    canPutBack ? '' : `so it could not be put back as stored; ${stored.length} stored occurrence(s) start on that clock`);
   const read = await readEvent(client, row, row.recurrenceId);
   if (!isClean || !canPutBack || read === undefined) return undefined;
   console.log(`  ${shownRead(read)}`);
@@ -3877,10 +3929,10 @@ async function checkDay(client, calendarUrl, before, title) {
   return mine.length === 1 && seen.every(([, , is]) => is.title === title);
 }
 
-async function runRetitle(client, calendarUrl) {
+async function runRetitle(client, calendarUrl, zone) {
   ownAddresses = new Set((await calendarAddresses(calendarUrl)).map(address => address.toLowerCase()));
   console.log(`\nStep 0. ${RETITLE_DAY} as it stands`);
-  const before = await findRetitled(client, calendarUrl);
+  const before = await findRetitled(client, calendarUrl, zone);
   if (before === undefined) {
     console.error('\nStopping: nothing was written.');
     return;
