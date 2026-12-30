@@ -257,6 +257,18 @@ describe('a task\'s approval (#197)', () => {
     }
   });
 
+  it('says that a calendar event in the same record goes too, however its first line is folded', async () => {
+    for (const begin of ['BEGIN:VEVENT', 'begin:vevent', 'BEG\r\n IN:VEVENT']) {
+      const mixed = storedTask(['SUMMARY:Bins']).replace('END:VCALENDAR', `${begin}\r\nUID:t1\r\nEND:VEVENT\r\nEND:VCALENDAR`);
+      assert.equal((await shown(mixed))['6_also_deletes'], 'the calendar event stored in the same record', begin);
+    }
+  });
+
+  it('says how many parts a record holds where it is more than one', async () => {
+    const two = storedTask(['SUMMARY:Bins']).replace('END:VCALENDAR', 'BEGIN:VTODO\r\nUID:t1\r\nRECURRENCE-ID:20360101T000000Z\r\nEND:VTODO\r\nEND:VCALENDAR');
+    assert.equal((await shown(two))['7_parts'], 'the record holds 2 task parts, all deleted together');
+  });
+
   it('still asks about one that cannot be read or found', async () => {
     assert.deepEqual(await shown('BEGIN:VCALENDAR\r\nBEGIN:VTODO'), { '1_delete': 'a task this server cannot read', '2_list': 'Reminders' });
     assert.deepEqual(await shown(new Error('Task not found')), { '1_lookup_failed': 'Could not look this up, so nothing here says what it affects.' });

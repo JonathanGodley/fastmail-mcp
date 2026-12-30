@@ -266,13 +266,24 @@ describe('reading a task', () => {
     ['a part closed that was never opened', 'END:VTODO\nBEGIN:VTODO\nEND:VTODO', 'its record is damaged'],
     ['a part opened across a fold', DATED.replace('BEGIN:VTODO', 'BEG\r\n IN:VTODO'), 'its record is damaged'],
     ['a part closed across a fold', DATED.replace('END:VTODO', 'EN\r\n D:VTODO'), 'its record is damaged'],
+    ['a part opened on a line that goes on', DATED.replace('BEGIN:VTODO', 'BEGIN:VTODO\r\n X'), 'its record is damaged'],
+    ['a part closed on a line that goes on', DATED.replace('END:VTODO', 'END:VTODO\n\tX'), 'its record is damaged'],
   ];
   for (const [label, data, reason] of UNREADABLE) {
-    it(`cannot read ${label}`, () => {
+    it(`cannot read ${label}, nor tick or edit it`, () => {
       assert.deepEqual(readTask(data), { kind: 'unreadable', reason });
-      assert.equal(messageOf(() => tickTask(data, true, CLOCK)), `This task cannot be read (${reason}), so it cannot be changed here.`);
+      for (const change of [
+        () => tickTask(data, true, CLOCK), () => editTask(data, { title: 'New' }, CLOCK), () => editTask(data, { due: '2036-02-05T09:00:00' }, CLOCK),
+      ]) assert.equal(messageOf(change), `This task cannot be read (${reason}), so it cannot be changed here.`);
     });
   }
+
+  it('puts a task out of shape for a calendar event in its record, which may share its time zone', () => {
+    const mixed = WEEKLY.replace('END:VCALENDAR', `BEGIN:VEVENT\r\nUID:task-1\r\nDTSTART;TZID=${SYDNEY}:20260101T090000\r\nEND:VEVENT\r\nEND:VCALENDAR`);
+    const fault = 'its record also holds a calendar event';
+    assert.equal(rowOf(mixed).outOfShape, fault);
+    for (const change of [() => tickTask(mixed, true, CLOCK), () => editTask(mixed, { title: 'New' }, CLOCK)]) assert.ok(messageOf(change).includes(fault));
+  });
 });
 
 describe('the order of tasks', () => {

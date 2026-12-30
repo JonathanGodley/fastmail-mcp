@@ -232,7 +232,8 @@ describe('writing a task (#197)', () => {
 
   it('sends nothing for a task read without its version', async () => {
     const { client, send } = writing(() => status(204));
-    for (const version of [undefined, '', ' ']) {
+    // `*` is a condition that every record meets.
+    for (const version of [undefined, '', ' ', '*', ' * ']) {
       for (const call of [client.replaceTask({ ...TASK, version }, 'x'), client.deleteTask({ ...TASK, version })]) assert.match(await said(call), /read without the version/);
     }
     assert.match(await said(client.deleteTask({ ...TASK, data: undefined })), /read without its contents/);
@@ -268,7 +269,7 @@ describe('what the task calls say (#197)', () => {
 
   /** Each way a write can fail, for every write; a list's read-back failing two ways besides. */
   function failedWrites(): Promise<unknown>[] {
-    const answers = [() => { throw new Error('socket hang up'); }, ...[403, 404, 410, 412, 503].map(code => () => status(code)), () => undefined];
+    const answers = [() => { throw new Error('socket hang up'); }, ...[207, 403, 404, 410, 412, 503].map(code => () => status(code)), () => undefined];
     return answers.flatMap((answer) => {
       const send = async () => answer();
       const { client } = clientOver([REMINDERS], [], { createCalendarObject: send, updateCalendarObject: send, deleteCalendarObject: send, makeCalendar: send });
@@ -306,7 +307,8 @@ describe('what the task calls say (#197)', () => {
     const refusals = [
       ...failedWrites(), ...badAnswers(),
       client.resolveTaskList('nope'), clientOver([]).client.resolveTaskList('nope'), clientOver([REMINDERS, twin]).client.resolveTaskList('Reminders'),
-      client.createTaskList(''), client.createTaskList(5), client.createTaskList('a\nb'), client.createTaskList('x'.repeat(70_000)), client.createTaskList('Reminders'),
+      client.createTaskList(''), client.createTaskList(5), client.createTaskList('a\nb'), client.createTaskList('x'.repeat(70_000)), client.createTaskList('Reminders'), client.createTaskList('1.0'),
+      clientOver([REMINDERS], [], { fetchCalendarObjects: async () => [stored(ERRANDS, 'a')] }).client.readTasks(),
       clientOver([], [], { account: { ...ACCOUNT, homeUrl: undefined } }).client.createTaskList('Garden'),
       client.findTask(''), client.findTask(5), client.findTask('a\u0001'), client.findTask('nope'),
       clientOver([REMINDERS, twin], [stored(REMINDERS, 'a'), stored(twin, 'a')]).client.findTask('a'),

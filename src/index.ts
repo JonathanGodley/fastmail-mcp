@@ -1959,7 +1959,7 @@ const TOOLS = [
         name: 'create_task',
         description:
           'Add a task to a task list: a reminder with a `due`, or a plain item with none. Repeats when `recurrenceRule` is given, which needs a `due`. No alarm is set: whether anything alerts at the due time is up to the app that reads the list. ' +
-          'Returns the new task\'s `id` and `url`. ' + TASK_TIMES_DESC +
+          'Returns the `id` and `url` the new task was sent with; it is not read back. ' + TASK_TIMES_DESC +
           'An error after which the task may be stored says so and gives the id to look for: look for it with list_tasks before trying again, since another try would make a second one. ' + TASK_BROKEN_DESC,
         inputSchema: {
           type: 'object',
@@ -1993,7 +1993,7 @@ const TOOLS = [
       {
         name: 'update_task',
         description:
-          'Change a task: only the fields passed change, and `clearFields` removes one. Returns the `task` as it is after the change. Where it already has every value passed, nothing is written and `unchanged` says so. ' + TASK_TIMES_DESC +
+          'Change a task: only the fields passed change, and `clearFields` removes one. Returns the `task` as it was written, not read back. Where it already has every value passed, nothing is written and `unchanged` says so. ' + TASK_TIMES_DESC +
           'On a repeating task a new `due` needs a `recurrenceRule` in the same call, and the task then repeats from the new date by that rule; or list recurrenceRule in clearFields to stop it repeating. To undo a tick that moved one on, pass the old `due`, `timeZone` and `recurrenceRule`. ' +
           'Refused: a task marked `outOfShape` or `unreadable` by list_tasks, and one that has changed since this call read it. An error after which the change may be stored says so: look at the task with list_tasks before trying again. ' + TASK_BROKEN_DESC,
         inputSchema: {
@@ -2035,7 +2035,7 @@ const TOOLS = [
         description:
           'Tick a task, or untick a completed one with `completed: false`. A task that does not repeat is marked completed. ' +
           'A repeating one is not: it moves to its next date that has not passed and stays open, and the date done is not recorded. Ticking it is not repeatable: sent twice, it moves the task on twice, so after an error look at the task with list_tasks before trying again. ' +
-          'Returns the `task` as it is afterwards. When a repeating one moved, `moved` has its `due` before (`from`) and after (`to`), `count` the times left before and after where its rule has a count, and `skipped` says when it really falls if daylight saving skips its clock time that day. `finished` says that a repeating task had no date left, so it is now completed. ' +
+          'Returns the `task` as it was written, not read back. When a repeating one moved, `moved` has its `due` before (`from`) and after (`to`), `count` the times left before and after where its rule has a count, and `skipped` says when it really falls if daylight saving skips its clock time that day. `finished` says that a repeating task had no date left, so it is now completed. ' +
           '`unchanged` says that the task already was as asked, so nothing was written. ' + TASK_TIMES_DESC +
           'Refused: a task marked `outOfShape` or `unreadable` by list_tasks, and one that has changed since this call read it. ' + TASK_BROKEN_DESC,
         inputSchema: {

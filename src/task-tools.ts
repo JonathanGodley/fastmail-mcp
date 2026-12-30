@@ -7,7 +7,7 @@ import type { CalDAVCalendarClient, TaskRecord } from './caldav-client.js';
 import type { ToolContent } from './contacts-handler.js';
 import { getDefaultTimezone } from './email-formatter.js';
 import { buildBrokenTaskListNote, formatQuerySummary } from './response-formatters.js';
-import { buildTask, editTask, orderTasks, readTask, tickTask } from './task-record.js';
+import { buildTask, countBlocks, editTask, orderTasks, readTask, tickTask } from './task-record.js';
 import type { TaskClock, TaskRow } from './task-record.js';
 
 /** The slice of the CalDAV client the task tools need, so each handler can be exercised with a stub. */
@@ -111,5 +111,9 @@ export async function deleteTaskTool(args: any, client: TaskToolsClient): Promis
   const { task, brokenCollections } = await client.findTask(args.taskId);
   const shown = shownTask(task, task.data);
   const { previousICalendar } = await client.deleteTask(task);
-  return text({ deletedTask: shown.unreadable === undefined ? shown : undefined, previousICalendar }, buildBrokenTaskListNote(brokenCollections, 'write'));
+  return text({
+    deletedTask: shown.unreadable === undefined ? shown : undefined,
+    ...(countBlocks(task.data, 'VEVENT') > 0 && { alsoDeleted: 'the calendar event stored in the same record' }),
+    previousICalendar,
+  }, buildBrokenTaskListNote(brokenCollections, 'write'));
 }

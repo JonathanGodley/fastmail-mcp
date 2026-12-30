@@ -273,6 +273,15 @@ describe('delete_task (#197)', () => {
     assert.equal(foreign.previousICalendar, FOREIGN);
     assert.deepEqual(parsed(await deleteTaskTool({ taskId: 'x' }, stub({ tasks: [at('damaged', DAMAGED)] }))).value, { previousICalendar: DAMAGED });
   });
+
+  it('says that a calendar event in the same record went with it, readable or not', async () => {
+    const alsoDeleted = 'the calendar event stored in the same record';
+    const mixed = MILK.replace('END:VCALENDAR', 'BEGIN:VEVENT\r\nUID:milk\r\nEND:VEVENT\r\nEND:VCALENDAR');
+    const { value } = parsed(await deleteTaskTool({ taskId: 'x' }, stub({ tasks: [at('mixed', mixed)] })));
+    assert.deepEqual([value.alsoDeleted, value.deletedTask.outOfShape], [alsoDeleted, 'its record also holds a calendar event']);
+    const damaged = `${DAMAGED}BEGIN:VEVENT\r\n`;
+    assert.deepEqual(parsed(await deleteTaskTool({ taskId: 'x' }, stub({ tasks: [at('damaged', damaged)] }))).value, { alsoDeleted, previousICalendar: damaged });
+  });
 });
 
 describe('every task tool (#197)', () => {

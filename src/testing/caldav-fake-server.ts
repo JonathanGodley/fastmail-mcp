@@ -90,9 +90,17 @@ export interface FakeCalDAVServer {
 
 const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 
-function storedUid(data: string): string {
-  const unfolded = data.replace(/\r?\n[ \t]/g, '');
-  return /^UID:(.*)$/mi.exec(unfolded)?.[1]?.trim() ?? '';
+/** The UID of each block of a kind, lower-cased, as a UID filter within that component compares them. */
+function storedUids(data: string, component: string): string[] {
+  const uids: string[] = [];
+  const open: string[] = [];
+  for (const line of data.replace(/\r?\n[ \t]/g, '').split(/\r?\n/)) {
+    const [, name, value] = /^(BEGIN|END|UID):(.*)$/i.exec(line) ?? [];
+    if (name?.toUpperCase() === 'BEGIN') open.push(value.trim().toUpperCase());
+    else if (name?.toUpperCase() === 'END') open.pop();
+    else if (name && open.at(-1) === component) uids.push(value.trim().toLowerCase());
+  }
+  return uids;
 }
 
 function xmlEscape(s: string): string {
@@ -182,17 +190,17 @@ function parseQuery(url: string, body: string): FakeRequest {
 }
 
 /** Whether a stored resource holds the component a query filters on, and the UID where it names one. */
-function isMatch({ data }: FakeResource, { component, uid }: FakeRequest): boolean {
+function isMatch({ data }: FakeResource, { component = '', uid }: FakeRequest): boolean {
   return data.toUpperCase().split(/\r?\n/).includes(`BEGIN:${component}`)
-    && (uid === undefined || storedUid(data).toLowerCase() === uid.toLowerCase());
+    && (uid === undefined || storedUids(data, component).includes(uid.toLowerCase()));
 }
 
 const WRITES: Record<string,'mkcalendar' | 'put' | 'delete'> = { MKCALENDAR: 'mkcalendar', PUT: 'put', DELETE: 'delete' };
 
 /**
  * A fake server over `store`, keyed by calendar url. A query answers only resources that hold the
- * component it filters on. A UID query answers each such resource whose
- * stored UID matches case-insensitively, as Fastmail does; a query without a UID answers every
+ * component it filters on. A UID query answers each such resource where the
+ * UID of one of those components matches case-insensitively, as Fastmail does; a query without a UID answers every
  * one in the calendar whatever its time range, with data when it asked for expand. A
  * multiget answers each href asked for, or a 404 response for an unknown one. With `home`, a
  * PROPFIND of its url lists it, one of a collection in it gives its name where that is asked for,

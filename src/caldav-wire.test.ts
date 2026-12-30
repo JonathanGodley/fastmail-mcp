@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { CalDAVCalendarClient, SeriesWriteError, readCalendarObjects } from './caldav-client.js';
 import { setDefaultTimezone } from './email-formatter.js';
 import { buildUnusableCopiesNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
+import { readTask } from './task-record.js';
+import { completeTaskTool, deleteTaskTool, updateTaskTool } from './task-tools.js';
 import {
   dataProp,
   etagProp,
@@ -964,6 +966,91 @@ describe('the task calls on the wire (#197)', () => {
       assert.doesNotMatch(error.message, /calendar|event/);
       return true;
     });
+  });
+
+  /** The blocks of several records, as one record. */
+  const together = (...records: string[]) => ['BEGIN:VCALENDAR', 'VERSION:2.0', ...records.flatMap(r => r.split('\r\n').slice(2, -1)), 'END:VCALENDAR'].join('\r\n');
+  const foundAt = (client: CalDAVCalendarClient, id: string) => client.findTask(id).then(({ task: { url } }) => url, (error: Error) => error.message);
+  const sent = (requests: FakeRequest[]) => requests.filter(r => ['put', 'delete', 'mkcalendar'].includes(r.kind)).map(r => `${r.kind} ${r.url}`);
+
+  it('a record with an event beside its task is found by id and by url, and an event alone by neither', async () => {
+    const { client, server, store } = taskSetup();
+    store[REMINDERS] = [{ href: `${REMINDERS}b.ics`, data: together(task('b1'), ical('b1')), etag: '"b1"' }, { href: `${REMINDERS}e.ics`, data: ical('e@fm'), etag: '"e1"' }];
+    for (const id of ['b1', `${REMINDERS}b.ics`]) assert.equal(await foundAt(client, id), `${REMINDERS}b.ics`);
+    const shown = readTask((await client.findTask('b1')).task.data);
+    assert.equal(shown.kind === 'task' && shown.row.outOfShape, 'its record also holds a calendar event');
+    for (const change of [completeTaskTool, updateTaskTool]) await assert.rejects(change({ taskId: 'b1', title: 'New' }, client), /its record also holds a calendar event/);
+    assert.deepEqual(sent(server.requests), []);
+    for (const id of ['e@fm', `${REMINDERS}e.ics`]) await assert.rejects(client.findTask(id), /^InvalidInputError: Task not found/);
+    const [{ text }] = await deleteTaskTool({ taskId: `${REMINDERS}b.ics` }, client);
+    assert.match(text, /"alsoDeleted":"the calendar event stored in the same record"/);
+    assert.deepEqual(sent(server.requests), [`delete ${REMINDERS}b.ics`]);
+  });
+
+  it('a record answered from an address not asked for fails the read, and nothing is written', async () => {
+    for (const href of ['/dav/calendars/user/probe/reminders/other.ics', '/dav/calendars/user/probe/personal/t.ics', 'https://elsewhere.example.invalid/dav/calendars/user/probe/reminders/t.ics']) {
+      for (const taskId of ['t@fm', `${REMINDERS}t.ics`]) {
+        const { client, server } = taskSetup(r => (r.kind === 'multiget' ? { body: multistatus(resp(href, etagProp('"t1"') + dataProp(task('t@fm')))) } : undefined));
+        for (const write of [deleteTaskTool, completeTaskTool]) await assert.rejects(write({ taskId }, client), /with an address it was not asked for, so nothing was changed/);
+        await assert.rejects(client.readTasks(), /with an address it was not asked for/);
+        assert.deepEqual(sent(server.requests), [], `${taskId} answered as ${href}`);
+      }
+    }
+  });
+
+  it('a query that names a record outside the list fails the read, though the record is then the one asked for', async () => {
+    const outside = '/dav/calendars/user/probe/personal/t.ics';
+    const body = multistatus(resp(outside, etagProp('"t1"') + dataProp(task('t@fm'))));
+    const { client, server } = taskSetup(r => (r.kind === 'propfind' ? undefined : { body }));
+    await assert.rejects(client.findTask('t@fm'), /with an address it was not asked for/);
+    assert.deepEqual(server.requests.at(-1)!.hrefs, [outside]);
+  });
+
+  it('a write answered with a list of results is not taken as done', async () => {
+    const refused = `<d:response><d:href>/dav/calendars/user/probe/reminders/t.ics</d:href><d:status>HTTP/1.1 403 Forbidden</d:status></d:response>`;
+    const { client } = taskSetup(r => (r.kind === 'put' || r.kind === 'delete' ? { status: 207, body: multistatus(refused) } : undefined));
+    const { task: read } = await client.findTask('t@fm');
+    await assert.rejects(client.replaceTask(read, task('t@fm')), /change the task: the server answered with a list of results \(207\).* Nothing was changed\.$/);
+    await assert.rejects(client.deleteTask(read), /delete the task: .*\(207\).* It was not deleted\.$/);
+    await assert.rejects(client.createTask(read.list, 'n@fm', task('n@fm')), /store the task: .*\(207\).* Nothing was stored\.$/);
+  });
+
+  it('a list name that would read back as another is refused, and one that would not can be used once', async () => {
+    const { client, server } = taskSetup();
+    for (const [name, shown] of [['1.0', '1'], ['1e3', '1000'], ['TRUE', 'true'], ['a &amp; b', 'a & b']]) {
+      await assert.rejects(client.createTaskList(name), (error: Error) => {
+        assert.equal(error.name, 'InvalidInputError');
+        assert.ok(error.message.startsWith(`A task list named "${name}" would be shown as "${shown}"`), error.message);
+        return true;
+      });
+    }
+    assert.deepEqual(server.requests, []);
+    for (const name of ['2036', 'a & b', '1.5', '007']) {
+      assert.equal((await client.createTaskList(name)).list.name, name);
+      await assert.rejects(client.createTaskList(name), /is already there/);
+    }
+    assert.equal(sent(server.requests).length, 4);
+  });
+
+  it('a task is found by the id its row shows, not by that of a changed occurrence before it', async () => {
+    const { client, store } = taskSetup();
+    const decoy = task('decoy').replace('END:VTODO', 'RECURRENCE-ID:20360101T000000Z\r\nEND:VTODO');
+    store[REMINDERS] = [{ href: `${REMINDERS}d.ics`, data: together(decoy, task('real')), etag: '"d1"' }];
+    const [row] = (await client.readTasks()).tasks.map(({ data }) => readTask(data));
+    assert.equal(row.kind === 'task' && row.row.id, 'real');
+    assert.equal(await foundAt(client, 'real'), `${REMINDERS}d.ics`);
+    await assert.rejects(client.findTask('decoy'), /^InvalidInputError: Task not found/);
+    store[REMINDERS][0].data = together(decoy, task('real').replace('UID:real\r\n', ''));
+    await assert.rejects(client.findTask('decoy'), /^InvalidInputError: Task not found/, 'a row that shows no id');
+  });
+
+  it('a new task goes inside a list whose address has no last slash', async () => {
+    const { client, server, home } = taskSetup();
+    const url = `${HOME}noslash`;
+    home.collections.push({ href: url, displayName: 'No slash', components: ['VTODO'] });
+    const { list } = await client.resolveTaskList('No slash');
+    assert.deepEqual([list.url, await client.createTask(list, 'new-task', task('new-task'))], [url, { url: `${url}/new-task.ics` }]);
+    assert.deepEqual(sent(server.requests), [`put ${url}/new-task.ics`]);
   });
 });
 

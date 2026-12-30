@@ -9,7 +9,7 @@ import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
 import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarObjectLookup, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, TaskRecord, WritePlan } from './caldav-client.js';
-import { namesPeople, readTask } from './task-record.js';
+import { countBlocks, namesPeople, readTask } from './task-record.js';
 import type { TaskRow } from './task-record.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder } from './calendar-reminders.js';
@@ -484,12 +484,15 @@ async function taskFields(args: any, sources: PreviewSources): Promise<Record<st
   const row = read.kind === 'task' ? read.row : undefined;
   const zone = row?.timeZone === undefined ? '' : ` (${shown(row.timeZone)} time)`;
   const noDue = row?.outOfShape === undefined ? 'no due date' : 'none that this server can read';
+  const parts = countBlocks(task.data, 'VTODO');
   return {
     '1_delete': row ? shown(row.title, TEXT_MAX) || 'a task with no title' : 'a task this server cannot read',
     '2_list': shown(task.list.name, TEXT_MAX),
     '3_due': row && (row.due === undefined ? noDue : `${shown(row.due)}${zone}`),
     '4_repeats': row && taskRepeats(row),
     '5_may_email': namesPeople(task.data) ? 'the people this task names, which another app put on it' : undefined,
+    '6_also_deletes': countBlocks(task.data, 'VEVENT') > 0 ? 'the calendar event stored in the same record' : undefined,
+    '7_parts': parts > 1 ? `the record holds ${parts} task parts, all deleted together` : undefined,
   };
 }
 

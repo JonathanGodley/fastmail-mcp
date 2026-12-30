@@ -216,10 +216,21 @@ function readRule(text: string, due: ReturnType<typeof describeDateProperty> | u
 
 // ---- Reading ----
 
+/**
+ * How many blocks of a kind a record opens, damaged or not. A marker counts whether it is one only
+ * as its lines are stored or only once they are unfolded, so that nothing hides a block.
+ */
+export function countBlocks(data: string | undefined, name: 'VEVENT' | 'VTODO'): number {
+  const opened = (text: string) => text.split(/\r?\n/).map(componentMarker).filter(marker => marker?.begin && marker.name === name).length;
+  return data === undefined ? 0 : Math.max(opened(data), opened(data.replace(/\r?\n[ \t]/g, '')));
+}
+
 /** Each task block's first and last line; undefined for a record whose components are not properly closed. */
 function taskSpans(lines: string[]): Array<{ first: number; last: number }> | undefined {
   // The scan below cannot see a marker split across a fold; a closing one leaves its part open.
   if (icalProperties(lines).some(({ name }) => name === 'BEGIN')) return undefined;
+  // Nor can it tell what a marker with a continuation line is, which the writes refuse in an event's words.
+  if (lines.some((line, at) => componentMarker(line) && /^[ \t]/.test(lines[at + 1] ?? ''))) return undefined;
   const spans: Array<{ first: number; last: number }> = [];
   const open: Array<{ name: string; first: number }> = [];
   for (const [at, line] of lines.entries()) {
@@ -309,7 +320,8 @@ function readTimes(lines: BlockProperties) {
 }
 
 /** What is wrong with a task before its rule and state are looked at. */
-function basicFault(lines: BlockProperties, blockCount: number): string | undefined {
+function basicFault(data: string, lines: BlockProperties, blockCount: number): string | undefined {
+  if (countBlocks(data, 'VEVENT') > 0) return 'its record also holds a calendar event';
   if (blockCount > 1) return `it is stored in ${blockCount} parts, where a task here has one`;
   const repeated = SINGLE.find(([name]) => lines(name).length > 1);
   return repeated ? `it states its ${repeated[1]} more than once` : timesFault(lines);
@@ -325,7 +337,7 @@ function parseTask(stored: string | undefined): StoredTask | { unreadable: strin
   const text = (name: string) => linesOf(name).map(line => unescapeICalText(valueOf(line)))[0];
 
   const { start, zone, rule, ruleText, storedRuleLine } = readTimes(linesOf);
-  const fault = basicFault(linesOf, blockCount);
+  const fault = basicFault(data, linesOf, blockCount);
   const due = fault === undefined && start !== undefined ? { start, zone } : undefined;
   const written = rule && due && ruleLineOf(rule, due);
   const isDone = linesOf('STATUS').some(line => valueOf(line).trim().toUpperCase() === 'COMPLETED');
@@ -345,6 +357,14 @@ function parseTask(stored: string | undefined): StoredTask | { unreadable: strin
 export function readTask(data: string | undefined): TaskRead {
   const task = parseTask(data);
   return 'unreadable' in task ? { kind: 'unreadable', reason: task.unreadable } : { kind: 'task', row: task.row };
+}
+
+/** The id a stored record is found by: the one its row shows, or the first task's in a record that cannot be read, whose row shows none. */
+export function taskIdOf(data: string): string | undefined {
+  const task = parseTask(data);
+  if (!('unreadable' in task)) return task.row.id;
+  const uid = icalProperties(data.split(/\r?\n/)).find(p => p.name === 'UID' && p.components.at(-1) === 'VTODO');
+  return uid && unescapeICalText(valueOf(uid.text)).trim();
 }
 
 /** Whether a stored record names an organizer or a guest, which only another app writes: the server may mail them about a delete. */
