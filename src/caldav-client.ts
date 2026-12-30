@@ -429,7 +429,7 @@ function unfoldedLine(text: string): string {
 }
 
 /** A BEGIN: or END: line's kind and component name, upper-cased ('' for a bare marker); null for any other line. */
-function componentMarker(text: string): { begin: boolean; name: string } | null {
+export function componentMarker(text: string): { begin: boolean; name: string } | null {
   const marker = markerLine(text);
   if (marker === null) return null;
   if (marker.startsWith('BEGIN:')) return { begin: true, name: marker.slice('BEGIN:'.length) };
@@ -644,7 +644,7 @@ function msFromICalDateTime(value: string): number {
 }
 
 /** Whether a stored value is a date or a time in the form one is stored in, on a day and at a time that exist. */
-const isStoredTime = (value: string) => /^\d{8}(?:T\d{6}Z?)?$/.test(value) && !rollsOver(formatICalDate(value)!);
+export const isStoredTime = (value: string) => /^\d{8}(?:T\d{6}Z?)?$/.test(value) && !rollsOver(formatICalDate(value)!);
 
 function wallClockIso(value: string): string {
   return `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T${value.slice(9, 11)}:${value.slice(11, 13)}:${value.slice(13, 15)}`;
@@ -1189,7 +1189,7 @@ const MAX_ICAL_INTEGER = 2_147_483_647;
  * One above the highest SEQUENCE on any of `blocks`, or undefined where that is not a number the
  * property can hold, or a stored one is not: a write refuses rather than replace such a value.
  */
-function raisedSequence(blocks: string[]): number | undefined {
+export function raisedSequence(blocks: string[]): number | undefined {
   const stored = blocks.map((block) => {
     const lines = parseAllICalProperties(block, 'SEQUENCE');
     const value = parseICalValue(block, 'SEQUENCE')?.trim() ?? '';
@@ -1388,7 +1388,7 @@ function seriesClockAt(ms: number, start: string, zone: string): number | undefi
 }
 
 /** A line's clock where daylight saving skips it that day, its zone, and the instant it falls at; undefined for any other line. */
-function skippedClock(line: string): { clock: string; zone: string; ms: number } | undefined {
+export function skippedClock(line: string): { clock: string; zone: string; ms: number } | undefined {
   const d = describeDateProperty(line);
   // One on no day or at no time is not one daylight saving skips.
   if (!isStoredTime(d.value)) return undefined;
@@ -3490,7 +3490,7 @@ interface ICalProperty {
  * edit in this file that finds a property by name goes through here. Component markers are
  * read on physical lines (see the line model above).
  */
-function icalProperties(lines: string[]): ICalProperty[] {
+export function icalProperties(lines: string[]): ICalProperty[] {
   const out: ICalProperty[] = [];
   const components: string[] = [];
   let base: number | undefined;
@@ -4180,7 +4180,7 @@ function parseICalDurationComponents(duration: string): ParsedICalDuration | und
 const WALL_CLOCK_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
 
 /** `ms`'s UTC components as `YYYY-MM-DDTHH:MM:SS`, the year four digits wide. */
-function formatWallClockIso(ms: number): string {
+export function formatWallClockIso(ms: number): string {
   const e = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${String(e.getUTCFullYear()).padStart(4, '0')}-${pad(e.getUTCMonth() + 1)}-${pad(e.getUTCDate())}T${pad(e.getUTCHours())}:${pad(e.getUTCMinutes())}:${pad(e.getUTCSeconds())}`;
@@ -4814,7 +4814,7 @@ function ruleNumbers(value: string, min: number, max: number, signed: boolean): 
  * On an all-day series the date an UNTIL is written with is the last day, whatever time follows
  * it: the web app stores midnight UTC, which on the configured clock can be the day before.
  */
-function parseRecurrenceRule(text: string, configuredZone: string, frame: DateFrame): CalendarRecurrenceRule | undefined {
+export function parseRecurrenceRule(text: string, configuredZone: string, frame: DateFrame): CalendarRecurrenceRule | undefined {
   const parts = new Map<string, string>();
   for (const part of text.split(';')) {
     // A part with no `=` has an empty value, which no part accepts; an empty name is unknown.
@@ -5071,7 +5071,7 @@ const UNSAFE_ICAL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u202A-\u202E\u20
  * `requireNonEmpty`, judged on what `escapeICalText` will leave: a value made only of stripped
  * characters survives `trim()` but would be written as an empty property.
  */
-function requireNonEmptyText(value: unknown, fieldName: string, hint?: string): string {
+export function requireNonEmptyText(value: unknown, fieldName: string, hint?: string): string {
   if (typeof value === 'string') requireNonEmpty(value.replace(UNSAFE_ICAL_CHARS, ''), fieldName, hint);
   return requireNonEmpty(value, fieldName, hint);
 }
@@ -5324,13 +5324,13 @@ export interface FormattedDateProperty {
 }
 
 /** `ms` as a plain clock on `zone`, or why there is none. `zone` must be usable. */
-function plainClockIn(ms: number, zone: string): string | 'second-pass' | 'out-of-range' {
+export function plainClockIn(ms: number, zone: string): string | 'second-pass' | 'out-of-range' {
   const wall = formatWallClockIso(ms + zoneOffsetMsAt(ms, zone));
   if (!/^(?!0000)\d{4}-/.test(wall)) return 'out-of-range';
   return resolveCalendarInstantMs(wall, zone) === ms ? wall : 'second-pass';
 }
 
-function icalUtc(ms: number): string {
+export function icalUtc(ms: number): string {
   return `${formatWallClockIso(ms).replace(/[-:]/g, '')}Z`;
 }
 
@@ -5726,7 +5726,7 @@ function describeSideValue(label: 'start' | 'end', d: DatePropertyFrame): string
  * @param displayOverride the caller's own input, echoed in errors instead of our rendering.
  * @param tzidSourceOverride see `DatePropertyFrame.tzidSource`; omitted for a stored line.
  */
-function describeDateProperty(rawLine: string, displayOverride?: string, tzidSourceOverride?: TzidSource): DatePropertyFrame {
+export function describeDateProperty(rawLine: string, displayOverride?: string, tzidSourceOverride?: TzidSource): DatePropertyFrame {
   // Unfold first: a long TZID can push the line past the 75-octet fold width.
   const line = unfoldedLine(rawLine);
   const colonIdx = findValueBoundary(line);
@@ -5925,7 +5925,7 @@ function extractVTimezoneBlocks(lines: string[]): Array<{ tzid: string; start: n
  * same-zone block under another spelling ('/America/New_York') may still be referenced by a
  * TZID nothing regenerates, and `removeOrphanedVTimezones` drops it once it is not.
  */
-function stripVTimezoneBlockFor(icalData: string, tzid: string): string {
+export function stripVTimezoneBlockFor(icalData: string, tzid: string): string {
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
   const toRemove = extractVTimezoneBlocks(lines).filter(b => b.tzid === tzid);
@@ -9170,7 +9170,7 @@ function describeCalendarZoneWrite(info: CalendarZoneWriteInfo): string {
 }
 
 /** Refuse a present, non-string text field by its type; escapeICalText throws a TypeError on one. */
-function assertTextType(name: string, value: unknown): void {
+export function assertTextType(name: string, value: unknown): void {
   if (value != null && typeof value !== 'string') {
     throw new InvalidInputError(`${name} must be a string; received ${Array.isArray(value) ? 'array' : typeof value}.`);
   }
