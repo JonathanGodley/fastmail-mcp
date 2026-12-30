@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
+import { multistatus } from './testing/caldav-fake-server.js';
 import { EVENT_URL, LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent, type SeriesServerOptions } from './testing/caldav-series-server.js';
 
 let zoneBefore: string | undefined;
@@ -406,6 +407,45 @@ describe('a write to a hidden occurrence on floating time', () => {
       }
     });
   }
+});
+
+describe('a series with one on floating time and one whose start cannot be read', () => {
+  const unread = edited(at('RECURRENCE-ID', '20270216T130000'), 'DTSTART:20270230T130000');
+  const options = { starts: DAYS };
+  const told = (call: Promise<{ unconfirmed?: { failure: string }; occurrence?: { failure?: string } }>) =>
+    call.then(({ unconfirmed, occurrence }) => unconfirmed?.failure ?? occurrence?.failure ?? 'done', (err: Error) => err.message);
+
+  const over = edited(at('RECURRENCE-ID', '20270129T130000'), at('DTSTART', '20270129T000000'), 'Moved');
+  const TWENTY_NINTH = '2027-01-29T13:00:00';
+  for (const title of ['Offsite', 'Planning']) for (const [what, call] of [
+    ['a new title', c => c.updateCalendarEvent(UID, { occurrence: TWENTY_NINTH, title: 'New' })],
+    ['a move', c => c.updateCalendarEvent(UID, { occurrence: TWENTY_NINTH, start: '2027-01-29T18:00:00' })],
+    ['a delete', c => c.deleteCalendarEvent(UID, TWENTY_NINTH)],
+  ] as Array<[string, (client: Server['client']) => Promise<any>]>) {
+    it(`shows a zone the server gave it with ${what} of the one that hides it, titled ${title}`, async () => {
+      const float = edited(NAME, 'DTSTART:20270128T130000', title);
+      const blocks = [DAILY, float, over, unread];
+      // Without an etag for what it stored, the series is put back only if it reads as what was sent, which this does not.
+      for (const headers of [new Headers({ etag: '"v1"' }), new Headers()]) {
+        let writes = 0;
+        const server = serve(blocks, { ...options, onWrite: (land, sent) => {
+          land(writes++ === 0 ? sent.replace('DTSTART:20270128T130000', at('DTSTART', '20270128T130000')) : sent);
+          return { status: 204, headers };
+        } });
+        const failure = await told(call(server.client));
+        assert.match(failure, /the calendar server shows another occurrence of the series changed too/);
+        if (!headers.has('etag')) continue;
+        assert.match(failure, /^Nothing was (changed|deleted): .* The series was put back as it was\.$/);
+        assert.equal(server.held.get(EVENT_URL)!.data, record(blocks));
+      }
+    });
+  }
+
+  it('is not confirmed where the record that would tell does not come back', async () => {
+    const { client } = serve([DAILY, SAME], { ...options, onRead: writes => (writes.length > 0 ? { body: multistatus('') } : undefined) });
+    assert.match(await told(client.updateCalendarEvent(UID, { occurrence: FOURTH, title: 'New' })),
+      /^Not confirmed: .* was written, but the read that would show which occurrences are on floating time did not return the event, /);
+  });
 });
 
 describe('an unedited occurrence hidden by one on floating time', () => {

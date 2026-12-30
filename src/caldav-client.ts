@@ -1057,11 +1057,10 @@ const OCCURRENCE_TWICE = 'the answer holds one occurrence more than once';
 
 type HeldRecord = { record: string } | { unusable: string };
 
-/** The record an expansion is read beside, and, where the server may not hold it, the one from `before` the write and a read of what it holds. */
+/** The record an expansion is read beside, and, where the server may not hold it, a read of the one it does, to show `what`. */
 interface RecordBeside {
   record: string;
-  before?: string;
-  reread?: () => Promise<HeldRecord>;
+  reread?: (what: string) => Promise<HeldRecord>;
 }
 
 /** What `CalDAVCalendarClient.expandSeries` read of one series. */
@@ -1111,20 +1110,6 @@ function leftoversIn(answer: string[], record: string): Leftover[] {
     if (hasICalProperty(block, 'RRULE') || hasICalProperty(block, 'RDATE')) return [];
     return [{ at, name: name!, isBesideEdited: elsewhere.has(name), starts }];
   });
-}
-
-/**
- * The places in an answer of the leftovers a reading leaves out, by the record the server holds. Where that was
- * not read, `record` is what was sent and `before` the one from before it, and either can be the one held:
- * a block the server gives alone is then a leftover only by both, since a write can have put the edited
- * occurrence where the series has it, or taken it from there.
- */
-function leftOut(answer: string[], record: string, before: string | undefined): Set<number> {
-  const now = leftoversIn(answer, record);
-  if (before === undefined) return new Set(now.map(({ at }) => at));
-  const was = leftoversIn(answer, before);
-  const [byNow, byWas] = [now, was].map(all => new Set(all.map(({ at }) => at)));
-  return new Set([...now, ...was].filter(({ at, isBesideEdited }) => isBesideEdited || (byNow.has(at) && byWas.has(at))).map(({ at }) => at));
 }
 
 /** The server's verification window around an occurrence: its UTC day or instant, widened by MAX_UTC_OFFSET_MS. */
@@ -11193,7 +11178,7 @@ export class CalDAVCalendarClient {
     };
     const of: HeldRecord = written === undefined ? await reread('every occurrence at a shared start') : { record: written };
     if ('unusable' in of) return of;
-    return this.expandWindows(client, match, windows, seriesStart, configuredZone, { ...of, ...(written === undefined ? {} : { before: match.object.data!, reread: () => reread('the end as it is stored') }) }, target);
+    return this.expandWindows(client, match, windows, seriesStart, configuredZone, { ...of, ...(written === undefined ? {} : { reread }) }, target);
   }
 
   /**
@@ -11203,9 +11188,13 @@ export class CalDAVCalendarClient {
    * occurrence stored on floating time (`leftoversIn`) is left out, so it proves nothing of that one.
    */
   private async expandWindows(
-    client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, { record, before, reread }: RecordBeside, target?: string,
+    client: DAVClient, match: CalendarObjectMatch, windows: Array<{ start: string; end: string }>, seriesStart: OccurrenceKey, configuredZone: string, { record, reread }: RecordBeside, target?: string,
   ): Promise<{ shown: Map<string, string>; record: string } | { unusable: string }> {
     const shown = new Map<string, string>();
+    let held: HeldRecord = { record };
+    let mayReread = reread;
+    // A write that was not stored leaves the record there was before it.
+    const either = [record, match.object.data ?? ''];
     const daysAsClocks = new Set(extractVEventBlocks(match.object.data ?? '').filter(isDayStoredAsClock).map((block) => {
       const key = expandedOccurrenceKey(block);
       return key && occurrenceMapKey(key);
@@ -11220,7 +11209,12 @@ export class CalDAVCalendarClient {
       if ('unusable' in expanded) return expanded;
       if ('absent' in expanded) continue;
       const answered = new Set<string>();
-      const leftovers = leftOut(expanded.blocks, record, before);
+      if (mayReread && either.some(of => leftoversIn(expanded.blocks, of).length > 0)) {
+        held = await mayReread('which occurrences are on floating time');
+        if ('unusable' in held) return held;
+        mayReread = undefined;
+      }
+      const leftovers = new Set(leftoversIn(expanded.blocks, held.record).map(({ at }) => at));
       for (const [at, given] of expanded.blocks.entries()) {
         const occurrence = expandedOccurrenceKey(given)!;
         if (!hasRecurrenceId(given) && !sameOccurrence(occurrence, seriesStart)) {
@@ -11239,9 +11233,8 @@ export class CalDAVCalendarClient {
         shown.set(key, block);
       }
     }
-    // A write that was not stored leaves the ends the record had before it.
-    const isUnsure = [record, match.object.data ?? ''].some(of => [...shown.values()].some(endsAsStored(of, configuredZone).isUnsure));
-    const held = reread && isUnsure ? await reread() : { record };
+    const isUnsure = either.some(of => [...shown.values()].some(endsAsStored(of, configuredZone).isUnsure));
+    if (mayReread && isUnsure) held = await mayReread('the end as it is stored');
     if ('unusable' in held) return held;
     const { withItsEnd } = endsAsStored(held.record, configuredZone);
     for (const [key, block] of shown) shown.set(key, withItsEnd(block));
