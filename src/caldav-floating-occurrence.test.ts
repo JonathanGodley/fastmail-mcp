@@ -47,7 +47,6 @@ function serve(blocks: string[][], { starts = THURSDAYS, shows = all => all, ...
 }
 type Server = ReturnType<typeof serve>;
 
-/** Each row as its occurrence, start, title, and whether it has no zone. */
 async function listed({ client }: Server, from: string, to = from) {
   const { events } = await client.getCalendarEvents(undefined, 50, from, to);
   return events.map(e => [e.recurrenceId, e.start, e.title, e.floating]);
@@ -584,7 +583,6 @@ describe('an occurrence on floating time moved to where another is', () => {
     assert.equal(onto.result.sharesStart, true);
     const both = await change([NINE, float('20270128T150000'), float('20270129T090000', '20270129')], { occurrence: '2027-01-29T09:00:00', start: '2027-01-28T15:00:00' }, { starts });
     assert.equal(both.result.sharesStart, true);
-    // Midnight, where the other is all-day.
     const allDay = edited(at('RECURRENCE-ID', '20270129T090000'), 'DTSTART;VALUE=DATE:20270130').map(line => line.replace('PT1H', 'P1D'));
     assert.equal((await change([NINE, float(), allDay], { occurrence: TARGET, start: '2027-01-30T00:00:00' }, { starts })).result.sharesStart, true);
   });

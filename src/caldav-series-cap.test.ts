@@ -115,8 +115,8 @@ describe('CalDAVCalendarClient.getCalendarEvents caps how dense one series may b
     const vevent = (...lines: string[]) => ['BEGIN:VEVENT', 'UID:dose@fm', ...lines, 'END:VEVENT'].join('\r\n');
     const stored = ['BEGIN:VCALENDAR', vevent('DTSTART;TZID=Australia/Sydney:20270301T130000', 'RRULE:FREQ=DAILY', 'SUMMARY:Dose'),
       vevent(`RECURRENCE-ID;${sydney}`, 'DTSTART:20270308T130000', 'SUMMARY:Floating'), 'END:VCALENDAR'].join('\r\n');
-    /** `others` occurrences beside the floating one, which the server lists with its original. */
     let reads = 0;
+    /** `others` occurrences beside the floating one, which the server lists with its original. */
     const list = async (others: number, multiGet?: () => Promise<never>, url: string | null = '/w-dose.ics') => {
       const both = ['020000Z', '130000Z'].map(clock => vevent('RECURRENCE-ID:20270308T020000Z', `DTSTART:20270308T${clock}`, 'SUMMARY:Dose'));
       const data = expandedBlob('dose@fm', 'Dose', others).replace('END:VCALENDAR', [...both, 'END:VCALENDAR'].join('\r\n'));

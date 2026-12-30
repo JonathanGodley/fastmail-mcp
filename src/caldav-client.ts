@@ -6920,7 +6920,7 @@ function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'
   return all;
 }
 
-/** The blocks of one resource that `dropLeftovers` would keep; all of them where its stored record cannot be read. */
+/** The blocks `dropLeftovers` would keep; all of them where the stored record cannot be read. */
 async function withoutLeftovers(client: DAVClient, calendar: DAVCalendar, object: DAVCalendarObject, blocks: string[], configuredZone: string, windowStart: string): Promise<string[]> {
   if (!object.url) return blocks;
   const url = resolveResponseHref(object.url, calendar.url);
