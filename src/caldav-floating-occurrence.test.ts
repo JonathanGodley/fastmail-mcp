@@ -104,6 +104,11 @@ describe('a listing of a series with one occurrence on floating time', () => {
     assert.deepEqual(await listed(serve([SERIES, ...copies, over], { shows: all => [...all, own] }), '2027-01-28'), [[FOURTH, FOURTH, 'Planning', undefined]]);
   });
 
+  it('has one row for the first of two copies, where the other has no zone that can be read', async () => {
+    const fault = edited(NAME, 'DTSTART;TZID ="Australia/Sydney":20270128T130000', 'Second');
+    assert.deepEqual((await listed(serve([SERIES, fault, SAME]), '2027-01-28')).map(([, , title]) => title), ['Offsite']);
+  });
+
   it('has one row for each of two of them', async () => {
     const next = edited(at('RECURRENCE-ID', '20270129T130000'), 'DTSTART:20270129T130000', 'Next');
     assert.deepEqual(await listed(serve([DAILY, SAME, next], { starts: DAYS }), '2027-01-28', '2027-01-29'),
