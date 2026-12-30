@@ -9,15 +9,18 @@
 //   a. a task whose DTSTART equals its DUE, in a named zone, is stored as sent: one-off, and weekly;
 //   b. the zone's VTIMEZONE sent in the same record is stored as sent, for every timed task;
 //   c. the same on a clock time that daylight saving skips in that zone;
-//   e. a date-only DTSTART equal to its DUE; a weekly rule with a COUNT; a weekly rule with an UNTIL;
+//   e. a date-only DTSTART equal to its DUE; a weekly rule with a COUNT and one with an UNTIL, each on a
+//      timed start and on a date-only one, whose UNTIL this server writes as a UTC date-time;
 //   f. a task with neither DTSTART nor DUE;
 //   done. the one-off of (a), rewritten with If-Match as completed, is stored as sent;
+//   alarm. no stored task carries a VALARM, since none was sent;
 //   cleanup. the collection deletes, and the calendar home lists the same entries as before.
 //
 // "Stored as sent": each sent line is SAME, DIFFERENT or DROPPED in the block it was sent in, and any
 // DIFFERENT, DROPPED or missing block fails. A line or block the server ADDED is MEASURED only, but for a
-// DTSTART or DUE added in f, which fails. The VTIMEZONE blocks are judged under b (under done for the
-// rewrite) and every other block under the task's own letter.
+// VALARM, and a DTSTART or DUE in f, which fail. The VTIMEZONE blocks are judged under b (under done for
+// the rewrite) and every other block under the task's own letter. A refused timed task is sent once more
+// without its VTIMEZONE, as a MEASURED line: the refusal still fails.
 //
 // The VTIMEZONE comes from src/vtimezone.ts and the RRULE line from src/caldav-client.ts, loaded from
 // source through tsx, so no build is needed.
@@ -70,7 +73,7 @@ const { check, failures } = makeChecker();
 const measured = line => console.log(`MEASURED ${line}`);
 
 /** Every check of a lettered question, so that the run can end with one answer per letter. */
-const answers = new Map(['a', 'b', 'c', 'd', 'e', 'f', 'done'].map(letter => [letter, []]));
+const answers = new Map(['a', 'b', 'c', 'd', 'e', 'f', 'done', 'alarm'].map(letter => [letter, []]));
 function checkFor(letter, label, ok, extra) {
   answers.get(letter).push(ok);
   check(`${letter}. ${label}`, ok, extra);
@@ -187,8 +190,11 @@ async function buildCases() {
   // The spans regenerateVTimezones gives an event: to the last occurrence, to the UNTIL, or for a rule
   // with no end as far as a definition may reach, flagged endless.
   const zoneLines = (fromMs, toMs, endless = false) => generateVTimezone(ZONE, fromMs, toMs, '\r\n', endless).split('\r\n');
-  const rule = parts => recurrenceRuleLine({ frequency: 'weekly', ...parts }, { start: START, zone: ZONE });
+  const timed = { start: START, zone: ZONE };
+  const rule = (parts, from = timed) => recurrenceRuleLine({ frequency: 'weekly', ...parts }, from);
   const startMs = instant(START);
+  const day = { start: START.slice(0, 10) };
+  const onDay = { start: `;VALUE=DATE:${compact(day.start)}` };
 
   const jump = findTransitions(ZONE, Date.UTC(2036, 0, 1), Date.UTC(2037, 0, 1)).find(t => t.toOffsetMs > t.fromOffsetMs);
   if (!jump) throw new Error(`no change to daylight saving found in ${ZONE} in 2036`);
@@ -209,7 +215,11 @@ async function buildCases() {
     { letter: 'c', label: 'skipped', what: 'a task on a clock time daylight saving skips',
       spec: { ...at(skipped), zone: zoneLines(instant(skipped), instant(skipped)) } },
     { letter: 'e', label: 'date', what: 'a task with a date-only DTSTART equal to DUE',
-      spec: { start: `;VALUE=DATE:${compact(START.slice(0, 10))}` } },
+      spec: onDay },
+    { letter: 'e', label: 'datecount', what: 'a date-only weekly task with a COUNT',
+      spec: { ...onDay, rule: rule({ count: 5 }, day) } },
+    { letter: 'e', label: 'dateuntil', what: 'a date-only weekly task with an UNTIL',
+      spec: { ...onDay, rule: rule({ until: '2036-03-04' }, day) } },
     { letter: 'e', label: 'count', what: 'a weekly task with a COUNT',
       spec: { ...at(START), rule: rule({ count: 5 }), zone: zoneLines(startMs, instant('2036-03-04T09:00:00')) } },
     { letter: 'e', label: 'until', what: 'a weekly task with an UNTIL',
@@ -389,13 +399,20 @@ try {
     const wrote = await put(label, body, condition);
     checkFor(letter, `PUT of ${what} (task ${label}) is accepted`, ok2xx(wrote), answer(wrote));
     if (!ok2xx(wrote)) {
-      if (body.includes('BEGIN:VTIMEZONE')) checkFor(zoneLetter, `the zone definition sent with task ${label} is stored as sent`, false, 'the PUT was refused');
+      if (body.includes('BEGIN:VTIMEZONE')) {
+        checkFor(zoneLetter, `the zone definition sent with task ${label} is stored as sent`, false, 'the PUT was refused');
+        const bare = await put(label, body.replace(/BEGIN:VTIMEZONE[\s\S]*END:VTIMEZONE\r\n/, ''), condition);
+        measured(`${letter}. the same task ${label} sent without its zone definition: ${answer(bare)}`);
+      }
       return;
     }
     const got = await dav('GET', urlOf(label), { headers: { Accept: 'text/calendar' } });
     etags[label] = got.etag ?? wrote.etag;
     checkFor(letter, `${what} (task ${label}) is stored as sent`,
       storedAsSent(`task ${label}`, compare(body, got.text, isTaskBlock)) && got.status === 200, `GET ${got.status}`);
+    const alarms = [...blocksOf(got.text).keys()].filter(key => key.includes('VALARM')).length;
+    checkFor('alarm', `task ${label}${letter === 'done' ? ', in its done form,' : ''} is stored with no alarm`,
+      got.status === 200 && alarms === 0, `${alarms} found`);
     if (label === 'undated') {
       // An ADDED line fails nothing above, and here an added date would be the whole answer.
       const dates = (blocksOf(got.text).get('VTODO') ?? []).map(nameOf).filter(name => name === 'DTSTART' || name === 'DUE');
