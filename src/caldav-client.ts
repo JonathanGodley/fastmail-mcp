@@ -5585,6 +5585,7 @@ function writeUpdatedTimes(
       targets.set(label, target);
       return { label, propName, formatted: formatDateTimeProperty(propName, value, target, from, configuredZone, lineEnding) };
     };
+    if (callerZone === FLOATING) return put({ kind: 'floating' }, null);
     // On a whole series the zone it is already in keeps the spelling it has.
     // One date is no time to read a zone off, so a start alone that makes an all-day series timed takes the zone named.
     const givesZone = start !== undefined && (end !== undefined || (ofSeries === 'series' && startsOnADate(vevent)));
@@ -8330,12 +8331,51 @@ function invitationOver(stored: string, reading: string, configuredZone: string,
 const FLOATING = 'floating';
 const asksFloating = (timeZone: unknown) => typeof timeZone === 'string' && asciiLower(timeZone.trim()) === FLOATING;
 
-/** The zone a change names for an event: undefined for `FLOATING` on one that has none already, where it says nothing new. */
+/** Whether a block's start and end are both clocks with no zone; one that states no end ends as it starts. */
+function hasNoZone(block: string): boolean {
+  const [start, end] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(block, name)[0]);
+  return [start ?? 'DTSTART:', end ?? start ?? 'DTEND:'].every(line => describeDateProperty(line).frame === 'floating');
+}
+
+/** The zone a change names for an event: `FLOATING` where it takes the event's zone off, and undefined where that asks for what the event already is. */
 function changedEventCallerZone(timeZone: unknown, vevent: string): string | undefined {
   if (!asksFloating(timeZone)) return validateCallerTimezone(timeZone);
-  if (describeDateProperty(parseAllICalProperties(vevent, 'DTSTART')[0] ?? 'DTSTART:').frame === 'floating') return undefined;
-  throw new InvalidInputError('timeZone "floating" is taken only by create_calendar_event, or for an event whose times have no time zone already. '
-    + 'This server does not take the time zone off an event. Nothing was changed.');
+  return hasNoZone(vevent) ? undefined : FLOATING;
+}
+
+/** Refuses to take the zone off a part of a repeating event, `block` being what the call changes. */
+function refuseSeriesSwitch(fields: UpdateEventFields, block: string): void {
+  if (!asksFloating(fields.timeZone) || hasNoZone(block)) return;
+  throw new InvalidInputError('timeZone "floating" is taken only by create_calendar_event, for an event that does not repeat, or for one whose times have no time zone already. '
+    + 'This server does not take the time zone off a repeating event. Nothing was changed.');
+}
+
+/**
+ * The fields of a call whose `timeZone` takes the zone off `block`, with the times to write: the
+ * ones given, or the clocks `block` has, as the web app keeps them (measured,
+ * docs/fastmail-action-availability.md, "Floating time"). It shows a single event stored in UTC on
+ * the account's clock, given as `utcZone`, and a series on UTC's. A stored length stands for the end.
+ */
+function withClocksKept(fields: UpdateEventFields, block: string, utcZone = 'UTC'): UpdateEventFields {
+  const { start, end, timeZone } = fields;
+  if (!asksFloating(timeZone) || hasNoZone(block) || (start !== undefined && end !== undefined)) return fields;
+  if (start !== undefined || end !== undefined) {
+    const [passed, other] = start === undefined ? ['end', 'start'] : ['start', 'end'];
+    throw new InvalidInputError(`timeZone "floating" takes the time zone off the start and the end together, and ${passed} was passed without ${other}. `
+      + 'Pass both, as plain clock times, or neither, to keep the clock times the event has. Nothing was changed.');
+  }
+  const refuse = (why: string) => new InvalidInputError(`timeZone "floating" was passed with no times, and ${why}. Pass both start and end, as plain clock times. Nothing was changed.`);
+  if (startsOnADate(block)) throw refuse('this event is all-day, so it has no clock times to keep');
+  const clockOf = (line: string | undefined, side: 'start' | 'end') => {
+    const { frame, value } = describeDateProperty(line ?? 'DTSTART:');
+    if (line === undefined || storedParamFault(line) !== undefined || !isStoredTime(value)) throw refuse(`the stored ${side} cannot be read, so there is no clock time to keep`);
+    const clock = formatICalDate(value)!.replace(/Z$/, '');
+    if (frame !== 'utc') return clock;
+    const ms = Date.parse(`${clock}Z`);
+    return formatWallClockIso(ms + zoneOffsetMsAt(ms, utcZone));
+  };
+  const endLine = parseAllICalProperties(block, 'DTEND')[0];
+  return { ...fields, start: clockOf(startLineOf(block), 'start'), ...(endLine === undefined ? {} : { end: clockOf(endLine, 'end') }) };
 }
 
 /** Times a single event may have and a series may not. */
@@ -9805,6 +9845,30 @@ export interface UpdateEventFields {
   recurrenceRule?: unknown;
 }
 
+/** `changedEventCallerZone` for a call, refused beside times it cannot qualify, or with none. */
+function checkedCallerZone({ timeZone, start, end }: UpdateEventFields, vevent: string): string | undefined {
+  if (timeZone === undefined) return undefined;
+  const callerZone = changedEventCallerZone(timeZone, vevent);
+  const isFloating = asksFloating(timeZone);
+  if (callerZone !== undefined && !isFloating && start === undefined && end === undefined) {
+    throw new InvalidInputError(
+      `timeZone was supplied ('${callerZone}'${etcGmtOffsetNote(callerZone)}) but neither start nor end was. timeZone only ` +
+      "qualifies a start/end value being written in this same call — it cannot be applied to a " +
+      "stored value on its own. Pass both start and end, as that zone's clock times, alongside timeZone to re-zone the event, " +
+      "or drop timeZone."
+    );
+  }
+  for (const [label, value] of [['start', start], ['end', end]] as const) {
+    if (value === undefined) continue;
+    if (isFloating && validateAndFormatICalDate(value, label).endsWith('Z')) {
+      throw new InvalidInputError(`timeZone "floating" cannot be combined with ${label === 'end' ? 'an' : 'a'} ${label} that carries Z or a UTC offset ("${echoCallerText(value)}"): `
+        + 'that is a moment, and a time with no time zone is only a clock time. Pass start and end as plain clock times, with no Z and no offset. Nothing was changed.');
+    }
+    rejectTimezoneConflict(value, label);
+  }
+  return callerZone;
+}
+
 /**
  * Validate an update's own fields and patch them into the first VEVENT of `stored`: everything but
  * guests, reminders and the timestamps. `ofSeries` marks the times of a repeating event, which
@@ -9859,21 +9923,7 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
     if (passed !== fieldValue(originalVevent, property)) setField(property, fold(`${property}:${escapeICalText(text)}`));
   };
 
-  let callerZone: string | undefined;
-  if (fields.timeZone !== undefined) {
-    callerZone = changedEventCallerZone(fields.timeZone, originalVevent);
-    const named = callerZone ?? FLOATING;
-    if (fields.start === undefined && fields.end === undefined) {
-      throw new InvalidInputError(
-        `timeZone was supplied ('${named}'${etcGmtOffsetNote(named)}) but neither start nor end was. timeZone only ` +
-        "qualifies a start/end value being written in this same call — it cannot be applied to a " +
-        "stored value on its own. Pass both start and end, as that zone's clock times, alongside timeZone to re-zone the event, " +
-        "or drop timeZone."
-      );
-    }
-    if (fields.start !== undefined) rejectTimezoneConflict(fields.start, 'start');
-    if (fields.end !== undefined) rejectTimezoneConflict(fields.end, 'end');
-  }
+  const callerZone = checkedCallerZone(fields, originalVevent);
 
   if (fields.title !== undefined) {
     assertTextType('title', fields.title);
@@ -9932,8 +9982,10 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
     };
     const startFrame = describeSide(startSide, 'DTSTART');
     const endFrame = describeSide(endSide, 'DTEND');
+    // One that has no length keeps having none where it only loses its zone.
+    const keepsNoLength = callerZone === FLOATING && fields.start === fields.end && blockTimes(originalVevent)?.lengthMs === 0;
     if (startFrame && endFrame) {
-      validateDateConsistency(startFrame, endFrame);
+      if (!keepsNoLength) validateDateConsistency(startFrame, endFrame);
     } else if (startSide && startFrame && !endFrame) {
       // A kept DURATION stands in for DTEND: a DATE DTSTART takes only a dur-day or dur-week
       // one (RFC 5545 §3.6.1).
@@ -10975,7 +11027,8 @@ export class CalDAVCalendarClient {
     };
   }
 
-  async updateCalendarEvent(eventId: string, fields: UpdateEventFields, options: DryRunOptions = {}): Promise<UpdateCalendarEventResult> {
+  async updateCalendarEvent(eventId: string, given: UpdateEventFields, options: DryRunOptions = {}): Promise<UpdateCalendarEventResult> {
+    let fields = given;
     const notifyArg = coerceBool(fields.notify, 'notify');
     const reminders = coerceReminders(fields.reminders);
     const replaceReminders = coerceBool(fields.replaceReminders, 'replaceReminders');
@@ -11098,6 +11151,7 @@ export class CalDAVCalendarClient {
     const originalVevent = extractVEvent(normalizeMasterVEventFirst(obj.data))!;
     // Trimmed: returned as `eventId`, which a caller may feed to an exact-match lookup.
     const existingUid = parseICalValue(originalVevent, 'UID')?.trim() || eventId;
+    fields = withClocksKept(fields, originalVevent, configuredZone);
     const patched = patchEventFields(normalizeMasterVEventFirst(obj.data), fields, configuredZone, rule && 'new-series');
     const { startSide, endSide, lineEnding } = patched;
     let { data } = patched;
@@ -11236,8 +11290,9 @@ export class CalDAVCalendarClient {
     const schedulingSignificant = fields.start !== undefined || fields.end !== undefined ||
       fields.participants !== undefined || (fields.location !== undefined && fieldValue(extractVEvent(data)!, 'LOCATION') !== fieldValue(originalVevent, 'LOCATION'));
 
-    // Making an event repeat raises it with or without guests, as in the web app (#146).
-    if (rule || (hasAttendees && schedulingSignificant)) {
+    // Making an event repeat, or taking its zone off, raises it with or without guests, as in the web app (#146, #328).
+    const losesZone = asksFloating(fields.timeZone) && !hasNoZone(originalVevent);
+    if (rule || losesZone || (hasAttendees && schedulingSignificant)) {
       const sequence = raisedSequence([originalVevent]);
       // Never for a rule: seriesPeopleRefusal has refused such a number by here.
       if (sequence === undefined) {
@@ -11338,6 +11393,7 @@ export class CalDAVCalendarClient {
 
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const series = wholeSeries(previousICalendar) as RuledSeries;
+    refuseSeriesSwitch(fields, series.master);
     const change = planWholeSeries(previousICalendar, series, fields, request, configuredZone, refuse);
     const { data, firstStart, dropped, reminderChanges, shift, mail } = change;
     const eventUid = ownUid(obj) || eventId;
@@ -11480,6 +11536,7 @@ export class CalDAVCalendarClient {
     const tail = cut.later();
     const later = wholeSeries(tail);
     if ('reason' in later) throw refuse(later.reason);
+    refuseSeriesSwitch(fields, later.master);
     const change = planWholeSeries(tail, later, fields, request, configuredZone, refuse);
     const { reminderChanges, firstStart, mail } = change;
     earlier = organisedBlocks(earlier, mail);
@@ -11868,6 +11925,7 @@ export class CalDAVCalendarClient {
 
     const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone, fields.end !== undefined);
     const { resolved, editedAt, currentStart } = proven;
+    refuseSeriesSwitch(fields, withItsDates(proven.block));
     if (fields.start !== undefined || fields.end !== undefined) refuseUncovering('update', title, extractVEventBlocks(previousICalendar), proven, configuredZone);
     const isFloating = proven.series.frame === 'floating';
     if (isFloating) refuseZoneOnFloating(proven.block, fields);
