@@ -573,8 +573,8 @@ under a name with no zone, every block titled alike and at `SEQUENCE:0`, were ea
   `SEQUENCE:1`. A new record had the new title on two blocks, both at `SEQUENCE:0`: the series from 13:00 on
   2 July, with `RRULE:FREQ=DAILY;UNTIL=20130710T030000Z`, and the edited one, still at 15:00, named
   `RECURRENCE-ID;TZID=Australia/Sydney:20130703T130000`. Both records had a `RELATED-TO`. The seeded rule was
-  `FREQ=DAILY;COUNT=10`, and other counted series split in the web app
-  [kept a count](#this-and-all-future-occurrences); what made this one differ is not known.
+  `FREQ=DAILY;COUNT=10`; that both ended on dates is
+  [not due to the name](#this-and-all-future-occurrences).
 - **"This event only" with a guest**, whose invented address is on both blocks: a new title for 3 September, the
   day before the one so named, added a block for that day named in the zone, and renamed the other
   `RECURRENCE-ID;TZID=Australia/Sydney:20130904T130000`, its title and 15:00 start unchanged. `SEQUENCE` stayed 0
@@ -1175,8 +1175,20 @@ occurrence had been deleted, ends at 16:00 on 7 March, the day before, as a fore
 That the deletion is what made the difference is *inferred* from comparing it with the timed series
 above, which had none deleted.
 
-The counted series in the table got no `UNTIL`. A daily one with an occurrence
-[named with no time zone](#an-occurrence-named-with-no-time-zone) did, on both records.
+**A counted series can keep a count or get an end date.** The two weekly ones in the table kept a count, and so
+did two fresh daily ones of eight, below; none is recorded as having had an edited or deleted occurrence. Three
+daily ones of ten, 13:00 in Sydney, each with one, got an `UNTIL` on both records. Each was split once on
+2027-01-01, with only the title changed:
+
+| The series | Split from | The original's end | The new series' end |
+| --- | --- | --- | --- |
+| From 1 July 2013, the third day's edited and [named with no time zone](#an-occurrence-named-with-no-time-zone) | 2 July | `UNTIL=20130701T030000Z` | `UNTIL=20130710T030000Z` |
+| From 3 June 2013, the third day's edited and named in Sydney | 4 June | `UNTIL=20130603T030000Z` | `UNTIL=20130612T030000Z` |
+| From 6 May 2013, the third day's deleted | 10 May | `UNTIL=20130509T030000Z`, the `EXDATE` kept | `UNTIL=20130515T030000Z` |
+
+Each original ends at the start of the occurrence before the chosen one, and each new series at the last start the
+count gave. In the last two the form already showed "Last occurs on" when it opened. What decides between the two is
+not measured ([#365](https://github.com/JonathanGodley/fastmail-mcp/issues/365)).
 
 **An edit can change the zone, or turn all day on, from the chosen occurrence.** Two forever weekly
 Sydney series from 5 February 2027 were each split at 19 February, and each original ended at its own
