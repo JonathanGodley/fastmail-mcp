@@ -226,7 +226,7 @@ describe('a series that starts and ends in two named zones', () => {
 });
 
 describe('a change to other than floating time', () => {
-  it('leaves an occurrence in another zone at the digits of a name at the later clock of a skipped hour', async () => {
+  it('leaves an occurrence in another zone at the digits of a name at the later clock of a skipped hour, as this tool does and the app was not measured doing', async () => {
     // Sydney's clocks go from 2:00 to 3:00 on 3 October 2027.
     const nights = series('FREQ=WEEKLY', at('DTSTART', '20270926T023000'), HOUR);
     const start = tokyo('DTSTART', '20271003T033000');

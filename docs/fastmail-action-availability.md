@@ -1049,6 +1049,9 @@ moved by as much as the series: `RDATE;TZID=Australia/Sydney:20141005T060000`, a
 This server writes no extra dates: it keeps the occurrence as that day's edited one, at the same start the
 app gives the extra date.
 
+Not measured in the app: a start in another zone with the digits of such a name, 3:30 in Tokyo under a
+name at 3:30 in Sydney. When the clock or date of the series moves, this server leaves that start as stored.
+
 **A time move keeps an end-of-day `UNTIL` and rewrites one left by a split.** A series ending on
 5 February 2027 kept † `UNTIL=20270205T125959Z`, 23:59:59 that day in Sydney. A series whose `UNTIL`
 had been left at an occurrence's clock time by "This and all future occurrences" (below) † had it
