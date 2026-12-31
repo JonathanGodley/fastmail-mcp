@@ -1272,7 +1272,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent', () => {
 
   it('updates only the title, preserving other fields', async () => {
     const ical = makeFullIcal('evt1@fm', 'Original Title', '20260401T100000Z', '20260401T110000Z', 'My description', 'Room A');
-    const objects = [{ data: ical, url: '/cal/evt1.ics', etag: '"etag1"' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt1.ics', etag: '"etag1"' }];
     const { client, mockDAVClient } = createMockedClientWithUpdateDelete(objects);
 
     const result = await client.updateCalendarEvent('evt1@fm', { title: 'New Title' });
@@ -1289,7 +1289,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent', () => {
 
   it('updates start and end times', async () => {
     const ical = makeFullIcal('evt2@fm', 'Meeting', '20260401T100000Z', '20260401T110000Z');
-    const objects = [{ data: ical, url: '/cal/evt2.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt2.ics' }];
     const { client, mockDAVClient } = createMockedClientWithUpdateDelete(objects);
 
     await inConfiguredZone('UTC', () => client.updateCalendarEvent('evt2@fm', {
@@ -1327,7 +1327,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent', () => {
 
   it('classes a malformed start value as caller-fixable input', async () => {
     const ical = makeFullIcal('evt9@fm', 'Meeting', '20260401T100000Z', '20260401T110000Z');
-    const { client } = createMockedClientWithUpdateDelete([{ data: ical, url: '/cal/evt9.ics' }]);
+    const { client } = createMockedClientWithUpdateDelete([{ data: ical, url: '/cal/personal/evt9.ics' }]);
     await assert.rejects(
       () => client.updateCalendarEvent('evt9@fm', { start: 'tomorrow-ish' }),
       (err: Error) => {
@@ -1360,14 +1360,14 @@ describe('CalDAVCalendarClient.deleteCalendarEvent', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const objects = [{ data: ical, url: '/cal/del1.ics', etag: '"etag1"' }];
+    const objects = [{ data: ical, url: '/cal/personal/del1.ics', etag: '"etag1"' }];
     const { client, mockDAVClient } = createMockedClientWithDelete(objects);
 
     await client.deleteCalendarEvent('del1@fm');
 
     assert.equal(mockDAVClient.deleteCalendarObject.mock.calls.length, 1);
     const deletedObj = callArguments(mockDAVClient.deleteCalendarObject)[0].calendarObject;
-    assert.equal(deletedObj.url, '/cal/del1.ics');
+    assert.equal(deletedObj.url, '/cal/personal/del1.ics');
   });
 
   it('throws when event not found', async () => {
@@ -1413,7 +1413,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/get1.ics', etag: '"etag1"' }]);
+    const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/personal/get1.ics', etag: '"etag1"' }]);
 
     const { event } = await client.getCalendarEventById('get1@fm');
     assert.equal(event.id, 'get1@fm');
@@ -1433,7 +1433,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/padded.ics' }]);
+    const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/personal/padded.ics' }]);
 
     const { event } = await client.getCalendarEventById('padded-uid');
     assert.equal(event.id, 'padded-uid');
@@ -1456,7 +1456,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
         'END:VEVENT',
         'END:VCALENDAR',
       ].join('\r\n');
-      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/stored.ics' }]);
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/personal/stored.ics' }]);
 
       const { event } = await client.getCalendarEventById('stored@fm');
       // On the configured clock, with the stored clock and its zone beside it because that zone
@@ -1480,7 +1480,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
         'DTSTART:20270310T030000Z', 'DTEND:20270310T043000Z', 'SUMMARY:Call',
         'END:VEVENT', 'END:VCALENDAR',
       ].join('\r\n');
-      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/utc-stored.ics' }]);
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/personal/utc-stored.ics' }]);
       const { event } = await client.getCalendarEventById('utc-stored@fm');
       assert.equal(event.start, '2027-03-09T22:00:00');
       assert.equal(event.end, '2027-03-09T23:30:00');
@@ -1498,7 +1498,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
         'DTSTART:20270310T030000Z', 'DTEND:20270310T043000Z', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Call',
         'END:VEVENT', 'END:VCALENDAR',
       ].join('\r\n');
-      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/utc-series.ics' }]);
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/personal/utc-series.ics' }]);
       const { event } = await client.getCalendarEventById('utc-series@fm');
       assert.equal(event.start, '2027-03-10T03:00:00Z');
       assert.equal(event.end, '2027-03-10T04:30:00Z');
@@ -1515,7 +1515,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
         'DTSTART:20270310T030000Z', 'RDATE:20270317T030000Z', 'SUMMARY:Call',
         'END:VEVENT', 'END:VCALENDAR',
       ].join('\r\n');
-      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/utc-rdate.ics' }]);
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/personal/utc-rdate.ics' }]);
       const { event } = await client.getCalendarEventById('utc-rdate@fm');
       assert.equal(event.start, '2027-03-10T03:00:00Z');
     } finally {
@@ -1530,7 +1530,7 @@ describe('CalDAVCalendarClient.getCalendarEventById', () => {
         'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:year-one@fm',
         'DTSTART:00010101T020000Z', 'SUMMARY:Call', 'END:VEVENT', 'END:VCALENDAR',
       ].join('\r\n');
-      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/year-one.ics' }]);
+      const { client } = createMockedClientWithObjects([{ data: ical, url: '/cal/personal/year-one.ics' }]);
       const { event } = await client.getCalendarEventById('year-one@fm');
       assert.equal(event.start, '0001-01-01T02:00:00Z');
     } finally {
@@ -1731,13 +1731,29 @@ describe('CalDAVCalendarClient event lookup', () => {
     }
   });
 
-  it('resolves by UID a resource whose url does not parse as a url', async () => {
+  it('does not use a resource whose url does not parse as a url, matched by UID', async () => {
     const { client } = makeLookupClient([{ displayName: 'Personal', url: PERSONAL_URL }], {
       [PERSONAL_URL]: [{ data: eventIcal('odd-url@fm', 'Odd'), url: 'http://[', etag: '"e"' }],
     });
-    const { event } = await client.getCalendarEventById('odd-url@fm');
-    assert.equal(event.title, 'Odd');
+    await assert.rejects(client.getCalendarEventById('odd-url@fm'), {
+      message: 'The event id "odd-url@fm" found no record this server could use as this event: the server answered the read of a calendar with a record '
+        + 'at an address that was not asked for or is not inside that calendar: "Personal" (at an address not inside that calendar). '
+        + 'A retry helps only if the server then answers otherwise.',
+    });
   });
+
+  // The library always gives a calendar an absolute url, so only a stubbed client can show these.
+  for (const [what, url] of [['blank', ''], ['only spaces', '  ']]) {
+    it(`takes nothing as inside a calendar whose url is ${what}: a record at a relative url is not the event, and is not deleted`, async () => {
+      const { client, mockDAVClient } = makeLookupClient([{ displayName: 'Nowhere', url }], {
+        [url]: [{ data: eventIcal('relative@fm', 'Relative'), url: 'a/b.ics', etag: '"e"' }],
+      });
+      const read = await client.getCalendarEventById('relative@fm').then(({ event }) => event.title, (error: Error) => error.message);
+      const deleted = await client.deleteCalendarEvent('relative@fm').then(() => 'deleted', (error: Error) => error.message);
+      const refusal = 'at an address that was not asked for or is not inside that calendar: "Nowhere" (at an address not inside that calendar).';
+      assert.deepEqual([read.includes(refusal), deleted.includes(refusal), mockDAVClient.deleteCalendarObject.mock.callCount()], [true, true, 0], `${read} / ${deleted}`);
+    });
+  }
 
   it('names an array eventId as an array, and still calls a null one empty', async () => {
     const { client } = makeLookupClient([{ displayName: 'Personal', url: PERSONAL_URL }], onePersonalEvent());
@@ -4200,7 +4216,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
     // second, independent trim: the value echoed back in the result's own
     // `eventId` field.
     const ical = makeRichIcal('padded-uid ');
-    const objects = [{ data: ical, url: '/cal/padded.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/padded.ics' }];
     const { client } = createMockedPatchClient(objects);
 
     const result = await client.updateCalendarEvent('padded-uid', { title: 'New Title' });
@@ -4242,7 +4258,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('preserves unknown properties when updating title only', async () => {
     const ical = makeRichIcal('evt1@fm');
-    const objects = [{ data: ical, url: '/cal/evt1.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt1.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evt1@fm', { title: 'New Title' });
@@ -4260,7 +4276,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('does NOT re-emit DTSTART when only title changes (timezone preservation)', async () => {
     const ical = makeRichIcal('evt2@fm');
-    const objects = [{ data: ical, url: '/cal/evt2.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt2.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evt2@fm', { title: 'New Title' });
@@ -4271,7 +4287,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('increments SEQUENCE for location change when ATTENDEEs exist', async () => {
     const ical = makeRichIcal('evt3@fm');
-    const objects = [{ data: ical, url: '/cal/evt3.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt3.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evt3@fm', { location: 'New Room' });
@@ -4283,7 +4299,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
   it('a stored location passed back as a read gives it stays as stored and does NOT increment SEQUENCE', async () => {
     for (const text of ['Room A', 'Room A ', 'Room A\\n']) {
       const ical = makeRichIcal('kept@fm').replace('LOCATION:Room A', `LOCATION:${text}`);
-      const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/kept.ics' }]);
+      const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/personal/kept.ics' }]);
       const { location } = (await client.getCalendarEventById('kept@fm')).event;
 
       await client.updateCalendarEvent('kept@fm', { location });
@@ -4296,7 +4312,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
   it('a stored title and description passed back as a read gives them stay as stored', async () => {
     for (const end of [' ', '\\n']) {
       const ical = makeRichIcal('kept@fm').replace('Original Title', `Original Title${end}`).replace('Original description', `Original description${end}`);
-      const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/kept.ics' }]);
+      const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/personal/kept.ics' }]);
       const { title, description } = (await client.getCalendarEventById('kept@fm')).event;
 
       await client.updateCalendarEvent('kept@fm', { title, description });
@@ -4308,7 +4324,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('does NOT increment SEQUENCE for title-only changes', async () => {
     const ical = makeRichIcal('evt4@fm');
-    const objects = [{ data: ical, url: '/cal/evt4.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt4.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evt4@fm', { title: 'New Title' });
@@ -4329,7 +4345,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const objects = [{ data: noAttendeeIcal, url: '/cal/solo.ics' }];
+    const objects = [{ data: noAttendeeIcal, url: '/cal/personal/solo.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     // Stays before the untouched DTEND (20260401T110000Z) — a start change that
@@ -4360,7 +4376,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client, mockDAVClient } = createMockedPatchClient([{ data: emailReminderIcal, url: '/cal/solo-reminder.ics' }]);
+    const { client, mockDAVClient } = createMockedPatchClient([{ data: emailReminderIcal, url: '/cal/personal/solo-reminder.ics' }]);
 
     await client.updateCalendarEvent('solo-reminder@fm', { start: '2026-04-01T10:30:00Z' });
 
@@ -4380,7 +4396,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const objects = [{ data: durationIcal, url: '/cal/dur.ics' }];
+    const objects = [{ data: durationIcal, url: '/cal/personal/dur.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await inConfiguredZone('UTC', () => client.updateCalendarEvent('dur@fm', { end: '2026-04-01T13:00:00Z' }));
@@ -4401,7 +4417,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const objects = [{ data: durationIcal, url: '/cal/dur2.ics' }];
+    const objects = [{ data: durationIcal, url: '/cal/personal/dur2.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('dur2@fm', { start: '2026-04-02T10:00:00Z' });
@@ -4412,7 +4428,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('participants: [] removes every guest and keeps the ORGANIZER (#283)', async () => {
     const ical = makeRichIcal('evt5@fm');
-    const objects = [{ data: ical, url: '/cal/evt5.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt5.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evt5@fm', { participants: [] });
@@ -4432,7 +4448,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       { location: '' },
     ]) {
       const ical = makeRichIcal('evtA@fm');
-      const objects = [{ data: ical, url: '/cal/evtA.ics' }];
+      const objects = [{ data: ical, url: '/cal/personal/evtA.ics' }];
       const { client, mockDAVClient } = createMockedPatchClient(objects);
       await assert.rejects(() => client.updateCalendarEvent('evtA@fm', fields), /cannot be empty/);
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 0);
@@ -4445,7 +4461,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       ['description', '\u0085 \u2067'],
       ['location', '\u202E'],
     ] as const) {
-      const { client, mockDAVClient } = createMockedPatchClient([{ data: makeRichIcal('evtA@fm'), url: '/cal/evtA.ics' }]);
+      const { client, mockDAVClient } = createMockedPatchClient([{ data: makeRichIcal('evtA@fm'), url: '/cal/personal/evtA.ics' }]);
       await assert.rejects(
         () => client.updateCalendarEvent('evtA@fm', { [field]: value }),
         new RegExp(`${field} cannot be empty`),
@@ -4458,7 +4474,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
     // Pins the class, which the message assertion above cannot: it holds the calendar tools to
     // coerce.ts's requireNonEmpty (#41) rather than a local plain-Error copy.
     const ical = makeRichIcal('evtA@fm');
-    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/evtA.ics' }]);
+    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/personal/evtA.ics' }]);
     await assert.rejects(
       () => client.updateCalendarEvent('evtA@fm', { title: '' }),
       (err: Error) => {
@@ -4471,7 +4487,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('updating only participants preserves SUMMARY/DESCRIPTION/LOCATION', async () => {
     const ical = makeRichIcal('evtB@fm');
-    const objects = [{ data: ical, url: '/cal/evtB.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evtB.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evtB@fm', { participants: [{ email: 'carol@example.com' }] });
@@ -4487,7 +4503,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
   it('end to end: a participants-only update of an event whose VALARM marker is split across a fold is refused and writes nothing', async () => {
     const ical = makeRichIcal('evtFold@fm').replace(/BEGIN:VALARM(\r?\n)/, 'BEGI$1 N:VALARM$1');
     assert.ok(ical.includes(' N:VALARM'), 'fixture carries the split fold');
-    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/evtFold.ics' }]);
+    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/personal/evtFold.ics' }]);
 
     await assert.rejects(
       () => client.updateCalendarEvent('evtFold@fm', { participants: [{ email: 'carol@example.com' }] }),
@@ -4498,7 +4514,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('clearFields: ["location"] removes the LOCATION line', async () => {
     const ical = makeRichIcal('evtC@fm');
-    const objects = [{ data: ical, url: '/cal/evtC.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evtC.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evtC@fm', { clearFields: ['location'] });
@@ -4511,7 +4527,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('clearFields rejects a non-clearable field (title) without writing', async () => {
     const ical = makeRichIcal('evtD@fm');
-    const objects = [{ data: ical, url: '/cal/evtD.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evtD.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await assert.rejects(
@@ -4523,7 +4539,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('rejects setting and clearing the same field', async () => {
     const ical = makeRichIcal('evtE@fm');
-    const objects = [{ data: ical, url: '/cal/evtE.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evtE.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await assert.rejects(
@@ -4535,7 +4551,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('floating end time preserves DTEND TZID', async () => {
     const ical = makeRichIcal('evt6@fm');
-    const objects = [{ data: ical, url: '/cal/evt6.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt6.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await inConfiguredZone('Europe/Rome', () => client.updateCalendarEvent('evt6@fm', { end: '2026-04-01T12:00:00' }));
@@ -4558,7 +4574,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const objects = [{ data: trapIcal, url: '/cal/trap.ics' }];
+    const objects = [{ data: trapIcal, url: '/cal/personal/trap.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await inConfiguredZone('Europe/Paris', () => client.updateCalendarEvent('trap@fm', { start: '2026-04-01T09:30:00' }));
@@ -4579,7 +4595,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const objects = [{ data: allDayIcal, url: '/cal/allday.ics' }];
+    const objects = [{ data: allDayIcal, url: '/cal/personal/allday.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('allday@fm', { start: '2026-04-05' });
@@ -4616,7 +4632,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('throws on malformed start date format', async () => {
     const ical = makeRichIcal('evtbad@fm');
-    const objects = [{ data: ical, url: '/cal/evtbad.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evtbad.ics' }];
     const { client } = createMockedPatchClient(objects);
 
     await assert.rejects(
@@ -4627,7 +4643,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('throws on malformed end date format', async () => {
     const ical = makeRichIcal('evtbad2@fm');
-    const objects = [{ data: ical, url: '/cal/evtbad2.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evtbad2.ics' }];
     const { client } = createMockedPatchClient(objects);
 
     await assert.rejects(
@@ -4647,7 +4663,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const objects = [{ data: noOrganizerIcal, url: '/cal/noorg2.ics' }];
+    const objects = [{ data: noOrganizerIcal, url: '/cal/personal/noorg2.ics' }];
     const client = new CalDAVCalendarClient({ username: 'not-an-email', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
       fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => withEtags(objects)),
@@ -4677,7 +4693,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const objects = [{ data: noOrganizerIcal, url: '/cal/noorg3.ics' }];
+    const objects = [{ data: noOrganizerIcal, url: '/cal/personal/noorg3.ics' }];
     const client = new CalDAVCalendarClient({
       username: 'me@example.com\r\nX-EVIL:1',
       password: 'test',
@@ -4708,7 +4724,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const objects = [{ data: noOrganizerIcal, url: '/cal/noorg.ics' }];
+    const objects = [{ data: noOrganizerIcal, url: '/cal/personal/noorg.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('noorg@fm', {
@@ -4737,7 +4753,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/forgedorg.ics' }]);
+    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/personal/forgedorg.ics' }]);
 
     await client.updateCalendarEvent('forgedorg@fm', { participants: [{ email: 'carol@example.com' }] });
 
@@ -4763,7 +4779,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/forgedatt.ics' }]);
+    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/personal/forgedatt.ics' }]);
 
     await client.updateCalendarEvent('forgedatt@fm', { location: 'New Room' });
 
@@ -4796,7 +4812,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
     // continuation — that alignment is the whole test, so it is asserted rather than assumed.
     assert.ok(ical.includes('\r\n BEGIN:phase two of the agenda'), ical);
 
-    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/folded.ics' }]);
+    const { client, mockDAVClient } = createMockedPatchClient([{ data: ical, url: '/cal/personal/folded.ics' }]);
     await client.updateCalendarEvent('folded@fm', { location: 'Room 4' });
 
     const updatedData = callArguments(mockDAVClient.updateCalendarObject)[0].calendarObject.data;
@@ -4809,7 +4825,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('updates description only', async () => {
     const ical = makeRichIcal('evtdesc@fm');
-    const objects = [{ data: ical, url: '/cal/evtdesc.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evtdesc.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evtdesc@fm', { description: 'New description' });
@@ -4821,7 +4837,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('updates DTSTAMP and LAST-MODIFIED', async () => {
     const ical = makeRichIcal('evt7@fm');
-    const objects = [{ data: ical, url: '/cal/evt7.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt7.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evt7@fm', { title: 'X' });
@@ -4833,7 +4849,7 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
 
   it('preserves Google PRODID (does not stamp ours)', async () => {
     const ical = makeRichIcal('evt8@fm');
-    const objects = [{ data: ical, url: '/cal/evt8.ics' }];
+    const objects = [{ data: ical, url: '/cal/personal/evt8.ics' }];
     const { client, mockDAVClient } = createMockedPatchClient(objects);
 
     await client.updateCalendarEvent('evt8@fm', { title: 'X' });
@@ -4993,7 +5009,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
 
   // No RRULE anywhere in this resource, and it is still a series.
   it('refuses a resource that is entirely RECURRENCE-ID overrides with no master', async () => {
-    const { client, mockDAVClient } = createMockedRecurringClient(ALL_OVERRIDES_ICAL, '/cal/orphaned.ics');
+    const { client, mockDAVClient } = createMockedRecurringClient(ALL_OVERRIDES_ICAL, RECURRING_CALENDAR_URL + 'orphaned.ics');
     await assert.rejects(() => client.deleteCalendarEvent('orphaned@fm'), isInvalidInput);
     await assert.rejects(() => client.updateCalendarEvent('orphaned@fm', { title: 'New' }), isInvalidInput);
     assert.equal(mockDAVClient.deleteCalendarObject.mock.calls.length, 0);
@@ -5033,7 +5049,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client, mockDAVClient } = createMockedRecurringClient(loneOverride, '/cal/lone.ics');
+    const { client, mockDAVClient } = createMockedRecurringClient(loneOverride, RECURRING_CALENDAR_URL + 'lone.ics');
     await assert.rejects(() => client.deleteCalendarEvent('lone@fm'), isInvalidInput);
     assert.equal(mockDAVClient.deleteCalendarObject.mock.calls.length, 0);
   });
@@ -5058,7 +5074,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
         'END:VEVENT',
         'END:VCALENDAR',
       ].join(lineEnding);
-      const { client, mockDAVClient } = createMockedRecurringClient(hiddenOverride, '/cal/hidden.ics');
+      const { client, mockDAVClient } = createMockedRecurringClient(hiddenOverride, RECURRING_CALENDAR_URL + 'hidden.ics');
       await assert.rejects(() => client.deleteCalendarEvent('hidden@fm'), FOLD_GUARD_MESSAGE);
       assert.equal(mockDAVClient.deleteCalendarObject.mock.calls.length, 0);
     });
@@ -5083,7 +5099,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
   ].join('\r\n');
 
   it('refuses to DELETE a series that recurs only by RDATE', async () => {
-    const { client, mockDAVClient } = createMockedRecurringClient(RDATE_ONLY_ICAL, '/cal/rdates.ics');
+    const { client, mockDAVClient } = createMockedRecurringClient(RDATE_ONLY_ICAL, RECURRING_CALENDAR_URL + 'rdates.ics');
     await assert.rejects(
       () => client.deleteCalendarEvent('rdates@fm'),
       (err: unknown) => {
@@ -5099,7 +5115,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
   });
 
   it('refuses to UPDATE a series that recurs only by RDATE', async () => {
-    const { client, mockDAVClient } = createMockedRecurringClient(RDATE_ONLY_ICAL, '/cal/rdates.ics');
+    const { client, mockDAVClient } = createMockedRecurringClient(RDATE_ONLY_ICAL, RECURRING_CALENDAR_URL + 'rdates.ics');
     await assert.rejects(
       () => client.updateCalendarEvent('rdates@fm', { title: 'New Title' }),
       (err: unknown) => {
@@ -5127,7 +5143,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client, mockDAVClient } = createMockedRecurringClient(twoBlocks, '/cal/two.ics');
+    const { client, mockDAVClient } = createMockedRecurringClient(twoBlocks, RECURRING_CALENDAR_URL + 'two.ics');
     await assert.rejects(() => client.deleteCalendarEvent('two@fm'), isInvalidInput);
     assert.equal(mockDAVClient.deleteCalendarObject.mock.calls.length, 0);
   });
@@ -5144,7 +5160,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
         'SUMMARY:One-off Meeting',
         `SUMMARY:One-off Meeting${sep}RRULE:FREQ=WEEKLY`,
       );
-      const { client, mockDAVClient } = createMockedRecurringClient(forged, '/cal/single.ics');
+      const { client, mockDAVClient } = createMockedRecurringClient(forged, RECURRING_CALENDAR_URL + 'single.ics');
       await client.updateCalendarEvent('single@fm', { title: 'Renamed' });
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1, `separator ${JSON.stringify(sep)}`);
     }
@@ -5153,7 +5169,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
       'SUMMARY:One-off Meeting',
       'SUMMARY:One-off Meeting\\nRRULE:FREQ=WEEKLY',
     );
-    const { client, mockDAVClient } = createMockedRecurringClient(escaped, '/cal/single.ics');
+    const { client, mockDAVClient } = createMockedRecurringClient(escaped, RECURRING_CALENDAR_URL + 'single.ics');
     await client.updateCalendarEvent('single@fm', { title: 'Renamed' });
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
   });
@@ -5172,19 +5188,19 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
 
   it('does not treat an RDATE forged inside a SUMMARY as a recurrence', async () => {
     for (const sep of FORGED_RDATE_SEPARATORS) {
-      const { client, mockDAVClient } = createMockedRecurringClient(forgedRdateIcal(sep), '/cal/single.ics');
+      const { client, mockDAVClient } = createMockedRecurringClient(forgedRdateIcal(sep), RECURRING_CALENDAR_URL + 'single.ics');
       await client.updateCalendarEvent('single@fm', { title: 'Renamed' });
       assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1, `separator ${JSON.stringify(sep)}`);
     }
     // …and the escaped form an honest client would write, which is not a line break at all.
-    const { client, mockDAVClient } = createMockedRecurringClient(forgedRdateIcal('\\n'), '/cal/single.ics');
+    const { client, mockDAVClient } = createMockedRecurringClient(forgedRdateIcal('\\n'), RECURRING_CALENDAR_URL + 'single.ics');
     await client.updateCalendarEvent('single@fm', { title: 'Renamed' });
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
   });
 
   it('deletes a one-off event whose SUMMARY carries a forged RDATE', async () => {
     for (const sep of FORGED_RDATE_SEPARATORS) {
-      const { client, mockDAVClient } = createMockedRecurringClient(forgedRdateIcal(sep), '/cal/single.ics');
+      const { client, mockDAVClient } = createMockedRecurringClient(forgedRdateIcal(sep), RECURRING_CALENDAR_URL + 'single.ics');
       await client.deleteCalendarEvent('single@fm');
       assert.equal(mockDAVClient.deleteCalendarObject.mock.calls.length, 1, `separator ${JSON.stringify(sep)}`);
     }
@@ -5226,7 +5242,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
       'end:vevent',
       'end:vcalendar',
     ].join('\r\n');
-    const { client, mockDAVClient } = createMockedRecurringClient(lower, '/cal/low.ics');
+    const { client, mockDAVClient } = createMockedRecurringClient(lower, RECURRING_CALENDAR_URL + 'low.ics');
     await assert.rejects(
       () => client.deleteCalendarEvent('low@fm'),
       (err: unknown) => {
@@ -5246,13 +5262,13 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
       'SUMMARY:One-off Meeting',
       'SUMMARY:One-off Meeting\r\n RRULE:FREQ=WEEKLY',
     );
-    const { client, mockDAVClient } = createMockedRecurringClient(injected, '/cal/single.ics');
+    const { client, mockDAVClient } = createMockedRecurringClient(injected, RECURRING_CALENDAR_URL + 'single.ics');
     await client.updateCalendarEvent('single@fm', { title: 'Renamed' });
     assert.equal(mockDAVClient.updateCalendarObject.mock.calls.length, 1);
   });
 
   it('leaves single events alone: update and delete both proceed', async () => {
-    const forUpdate = createMockedRecurringClient(SINGLE_ICAL, '/cal/single.ics');
+    const forUpdate = createMockedRecurringClient(SINGLE_ICAL, RECURRING_CALENDAR_URL + 'single.ics');
     await inConfiguredZone('UTC', () => forUpdate.client.updateCalendarEvent('single@fm', {
       start: '2026-04-07T10:00:00Z',
       end: '2026-04-07T11:00:00Z',
@@ -5261,7 +5277,7 @@ describe('update_calendar_event / delete_calendar_event refuse a recurring serie
     const updatedData = callArguments(forUpdate.mockDAVClient.updateCalendarObject)[0].calendarObject.data;
     assert.ok(updatedData.includes('DTSTART;TZID=UTC:20260407T100000'));
 
-    const forDelete = createMockedRecurringClient(SINGLE_ICAL, '/cal/single.ics');
+    const forDelete = createMockedRecurringClient(SINGLE_ICAL, RECURRING_CALENDAR_URL + 'single.ics');
     await forDelete.client.deleteCalendarEvent('single@fm');
     assert.equal(forDelete.mockDAVClient.deleteCalendarObject.mock.calls.length, 1);
   });
@@ -6622,7 +6638,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
 
   it('increments SEQUENCE for start change when ATTENDEEs exist', async () => {
     const ical = makeRichIcal('seqstart@fm');
-    const { client, mockDAVClient } = createMockedClient([{ data: ical, url: '/cal/seqstart.ics' }]);
+    const { client, mockDAVClient } = createMockedClient([{ data: ical, url: '/cal/personal/seqstart.ics' }]);
 
     // Same day as the untouched DTEND (Europe/Rome 11:00) and before it.
     await inConfiguredZone('Europe/Rome', () => client.updateCalendarEvent('seqstart@fm', { start: '2026-04-01T10:30:00' }));
@@ -6633,7 +6649,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
 
   it('increments SEQUENCE for end change when ATTENDEEs exist', async () => {
     const ical = makeRichIcal('seqend@fm');
-    const { client, mockDAVClient } = createMockedClient([{ data: ical, url: '/cal/seqend.ics' }]);
+    const { client, mockDAVClient } = createMockedClient([{ data: ical, url: '/cal/personal/seqend.ics' }]);
 
     await inConfiguredZone('Europe/Rome', () => client.updateCalendarEvent('seqend@fm', { end: '2026-04-01T12:00:00' }));
 
@@ -6643,7 +6659,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
 
   it('increments SEQUENCE for participants change when ATTENDEEs exist', async () => {
     const ical = makeRichIcal('seqpart@fm');
-    const { client, mockDAVClient } = createMockedClient([{ data: ical, url: '/cal/seqpart.ics' }]);
+    const { client, mockDAVClient } = createMockedClient([{ data: ical, url: '/cal/personal/seqpart.ics' }]);
 
     await client.updateCalendarEvent('seqpart@fm', {
       participants: [{ email: 'new@example.com', name: 'New' }],
@@ -6664,7 +6680,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client, mockDAVClient } = createMockedClient([{ data: durationIcal, url: '/cal/durtz.ics' }]);
+    const { client, mockDAVClient } = createMockedClient([{ data: durationIcal, url: '/cal/personal/durtz.ics' }]);
 
     await inConfiguredZone('Europe/Rome', () => client.updateCalendarEvent('durtz@fm', { end: '2026-04-01T13:00:00' }));
 
@@ -6675,7 +6691,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
     // With a configured zone other than DTSTART's, the end is still written in DTSTART's zone:
     // 09:30 in Sydney is 11:30 in Auckland.
     const aucklandIcal = durationIcal.replace('DTSTART;TZID=Europe/Rome:20260401T100000', 'DTSTART;TZID=Pacific/Auckland:20270310T090000');
-    const other = createMockedClient([{ data: aucklandIcal, url: '/cal/durtz.ics' }]);
+    const other = createMockedClient([{ data: aucklandIcal, url: '/cal/personal/durtz.ics' }]);
     await inConfiguredZone('Australia/Sydney', () => other.client.updateCalendarEvent('durtz@fm', { end: '2027-03-10T09:30:00' }));
     const aucklandData = callArguments(other.mockDAVClient.updateCalendarObject)[0].calendarObject.data;
     assert.ok(aucklandData.includes('DTEND;TZID=Pacific/Auckland:20270310T113000'), aucklandData);
@@ -6692,7 +6708,7 @@ describe('Additional plan-required updateCalendarEvent tests', () => {
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const { client } = createMockedClient([{ data: allDayIcal, url: '/cal/allday2.ics' }]);
+    const { client } = createMockedClient([{ data: allDayIcal, url: '/cal/personal/allday2.ics' }]);
 
     await assert.rejects(
       () => client.updateCalendarEvent('allday2@fm', { start: '2026-04-05', end: '2026-04-05' }),
@@ -7049,7 +7065,7 @@ describe('updateCalendarEvent — a hostile recurrence rule is never expanded', 
   function mockClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/dos.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/dos.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 207 })),
     });
     (client as any).client = mockDAVClient;
@@ -7099,7 +7115,7 @@ describe('CalDAV write status checking (assertDavOk)', () => {
     ].join('\r\n');
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: ical, url: '/cal/s.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: ical, url: '/cal/personal/s.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status })),
       deleteCalendarObject: mock.fn(async (_params: DeleteObjectParams) => ({ status })),
     });
@@ -7139,7 +7155,7 @@ describe('CalDAV write status checking (assertDavOk)', () => {
     ].join('\r\n');
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: ical, url: '/cal/s.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: ical, url: '/cal/personal/s.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => response),
       deleteCalendarObject: mock.fn(async (_params: DeleteObjectParams) => response),
     });
@@ -7224,7 +7240,7 @@ describe('ORGANIZER display name comes from the client config', () => {
     });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
       ...scheduleAddressStubs(['mailto:me@example.com']),
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: NO_ORGANIZER_ICAL, url: '/cal/noorg-cn.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: NO_ORGANIZER_ICAL, url: '/cal/personal/noorg-cn.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -7565,7 +7581,7 @@ describe('updateCalendarEvent start/end frame and ordering agreement', () => {
   function mockClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -8021,7 +8037,7 @@ describe('TRANSP: create writes an all-day event free, update leaves it alone (#
   function updateClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -8155,7 +8171,7 @@ describe('transparency: busy and free as caller values (#194)', () => {
   function updateClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -8165,7 +8181,7 @@ describe('transparency: busy and free as caller values (#194)', () => {
   function readClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
     });
     (client as any).client = mockDAVClient;
     return client;
@@ -8567,7 +8583,7 @@ describe('transparency: busy and free as caller values (#194)', () => {
 
       const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
       (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-        fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: free, url: '/cal/ser.ics', etag: FIXTURE_ETAG }]),
+        fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: free, url: '/cal/personal/ser.ics', etag: FIXTURE_ETAG }]),
       });
       const result = await client.getCalendarEvents(undefined, 50, '2026-10-03T00:00:00Z', '2026-10-04T00:00:00Z');
       assert.match(formatCalendarEventList(result), /"transparency":"free"/);
@@ -8640,7 +8656,7 @@ describe('timeZone parameter (#157)', () => {
   function updateClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -9052,7 +9068,7 @@ describe('inheriting a zone from a malformed stored line (#234)', () => {
   function updateClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -9426,7 +9442,7 @@ describe('VTIMEZONE embedding (#166)', () => {
     function updateMockedClient(icalData: string) {
       const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
       const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-        fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+        fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
         updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
       });
       (client as any).client = mockDAVClient;
@@ -9547,7 +9563,7 @@ describe('VTIMEZONE embedding (#166)', () => {
       function updateMockedClient(icalData: string) {
         const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
         const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-          fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+          fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
           updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
         });
         (client as any).client = mockDAVClient;
@@ -10375,7 +10391,7 @@ describe('calendar write result classification, driven from real create/update c
   function updateClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -10524,7 +10540,7 @@ describe('an Etc/GMT zone is shown with its real UTC offset', () => {
     ].join('\r\n');
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     (client as any).client = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     await assert.rejects(
@@ -14147,7 +14163,7 @@ describe('a stored date value rendered into a refusal (#190)', () => {
   function updateClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -14329,7 +14345,7 @@ describe('a stored TZID printed in a sentence (#182)', () => {
   function updateClient(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;
@@ -14419,7 +14435,7 @@ describe('invitation-controlled values in calendar refusals carry no NEL or RLO 
   function clientOver(icalData: string) {
     const client = new CalDAVCalendarClient({ username: 'test@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
       deleteCalendarObject: mock.fn(async (_params: any) => ({ status: 200 })),
     });
@@ -15165,6 +15181,26 @@ describe('a tsdav rejection is rendered as an untrusted value at every call site
       });
     });
   }
+
+  // Nothing promises the library or a fetch rejects with an Error.
+  it('says what a rejection that is not an Error says', async () => {
+    for (const [thrown, text] of [
+      [{ message: 'socket hang up' }, 'socket hang up'],
+      [{ code: 'ECONNRESET' }, describeUntrustedAt("{ code: 'ECONNRESET' }", DAV_REJECTION_ECHO_LIMIT)],
+      [{ code: 5, sent: { to: 'x' } }, '{ code: 5, sent: [Object] }'],
+      ['plain text', 'plain text'], [undefined, 'undefined'], [null, 'null'], [5, '5'],
+    ] as const) {
+      const client = listing({ fetchCalendarObjects: mock.fn(async () => { throw thrown; }) });
+      await assert.rejects(() => client.getCalendarEventById('one@fm'), { name: 'Error', message: `CalDAV request failed: "${text}"` });
+    }
+  });
+
+  it('says of an Error whose message is not text only what that message says, never its stack', async () => {
+    for (const [said, text] of [[undefined, ''], [{ code: 1 }, '[object Object]']] as const) {
+      const client = listing({ fetchCalendarObjects: mock.fn(async () => { throw Object.assign(new Error('x'), { message: said }); }) });
+      await assert.rejects(() => client.getCalendarEventById('one@fm'), { name: 'Error', message: `CalDAV request failed: "${text}"` });
+    }
+  });
 
   it('lets an error of the server\'s own class through unchanged, by identity', async () => {
     const own = new InvalidInputError('A "quoted" refusal\nof the server\'s own.');
@@ -16363,7 +16399,7 @@ describe('calendar writes take a plain time on the configured zone\'s clock (#25
   async function update(icalData: string, fields: { start?: string; end?: string; timeZone?: string }) {
     const client = new CalDAVCalendarClient({ username: 'me@example.com', password: 'test' });
     const mockDAVClient = makeMockDAVClient([{ displayName: 'Personal', url: '/cal/personal/' }], {
-      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/e.ics', etag: FIXTURE_ETAG }]),
+      fetchCalendarObjects: mock.fn(async (_params: FetchObjectsParams) => [{ data: icalData, url: '/cal/personal/e.ics', etag: FIXTURE_ETAG }]),
       updateCalendarObject: mock.fn(async (_params: UpdateObjectParams) => ({ status: 200 })),
     });
     (client as any).client = mockDAVClient;

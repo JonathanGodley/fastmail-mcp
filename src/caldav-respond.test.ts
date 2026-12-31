@@ -772,13 +772,16 @@ describe('respondToCalendarEvent, pinned exactly', () => {
     assert.equal(await message({ ...one(data), collectionResult: [answer(true), answer(false)] }), UNREADABLE);
   });
 
-  it('compares hrefs as written when the collection url itself cannot be parsed', async () => {
-    const data = invite({ attendees: ['ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:team@example.com'] });
+  it('compares hrefs as written when the collection url itself cannot be parsed, and answers nothing in such a collection', async () => {
     const collectionResult = [{
       ok: true, status: 207,
       raw: { multistatus: { response: [{ href: 'http://[', propstat: [{ prop: { calendarUserAddressSet: { href: 'mailto:team@example.com' } }, status: 'HTTP/1.1 200 OK' }] }] } },
     }];
-    assert.deepEqual(await answeredBy({ ...one(data), calendarUrl: 'http://[', collectionResult }), ['team@example.com']);
+    const setup = { calendarUrl: 'http://[', collectionResult };
+    // Create's guest list reads the same address set, without a lookup of an event first.
+    const guest = { email: 'guest@example.com' };
+    assert.deepEqual(await clientFor(setup).client.planCalendarCreate('Personal', [{ email: 'team@example.com' }, guest]), [guest]);
+    await refused(setup, /with a record at an address that was not asked for or is not inside that calendar/);
   });
 
   it('refuses when no set is found and the client has no account to ask for the principal\'s', async () => {

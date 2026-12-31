@@ -598,13 +598,15 @@ default with a hidden-count note. The accepted residuals:
   `get_contact` with the same token, so the rejection discloses nothing a caller holding these tools
   could not already enumerate, and the recoverability it buys is the whole point — a caller who
   cannot tell "wrong id" from "server broke" retries a call that can never succeed.
-- **The calendar writes' refusal of a hit that did not come back whole (#239) is on another
-  footing.** It names the calendar and url of each record matched to the id that this server
-  could not read whole, and `get_calendar_event` skips such a record, so the footing above does
-  not hold. It is `InvalidParams` only where it offers a handle, and a plain error otherwise.
-  Accepted because each record it names sits in a calendar the same token discovered and can
-  query, so the refusal names a resource that token can already reach, and the alternative is a
-  write that lands on a different copy than the one the caller meant.
+- **The calendar writes' refusal of a hit this server could not use (#239, #347) is on another
+  footing.** It names the calendar and url of each record matched to the id that did not come back
+  whole, and the calendar of each record it would have used but for its address, which was not asked
+  for or is not inside the calendar read, with its url only where that is inside. `get_calendar_event` names
+  most of these records, not all, and never as the event, so the footing above does not hold. It is
+  `InvalidParams` only where it offers a handle, and a plain error otherwise. Accepted because
+  each record it names came in the answer of a calendar the same login discovered and can query, so
+  the refusal tells the caller nothing that calendar would not, and the alternative is a write that
+  lands on a different record than the one the caller meant.
 - **Two-query hidden-count race.** The visible query and the count query run in the same
   `makeRequest` (one atomic snapshot — no race) where possible; the derivation tolerates a missing/
   garbled count by failing closed to the degraded note. A message moving between *any* two reads is
@@ -643,7 +645,7 @@ The JMAP half of this model is an allowlist over the URLs *session discovery* ha
 CalDAV half has a different problem: one of its request URLs can come from the **caller**. An
 `eventId` may be given as a resource `url` (that is how `list_calendar_events` rows name their
 records), and the CalDAV client carries HTTP Basic — the app password — on **every** request it
-makes. Nothing else confines where those requests point.
+makes. The CalDAV library sends each one to whatever address it is given.
 
 So a url-shaped `eventId` is **resolved by matching, never by fetching what the caller typed**
 (`resolveEventUrlTargets`, `src/caldav-client.ts`, [#137](https://github.com/JonathanGodley/fastmail-mcp/issues/137)):
@@ -669,10 +671,18 @@ real value today, the segment rule is what makes "underneath" mean underneath re
 **Origin, not just path.** A multistatus href may name any host; a path-only comparison would
 read a foreign URL as a resource inside this account and then send the app password to it.
 
+**The address a write goes to comes from the server's answer, and is held to the same calendars**
+([#347](https://github.com/JonathanGodley/fastmail-mcp/issues/347)). A write tool, for an event
+or a task, acts on a stored record only where the server answered with it at an address the read
+asked for, strictly inside the calendar or task list read, its origin included. An answer that
+names a record on another host is refused before any write, so the password is not sent there. A
+new record's address is built inside the calendar or task list it goes in.
+
 **What this does NOT confine.** The server the client talks to at all is fixed by configuration
-(`serverUrl`), and the collections it discovers come from that server. This rule is about the
-one url the *caller* supplies; it is not a defence against a hostile CalDAV server, which is
-already trusted with the credential by virtue of being the configured one.
+(`serverUrl`), and the collections it discovers come from that server. These rules are about the
+url the *caller* supplies and the address of a record inside a discovered collection; they are not
+a defence against a hostile CalDAV server, which is already trusted with the credential by virtue
+of being the configured one.
 
 ### No request follows a redirect
 

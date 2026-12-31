@@ -656,6 +656,11 @@ describe('the approval prompt for a repeating event with guests', () => {
     assert.deepEqual([later['4_added'], later['4_kept'], later['4_removed']], ['bob@example.com (invited)', undefined, told('ann')]);
   });
 
+  it('says that a guest mailed for a removed edited occurrence alone, and silent on what stays, is cancelled', async () => {
+    const { shown } = await prompt('update_calendar_event', { series: true, clearFields: ['recurrenceRule'] }, [inserted(SERIES, ORGANIZER, silent(ANN)), inserted(OWN, ORGANIZER, ANN)]);
+    assert.equal(shown['4_guests'], 'ann@example.com (cancelled)');
+  });
+
   it('heads each guest by the list the call names, and lists those on other occurrences alone apart', async () => {
     const mixed = [WITH_ANN, inserted(OWN, ...PEOPLE, BOB)];
     const headed = async (input: object, blocks = mixed) => {
