@@ -302,8 +302,9 @@ Two questions are asked of an address, and they are answered differently:
   in its expansion (`isSameRecord`), are looked for only at the address the server gave for them: an
   expansion leaves out a record with nothing in its window, so the only one listed can be the other.
 
-A server that answers under an alias or a redirected address makes that record unusable, which has
-not been seen from Fastmail. The writes have no address check of their own: each takes its address from a match, or
+On a live account on 2026-12-31 Fastmail wrote every address one way in each answer, so the rule
+refused nothing (`answered-address.probe.mjs`). A server that answers under an alias or a redirected
+address makes that record unusable, which has not been seen from Fastmail. The writes have no address check of their own: each takes its address from a match, or
 from the address this server built for a record it has just created.
 
 **Addressing a record is not naming it.** Both forms of `eventId` are always tried, so a
