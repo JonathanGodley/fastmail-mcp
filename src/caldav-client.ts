@@ -6730,7 +6730,8 @@ function renderDavRejection(err: unknown): unknown {
   if (err instanceof InvalidInputError || err instanceof PathAccessError || err instanceof McpError) return err;
   if (err instanceof UnreadableDavAnswerError) return err;
   const said = typeof err === 'string' ? err : (err as { message?: unknown } | null | undefined)?.message;
-  const text = typeof said === 'string' ? said : inspect(err, { depth: 0 });
+  // Inspecting an Error would print its stack, with this machine's file paths.
+  const text = err instanceof Error || typeof said === 'string' ? said : inspect(err, { depth: 0 });
   return new Error(`CalDAV request failed: "${describeUntrustedAt(text, DAV_REJECTION_ECHO_LIMIT)}"`);
 }
 

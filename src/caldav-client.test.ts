@@ -15181,6 +15181,13 @@ describe('a tsdav rejection is rendered as an untrusted value at every call site
     }
   });
 
+  it('says of an Error whose message is not text only what that message says, never its stack', async () => {
+    for (const [said, text] of [[undefined, ''], [{ code: 1 }, '[object Object]']] as const) {
+      const client = listing({ fetchCalendarObjects: mock.fn(async () => { throw Object.assign(new Error('x'), { message: said }); }) });
+      await assert.rejects(() => client.getCalendarEventById('one@fm'), { name: 'Error', message: `CalDAV request failed: "${text}"` });
+    }
+  });
+
   it('lets an error of the server\'s own class through unchanged, by identity', async () => {
     const own = new InvalidInputError('A "quoted" refusal\nof the server\'s own.');
     const client = listing({ fetchCalendarObjects: mock.fn(async () => { throw own; }) });
