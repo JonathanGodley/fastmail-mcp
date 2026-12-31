@@ -444,7 +444,7 @@ function remindersSchemaProperty(rules: string) {
 const CALENDAR_ID_MATCHING_DESC =
   'The calendar\'s `id`/URL from list_calendars, or its display name, matched case-sensitively with surrounding ' +
   'whitespace ignored. A value matching no calendar, or a name matching more than one, is refused naming the ' +
-  'candidates; the URL form is never ambiguous.';
+  'candidates, or, where an error cannot show one whole, the call that returns it; the URL form is never ambiguous.';
 
 /**
  * What `eventId` accepts, on all four tools that take one, written once because all four

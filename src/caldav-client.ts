@@ -6743,7 +6743,7 @@ export const CALENDAR_URL_ECHO_LIMIT = 200;
 
 /**
  * The bound on ONE broken collection's path wherever it is echoed (#136). Not a share of
- * CALENDAR_URL_ECHO_LIMIT: that is a handle that must survive, this is a path the caller can
+ * CALENDAR_URL_ECHO_LIMIT: that is a handle to pass back, this is a path the caller can
  * only recognise, not act on.
  */
 export const BROKEN_COLLECTION_PATH_ECHO_LIMIT = 160;
@@ -8320,6 +8320,8 @@ export function cutCopyUrls(copies: CalendarEventCopy[], instead: string): strin
 // where there is one, and every other match in `otherCopies`.
 const EVENT_READ = 'call get_calendar_event with this same eventId and pass';
 const COPY_URL_READ = `${EVENT_READ} the whole url from the event's \`url\` or from \`otherCopies\` as eventId`;
+// Where the url passed is the event's own, passing that again meets the same refusal.
+const OTHER_COPY_URL_READ = `${EVENT_READ} the whole url from \`otherCopies\` as eventId`;
 const OWN_ID_READ = `${EVENT_READ} the \`id\` it returns as eventId`;
 
 /**
@@ -8457,7 +8459,7 @@ export function addressCollisionError(
     + `another, and this server will not ${actionVerb(action)} either without being told which. `
     + `The record at that url is ${describeEventCopies([addressed])}; ${reach}. `
     + `Other records it names: ${describeEventCopies(others)}; pass the url of the one you mean as eventId, unless another record's id is that same url.`
-    + cutCopyUrls(others, COPY_URL_READ)
+    + cutCopyUrls(others, OTHER_COPY_URL_READ)
     + describeBrokenCollections(broken),
   );
 }
@@ -10908,7 +10910,7 @@ export class CalDAVCalendarClient {
       const copies = capped(found, AMBIGUOUS_COPY_LIST_CAP, ({ list, url }) =>
         `"${echoCallerText(list.name, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}" ("${echoCallerText(url, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}")`);
       const unshown = cutOrAltered(found.slice(0, AMBIGUOUS_COPY_LIST_CAP).map(({ url }) => ({ text: url, limit: AMBIGUOUS_COPY_URL_ECHO_LIMIT })), 'url',
-        'call list_tasks with status "all" on that task\'s list and pass the `url` of its row as taskId');
+        'call list_tasks with status "all" and pass the `url` of that task\'s row as taskId');
       throw new InvalidInputError(`The taskId ${asked} names ${found.length} tasks, and this server will not guess which one you mean: ${copies}. Pass the url of the one you mean as taskId.${unshown}${clause}`);
     }
     return { task: found[0], ...broken };
@@ -11228,8 +11230,8 @@ export class CalDAVCalendarClient {
     const wanted = requireNonEmpty(eventId, 'eventId', 'pass an event id or url from list_calendar_events');
     if (XML_UNSENDABLE_CHARS.test(wanted)) {
       throw new InvalidInputError(
-        'eventId contains a character that no XML request can carry, which no calendar id or '
-        + 'url holds either. Pass an event id or url from list_calendar_events.',
+        'eventId contains a character that no XML request can carry. '
+        + 'Pass an event id or url from list_calendar_events.',
       );
     }
     const client = await this.getClient();

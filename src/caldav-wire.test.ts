@@ -2258,12 +2258,13 @@ describe('a refusal offers a value to pass back only where it shows it whole (#3
       assert.ok(message.includes(none), message);
       assert.doesNotMatch(message, /pass its own id|call get_calendar_event/);
       const { event: found } = await client.getCalendarEventById(ASKED);
-      assert.match(await refusalOf(client.deleteCalendarEvent(found.id)), /a character that no XML request can carry/);
+      assert.match(await refusalOf(client.deleteCalendarEvent(found.id)), /a character that no XML request can carry\. Pass an event id or url from list_calendar_events\.$/);
     });
   }
 
   const cut = (what: string, read: string) => ` At least one ${what} listed here is cut or altered, so do not pass it as shown: ${read}.`;
   const COPY_READ = cut('url', 'call get_calendar_event with this same eventId and pass the whole url from the event\'s `url` or from `otherCopies` as eventId');
+  const OTHER_COPY_READ = cut('url', 'call get_calendar_event with this same eventId and pass the whole url from `otherCopies` as eventId');
   const longIn = (list: string) => `${list}${'n'.repeat(400)}.ics`;
   const urlsOf = (read: any): string[] => [read.url, ...(read.otherCopies ?? []).map((c: any) => c.url)];
 
@@ -2285,7 +2286,7 @@ describe('a refusal offers a value to pass back only where it shows it whole (#3
       const url = urlsOf(await readNamedIn(message, client, id)).find(u => message.includes(`${u.slice(0, 320)}…`)) ?? noneShown();
       await client.deleteCalendarEvent(url);
       assert.deepEqual(sentBy(server.requests), [`delete ${long}`]);
-      assert.ok(message.endsWith(COPY_READ), message);
+      assert.ok(message.endsWith(id === ASKED ? OTHER_COPY_READ : COPY_READ), message);
     });
 
     it(`${what}, at a url of 320 characters, is offered with nothing added`, async () => {
@@ -2296,6 +2297,20 @@ describe('a refusal offers a value to pass back only where it shows it whole (#3
       assert.doesNotMatch(message, /cut or altered/);
     });
   }
+
+  it('every url the refusal of a url that is another record\'s id says to pass instead reaches a record', async () => {
+    const stored = { [PERSONAL]: [event(ASKED, 'asked@fm')], [WORK]: [event(longIn(WORK), ASKED)] };
+    const { client } = accountWith(stored);
+    const message = await refusalOf(client.deleteCalendarEvent(ASKED));
+    const { url, otherCopies } = await readNamedIn(message, client, ASKED);
+    const named = [...(message.includes('the event\'s `url`') ? [url] : []), ...otherCopies.map((c: any) => c.url)];
+    const sent = await Promise.all(named.map(async (passed) => {
+      const fresh = accountWith(stored);
+      await outcomeOf(fresh.client.deleteCalendarEvent(passed));
+      return sentBy(fresh.server.requests);
+    }));
+    assert.deepEqual(sent, [[`delete ${longIn(WORK)}`]]);
+  });
 
   const thirteen = Array.from({ length: 13 }, (_, i) => event(i === 12 ? longIn(PERSONAL) : `${PERSONAL}c${i}.ics`, 'plan@fm'));
   const beside: Array<[what: string, id: string, store: Record<string, FakeResource[]>, holds: string]> = [
@@ -2331,7 +2346,7 @@ describe('a refusal offers a value to pass back only where it shows it whole (#3
     const { url } = (await readNamedIn(message, client)).find((row: any) => message.includes(`${row.url.slice(0, 320)}…`)) ?? noneShown();
     await deleteTaskTool({ taskId: url }, client);
     assert.deepEqual(sentBy(server.requests), [`delete ${long}`]);
-    assert.ok(message.endsWith(cut('url', 'call list_tasks with status "all" on that task\'s list and pass the `url` of its row as taskId')), message);
+    assert.ok(message.endsWith(cut('url', 'call list_tasks with status "all" and pass the `url` of that task\'s row as taskId')), message);
   });
 
   it('tasks at whole urls are offered with nothing added, whatever is past the ones listed', async () => {
