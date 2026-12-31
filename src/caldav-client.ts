@@ -1675,10 +1675,16 @@ function refuseUnreadableLength(block: string, pass: 'end' | 'start and end'): v
 /** Whether a block states several lengths and no end, of which a write that keeps its length keeps the first, the one a read goes by. */
 const hasSpareLengths = (block: string) => !hasICalProperty(block, 'DTEND') && parseAllICalProperties(block, 'DURATION').length > 1;
 
+/** Whether a block's start and end are both times or both dates, stored in two forms: two zones, or one of them in none. */
+const hasTwoZones = (block: string): boolean => {
+  const [start, end] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(block, name)[0]);
+  return start !== undefined && end !== undefined && zoneState(start) !== zoneState(end) && !mixedForms(block);
+};
+
 /** Refuses to change one side of a block whose end is stored in another zone than its start, which a length cannot carry. */
 function refuseTwoZones(block: string, what: 'This event' | 'An edited occurrence of this event', advice = 'Make this change in Fastmail'): void {
+  if (!hasTwoZones(block)) return;
   const [start, end] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(block, name)[0]);
-  if (start === undefined || end === undefined || zoneState(start) === zoneState(end) || mixedForms(block)) return;
   const [from, to] = [start, end].map(line => describeDateProperty(line));
   const named = (d: DatePropertyFrame) => (d.frame === 'floating' ? 'no time zone' : `"${d.frame === 'utc' ? 'UTC' : describeUntrustedAt(d.tzid, ZONE_ECHO_LIMIT)}"`);
   throw new InvalidInputError(`${what} starts in ${from.frame === 'floating' ? '' : 'time zone '}${named(from)} and ends in ${named(to)}, `
@@ -1992,6 +1998,11 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
   if (d.frame === 'utc' && callerZone !== undefined && callerZone !== FLOATING && fields.start !== undefined && fields.end !== undefined && isAnotherZone(d, callerZone)) {
     throw refuse('its times are stored in UTC, and this server does not put such a series in another time zone. Make this change in Fastmail');
   }
+}
+
+/** `block` with its start and end as the clocks they are stored at, in no zone. */
+function byClocksOf(block: string): string {
+  return ['DTSTART', 'DTEND'].reduce((out, name) => mapICalProperties(out, name, line => (describeDateProperty(line).frame === 'date' ? line : `${name}:${lineValue(line).replace(/Z$/, '')}`)), block);
 }
 
 /** Refuses to take the zone off a series in one this server cannot resolve, where its rule's end or the name of an occurrence would have to be converted through that zone. */
@@ -2738,6 +2749,11 @@ function planWholeSeries(
   const isUnknownZone = losesZone && isTimeInUnknownZone(parseAllICalProperties(master, 'DTSTART')[0]);
   /** A block as its times can be read, where the zone taken off is one this server cannot resolve. */
   const readable = (b: string) => (isUnknownZone ? byDigitsOf(b, frame) : b);
+  /** A series that goes on floating time from an end in another form than its start, whose clocks then give another length than the time that really passes, or the only one. */
+  const endsElsewhere = givesTimes && !endsRepeat && asksFloating(fields.timeZone) && !startsOnADate(master) && hasTwoZones(master);
+  const isAsLong = (a: string, b: string) => (endsElsewhere ? sameLength(byClocksOf(a), byClocksOf(b)) : sameLength(readable(a), readable(b)));
+  // No time passes between a clock with no zone and a moment.
+  const measured = endsElsewhere && ['DTSTART', 'DTEND'].some(name => parseAllICalProperties(master, name).some(line => describeDateProperty(line).frame === 'floating')) ? byClocksOf(master) : readable(master);
   /** The clock a listing shows a time stored in UTC at. */
   const shownClock = (ms: number) => formatWallClockIso(ms + zoneOffsetMsAt(ms, configuredZone)).replace(/[-:]/g, '');
   const clockMs = (b: string) => readStartClockMs(b, refuse);
@@ -2847,9 +2863,9 @@ function planWholeSeries(
     if (reminderOutcome && !endsRepeat) reminderOutcome.of = 'series';
   }
 
-  const lengthMs = switches || (givesTimes && !sameLength(readable(master), block)) ? blockTimes(block)?.lengthMs : undefined;
+  const lengthMs = switches || (givesTimes && !sameLength(measured, block)) ? blockTimes(block)?.lengthMs : undefined;
   // An all-day length has no meaning on a timed occurrence, nor hours on an all-day one.
-  const followsLength = (edited: string) => startsOnADate(edited) === startsOnADate(master) && sameLength(readable(edited), readable(master));
+  const followsLength = (edited: string) => startsOnADate(edited) === startsOnADate(master) && isAsLong(edited, master);
   const keepOwn = endsRepeat ? 0 : overrides.filter(edited => (switches ? !sameLength(edited, master) : !followsLength(edited))).length;
   const cleared = new Set(fields.clearFields);
   const keepStart: NonNullable<ZoneChange['keepStart']> = [];
@@ -3012,7 +3028,7 @@ function planWholeSeries(
     firstStart,
     shift: {
       ...(newLengthMs === undefined ? {}
-        : { length: { before: lengthInWords(blockTimes(readable(master))?.lengthMs ?? lengthAsStored(master)), after: lengthInWords(newLengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
+        : { length: { before: lengthInWords(blockTimes(measured)?.lengthMs ?? lengthAsStored(master)), after: lengthInWords(newLengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
       ...(ruleEnd ? { ruleEnd } : {}),
       ...(!rezoned && retimed.length ? { tookAlong: retimed } : {}),
       ...(switched ? { switched } : {}),
