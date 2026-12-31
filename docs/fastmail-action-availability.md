@@ -489,6 +489,9 @@ series at 15:00, and in a series stored in UTC, whose form showed UTC's clock. S
 occurrence in a zone only the record defines, at +05:00, it rewrote that one's zone to `Etc/GMT-5` at the
 same clock. "All day" is disabled for one occurrence, of a timed series and of an all-day one.
 
+**Guests' answers** were reset on a single event and on a whole series, and on that block alone for "This
+event only".
+
 Not measured: a rule with a count under a new date; an occurrence that starts in another zone than the
 series and ends in a third; an all-day series that holds an occurrence with a time in a zone, made timed in a
 named zone.

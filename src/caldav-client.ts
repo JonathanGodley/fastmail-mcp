@@ -1554,7 +1554,7 @@ function ruleEndingWithItsDay(line: string, series: DatePropertyFrame, now: Date
   return withRuleEnd(line, end);
 }
 
-/** An RRULE line whose end keeps the clock it has on `series`, on a series that loses its zone where it is, as the web app writes it (measured, same place); otherwise as `ruleEndingWithItsDay`. */
+/** An RRULE line whose end keeps the clock it has on `series`, on a series that loses its zone where it is, as the web app writes it (measured, docs/fastmail-action-availability.md, "Taking the time zone off an event"); otherwise as `ruleEndingWithItsDay`. */
 function ruleEndingAtItsClock(line: string, series: DatePropertyFrame): string | undefined {
   const until = RULE_END_RE.exec(line.slice(findValueBoundary(line) + 1))?.[2].trim();
   if (until === undefined) return line;
@@ -2850,7 +2850,7 @@ function planWholeSeries(
     const own = describeDateProperty(startLine);
     const isOnSeriesClock = onOneClock(own, frame);
     // Once the clock or date moves, the web app takes a start along by its digits, not by its moment (measured,
-    // docs/fastmail-action-availability.md, "Editing a whole series"). One on the series' own clock spelled as its name is was not measured.
+    // docs/fastmail-action-availability.md, "Editing a whole series"). One stored at the later clock of a skipped hour, with its name there too, was not measured.
     const byDigits = (byMs !== 0 || losesZone) && !(isOnSeriesClock && isWrittenAlike(startLine, nameLine));
     const digits = (own.frame === 'date') === (frame.frame === 'date') ? seriesWallMs(startLine, own) : undefined;
     const goesAlong = byDigits ? digits !== undefined && digits === wallOf(edited, 'RECURRENCE-ID') : isAtItsOwn;
@@ -2858,7 +2858,7 @@ function planWholeSeries(
     if (goesAlong && !(losesZone && byMs === 0 && !isOnSeriesClock)) return byDigits && !isOnSeriesClock ? moved(startLine, byMs, own, true) : moved(startLine);
     return rezones && isOnSeriesClock ? moved(startLine, 0, own) : undefined;
   };
-  /** An edited occurrence with a time of its own, in an all-day series put on floating time, which the web app leaves as stored (measured, same place). */
+  /** An edited occurrence with a time of its own, in an all-day series put on floating time, which the web app leaves as stored. */
   const isOwnTimed = (edited: string) => switches && losesZone && hasRecurrenceId(edited) && !startsOnADate(edited);
   const followed = (edited: string): string => {
     let out = edited;
@@ -8413,7 +8413,7 @@ function changedEventCallerZone(timeZone: unknown, vevent: string): string | und
 /**
  * The fields of a call whose `timeZone` takes the zone off `block`, with the times to write: the
  * ones given, or the clocks `block` has, as the web app keeps them (measured,
- * docs/fastmail-action-availability.md, "Floating time"). It shows a single event stored in UTC on
+ * docs/fastmail-action-availability.md, "Taking the time zone off an event"). It shows a single event stored in UTC on
  * the account's clock, given as `utcZone`, and a series on UTC's. A stored length stands for the end.
  */
 function withClocksKept(fields: UpdateEventFields, block: string, utcZone = 'UTC'): UpdateEventFields {
@@ -9714,7 +9714,6 @@ export function describeMoveEffects({ move, recount, ruleEnd, zone, switched, pa
 /** A time zone as a result names it, `quote` marking one that has a name. */
 export const zoneInWords = (name: string, quote = '') => (name === FLOATING ? 'none (floating time)' : `${quote}${describeUntrustedAt(name, ZONE_ECHO_LIMIT)}${quote}`);
 
-/** What a switch between all-day and timed makes of each occurrence. */
 export const describeKind = ({ to, zone }: Pick<KindSwitch, 'to' | 'zone'>) => (zone === FLOATING ? `${to}, on floating time` : to);
 
 export const describeSharedStarts = (count: number) => (count === 1 ? '1 start now has' : `${count} starts now have`) + ' more than one occurrence';
