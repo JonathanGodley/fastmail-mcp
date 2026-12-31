@@ -2490,6 +2490,7 @@ describe('validateCallerTimezone', () => {
 
   it('rejects null as a request to write floating, not a floating value itself', () => {
     assert.throws(() => validateCallerTimezone(null), /cannot be null, empty, or whitespace-only/);
+    assert.throws(() => validateCallerTimezone(null), /On update, timeZone: "floating" takes the zone off\. /);
   });
 
   it('rejects an empty or whitespace-only string the same way as null', () => {
