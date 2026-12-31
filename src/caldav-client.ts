@@ -6795,10 +6795,10 @@ function addressComparisonKey(url: string): string {
 }
 
 /**
- * Whether an answer at the address `answered` is the one asked for at `asked`, for a read of what a
- * caller passed or a query named; `isSameRecord` is for a record already read. The spelling may
- * differ, and a server may answer a query with the resource's own href; but a query or user name the
- * answer adds makes another address, since a write would carry it. A fragment is never sent.
+ * Whether an answer at the address `answered` is the one asked for at `asked`, which is what a caller
+ * passed; two addresses the server gave are compared by `writtenAddress`. The spelling may differ,
+ * and a server may answer a query with the resource's own href; but a query or user name the answer
+ * adds makes another address, since a write would carry it. A fragment is never sent.
  */
 function isAnswerFor(asked: string, answered: string): boolean {
   if (addressComparisonKey(asked) !== addressComparisonKey(answered)) return false;
@@ -7099,28 +7099,25 @@ interface AskedRead {
 }
 
 /**
- * `readCalendarObjects`, with the addresses asked for: those in `objectUrls`, else those the
- * query's own answer named, which the library then asks for. Those are unknown only for a stubbed
- * client that never calls the fetch, and then every object passes as asked for.
+ * `readCalendarObjects`, with whether each object is one asked for. `objectUrls` are what a caller
+ * passed, which the server may spell another way. A query asks for the addresses its own answer
+ * named, which the library then reads; those are the server's, so an object came under one only as
+ * written: another spelling can be another record. They are unknown only for a stubbed client that
+ * never calls the fetch, and then every object passes as asked for.
  */
 async function readAskedObjects(
   client: DAVClient, calendar: DAVCalendar, options: { objectUrls: string[] } | { filters: CalendarQueryFilters },
 ): Promise<AskedRead> {
-  const byPlace = (urls: string[]) => {
-    const places = new Map<string, string[]>();
-    for (const url of urls) {
-      const key = addressComparisonKey(url);
-      const spelled = places.get(key);
-      if (spelled) spelled.push(url);
-      else places.set(key, [url]);
-    }
-    return places;
-  };
-  let asked = 'objectUrls' in options ? byPlace(options.objectUrls) : undefined;
+  if ('objectUrls' in options) {
+    const objects = await readCalendarObjects(client, calendar, options);
+    return { objects, wasAsked: ({ url }) => options.objectUrls.some(passed => isAnswerFor(passed, url)) };
+  }
+  let named: Set<string> | undefined;
   const objects = await readCalendarObjects(client, calendar, options, (entries) => {
-    asked ??= byPlace(entries.map(({ href }) => resolveResponseHref(href ?? '', calendar.url)));
+    // The first answer is the query's.
+    named ??= new Set(entries.map(({ href }) => writtenAddress(resolveResponseHref(href ?? '', calendar.url))));
   });
-  return { objects, wasAsked: ({ url }) => !asked || !!asked.get(addressComparisonKey(url))?.some(askedUrl => isAnswerFor(askedUrl, url)) };
+  return { objects, wasAsked: ({ url }) => named?.has(writtenAddress(url)) ?? true };
 }
 
 /**

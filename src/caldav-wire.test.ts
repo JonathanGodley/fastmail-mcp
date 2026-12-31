@@ -1100,6 +1100,27 @@ describe('the task calls on the wire (#197)', () => {
     }
   });
 
+  /** A task in the form these tools write, which they can therefore change. */
+  const editableTask = (uid: string) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO', `UID:${uid}`, 'SUMMARY:Task', 'STATUS:NEEDS-ACTION', 'END:VTODO', 'END:VCALENDAR'].join('\r\n');
+
+  for (const [what, write] of [
+    ['delete', (client: CalDAVCalendarClient) => deleteTaskTool({ taskId: 'a1' }, client)],
+    ['complete', (client: CalDAVCalendarClient) => completeTaskTool({ taskId: 'a1' }, client)],
+    ['update', (client: CalDAVCalendarClient) => updateTaskTool({ taskId: 'a1', title: 'New' }, client)],
+  ] as const) {
+    it(`a task read by id and answered at another spelling of the address its query named fails the read, and ${what} writes nothing`, async () => {
+      const [own, victim] = [['t@fm', 'a1'], ['t%40fm', 'v1']].map(([name, uid]) =>
+        ({ href: `${REMINDERS}${name}`, data: editableTask(uid), etag: '"t1"' }));
+      const { client, server, store } = taskSetup(r => (r.kind === 'multiget'
+        ? { body: multistatus(resp(new URL(victim.href).pathname, etagProp('"t1"') + dataProp(own.data))) } : undefined));
+      store[REMINDERS] = [own, victim];
+      const { message } = await outcomeOf(write(client));
+      assert.deepEqual(sent(server.requests), [], `${message}`);
+      assert.match(`${message}`, /with an address it was not asked for, so nothing was changed/);
+      assert.deepEqual(store[REMINDERS], [own, victim]);
+    });
+  }
+
   it('an encoded slash, a last slash, an added query or an escape that does not decode makes another address, and nothing is written', async () => {
     for (const [asked, answered] of [
       ['a%2Fb', 'a/b'], ['a/b', 'a%2Fb'], ['t.ics', 't.ics/'], ['t.ics', ''], ['t%FF.ics', 't%25FF.ics'], ['t%25FF.ics', 't%FF.ics'], ['t.ics', 't.ics?x=1'], ['t.ics?x=1', 't.ics?x=2'],
@@ -1400,6 +1421,17 @@ describe('the event tools use only a record that was asked for and is inside its
       assert.ok(result.get.message?.includes(`${MISDIRECTED} that calendar: ${listed}.`), result.get.message);
     });
   }
+
+  it('a read by id answered at another spelling of the address its query named is refused by every write, and is not the event', async () => {
+    const [own, victim] = [record(`${PERSONAL}t@fm`, 'a@fm', 'Own'), record(`${PERSONAL}t%40fm`, 'v@fm', 'Victim')];
+    const stored = { [PERSONAL]: [own, victim] };
+    const result = await eachTool('a@fm', () => eventSetup(stored, ({ kind }) => (kind === 'multiget' ? answering({ ...own, href: victim.href }) : undefined)));
+    const listed = `"Personal" ("${victim.href}")`;
+    assertRefused(result, listed);
+    for (const { store } of Object.values(result.writes)) assert.deepEqual(store, stored);
+    assert.equal(result.get.value, undefined);
+    assert.ok(result.get.message?.includes(`${MISDIRECTED} that calendar: ${listed}.`), result.get.message);
+  });
 
   for (const [order, calendars] of [['before', NAMED], ['after', [...NAMED].reverse()]] as const) {
     it(`a misdirected record refuses the writes and is disclosed though its own calendar, read ${order === 'before' ? 'after' : 'before'} it, returned that address whole`, async () => {
