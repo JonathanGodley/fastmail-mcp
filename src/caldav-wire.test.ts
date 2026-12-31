@@ -1548,6 +1548,9 @@ describe('the event tools use only a record that was asked for and is inside its
     assert.deepEqual((await lookup(second.href)).sent, { delete: [`delete ${second.href}`], update: [`put ${second.href}`], respond: [`put ${second.href}`] });
   });
 
+  const ACTS_IF_WHOLE = 'respond_to_calendar_event act on that same record when given this id, provided every record the server answered with came back whole, '
+    + 'its own id included, and at an address that was asked for, inside the calendar read; otherwise they refuse. To reach one of the others, pass its own `url`.';
+
   it('where a url is answered with its own record and one at another spelling, neither holding the url as its id, the writes act on its own and the read says so', async () => {
     const [passed, other] = [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), record(`${PERSONAL}t%40fm`, 'other@fm', 'Other')];
     const result = await eachTool(passed.href, () => eventSetup({ [PERSONAL]: [passed, other] }, (_r, read) => (read === 'url' ? answering(other, passed) : undefined)));
@@ -1556,8 +1559,20 @@ describe('the event tools use only a record that was asked for and is inside its
     const note = buildAmbiguousEventNote(otherCopies, addressedByUrl, addressCollision);
     assert.ok(note.startsWith('\n\nNote: this event id is a resource url, and the server answered it with one other record too, at another form of that url '
       + `— 2 records in all: "Personal" ("${other.href}"). The event above is the record at that url, not one picked from the set, and `), note);
-    assert.match(note, /respond_to_calendar_event act on that same record when given this id\. To reach one of the others, pass its own `url`\.$/);
+    assert.ok(note.endsWith(ACTS_IF_WHOLE), note);
     assert.deepEqual(result.sent, { delete: [`delete ${passed.href}`], update: [`put ${passed.href}`], respond: [`put ${passed.href}`] });
+  });
+
+  it('where a url is answered with its own record and one at another spelling that has no id, the writes refuse and the note says they do', async () => {
+    const [passed, other] = [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), { href: `${PERSONAL}t%40fm`, data: NO_ID, etag: '"e1"' }];
+    const result = await eachTool(passed.href, () => eventSetup({ [PERSONAL]: [passed, other] }, (_r, read) => (read === 'url' ? answering(passed, other) : undefined)));
+    const { event, otherCopies, addressedByUrl, addressCollision, unreadableCopies } = result.get.value!;
+    // Nothing else in the read tells of the record that is not whole, so the note's condition has to.
+    assert.deepEqual([event.title, otherCopies, unreadableCopies], ['Passed', [{ calendar: 'Personal', url: other.href }], undefined]);
+    const note = buildAmbiguousEventNote(otherCopies, addressedByUrl, addressCollision);
+    assert.ok(note.endsWith(ACTS_IF_WHOLE), note);
+    assert.deepEqual(result.sent, NOTHING);
+    for (const { message } of Object.values(result.writes)) assert.ok(message?.includes(`an event with an id, or its entity tag: "Personal" ("${other.href}").`), message);
   });
 
   it('where a url is answered with records at two other spellings of it, neither is the one addressed and the writes refuse', async () => {

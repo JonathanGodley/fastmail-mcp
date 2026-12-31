@@ -2846,7 +2846,7 @@ describe('buildAmbiguousEventNote', () => {
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true);
     assert.ok(note.startsWith('\n\n'), JSON.stringify(note.slice(0, 8)));
     assert.match(note, /the record at that url, not one picked from the set/);
-    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that same record/);
+    assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that same record when given this id, provided every record .* came back whole, .*; otherwise they refuse\. /);
     // Still counted and still listed: the other copies exist, and the addressed reading
     // changes what the note SAYS about them rather than hiding them.
     assert.match(note, /2 records in all/);

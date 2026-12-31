@@ -363,7 +363,8 @@ export function buildAmbiguousEventNote(
       + `${isOne ? '' : 'each '}at another form of that url — ${total} records in all: `
       + `${listed}. The event above is the record at that url, not one `
       + 'picked from the set, and update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that '
-      + 'same record when given this id. To reach one of the others, pass its own `url`.'
+      + 'same record when given this id, provided every record the server answered with came back whole, its own id included, '
+      + 'and at an address that was asked for, inside the calendar read; otherwise they refuse. To reach one of the others, pass its own `url`.'
     );
   }
   return (
