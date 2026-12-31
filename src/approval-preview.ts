@@ -290,7 +290,7 @@ const startWords = ({ falls, clock, zone }: SkippedStart, isOneOccurrence: boole
 function repeatFields(plan: WritePlan): Record<string, string | undefined> {
   const { series, repeats, unchanged, skippedStart } = plan;
   const { switched, length, zone } = series ?? {};
-  const { otherDates, retimed, keepStart, undeleted, extra, fewer, more, pastEnd } = describeMoveEffects(series ?? {});
+  const { otherDates, retimed, tookAlong, keepStart, undeleted, extra, fewer, more, pastEnd } = describeMoveEffects(series ?? {});
   return {
     '3_becomes': switched && `${series?.from ? 'that occurrence and every later one become' : 'every occurrence becomes'} ${describeKind(switched)}`,
     '3_no_change': unchanged && `nothing will be written: ${shown(describeNoChange(unchanged), REFUSAL_MAX)}`,
@@ -305,6 +305,7 @@ function repeatFields(plan: WritePlan): Record<string, string | undefined> {
     '4_shared_starts': series?.sharedStarts ? describeSharedStarts(series.sharedStarts) : plan.occurrence?.sharesStart && 'another occurrence of the series starts at that time too',
     '4_edited_times': switched?.edited ? `edited occurrences then start: ${describeStarts(switched.edited)}` : retimed,
     '4_other_dates': otherDates,
+    '4_moved_with_it': tookAlong,
     '4_kept_starts': keepStart,
     '4_fewer': fewer,
     '4_more': more,

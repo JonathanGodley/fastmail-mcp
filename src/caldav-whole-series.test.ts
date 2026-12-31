@@ -534,9 +534,9 @@ describe('update_calendar_event series: a move', () => {
     const london = { start: '2027-11-05T01:30:00', end: '2027-11-05T02:00:00', timeZone: 'Europe/London' };
     assert.equal(await startsAt('DTSTART:20271107T063000Z', later), 'DTSTART:20271107T063000Z');
     assert.equal(await startsAt('DTSTART:20271107T063000Z', london), 'DTSTART:20271107T063000Z');
-    // The first pass is the series' own, which only a new zone at the same clock takes along: a new clock goes by the digits.
+    // The first pass is the series' own moment, but not its digits.
     assert.equal(await startsAt('DTSTART:20271107T053000Z', later), 'DTSTART:20271107T053000Z');
-    assert.equal(await startsAt('DTSTART:20271107T053000Z', london), 'DTSTART;TZID=Europe/London:20271107T013000');
+    assert.equal(await startsAt('DTSTART:20271107T053000Z', london), 'DTSTART:20271107T053000Z');
   });
 
   it('two exclusion lines, one of them folded, both move', async () => {
@@ -969,30 +969,29 @@ describe('update_calendar_event series: another time zone', () => {
     assert.match((await rezone(record([SERIES, FOLLOWER]))).text, / 1 edited occurrence now starts at another time: the one of 2027-01-28T09:00:00 at 2027-01-29T01:00:00\./);
   });
 
-  it('at the same clock takes with it an edited occurrence at the series\' own moment, in whatever zone its start is spelled', async () => {
+  it('at the same clock leaves an edited occurrence in another zone or in UTC as it is stored, at the series\' digits or its own moment too', async () => {
     const titled = (start: string, ...lines: string[]) => vevent(at('RECURRENCE-ID', '20270204T090000'), start, ...lines, 'SUMMARY:Retitled', 'SEQUENCE:3');
-    for (const start of ['DTSTART:20270203T220000Z', 'DTSTART;TZID=Asia/Tokyo:20270204T070000']) {
+    // 09:00 in Sydney in February is 07:00 in Tokyo and 22:00 the day before in UTC.
+    for (const [start, shown] of [
+      ['DTSTART;TZID=Asia/Tokyo:20270204T090000', '2027-02-04T11:00:00'], ['DTSTART;TZID=Asia/Tokyo:20270204T070000', '2027-02-04T09:00:00'],
+      ['DTSTART:20270203T220000Z', '2027-02-04T09:00:00'], ['DTSTART:20270203T223000Z', '2027-02-04T09:30:00'],
+    ]) {
       const { blocks, zone } = await rezone(record([SERIES, titled(start, 'DURATION:PT1H')]));
-      assert.deepEqual(blocks[1].filter(line => /^(DTSTART|RECURRENCE-ID)/.test(line)).sort(), [ny('DTSTART', '20270204T090000'), ny('RECURRENCE-ID', '20270204T090000')], start);
-      assert.deepEqual(zone?.retimed, [{ of: '2027-02-04T09:00:00', start: '2027-02-05T01:00:00' }]);
-      assert.equal(zone?.keepStart, undefined);
+      assert.deepEqual(blocks[1].filter(line => /^(DTSTART|RECURRENCE-ID)/.test(line)).sort(), [start, ny('RECURRENCE-ID', '20270204T090000')].sort(), start);
+      assert.deepEqual([zone?.retimed, zone?.keepStart], [undefined, [{ of: '2027-02-04T09:00:00', start: shown }]], start);
     }
     const longer = record([SERIES, titled('DTSTART:20270203T220000Z', 'DTEND:20270204T003000Z')]);
-    const same = await rezone(longer);
-    assert.ok(same.blocks[1].includes(ny('DTSTART', '20270204T090000')) && same.blocks[1].includes('DURATION:PT2H30M'), same.blocks[1].join('\n'));
-    const later = await rezone(longer, { ...NINE, start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00' });
-    assert.ok(later.blocks[1].includes('DTSTART:20270203T220000Z') && later.blocks[1].includes('DTEND:20270204T003000Z'), later.blocks[1].join('\n'));
-    // At a moment of its own, half an hour later, it stays.
-    const own = await rezone(record([SERIES, titled('DTSTART:20270203T223000Z', 'DURATION:PT1H')]));
-    assert.ok(own.blocks[1].includes('DTSTART:20270203T223000Z'));
-    assert.deepEqual([own.zone?.retimed, own.zone?.keepStart], [undefined, [{ of: '2027-02-04T09:00:00', start: '2027-02-04T09:30:00' }]]);
+    for (const fields of [NINE, { ...NINE, start: '2027-01-07T10:00:00', end: '2027-01-07T11:00:00' }]) {
+      const { blocks } = await rezone(longer, fields);
+      assert.ok(blocks[1].includes('DTSTART:20270203T220000Z') && blocks[1].includes('DTEND:20270204T003000Z'), blocks[1].join('\n'));
+    }
   });
 
   describe('an edited occurrence at the series\' clock, or not, when the clock or date moves', () => {
     /** The occurrence of 4 February, edited to `start`, after the change. */
     const startAfter = async (start: string, fields: UpdateEventFields, series = SERIES, name = at('RECURRENCE-ID', '20270204T090000')) => {
       const { blocks, result } = await changeAll(record([series, vevent(name, start, 'DURATION:PT1H', 'SUMMARY:Retitled', 'SEQUENCE:3')]), fields);
-      return { start: blocks[1].find(line => line.startsWith('DTSTART')), name: blocks[1].find(line => line.startsWith('RECURRENCE-ID')), zone: result.series?.zone };
+      return { start: blocks[1].find(line => line.startsWith('DTSTART')), name: blocks[1].find(line => line.startsWith('RECURRENCE-ID')), zone: result.series?.zone, tookAlong: result.series?.tookAlong, text: updateCalendarEventContent(result, '')[0].text };
     };
     const tokyo = (clock: string) => `DTSTART;TZID=Asia/Tokyo:${clock}`;
     const eleven = { start: '2027-01-07T11:00:00' };
@@ -1004,15 +1003,22 @@ describe('update_calendar_event series: another time zone', () => {
       it(`goes with the series, still in ${name}, where it has the series' clock digits`, async () => {
         const plain = await startAfter(own, eleven);
         assert.deepEqual([plain.start, plain.name], [form('20270204T110000'), at('RECURRENCE-ID', '20270204T110000')]);
-        assert.equal((await startAfter(own, { start: '2027-01-08T09:00:00', moveSeriesTo: true })).start, form('20270205T090000'));
+        assert.deepEqual(plain.tookAlong?.map(({ of }) => of), ['2027-02-04T09:00:00']);
+        assert.ok(plain.text.includes(` 1 edited occurrence stored in another time zone than the series, or in none, moved with it: the one of 2027-02-04T09:00:00 at ${plain.tookAlong![0].start}.`), plain.text);
+        const dated = await startAfter(own, { start: '2027-01-08T09:00:00', moveSeriesTo: true });
+        assert.deepEqual([dated.start, dated.tookAlong?.length], [form('20270205T090000'), 1]);
       });
 
       it(`goes with a series put in another zone too, still in ${name}`, async () => {
         const rezoned = await startAfter(own, elevenInNewYork);
         assert.deepEqual([rezoned.start, rezoned.name], [form('20270204T110000'), ny('RECURRENCE-ID', '20270204T110000')]);
-        assert.equal(rezoned.zone?.keepStart, undefined);
+        assert.deepEqual([rezoned.zone?.keepStart, rezoned.tookAlong], [undefined, undefined]);
       });
     }
+
+    it('says nothing of one in the series\' own zone that moves with it', async () => {
+      assert.equal((await startAfter(at('DTSTART', '20270204T090000'), eleven)).tookAlong, undefined);
+    });
 
     it('stays where it has other digits, the series\' own moment included', async () => {
       // 09:00 in Sydney in February is 07:00 in Tokyo and 22:00 the day before in UTC.
@@ -1031,8 +1037,8 @@ describe('update_calendar_event series: another time zone', () => {
     });
 
     it('stays where its start and its name are spelled alike in UTC, the name still following the series', async () => {
-      assert.deepEqual(await startAfter('DTSTART:20270203T220000Z', eleven, SERIES, 'RECURRENCE-ID:20270203T220000Z'),
-        { start: 'DTSTART:20270203T220000Z', name: 'RECURRENCE-ID:20270204T000000Z', zone: undefined });
+      const { start, name } = await startAfter('DTSTART:20270203T220000Z', eleven, SERIES, 'RECURRENCE-ID:20270203T220000Z');
+      assert.deepEqual([start, name], ['DTSTART:20270203T220000Z', 'RECURRENCE-ID:20270204T000000Z']);
     });
 
     it('stays in an all-day series where it is stored as midnight with no zone', async () => {

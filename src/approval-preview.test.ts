@@ -897,6 +897,11 @@ describe('bulk and event details', () => {
       assert.equal(changed['3_own_clock'], undefined);
     });
 
+    it('states the edited occurrences in another zone that a move takes along', async () => {
+      const changed = await show('update', { series: true, start: '2026-01-15T13:00:00' }, { series: { firstStart, tookAlong: [{ of: '2026-02-05T12:00:00', start: '2026-02-05T15:00:00' }] } });
+      assert.equal(changed['4_moved_with_it'], '1 edited occurrence stored in another time zone than the series, or in none, moved with it: the one of 2026-02-05T12:00:00 at 2026-02-05T15:00:00');
+    });
+
     it('states floating time in words, a move on the series\' own clock with it', async () => {
       const zone = { before: 'UTC', after: 'floating', from: '2026-01-15T12:00:00', clock: { before: '2026-01-15T01:00:00', after: '2026-01-15T12:00:00' } };
       const changed = await show('update', { series: true, timeZone: 'floating' }, { series: { firstStart, zone } });

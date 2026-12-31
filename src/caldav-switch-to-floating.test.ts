@@ -168,8 +168,10 @@ describe('a whole series put on floating time', () => {
 
   it('keeps the digits of an occurrence stored at the later clock of an hour its zone skips', async () => {
     // Sydney's clocks go from 2:00 to 3:00 on 3 October 2027.
-    const { times } = await all([series(at('DTSTART', '20270926T023000'), 'FREQ=WEEKLY'), own(at('RECURRENCE-ID', '20271003T023000'), at('DTSTART', '20271003T033000'))]);
-    assert.deepEqual(times[1].slice(0, 2), ['RECURRENCE-ID:20271003T023000', 'DTSTART:20271003T033000']);
+    for (const name of ['20271003T023000', '20271003T033000']) {
+      const { times } = await all([series(at('DTSTART', '20270926T023000'), 'FREQ=WEEKLY'), own(at('RECURRENCE-ID', name), at('DTSTART', '20271003T033000'))]);
+      assert.deepEqual(times[1].slice(0, 2), ['RECURRENCE-ID:20271003T023000', 'DTSTART:20271003T033000'], name);
+    }
   });
 
   it('leaves an occurrence in UTC as it is stored, its name in UTC becoming the series\' clock (M33)', async () => {
