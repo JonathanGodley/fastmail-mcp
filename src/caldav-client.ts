@@ -492,6 +492,9 @@ function hasFoldedComponentMarker(lines: string[]): boolean {
   return false;
 }
 
+/** Whether a property of an event in `record` can be replaced or removed: `firstVEventBounds` can throw on any other. */
+const isEditable = (record: string): boolean => walkICalComponents(record) && !hasFoldedComponentMarker(record.split(/\r?\n/));
+
 /**
  * Every VEVENT's BEGIN and END line indices in physical `lines`: a block opens at a BEGIN:VEVENT
  * and closes at the next END:VEVENT, whatever lies between (`walkICalComponents` refuses the
@@ -1590,12 +1593,14 @@ const valueLines = (block: string, name: string): string[] => parseAllICalProper
  * A series whose extra dates the rule gives anyway, without them: what the server can leave on an
  * invitation after an edit (measured, docs/fastmail-action-availability.md, "A repeating
  * invitation"). `isKnown` is false where the rule is not one this server can step, so that nothing
- * says whether they repeat it. Undefined for a series with none, or with one the rule does not give.
+ * says whether they repeat it. Undefined for a series with none, for one with a date the rule does not
+ * give, and for a record they cannot be taken out of.
  */
 function withoutRepeatedDates(icalData: string, configuredZone: string): { data: string; isKnown: boolean } | undefined {
   const blocks = extractVEventBlocks(icalData);
   const master = blocks.find(block => !hasRecurrenceId(block));
   if (master === undefined || !blocks.some(block => hasICalProperty(block, 'RDATE')) || blocks.some(block => block !== master && hasICalProperty(block, 'RDATE'))) return undefined;
+  if (!isEditable(icalData)) return undefined;
   const dates = valueLines(master, 'RDATE').map((line) => { const key = placedKey(line); return key && expandedMs(key); });
   const data = editVEvents(icalData, block => removeAllICalProperties(block, 'RDATE'));
   const { steppable } = seriesSteps([removeAllICalProperties(master, 'RDATE')], configuredZone);

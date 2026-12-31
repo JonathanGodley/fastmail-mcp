@@ -22,14 +22,16 @@ const NAMED = '2013-02-06T13:00:00';
 type Shows = (data: string, from: number, to: number) => string[][];
 const on = (days: string[]): Shows => (data, from, to) => expand(data, days, from, to);
 /** A server over one record, read through the calendar library; a write lands in it as `stores` gives it. */
-function serve(blocks: string[][] = [SERIES, EDITED], status = 204, stores = (data: string) => data, shows = on(DAYS)) {
+function serve(blocks: string[][] = [SERIES, EDITED], status = 204, stores = (data: string) => data, shows = on(DAYS), beside: string[][] = []) {
   const held = { href: EVENT_URL, data: record(blocks), etag: '"v0"' };
-  const objects = [held];
+  const others = beside.map((block, i) => ({ href: `${CAL_URL}other${i}.ics`, data: record([block]), etag: '"o0"' }));
+  const objects = [held, ...others];
   const server = makeFakeCalDAVServer({ [CAL_URL]: objects }, ({ expand: isExpanded, range }) => {
     if (!isExpanded) return undefined;
     const shown = objects.length === 0 ? [] : shows(held.data, ...range!);
     const data = ['BEGIN:VCALENDAR', 'VERSION:2.0', ...shown.flat(), 'END:VCALENDAR'].join('\r\n');
-    return { body: multistatus(shown.length === 0 ? '' : resp(new URL(EVENT_URL).pathname, etagProp(held.etag) + dataProp(data))) };
+    return { body: multistatus((shown.length === 0 ? '' : resp(new URL(EVENT_URL).pathname, etagProp(held.etag) + dataProp(data)))
+      + others.map(o => resp(new URL(o.href).pathname, etagProp(o.etag) + dataProp(o.data))).join('')) };
   });
   const writes: string[] = [];
   const client = new CalDAVCalendarClient({ username: LOGIN, password: 'x', now: () => Date.UTC(2013, 0, 1) });
@@ -372,6 +374,30 @@ it('a series stored in a malformed form, with an extra date and no such name, is
 
 /** A reminder with its END line folded, which a write refuses. */
 const FOLDED_END = ['BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT5M', 'END:VAL', ' ARM'];
+
+describe('a record that cannot be edited, in a listing (#364)', () => {
+  const DATE = at('RDATE', '20130207T130000');
+  const rowsOf = async (server: Server) => (await server.client.getCalendarEvents(undefined, 50, '2013-02-01', '2013-02-20')).events;
+
+  for (const [what, lines, isMalformed] of [
+    ['an END line folded into another name', ['END:VALARM', ' folded'], true],
+    ['a reminder that is never closed', ['BEGIN:VALARM', 'ACTION:DISPLAY'], true],
+    ['the END line of a reminder folded', FOLDED_END, undefined],
+  ] as Array<[string, string[], true | undefined]>) {
+    it(`has the rows with an extra date that it has without one: ${what}`, async () => {
+      const [dated, plain] = await Promise.all([[DATE], []].map(extra => rowsOf(serve([inserted(SERIES, ...extra, ...lines)])).catch(String)));
+      assert.deepEqual(dated, plain);
+      assert.deepEqual([plain.length, (plain as Awaited<ReturnType<typeof rowsOf>>)[0].malformedStructure], [10, isMalformed]);
+    });
+  }
+
+  it('does not fail the listing of the event beside it', async () => {
+    const other = vevent('DTSTART:20130209T000000Z', 'DTEND:20130209T010000Z', 'SUMMARY:Dentist').map(line => line.replace(UID, 'dentist@example.com'));
+    const rows = await rowsOf(serve([MISFOLDED], 204, undefined, undefined, [other])).catch(String);
+    assert.equal(rows.length, 11);
+    assert.deepEqual((rows as Awaited<ReturnType<typeof rowsOf>>).filter(row => row.title === 'Dentist').map(row => row.malformedStructure), [undefined]);
+  });
+});
 
 it('an occurrence named with no time zone fails no listing where its reminder\'s END line is folded', async () => {
   const rows = async (...blocks: string[][]) => listed(serve(blocks), '2013-02-06').catch(String);
