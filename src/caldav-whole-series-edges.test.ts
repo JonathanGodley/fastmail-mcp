@@ -402,6 +402,22 @@ describe('a call on every occurrence of a series with an edited one whose name i
       assert.equal(await unconfirmed([nameless, weekly()], ([one, own]) => [own, one]), undefined);
     });
 
+    const unanswered = (block: string[]) => block.map(line => line.replace('PARTSTAT=DECLINED', 'PARTSTAT=ACCEPTED'));
+
+    it('is confirmed where the server stores two edited occurrences in the other order', async () => {
+      assert.equal(await unconfirmed([weekly(), late(HOUR), nameless], ([own, one, two]) => [own, two, one]), undefined);
+    });
+
+    it('is not confirmed where the server stores the answer on the edited occurrence and not on the series', async () => {
+      assert.match(await unconfirmed([weekly(), nameless], ([own, one]) => [unanswered(own), one]) ?? 'confirmed', /^Not confirmed: the answer to every occurrence/);
+    });
+
+    it('is not confirmed where the server stores the answer on one of two edited ones with one name', async () => {
+      for (const one of [late(HOUR), nameless]) {
+        assert.match(await unconfirmed([weekly(), one, one], ([own, first, second]) => [own, first, unanswered(second)]) ?? 'confirmed', /^Not confirmed: the answer to every occurrence/);
+      }
+    });
+
     it('is not confirmed where the server holds one more under a name that was sent', async () => {
       const more = (sent: string[][]) => [...sent, sent[1].map(line => (line.startsWith('SUMMARY') ? 'SUMMARY:Another' : line))];
       for (const one of [late(HOUR), nameless]) {
