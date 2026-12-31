@@ -6795,7 +6795,8 @@ function addressComparisonKey(url: string): string {
 }
 
 /**
- * Whether an answer at the address `answered` is the one asked for at `asked`. The spelling may
+ * Whether an answer at the address `answered` is the one asked for at `asked`, for a read of what a
+ * caller passed or a query named; `isSameRecord` is for a record already read. The spelling may
  * differ, and a server may answer a query with the resource's own href; but a query or user name the
  * answer adds makes another address, since a write would carry it. A fragment is never sent.
  */
@@ -6817,14 +6818,12 @@ function writtenAddress(url: string): string {
 }
 
 /**
- * The object an answer gives for the record at `url`: the one at that address as written, else the
- * only one at another spelling of it. Several are several records, and nothing says which it is.
+ * Whether an answer under `href` is of the record at `url`, an address the server gave or this server
+ * made. Only as written: another spelling can be another record, and an expansion leaves out a record
+ * with nothing in its window, so the other can be the only one listed.
  */
-function objectAt(objects: DAVCalendarObject[], url: string, collectionUrl: string | undefined): DAVCalendarObject | undefined {
-  const asked = resolveResponseHref(url, collectionUrl);
-  const answers = objects.filter(o => typeof o.url === 'string' && isAnswerFor(asked, resolveResponseHref(o.url, collectionUrl)));
-  return answers.find(o => writtenAddress(resolveResponseHref(o.url, collectionUrl)) === writtenAddress(asked))
-    ?? (answers.length === 1 ? answers[0] : undefined);
+function isSameRecord(url: string, href: unknown, collectionUrl: string | undefined): boolean {
+  return typeof href === 'string' && writtenAddress(resolveResponseHref(href, collectionUrl)) === writtenAddress(resolveResponseHref(url, collectionUrl));
 }
 
 /**
@@ -12768,11 +12767,11 @@ export class CalDAVCalendarClient {
    * got a 404, so the answer is looked at again. Neither is set when the answer does not say.
    */
   private async readRecord(client: DAVClient, { calendar, object }: Pick<CalendarObjectMatch, 'calendar' | 'object'>): Promise<{ held?: DAVCalendarObject; gone?: true }> {
-    const isWanted = (url: unknown) => typeof url === 'string' && isAnswerFor(object.url, resolveResponseHref(url, calendar.url));
+    const isWanted = (url: unknown) => isSameRecord(object.url, url, calendar.url);
     let answer: DAVResponse[] | undefined;
     try {
       const objects = await readCalendarObjects(client, calendar, { objectUrls: [object.url] }, (entries) => { answer = entries; });
-      const held = objectAt(objects, object.url, calendar.url);
+      const held = objects.find(o => isWanted(o.url));
       return held ? { held } : answer && objects.length === 0 ? { gone: true } : {};
     } catch (err) {
       if (!answer || !isAddressedResourceMissing(err)) throw err;
@@ -13124,7 +13123,7 @@ export class CalDAVCalendarClient {
     client: DAVClient, calendar: DAVCalendar, url: string, timeRange: { start: string; end: string },
   ): Promise<ExpandedSeries> {
     const objects = await davCall(() => readCalendarObjects(client, calendar, { timeRange, expand: true }));
-    const own = objectAt(objects, url, calendar.url);
+    const own = objects.find(o => isSameRecord(url, o.url, calendar.url));
     if (!own) return { absent: true };
     // tsdav gives text only for calendar-data that holds some; a missing, empty or failed
     // property arrives as no data or an object, and never shows the window empty.

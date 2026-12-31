@@ -288,16 +288,19 @@ calendar's. A record that would be a match and fails either test is **misdirecte
 
 Two questions are asked of an address, and they are answered differently:
 
-- **Is this answer the record asked for?** `isAnswerFor` allows another spelling: it compares segment
-  by segment after decoding, in the lookup, where a record is read again, where a series is
-  expanded, and in the task tools. A segment that does not decode equals only itself as written. A
+- **Is this answer the one asked for?** Asked by the lookup and the task tools, of the text a caller
+  passed and of the addresses a query named. `isAnswerFor` allows another spelling: it compares
+  segment by segment after decoding. A segment that does not decode equals only itself as written. A
   query or user name the answer carries, and the address asked for did not, makes another address,
   since a write would send it; a query the caller passed may be answered without it. In the
   event tools, where the answers are at several other spellings and none is as asked, none of them
   is the one.
 - **Are these two answers one record?** Only where their addresses are equal as the server wrote them
   (`writtenAddress`), whether one read or two gave them. A server can hold a record at each of two
-  spellings, and treating them as one would write to whichever was met first.
+  spellings, and treating them as one would write to whichever was met first. So a record read again
+  after a write, and a series in its expansion (`isSameRecord`), are looked for only at the address
+  the server gave for them: an expansion leaves out a record with nothing in its window, so the only
+  one listed can be the other.
 
 A server that answers under an alias or a redirected address makes that record unusable, which has
 not been seen from Fastmail. The writes have no address check of their own: each takes its address from a match, or

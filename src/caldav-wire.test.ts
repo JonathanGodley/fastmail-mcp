@@ -1212,16 +1212,17 @@ function homeSetup(store: Record<string, FakeResource[]>, collections: Array<[ur
   return { client, server, store };
 }
 
-/** Three daily occurrences, from 1 April 2036 at 10:00 UTC. */
-const daily = (uid: string) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', `UID:${uid}`, 'DTSTART:20360401T100000Z', 'DTEND:20360401T110000Z',
+/** Three daily occurrences, from the 1st of `month` 2036 (April) at 10:00 UTC. */
+const daily = (uid: string, month = '04') => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', `UID:${uid}`, `DTSTART:2036${month}01T100000Z`, `DTEND:2036${month}01T110000Z`,
   'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Daily', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
 
 /** A `daily` record expanded over `range`: the occurrences its exception dates leave. */
 function expandedDaily(data: string, [from, to]: [number, number]): string {
   const uid = /^UID:(.*)$/m.exec(data)![1].trim();
+  const month = /^DTSTART:2036(\d\d)/m.exec(data)![1];
   const blocks = [1, 2, 3].flatMap((day) => {
-    const start = Date.UTC(2036, 3, day, 10);
-    const [at, end] = [`2036040${day}T100000Z`, `2036040${day}T110000Z`];
+    const start = Date.UTC(2036, Number(month) - 1, day, 10);
+    const [at, end] = [`2036${month}0${day}T100000Z`, `2036${month}0${day}T110000Z`];
     if (start >= to || start + 3_600_000 <= from || new RegExp(`^EXDATE.*${at}`, 'm').test(data)) return [];
     return ['BEGIN:VEVENT', `UID:${uid}`, `RECURRENCE-ID:${at}`, `DTSTART:${at}`, `DTEND:${end}`, 'SUMMARY:Daily', 'END:VEVENT'];
   });
@@ -1473,22 +1474,42 @@ describe('the event tools use only a record that was asked for and is inside its
     });
   }
 
-  it('one occurrence is written though the expansion spells the record\'s address another way', async () => {
+  it('a series is not given the occurrences of a record at another spelling of its address, the only one its expansion lists', async () => {
+    const own: FakeResource = { href: `${PERSONAL}t@fm`, data: daily('a@fm', '03'), etag: '"e1"' };
+    const other: FakeResource = { href: `${PERSONAL}t%40fm`, data: daily('v@fm'), etag: '"e1"' };
+    const make = () => {
+      const made = homeSetup({ [PERSONAL]: [own, other] }, [[PERSONAL, 'Personal']], ({ range }) => {
+        if (!range) return undefined;
+        const listed = made.store[PERSONAL].map(held => ({ ...held, data: expandedDaily(held.data, range) }));
+        return { body: answering(...listed.filter(({ data }) => data.includes('BEGIN:VEVENT'))) };
+      });
+      return made;
+    };
+    const occurrence = '2036-04-02T10:00:00Z';
+    const { client, server } = make();
+    const { message } = await outcomeOf(client.updateCalendarEvent('a@fm', { occurrence, title: 'N' }));
+    assert.deepEqual(sentBy(server.requests), [], message);
+    assert.match(message!, /is not a current occurrence/);
+    const read = await outcomeOf(make().client.getCalendarEventById('a@fm', occurrence));
+    assert.equal(read.value, undefined);
+    assert.match(read.message!, /is not a current occurrence/);
+  });
+
+  it('one occurrence is not written where the expansion spells the record\'s address another way', async () => {
     const series: FakeResource = { href: `${PERSONAL}s@fm`, data: daily('s@fm'), etag: '"e1"' };
     const { client, server, store } = homeSetup({ [PERSONAL]: [series] }, [[PERSONAL, 'Personal']],
       request => (request.range ? expandedAs(`${PERSONAL}s%40fm`, store[PERSONAL][0], request) : undefined));
-    const { value, message } = await outcomeOf(client.deleteCalendarEvent('s@fm', '2036-04-02T10:00:00Z'));
-    assert.deepEqual(sentBy(server.requests), [`put ${series.href}`], message);
-    assert.equal((value as any)?.occurrence?.failure, undefined);
-    assert.match(store[PERSONAL][0].data, /^EXDATE.*20360402T100000Z/m);
+    const { message } = await outcomeOf(client.deleteCalendarEvent('s@fm', '2036-04-02T10:00:00Z'));
+    assert.deepEqual(sentBy(server.requests), [], `${message}`);
+    assert.match(message!, /is not a current occurrence/);
   });
 
-  it('a write read back under another spelling of the record\'s address is confirmed', async () => {
+  it('a write read back under another spelling of the record\'s address is not confirmed', async () => {
     const { client, store } = homeSetup({ [PERSONAL]: [{ href: `${PERSONAL}s@fm`, data: daily('s@fm'), etag: '"e1"' }] }, [[PERSONAL, 'Personal']],
       ({ kind }) => (kind === 'multiget' && /RENAMED/.test(store[PERSONAL][0].data) ? { body: answering({ ...store[PERSONAL][0], href: `${PERSONAL}s%40fm` }) } : undefined));
-    const result = await client.updateCalendarEvent('s@fm', { series: true, title: 'RENAMED' });
+    const { value, message } = await outcomeOf(client.updateCalendarEvent('s@fm', { series: true, title: 'RENAMED' }));
     assert.match(store[PERSONAL][0].data, /SUMMARY:RENAMED/);
-    assert.equal(result.unconfirmed, undefined);
+    assert.match(`${message ?? value?.unconfirmed?.failure}`, /^Not confirmed: .* did not return the event, so whether it was done is unknown/);
   });
 
   it('a record without its entity tag is listed, and the writes refuse, though another spelling of its address was read whole', async () => {
