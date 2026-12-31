@@ -191,6 +191,7 @@ describe('an all-day series made timed on floating time', () => {
     assert.equal(one.prompt['3_becomes'], 'every occurrence becomes timed, on floating time, except 1 edited occurrence left as stored');
     assert.equal(one.prompt['3_free_busy'], 'busy, for every occurrence but those left as stored');
     assert.equal(one.prompt['5_reminders_added'], 'the calendar\'s default reminders for timed events (except 1 edited occurrence, which keeps its own)');
+    assert.deepEqual(one.result.reminders?.removed, []);
     assert.match((await change([days, timed('20270109'), timed('20270111')], nine)).text, /except 2 edited occurrences, which keep their own\)/);
   });
 
