@@ -13350,7 +13350,7 @@ export class CalDAVCalendarClient {
    * The resource's own response to an expand query over `timeRange`. A calendar-query answers only
    * the resources with an instance in the window (RFC 4791 section 7.8), so `absent` is what an
    * empty window looks like, but also what a server answering under another address looks like;
-   * callers tell the two apart. Fastmail also answers an empty window with the resource and
+   * the caller skips the window either way. Fastmail also answers an empty window with the resource and
    * calendar data holding no event, so that is `absent` too. `unusable` says why the response
    * cannot be read. In `blocks`, every block names an occurrence `readOccurrenceKey` can place.
    */
