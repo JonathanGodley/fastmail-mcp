@@ -226,12 +226,74 @@ describe('a series that starts and ends in two named zones', () => {
 });
 
 describe('a change to other than floating time', () => {
-  it('leaves an occurrence in another zone at the digits of a name at the later clock of a skipped hour, as this tool does and the app was not measured doing', async () => {
+  it('takes along, in its own zone, an occurrence in another zone at the digits of a name at the later clock of a skipped hour', async () => {
     // Sydney's clocks go from 2:00 to 3:00 on 3 October 2027.
-    const nights = series('FREQ=WEEKLY', at('DTSTART', '20270926T023000'), HOUR);
-    const start = tokyo('DTSTART', '20271003T033000');
-    const { times } = await change([nights, own(at('RECURRENCE-ID', '20271003T033000'), start, HOUR)], { series: true, start: '2027-09-26T04:30:00', end: '2027-09-26T05:30:00' });
-    assert.equal(times[1][1], start);
+    const nights = series('FREQ=DAILY', at('DTSTART', '20271001T023000'), HOUR);
+    const edited = own(at('RECURRENCE-ID', '20271003T033000'), tokyo('DTSTART', '20271003T033000'), tokyo('DTEND', '20271003T043000'));
+    const { times, result } = await change([nights, edited], { series: true, start: '2027-10-01T05:00:00', end: '2027-10-01T06:00:00' });
+    assert.deepEqual(times[1], [at('RECURRENCE-ID', '20271003T050000'), tokyo('DTSTART', '20271003T060000'), HOUR]);
+    // 6:00 in Tokyo is 8:00 in Sydney.
+    assert.deepEqual(result.series?.tookAlong, [{ of: '2027-10-03T03:30:00', start: '2027-10-03T08:00:00' }]);
+  });
+
+  describe('of a series with an occurrence at 3:30 in another form, on a day its 2:30 is skipped', () => {
+    const nights = series('FREQ=DAILY', at('DTSTART', '20271001T023000'), HOUR);
+    const newYork = inZone('America/New_York');
+    const [late, own230] = ['20271003T033000', '20271003T023000'];
+    const at5 = { start: '2027-10-01T05:00:00', end: '2027-10-01T06:00:00' };
+    const unmoved = { start: '2027-10-01T02:30:00', end: '2027-10-01T03:30:00' };
+    const cases: Array<[string, typeof tokyo, string, UpdateEventFields, string, string]> = [
+      ['moves one with no zone with the clock', plain, late, at5, at('RECURRENCE-ID', '20271003T050000'), plain('DTSTART', '20271003T060000')],
+      ['moves one in UTC with the clock', utc, late, at5, at('RECURRENCE-ID', '20271003T050000'), utc('DTSTART', '20271003T060000')],
+      ['leaves one in Tokyo named at 2:30 when the clock moves', tokyo, own230, at5, at('RECURRENCE-ID', '20271003T050000'), tokyo('DTSTART', late)],
+      ['moves one in Tokyo with the date', tokyo, late, { start: '2027-10-02T02:30:00', end: '2027-10-02T03:30:00', moveSeriesTo: true }, at('RECURRENCE-ID', '20271004T023000'), tokyo('DTSTART', '20271004T033000')],
+      ['moves one in Tokyo, which stays there, with the clock and to another zone', tokyo, late, { ...at5, timeZone: 'America/New_York' }, newYork('RECURRENCE-ID', '20271003T050000'), tokyo('DTSTART', '20271003T060000')],
+      ['leaves one in Tokyo when only the zone changes', tokyo, late, { ...unmoved, timeZone: 'America/New_York' }, newYork('RECURRENCE-ID', own230), tokyo('DTSTART', late)],
+      ['leaves one in Tokyo when the series only goes on floating time', tokyo, late, FLOATING, plain('RECURRENCE-ID', own230), tokyo('DTSTART', late)],
+    ];
+    for (const [what, form, name, fields, nameAfter, startAfter] of cases) {
+      it(what, async () => {
+        const { times } = await change([nights, own(at('RECURRENCE-ID', name), form('DTSTART', late), HOUR)], { series: true, ...fields });
+        assert.deepEqual(times[1], [nameAfter, startAfter, HOUR]);
+      });
+    }
+
+    it('refuses to move one that ends in another zone than it starts in', async () => {
+      const starts: Array<[string, string]> = [[tokyo('DTSTART', late), 'time zone "Asia/Tokyo"'], [utc('DTSTART', late), 'time zone "UTC"'], [plain('DTSTART', late), 'no time zone']];
+      for (const [start, zone] of starts) {
+        const message = await refusal([nights, own(at('RECURRENCE-ID', late), start, at('DTEND', '20271003T163000'))], { series: true, ...at5 });
+        assert.ok(message.includes(`An edited occurrence of this event starts in ${zone} and ends in "Australia/Sydney", `), message);
+      }
+    });
+
+    it('names one whose start is in a zone that cannot be resolved, and says what to do first', async () => {
+      const wanted = 'the start of the edited occurrence of 2027-10-03T03:30:00 is stored in a form that cannot be moved with the series. Give it another start in Fastmail first. Nothing was changed.';
+      const message = await refusal([nights, own(at('RECURRENCE-ID', late), probe('DTSTART', late), HOUR)], { series: true, ...at5 });
+      assert.ok(message.endsWith(wanted), message);
+    });
+
+    it('names one in such a zone at the series\' own clock too', async () => {
+      const wanted = 'the start of the edited occurrence of 2027-10-05T02:30:00 is stored in a form that cannot be moved with the series. Give it another start in Fastmail first. Nothing was changed.';
+      const message = await refusal([nights, own(at('RECURRENCE-ID', '20271005T023000'), probe('DTSTART', '20271005T023000'), HOUR)], { series: true, ...at5 });
+      assert.ok(message.endsWith(wanted), message);
+    });
+
+    it('does not advise another start for one whose name cannot be moved either', async () => {
+      // A day on, both would be in the year 10000.
+      const last = own(at('RECURRENCE-ID', '99991231T023000'), at('DTSTART', '99991231T023000'), HOUR);
+      const message = await refusal([nights, last], { series: true, start: '2027-10-02T02:30:00', moveSeriesTo: true });
+      assert.match(message, /: a deleted or edited occurrence of it is stored in a form that cannot be moved with the series\. Nothing was changed\.$/);
+    });
+
+    it('moves one in Tokyo with it and every later one, and says so', async () => {
+      const weekly = series('FREQ=WEEKLY', at('DTSTART', '20270919T023000'), HOUR);
+      const starts = ['20270919T023000', '20270926T023000', late, '20271010T023000'];
+      const { sent, result } = await change([weekly, own(at('RECURRENCE-ID', late), tokyo('DTSTART', late), HOUR)],
+        { fromOccurrence: '2027-09-26T02:30:00', start: '2027-09-26T05:00:00', end: '2027-09-26T06:00:00' }, starts);
+      const edited = sent.find(block => property(block, 'RECURRENCE-ID') !== undefined)!;
+      assert.deepEqual([property(edited, 'RECURRENCE-ID'), property(edited, 'DTSTART')], [at('RECURRENCE-ID', '20271003T050000'), tokyo('DTSTART', '20271003T060000')]);
+      assert.deepEqual(result.series?.tookAlong, [{ of: '2027-10-03T03:30:00', start: '2027-10-03T08:00:00' }]);
+    });
   });
 
   it('does not say an occurrence moved with a series that becomes all-day', async () => {
