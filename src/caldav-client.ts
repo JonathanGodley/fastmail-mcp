@@ -1803,7 +1803,7 @@ interface SeriesShift {
   ruleEnd?: { before: string; after: string };
   move?: DateMove;
   zone?: ZoneChange;
-  /** The zone the series' end was stored in and is no longer, where its start had none and has none. */
+  /** The zone taken off the series' end, where its start had none. */
   endZone?: string;
   /** Each edited occurrence stored in another form than the series that moved with it, in the same zone, as in `ZoneChange.retimed`. */
   tookAlong?: Array<{ of: string; start: string }>;
@@ -2758,7 +2758,7 @@ function planWholeSeries(
   const isUnknownZone = losesZone && isTimeInUnknownZone(parseAllICalProperties(master, 'DTSTART')[0]);
   /** A block as its times can be read, where the zone taken off is one this server cannot resolve. */
   const readable = (b: string) => (isUnknownZone ? byDigitsOf(b, frame) : b);
-  /** A series that goes on floating time from an end in another form than its start, whose clocks then give another length than the time that really passes, or the only one. */
+  /** The clocks of a start and an end in two forms are the length kept on floating time, and can be another than the time that passes. */
   const endsElsewhere = givesTimes && !endsRepeat && asksFloating(fields.timeZone) && !startsOnADate(master) && hasTwoZones(master);
   const isAsLong = (a: string, b: string) => (endsElsewhere ? sameLength(byClocksOf(a), byClocksOf(b)) : sameLength(readable(a), readable(b)));
   // No time passes between a clock with no zone and a moment.
@@ -4248,7 +4248,7 @@ export interface ReminderChanges {
   defaultsFor?: KindSwitch['to'];
   /** How many edited occurrences of one made all-day are stored with a time, to which the server gives its timed defaults (read from the Cyrus source). */
   keptTimed?: number;
-  /** How many edited occurrences of one made timed are left as stored, their reminders with them. */
+  /** How many edited occurrences keep reminders of their own, being left as stored. */
   keptOwn?: number;
 }
 
@@ -8882,7 +8882,6 @@ export interface WritePlan {
 /** An event, or one occurrence, that goes on floating time (#328): its times as they will be stored, and the start it had as a read shows it. */
 export interface PutOnFloating { start: string; end?: string; was: string; /** It had a time zone, not dates alone. */ losesZone?: true }
 
-/** `PutOnFloating` for a block a call makes `after` of; undefined where that asks for nothing of the kind. */
 function putOnFloating(timeZone: unknown, before: string, after: string, configuredZone: string): PutOnFloating | undefined {
   if (!asksFloating(timeZone) || hasNoZone(before)) return undefined;
   const start = shownStart(after, configuredZone);

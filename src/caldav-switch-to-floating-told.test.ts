@@ -39,7 +39,6 @@ const refusal = async (blocks: string[][], fields: UpdateEventFields = {}) => {
 const once = (...times: string[]) => vevent(...times, ...GUESTS, 'SUMMARY:Once', 'SEQUENCE:3');
 const weekly = (...times: string[]) => vevent(...times, 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
 const own = (...times: string[]) => vevent(...times, 'SUMMARY:Offsite', 'SEQUENCE:3');
-const plain = (name: string, clock: string) => `${name}:${clock}`;
 
 describe('a series whose own start and end are in two zones', () => {
   it('keeps the length of an occurrence in one zone, whichever of its two lengths that is the same as (#328)', async () => {
