@@ -373,10 +373,10 @@ const TASK_BROKEN_DESC =
   'A trailing "Note:" line names any collection the server failed to list, which was not looked in and may be a task list. ';
 
 const TASK_ID_DESC =
-  'The task\'s `id` or `url` from a list_tasks row. An id that several tasks have is refused, naming each one\'s url. Where the server answers a url with records at several spellings of the address, the url means the one spelled as passed, and the call is refused where none is.';
+  'The task\'s `id` or `url` from a list_tasks row. An id that several tasks have is refused, naming each one\'s url, or, where an error cannot show one whole, the call that returns it. Where the server answers a url with records at several spellings of the address, the url means the one spelled as passed, and the call is refused where none is.';
 
 const TASK_LIST_ID_DESC =
-  'The task list\'s `url` or `name` from list_task_lists. A name is matched case-sensitively, and one that several lists have is refused, naming their urls.';
+  'The task list\'s `url` or `name` from list_task_lists. A name is matched case-sensitively, and one that several lists have is refused, naming their urls, or, where an error cannot show one whole, the call that returns it.';
 
 /** `due` on both tools that take one; `zone` is where a time with no zone of its own is read. */
 const taskDueDesc = (zone: string) =>
@@ -460,7 +460,7 @@ const CALENDAR_EVENT_ID_DESC =
 const CALENDAR_WRITE_ID_DESC =
   ' An id two calendars share, a url that is also another record\'s id, or an id matched to a record that did not ' +
   'come back whole, or that came back at an address not asked for or not inside the calendar read, is refused with ' +
-  'nothing changed, naming each record and, where one exists, the id or url that reaches one alone.';
+  'nothing changed, naming each record and, where one exists, the id or url that reaches one alone, or, where an error cannot show that whole, the call that returns it.';
 
 function getTimezone(): string | undefined {
   return findEnvValue([

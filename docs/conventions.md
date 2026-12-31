@@ -326,9 +326,10 @@ match's UID is the caller's string, `list_calendar_events` shows that record's i
 url, so a caller passing it back may mean either, and acting on the addressed record would patch
 or destroy an event never shown under that id. That holds even when the addressed record's own
 UID is the same url: two rows then list one id. `addressCollisionError` refuses, names both
-records' urls, and quotes the addressed record's own UID where that UID reaches it alone; the
+records' urls, and quotes the addressed record's own UID where that UID reaches it alone (or,
+where the echo would change it, names the read that returns it, as under the echo bounds below); the
 other record's url reaches that one, unless another record's id is that same url. Where the UID does not (the url itself, a UID that is another
-resource's url, a UID another record also holds, or a UID whose lookup hands back a hit that is
+resource's url, a UID no request can carry, a UID another record also holds, or a UID whose lookup hands back a hit that is
 not whole (#239) or misdirected (#347), each of which a refusal would then refuse in turn), the refusal offers no id
 rather than one that loops. An addressed record with no
 UID never reaches this refusal: it is not whole, so the writes refuse it first. The url is
@@ -358,6 +359,13 @@ default every nameless calendar in an account would cut to the same prefix, so t
 distinguishing the copies would stop distinguishing them. Both messages render every calendar
 name and url through `echoCallerText` inside **double** quotes, which is what the echo's quote-neutralisation
 requires to protect them (see [Untrusted values in prose](#untrusted-values-in-prose-describeuntrusted)).
+
+**A value the echo changes is not offered to be passed back** (#357). The caller pastes what it is
+shown, and a value that was cut or had a character replaced finds nothing, or another record. So a
+refusal that offers an id, a url or a collection's name first asks `unshownReason` whether the echo
+equals the value. Where it does not, the refusal says so and names the read that returns the value
+whole: `get_calendar_event` with the same `eventId`, `list_tasks` with status "all", `list_calendars`
+or `list_task_lists`. Widening the bounds instead would let outside-authored text fill a reply.
 
 **The accepted consequence, recorded rather than mitigated.** Whoever sends this account an
 invitation chooses the `UID` it arrives under, so a stranger who knows an event's id can freeze
