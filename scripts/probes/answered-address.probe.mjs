@@ -7,11 +7,16 @@
 // records refused.
 //
 // Through the BUILT server (dist/index.js):
-//   - `list_tasks` reads every task list without an error; a record at an address that was not
-//     asked for fails that whole call
+//   - `list_tasks` reads every listed task list without an error; a record at an address that was
+//     not asked for fails that whole call. No tool gets one task, so tasks are measured by that alone
 //   - `get_calendar_event` returns events of the window by id, and by url as the listing gave it,
-//     with no `misdirected` entry
+//     with no `misdirected` entry. By id, the tool takes only an answer at the address its query
+//     named, as written, so a pass there says those two agreed
 //   - it returns them again by the url with `%40` written as `@`, and with `@` written as `%40`
+//   - the url in each of those answers is compared, as written, with the listing's url for the
+//     event: how many are the same, differ only in `@` against `%40`, or differ otherwise. Only the
+//     last is a FAIL; the second is what is being measured, and the tool did not refuse it. Where an
+//     id names several records, the one compared is the copy at the listed url
 //
 // The tool does not say outright that a url ADDRESSED the event. That is read from its answer: the
 // event at that url came back, without the note that an id names several records, which the tool
@@ -24,7 +29,8 @@
 //
 // WHAT IT DOES NOT COVER: the write tools, and an address with neither `@` nor `%40` in it. The
 // account's own address can stand in every url, so the record's own name (the last part of its url)
-// is counted apart. A case the account has no record for is printed as NOT EXERCISED, not as a pass.
+// is counted apart. A case the account has no record for is printed as NOT EXERCISED, not as a pass,
+// and calendars or task lists that the server failed to list are counted as NOT READ.
 //
 // Run: python scripts/probes/run-probe.py answered-address.probe.mjs [daysEachSide [maxEvents]]
 //      (60 days and 40 events by default)
@@ -97,6 +103,15 @@ async function checkEach(label, items, attempt, counts = '') {
   check(label, passed === items.length, `tried ${items.length}, passed ${passed}${counts}${problems}`);
 }
 
+/** The rows of a call that lists calendars or task lists, with a line for those its note says failed to list. */
+async function readCollections(tool) {
+  const answer = await callText(tool, {});
+  // A name in the JSON cannot hold a line break, so this is the tool's own note.
+  const failed = /\n\nNote: (?:a|(\d+)) collections? /.exec(answer);
+  if (failed) console.log(`NOT READ: ${failed[1] ?? 1} (${tool} says so many collections failed to list)`);
+  return jsonOf(answer);
+}
+
 /** An empty list stands in for one that failed. */
 async function checkList(label, read) {
   try {
@@ -117,30 +132,50 @@ const oneSpelling = url => url.replaceAll('%40', '@');
 const count = (values, test) => values.filter(test).length;
 const signCounts = values => `${count(values, hasRaw)} with "@", ${count(values, hasEncoded)} with "%40"`;
 
-async function getEvent(eventId, wanted, isUrl) {
+function compareUrl(returned, listed) {
+  if (returned === listed) return 'same';
+  return oneSpelling(returned) === oneSpelling(listed) ? 'respelled' : 'other';
+}
+
+async function getEvent(eventId, wanted, isUrl, returnedUrls) {
   const answer = await callText('get_calendar_event', { eventId });
   const event = jsonOf(answer);
-  if (event.unreadableCopies?.some(copy => copy.misdirected)) return 'answered with a misdirected entry';
   if (event.id !== wanted.id) return 'answered with another event';
-  if (!isUrl) return undefined;
-  if (oneSpelling(event.url ?? '') !== oneSpelling(wanted.url)) return 'answered with the event at another url';
-  return answer.includes('Note: this event id names') ? 'answered without taking the url as addressing it' : undefined;
+  const copies = isUrl ? [] : (event.otherCopies ?? []);
+  const returned = [event, ...copies].map(copy => copy.url ?? '');
+  const url = returned.find(copy => compareUrl(copy, wanted.url) !== 'other') ?? returned[0];
+  const comparison = compareUrl(url, wanted.url);
+  returnedUrls.push({ url, comparison });
+  if (event.unreadableCopies?.some(copy => copy.misdirected)) return 'answered with a misdirected entry';
+  if (comparison === 'other') return 'answered with the event at another url';
+  return isUrl && answer.includes('\n\nNote: this event id names') ? 'answered without taking the url as addressing it' : undefined;
+}
+
+/** `checkEach` over `get_calendar_event`, then how the urls it returned compare with the listed ones. */
+async function checkGets(label, events, idOf, isUrl, counts) {
+  const returnedUrls = [];
+  await checkEach(label, events, event => getEvent(idOf(event), event, isUrl, returnedUrls), counts);
+  if (events.length === 0) return;
+  const tally = kind => count(returnedUrls, ({ comparison }) => comparison === kind);
+  console.log(`COUNT ${label}: urls returned ${returnedUrls.length}; same as listed, as written ${tally('same')}; `
+    + `differing only in "@" against "%40" ${tally('respelled')}; differing otherwise ${tally('other')}; `
+    + `returned urls ${signCounts(returnedUrls.map(({ url }) => url))}`);
 }
 
 async function probeTasks() {
-  const lists = await checkList('list_task_lists', async () => jsonOf(await callText('list_task_lists', {})));
+  const lists = await checkList('list_task_lists', () => readCollections('list_task_lists'));
   const urls = [];
-  await checkEach('list_tasks, each task list', lists, async ({ url }) => {
+  await checkEach('list_tasks, every listed task list', lists, async ({ url }) => {
     const rows = await readRows('list_tasks', { listId: url, status: 'all' });
     urls.push(...rows.map(row => row.url ?? ''));
   });
-  console.log(`COUNT tasks read: ${urls.length}; urls ${signCounts(urls)}; record names ${signCounts(urls.map(recordName))}`);
+  console.log(`COUNT tasks read: ${urls.length}; listed urls ${signCounts(urls)}; record names ${signCounts(urls.map(recordName))}`);
   return urls;
 }
 
 async function probeEvents() {
   const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
-  await checkList('list_calendars', async () => jsonOf(await callText('list_calendars', {})));
+  await checkList('list_calendars', () => readCollections('list_calendars'));
   const rows = await checkList(`list_calendar_events, ${DAYS} days each side`, () =>
     readRows('list_calendar_events', { startDate: day(-DAYS), endDate: day(DAYS) }));
 
@@ -152,13 +187,13 @@ async function probeEvents() {
   const urls = tried.map(event => event.url);
   console.log(`COUNT events found: ${events.length}, tried: ${tried.length}; rows with no id or url: ${count(rows, row => !row.id || !row.url)}`);
 
-  await checkEach('get_calendar_event by id', tried, event => getEvent(event.id, event, false), `; ids ${signCounts(ids)}`);
-  await checkEach('get_calendar_event by url as listed', tried, event => getEvent(event.url, event, true),
-    `; urls ${signCounts(urls)}; record names ${signCounts(urls.map(recordName))}`);
-  await checkEach('get_calendar_event by url, "%40" written as "@"', tried.filter(event => hasEncoded(event.url)),
-    event => getEvent(event.url.replaceAll('%40', '@'), event, true));
-  await checkEach('get_calendar_event by url, "@" written as "%40"', tried.filter(event => hasRaw(event.url)),
-    event => getEvent(event.url.replaceAll('@', '%40'), event, true));
+  await checkGets('get_calendar_event by id', tried, event => event.id, false, `; ids ${signCounts(ids)}`);
+  await checkGets('get_calendar_event by url as listed', tried, event => event.url, true,
+    `; listed urls ${signCounts(urls)}; record names ${signCounts(urls.map(recordName))}`);
+  await checkGets('get_calendar_event by url, "%40" written as "@"', tried.filter(event => hasEncoded(event.url)),
+    event => event.url.replaceAll('%40', '@'), true);
+  await checkGets('get_calendar_event by url, "@" written as "%40"', tried.filter(event => hasRaw(event.url)),
+    event => event.url.replaceAll('@', '%40'), true);
   return urls;
 }
 
