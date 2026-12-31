@@ -11125,12 +11125,15 @@ export class CalDAVCalendarClient {
     unreadableHits.push(...misdirectedHits([...byUid.misdirectedHolders, ...misdirectedAtUrl]));
 
     // The addressed copy LEADS (see CalendarObjectLookup); every other order is untouched.
-    // The one at the url as the caller wrote it comes before another spelling of it, and of several
-    // other spellings none is the one asked for.
-    const answersUrl = matches.filter(m => urlTargets.some(t => isAnswerFor(t.objectUrl, m.object.url)));
-    const asWritten = answersUrl.find(m => urlTargets.some(t => writtenAddress(t.objectUrl) === writtenAddress(m.object.url)));
-    const leading = asWritten ?? (answersUrl.length === 1 ? answersUrl[0] : undefined);
-    const addressedIndex = leading === undefined ? -1 : matches.indexOf(leading);
+    // An answer at the url as the caller wrote it is the one asked for, whole or not, and no other is;
+    // where there is none, the answer at another spelling is, if there is only one. Every target has
+    // the same url.
+    const passedUrl = urlTargets[0]?.objectUrl;
+    const answersUrl = new Set([...matches.map(m => m.object), ...unreadable.map(h => h.obj)]
+      .filter(obj => passedUrl !== undefined && typeof obj.url === 'string' && isAnswerFor(passedUrl, obj.url))
+      .map(obj => writtenAddress(obj.url)));
+    const isTheOne = (address: string) => answersUrl.has(address) && (answersUrl.size === 1 || address === writtenAddress(passedUrl));
+    const addressedIndex = matches.findIndex(m => isTheOne(writtenAddress(m.object.url)));
     if (addressedIndex > 0) matches.unshift(...matches.splice(addressedIndex, 1));
     const addressed = addressedIndex !== -1;
 

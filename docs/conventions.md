@@ -293,8 +293,8 @@ Two questions are asked of an address, and they are answered differently:
   segment by segment after decoding. A segment that does not decode equals only itself as written. A
   query or user name the answer carries, and the address asked for did not, makes another address,
   since a write would send it; a query the caller passed may be answered without it. In the
-  event tools, where the answers are at several other spellings and none is as asked, none of them
-  is the one.
+  event tools an answer at the address as asked, whole or not, is the only one that can be it; where
+  none is, and the answers are at several other spellings, none of them is it.
 - **Are these two answers one record?** Only where their addresses are equal as the server wrote them
   (`writtenAddress`), whether one read or two gave them. A server can hold a record at each of two
   spellings, and treating them as one would write to whichever was met first. So a record read again
@@ -310,8 +310,8 @@ from the address this server built for a record it has just created.
 record whose UID literally spells another record's resource `url` puts two records in one
 result. The disambiguation is made on the RESULT rather than on the look of the string: where a
 match's own `url` is one the lookup resolved from the caller's text, the caller **addressed**
-that record. At most one match can be: the one at the url as passed, else the only one at another
-spelling of it. That match leads the order, and the writes act on it, with one exception.
+that record. At most one match can be: the one at the url as passed, or, where nothing whole or not
+was answered there, the only one at another spelling of it. That match leads the order, and the writes act on it, with one exception.
 
 **But the writes refuse an address that is also another record's UID.** Where any other
 match's UID is the caller's string, `list_calendar_events` shows that record's id as this very

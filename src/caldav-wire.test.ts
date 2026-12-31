@@ -1521,6 +1521,14 @@ describe('the event tools use only a record that was asked for and is inside its
     assert.deepEqual([result.get.value?.event.title, result.get.value?.unreadableCopies], ['Whole', [{ calendar: 'Personal', url: `${PERSONAL}t%40fm` }]]);
   });
 
+  it('where the record at the url passed lacks its entity tag, one at another spelling is not the one addressed, and the writes refuse', async () => {
+    const [passed, other] = [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), record(`${PERSONAL}t%40fm`, 'other@fm', 'Other')];
+    const result = await eachTool(passed.href, () => eventSetup({ [PERSONAL]: [] }, (_r, read) => (read === 'url' ? answering({ ...passed, etag: undefined }, other) : undefined)));
+    assert.deepEqual([result.get.value?.event.title, result.get.value?.addressedByUrl], ['Other', false]);
+    assert.deepEqual(result.get.value?.unreadableCopies, [{ calendar: 'Personal', url: passed.href }]);
+    assert.deepEqual(result.sent, NOTHING);
+  });
+
   it('two misdirected records at two spellings of an address are two', async () => {
     const answers = [`${PERSONAL}o@fm`, `${PERSONAL}o%40fm`].map(href => record(href, 'other@fm', 'Other'));
     const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [] }, (_r, read) => (read === 'url' ? answering(...answers) : undefined)));
