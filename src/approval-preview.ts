@@ -333,13 +333,12 @@ async function eventFields(
   let plan: WritePlan | undefined;
   // On a series with no organizer, or with no guest on any occurrence, it mails no one, planned or not.
   const hasGuests = scheduling.mailed.length + scheduling.silent.length > 0 || scheduling.hasOtherGuests;
-  let planned = deletesOne && (scheduling.role === 'none' || (scheduling.role === 'organised' && !hasGuests));
+  const planned = deletesOne && (scheduling.role === 'none' || (scheduling.role === 'organised' && !hasGuests));
   let refused: string | undefined;
   try {
     plan = verb === 'change'
       ? await calendar.planCalendarUpdate(args.eventId, updateEventFields(args), found)
       : await calendar.planCalendarDelete(args.eventId, args.notify, args.series, args.occurrence, args.fromOccurrence, found);
-    planned = true;
   } catch (err) {
     // The write will refuse as the plan did; the prompt says why when no argument can fix it,
     // and otherwise that it cannot tell what the write would send.

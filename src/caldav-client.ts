@@ -13014,7 +13014,7 @@ export class CalDAVCalendarClient {
    */
   private async judgeWrite(
     client: DAVClient, match: Pick<CalendarObjectMatch, 'calendar' | 'object'>, before: string | undefined, written: string | undefined, send: () => Promise<unknown>,
-    { readsRefusal = false, trustsSuccess = false, noun = 'series', holds = storesSeriesAs, op }: { readsRefusal?: boolean; trustsSuccess?: boolean; noun?: 'series' | 'event'; holds?: typeof storesSeriesAs; op?: string } = {},
+    { readsRefusal = false, trustsSuccess = false, noun = 'series', holds = storesSeriesAs, op }: { readsRefusal?: boolean; trustsSuccess?: boolean; noun?: 'series' | 'event'; holds?: typeof storesSeriesAs; op?: string },
   ): Promise<JudgedWrite> {
     let answer: unknown;
     let sendError: Error | undefined;
