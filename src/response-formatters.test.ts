@@ -2852,7 +2852,7 @@ describe('buildAmbiguousEventNote', () => {
     assert.match(note, /2 records in all/);
     assert.ok(note.includes(`"Work" ("${WORK}")`), note);
     // And the way out is named, since a caller may have addressed the wrong copy.
-    assert.match(note, /To reach one of the others, pass its own `url`\.$/);
+    assert.match(note, /To reach one of the others, pass its own `url`, unless another record's id is that same url\.$/);
   });
 
   // ASSERTED WITH ITS VERB, both arms. Here `others` is the SUBJECT of a sentence, unlike the
@@ -2890,14 +2890,14 @@ describe('buildAmbiguousEventNote', () => {
     assert.doesNotMatch(note, /act on that same record/);
     assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id/);
     assert.match(note, /Pass the event's own `id` to act on the event above/);
-    assert.match(note, /Pass the event's own `id` to act on the event above, or pass the `url` of one of the others to act on that one\.$/);
+    assert.match(note, /Pass the event's own `id` to act on the event above, or pass the `url` of one of the others to act on that one, unless another record's id is that same url\.$/);
     assert.ok(note.includes(`"Work" ("${WORK}")`), note);
   });
 
   // No UID reaches it alone (none, the url itself, or shared): the note says what the refusal says.
   it('offers no UID when none reaches the addressed record alone', () => {
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true, { addressedUid: undefined });
-    assert.match(note, /refuse this id\. No event id reaches the event above alone through this server; pass the `url` of one of the others to act on that one\.$/);
+    assert.match(note, /refuse this id\. No event id reaches the event above alone through this server; pass the `url` of one of the others to act on that one, unless another record's id is that same url\.$/);
     assert.doesNotMatch(note, /own `id`/);
     assert.doesNotMatch(note, /web interface|Fastmail client/i);
   });

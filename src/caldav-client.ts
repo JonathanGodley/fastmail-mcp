@@ -7637,8 +7637,8 @@ function isResolvedCalendarObject(obj: DAVCalendarObject): boolean {
 /**
  * The writes' rule for a hit the server matched to the id (#239): READABLE only with its data
  * as a string (tsdav leaves it undefined for a failed `calendar-data` propstat and makes it `{}`
- * for an empty element), a VEVENT in it with a UID, its url and its etag. Update and delete
- * refuse on any other hit.
+ * for an empty element), a VEVENT in it with a UID, its url and its etag. Update, delete
+ * and respond refuse on any other hit.
  */
 function isReadableHit(obj: DAVCalendarObject): boolean {
   const uid = isResolvedCalendarObject(obj) ? ownUid(obj) : undefined;
@@ -8322,7 +8322,7 @@ export function ambiguousEventIdError(
 
 /**
  * The refusal update, delete and respond raise on `CalendarObjectLookup.unreadable` (#239): the first
- * check either makes on the lookup's result, so the handlers' argument checks, the eventId's own
+ * check each makes on the lookup's result, so the handlers' argument checks, the eventId's own
  * checks and any failed request come first. An InvalidInputError where it offers a handle that
  * reaches a readable record; a plain Error, asking for a retry, otherwise.
  *
@@ -8367,7 +8367,7 @@ function refuseUnreadableMatches(eventId: string, action: EventWriteAction, look
   const broken = describeBrokenCollections(brokenCollections);
   if (!isUrlAnswered && !addressed && matches.length > 0) {
     throw new InvalidInputError(
-      `${lead} To act on a copy this server could read, pass its url as eventId: `
+      `${lead} To act on a copy this server could read, pass its url as eventId, unless another record's id is that same url: `
       + `${describeEventCopies(matchesToCopies(matches))}.${broken}`,
     );
   }

@@ -254,7 +254,8 @@ result, so an unreadable hit never counts toward the ambiguity or the url collis
 handlers' argument checks, the eventId's own checks (its type, emptiness and unsendable
 characters) and any request that fails come before it. The refusal offers a handle only where
 one reaches a readable record: a readable copy's url where nothing came back for the id's url
-form, since passing a url makes the UID query ask for that url instead; or, where the caller's
+form, since passing a url makes the UID query ask for that url instead (unless another record's
+id is that same url, as the refusal says); or, where the caller's
 url addressed a record read whole, that record's own UID if it reaches it alone. Where the
 record at the caller's url is itself the unreadable one, no other record is a way to it, and
 the refusal offers nothing. A hit at its calendar's own url names the collection, not a record,
@@ -326,7 +327,7 @@ url, so a caller passing it back may mean either, and acting on the addressed re
 or destroy an event never shown under that id. That holds even when the addressed record's own
 UID is the same url: two rows then list one id. `addressCollisionError` refuses, names both
 records' urls, and quotes the addressed record's own UID where that UID reaches it alone; the
-other record's url reaches that one. Where it does not (the url itself, a UID that is another
+other record's url reaches that one, unless another record's id is that same url. Where the UID does not (the url itself, a UID that is another
 resource's url, a UID another record also holds, or a UID whose lookup hands back a hit that is
 not whole (#239) or misdirected (#347), each of which a refusal would then refuse in turn), the refusal offers no id
 rather than one that loops. An addressed record with no
@@ -346,7 +347,7 @@ would leave a duplicated id with no route out of this server at all.
 **The refusal is ordered before the repeating-series refusal.** Both can apply to one id. Told
 "this is a repeating event", a caller names a part of it and never learns a second
 record exists; told the id is ambiguous, they can pass a url and get the repeating answer for
-the copy they meant.
+the copy they meant, unless another record's id is that same url.
 
 **The echo bounds are the ambiguity's own**, not a share of the calendar ones:
 `AMBIGUOUS_COPY_LIST_CAP` and `AMBIGUOUS_COPY_URL_ECHO_LIMIT` are exported constants beside

@@ -1667,7 +1667,7 @@ describe('CalDAVCalendarClient event lookup', () => {
     unreadableLead(id, action) + matchedPart(copies, count) + RETRY;
   const unreadableUrlText = (id: string, action: string, copies: string, readable: string, count = 1) =>
     unreadableLead(id, action) + matchedPart(copies, count)
-    + ` To act on a copy this server could read, pass its url as eventId: ${readable}.`;
+    + ` To act on a copy this server could read, pass its url as eventId, unless another record's id is that same url: ${readable}.`;
   /** The record the caller's url addresses came back incomplete: no handle at all. */
   const unreadableAtUrlText = (id: string, action: string, copy: string) => unreadableLead(id, action)
     + ` The record at that url came back missing ${MISSING}: ${copy}.` + RETRY;
@@ -2618,7 +2618,7 @@ describe('CalDAVCalendarClient event lookup', () => {
     const err = await outcome(client.deleteCalendarEvent('solo@fm'));
     assert.equal(err?.message, unreadableLead('solo@fm', 'delete') + matchedPart(WORK_SOLO)
       + ' The answer from the calendar "Work" to the search for it could not be read.'
-      + ` To act on a copy this server could read, pass its url as eventId: ${PERSONAL_SOLO}.`);
+      + ` To act on a copy this server could read, pass its url as eventId, unless another record's id is that same url: ${PERSONAL_SOLO}.`);
   });
 
   it('names every calendar whose answer could not be read, up to the cap', async () => {
@@ -2644,7 +2644,7 @@ describe('CalDAVCalendarClient event lookup', () => {
     assert.equal(err?.name, 'InvalidInputError');
     assert.equal(err?.message, unreadableLead('solo@fm', 'delete')
       + ' The answer from the calendar "Work" to the search for it could not be read.'
-      + ` To act on a copy this server could read, pass its url as eventId: ${PERSONAL_SOLO}.`);
+      + ` To act on a copy this server could read, pass its url as eventId, unless another record's id is that same url: ${PERSONAL_SOLO}.`);
     // The advice works.
     assert.equal(await outcome(client.deleteCalendarEvent(PERSONAL_URL + 'solo.ics')), undefined);
     assert.deepEqual(mockDAVClient.deleteCalendarObject.mock.calls.map(c => c.arguments[0].calendarObject.url), [PERSONAL_URL + 'solo.ics']);
@@ -5524,7 +5524,7 @@ describe('delete_calendar_event occurrence: one occurrence of a repeating event 
       err.message,
       `This server will not delete anything for the event id "${UID}". Nothing was changed. It matched a record that came back `
       + `missing its url, its event data, an event with an id, or its entity tag: "Work" ("${OTHER_CAL_URL}weekly.ics"). `
-      + `To act on a copy this server could read, pass its url as eventId: "Personal" ("${EVENT_URL}").`,
+      + `To act on a copy this server could read, pass its url as eventId, unless another record's id is that same url: "Personal" ("${EVENT_URL}").`,
     );
   });
 

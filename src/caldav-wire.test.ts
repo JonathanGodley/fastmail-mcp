@@ -1467,7 +1467,7 @@ describe('the event tools use only a record that was asked for and is inside its
     const work = [{ ...record(`${WORK}partial.ics`, ASKED, 'Partial'), query: 'noetag' as const }, record(`${WORK}copy.ics`, ASKED, 'Copy')];
     const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [], [WORK]: work }, (_r, read) => (read === 'url' ? answering() : undefined)));
     assert.deepEqual(result.sent, NOTHING);
-    for (const { message } of Object.values(result.writes)) assert.ok(message?.endsWith(`pass its url as eventId: "Work" ("${WORK}copy.ics").`), message);
+    for (const { message } of Object.values(result.writes)) assert.ok(message?.endsWith(`pass its url as eventId, unless another record's id is that same url: "Work" ("${WORK}copy.ics").`), message);
   });
 
   for (const [what, etag] of [['another', '"e1"'], ['another without its entity tag', undefined]] as const) {
@@ -1529,7 +1529,7 @@ describe('the event tools use only a record that was asked for and is inside its
       const result = await eachTool('asked@fm', () => eventSetup({ [PERSONAL]: [record(ASKED, 'asked@fm', 'Asked')], [WORK]: [shared] },
         ({ kind, url }) => (kind === 'multiget' && url === PERSONAL ? answering(shared) : undefined), calendars));
       assertRefused(result, `"Personal" ${NOT_NAMED}`);
-      for (const { message } of Object.values(result.writes)) assert.ok(message!.includes(`pass its url as eventId: "Work" ("${WORK}shared.ics").`), message);
+      for (const { message } of Object.values(result.writes)) assert.ok(message!.includes(`pass its url as eventId, unless another record's id is that same url: "Work" ("${WORK}shared.ics").`), message);
       assert.equal(result.get.value?.event.url, `${WORK}shared.ics`);
       assert.deepEqual(result.get.value.unreadableCopies, [{ calendar: 'Personal', misdirected: true }]);
     });
@@ -1634,10 +1634,44 @@ describe('the event tools use only a record that was asked for and is inside its
     for (const { message } of Object.values(byFirst.writes)) {
       assert.ok(message?.endsWith(`Other records it names: "Work" ("${second.href}"); pass the url of the one you mean as eventId, unless another record's id is that same url.`), message);
     }
+    const { otherCopies, addressedByUrl, addressCollision } = byFirst.get.value!;
+    const note = buildAmbiguousEventNote(otherCopies, addressedByUrl, addressCollision);
+    assert.ok(note.endsWith('or pass the `url` of one of the others to act on that one, unless another record\'s id is that same url.'), note);
+  });
+
+  it('where an id matches a record that is not whole and a whole copy whose url is a third\'s id, the refusal says that url would be refused, and it is', async () => {
+    const copy = record(`${PERSONAL}copy.ics`, 'plan@fm', 'Copy');
+    const work = [{ ...record(`${WORK}partial.ics`, 'plan@fm', 'Partial'), query: 'noetag' as const }, record(`${WORK}third.ics`, copy.href, 'Third')];
+    const lookup = (id: string) => eachTool(id, () => eventSetup({ [PERSONAL]: [copy], [WORK]: work }, () => undefined));
+
+    const byCopy = await lookup(copy.href);
+    assert.deepEqual(byCopy.sent, NOTHING);
+    for (const { message } of Object.values(byCopy.writes)) assert.match(message!, /is the url of one record and the id of another/);
+
+    const byId = await lookup('plan@fm');
+    assert.deepEqual(byId.sent, NOTHING);
+    for (const { message } of Object.values(byId.writes)) {
+      assert.ok(message?.endsWith(`To act on a copy this server could read, pass its url as eventId, unless another record's id is that same url: "Personal" ("${copy.href}").`), message);
+    }
+  });
+
+  it('where a url is answered with a record at another spelling too, and that url is a third\'s id, the note says that url would be refused, and it is', async () => {
+    const [passed, spelled] = [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), record(`${PERSONAL}t%40fm`, 'spelled@fm', 'Spelled')];
+    const lookup = (id: string) => eachTool(id, () => eventSetup({ [PERSONAL]: [passed, spelled], [WORK]: [record(`${WORK}third.ics`, spelled.href, 'Third')] },
+      ({ url }, read) => (read === 'url' && url === PERSONAL ? answering(passed, spelled) : undefined)));
+
+    const bySpelled = await lookup(spelled.href);
+    assert.deepEqual(bySpelled.sent, NOTHING);
+    for (const { message } of Object.values(bySpelled.writes)) assert.match(message!, /is the url of one record and the id of another/);
+
+    const { otherCopies, addressedByUrl, addressCollision } = (await lookup(passed.href)).get.value!;
+    assert.deepEqual([otherCopies, addressedByUrl, addressCollision], [[{ calendar: 'Personal', url: spelled.href }], true, undefined]);
+    const note = buildAmbiguousEventNote(otherCopies, addressedByUrl, addressCollision);
+    assert.ok(note.endsWith('To reach one of the others, pass its own `url`, unless another record\'s id is that same url.'), note);
   });
 
   const ACTS_IF_WHOLE = 'respond_to_calendar_event act on that same record when given this id, provided every record the server answered with came back whole, '
-    + 'its own id included, and at an address that was asked for, inside the calendar read; otherwise they refuse. To reach one of the others, pass its own `url`.';
+    + 'its own id included, and at an address that was asked for, inside the calendar read; otherwise they refuse. To reach one of the others, pass its own `url`, unless another record\'s id is that same url.';
 
   it('where a url is answered with its own record and one at another spelling, neither holding the url as its id, the writes act on its own and the read says so', async () => {
     const [passed, other] = [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), record(`${PERSONAL}t%40fm`, 'other@fm', 'Other')];

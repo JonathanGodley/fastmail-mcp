@@ -354,7 +354,7 @@ export function buildAmbiguousEventNote(
       + `${listed}. The event above is the record at that url, not one `
       + 'picked from the set. Because the listing shows another record under this same id, '
       + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id. '
-      + `${reach} pass the \`url\` of one of the others to act on that one.`
+      + `${reach} pass the \`url\` of one of the others to act on that one, unless another record's id is that same url.`
     );
   }
   if (addressedByUrl) {
@@ -365,7 +365,7 @@ export function buildAmbiguousEventNote(
       + `${listed}. The event above is the record at that url, not one `
       + 'picked from the set, and update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that '
       + 'same record when given this id, provided every record the server answered with came back whole, its own id included, '
-      + 'and at an address that was asked for, inside the calendar read; otherwise they refuse. To reach one of the others, pass its own `url`.'
+      + 'and at an address that was asked for, inside the calendar read; otherwise they refuse. To reach one of the others, pass its own `url`, unless another record\'s id is that same url.'
     );
   }
   return (
