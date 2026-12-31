@@ -53,7 +53,8 @@
 //           stored in a time zone (#337), or in a time zone in a series on a floating clock, or named with no zone
 //           in a series stored in one (#343), is stored
 //           by the real server and reads back. It puts the title back but not the whole record: both writes can
-//           raise the event's revision number and its stamps, which stay raised, and no check looks at them.
+//           raise the event's revision number and its stamps, which stay raised, and no check looks at them. A
+//           RECURRENCE-ID with no zone, in a series that has one, is left in the series' zone, so run `read` before it.
 //
 // Usage (via the token launcher; `npm run build` first, since no phase checks that this checkout's
 // `dist/index.js` is newer than its `src/`):
