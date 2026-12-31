@@ -391,10 +391,7 @@ export function calendarEventBody(
   };
 }
 
-/**
- * The trailing notes beside `unreadableCopies` (#239); worded as `unusableMatchError` is, one for
- * the records that lack something and one for the misdirected (#347).
- */
+/** The trailing notes beside `unreadableCopies` (#239, #347); worded as `unusableMatchError` is. */
 export function buildUnusableCopiesNote(unreadableCopies: UnusableCopy[] = []): string {
   const misdirected = unreadableCopies.filter(c => c.misdirected);
   const unusable = unreadableCopies.filter(c => !c.misdirected);

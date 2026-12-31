@@ -1289,7 +1289,6 @@ describe('the event tools use only a record that was asked for and is inside its
     });
   }
 
-  /** The three writes and the read, each against a server of its own. */
   async function eachTool(id: string, make: () => ReturnType<typeof eventSetup>) {
     const run = async <T>(call: (client: CalDAVCalendarClient) => Promise<T>) => {
       const { client, server, store } = make();
@@ -1306,7 +1305,6 @@ describe('the event tools use only a record that was asked for and is inside its
   }
   const NOTHING = { delete: [], update: [], respond: [] };
 
-  /** Every write refused for a misdirected record, and nothing sent. */
   function assertRefused({ writes, sent }: Awaited<ReturnType<typeof eachTool>>, listed: string) {
     assert.deepEqual(sent, NOTHING);
     for (const [tool, { message }] of Object.entries(writes)) {

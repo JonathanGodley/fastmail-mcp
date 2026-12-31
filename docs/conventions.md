@@ -302,10 +302,9 @@ Two questions are asked of an address, and they are answered differently:
   in its expansion (`isSameRecord`), are looked for only at the address the server gave for them: an
   expansion leaves out a record with nothing in its window, so the only one listed can be the other.
 
-On a live account on 2026-12-31 Fastmail wrote every address one way in each answer, so the rule
-refused nothing (`answered-address.probe.mjs`). A server that answers under an alias or a redirected
-address makes that record unusable, which has not been seen from Fastmail. The writes have no address check of their own: each takes its address from a match, or
-from the address this server built for a record it has just created.
+On a live account on 2026-12-31 Fastmail spelled each address the same way in every answer, so the
+rule refused nothing (`answered-address.probe.mjs`). A server that answers under an alias or a
+redirected address makes that record unusable, which has not been seen from Fastmail.
 
 **Addressing a record is not naming it.** Both forms of `eventId` are always tried, so a
 record whose UID literally spells another record's resource `url` puts two records in one
@@ -1029,8 +1028,8 @@ calendar rejects raised in `src/caldav-client.ts` itself follow the same rule an
 format and control-character rejects, the participant-address rejects, a `calendarId` or
 `eventId` that resolves to nothing, and the repeating-event refusal that
 `update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` raise (see below). The refusal those three raise
-for a hit on the id that did not come back whole (#239), or for a misdirected record (#347: one
-that would be a match but for its address), is split by the same rule:
+for a hit on the id that did not come back whole (#239), or for a misdirected record (#347), is
+split by the same rule:
 `InvalidInputError` when it offers a handle (a readable copy's url, or the addressed record's
 own UID), a plain `Error` that says to retry otherwise. `src/contacts-calendar.ts` follows it too — its
 input rejects (a contact with neither name nor address, an update naming no field, an

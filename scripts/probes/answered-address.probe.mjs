@@ -97,7 +97,7 @@ async function checkEach(label, items, attempt, counts = '') {
   check(label, passed === items.length, `tried ${items.length}, passed ${passed}${counts}${problems}`);
 }
 
-/** A list call the rest depends on; an empty list stands in for one that failed. */
+/** An empty list stands in for one that failed. */
 async function checkList(label, read) {
   try {
     const rows = await read();

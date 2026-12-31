@@ -6819,8 +6819,8 @@ function writtenAddress(url: string): string {
 
 /**
  * Whether an answer under `href` is of the record at `url`, an address the server gave or this server
- * made. Only as written: another spelling can be another record, and an expansion leaves out a record
- * with nothing in its window, so the other can be the only one listed.
+ * made. Only as written (see `writtenAddress`): an expansion leaves out a record with nothing in its
+ * window, so a record at another spelling can be the only one listed.
  */
 function isSameRecord(url: string, href: unknown, collectionUrl: string | undefined): boolean {
   return typeof href === 'string' && writtenAddress(resolveResponseHref(href, collectionUrl)) === writtenAddress(resolveResponseHref(url, collectionUrl));
@@ -7094,16 +7094,15 @@ export async function readCalendarObjects(
 
 interface AskedRead {
   objects: DAVCalendarObject[];
-  /** Whether the object came under an address the read asked for. */
   wasAsked: (obj: DAVCalendarObject) => boolean;
 }
 
 /**
  * `readCalendarObjects`, with whether each object is one asked for. `objectUrls` are what a caller
  * passed, which the server may spell another way. A query asks for the addresses its own answer
- * named, which the library then reads; those are the server's, so an object came under one only as
- * written: another spelling can be another record. They are unknown only for a stubbed client that
- * never calls the fetch, and then every object passes as asked for.
+ * named, which the library then reads; those are the server's, so they match only as written (see
+ * `writtenAddress`). They are unknown only for a stubbed client that never calls the fetch, and then
+ * every object passes.
  */
 async function readAskedObjects(
   client: DAVClient, calendar: DAVCalendar, options: { objectUrls: string[] } | { filters: CalendarQueryFilters },
@@ -7529,8 +7528,8 @@ interface UnreadableHit extends CalendarEventCopy {
   /**
    * It would be a match, but came under an address that was not asked for or is not strictly inside
    * the calendar read (#347): an answer that names a wrong address cannot be trusted about what the
-   * calendar holds, so it stands even where another read returned that address whole. One entry per
-   * calendar and address as written. It is not the record at the url the caller passed, so never `addressed`.
+   * calendar holds, so it stands even where another read returned that address whole. It is not the
+   * record at the url the caller passed, so never `addressed`.
    */
   misdirected: boolean;
   /** The url the caller passed, fetched and not returned whole. */
@@ -7564,7 +7563,6 @@ function isMisdirected(calendar: DAVCalendar, { wasAsked }: AskedRead, obj: DAVC
   return !wasAsked(obj) || !isInsideCalendar(obj.url, calendar.url);
 }
 
-/** What each calendar answered a UID query with, sorted by what a lookup makes of it. */
 function sortUidAnswers(answers: Array<{ calendar: DAVCalendar; read: AskedRead }>, uid: string) {
   const holders: LookupHit[] = [];
   // Matched by the server, but the exact check below cannot dismiss what it cannot read (#239).
