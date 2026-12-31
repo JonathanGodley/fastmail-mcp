@@ -2758,11 +2758,13 @@ function planWholeSeries(
   const isUnknownZone = losesZone && isTimeInUnknownZone(parseAllICalProperties(master, 'DTSTART')[0]);
   /** A block as its times can be read, where the zone taken off is one this server cannot resolve. */
   const readable = (b: string) => (isUnknownZone ? byDigitsOf(b, frame) : b);
-  /** The clocks of a start and an end in two forms are the length kept on floating time, and can be another than the time that passes. */
   const endsElsewhere = givesTimes && !endsRepeat && asksFloating(fields.timeZone) && !startsOnADate(master) && hasTwoZones(master);
-  const isAsLong = (a: string, b: string) => (endsElsewhere ? sameLength(byClocksOf(a), byClocksOf(b)) : sameLength(readable(a), readable(b)));
   // No time passes between a clock with no zone and a moment.
-  const measured = endsElsewhere && ['DTSTART', 'DTEND'].some(name => parseAllICalProperties(master, name).some(line => describeDateProperty(line).frame === 'floating')) ? byClocksOf(master) : readable(master);
+  const endsUnplaced = endsElsewhere && ['DTSTART', 'DTEND'].some(name => parseAllICalProperties(master, name).some(line => describeDateProperty(line).frame === 'floating'));
+  const measured = endsUnplaced ? byClocksOf(master) : readable(master);
+  // The clocks of a start and an end in two zones, where the call keeps them, are another length than the time that passes, which is the one a new length is given to.
+  const goesByClocks = endsUnplaced || (endsElsewhere && sameLength(byClocksOf(master), block));
+  const isAsLong = (a: string, b: string) => (goesByClocks ? sameLength(byClocksOf(a), byClocksOf(b)) : sameLength(readable(a), readable(b)));
   /** The clock a listing shows a time stored in UTC at. */
   const shownClock = (ms: number) => formatWallClockIso(ms + zoneOffsetMsAt(ms, configuredZone)).replace(/[-:]/g, '');
   const clockMs = (b: string) => readStartClockMs(b, refuse);
