@@ -8177,7 +8177,7 @@ export interface CreateCalendarEventResult {
 
 /** What of a repeating event already has every value a call passes. */
 interface NoChange {
-  of: 'series' | 'occurrence';
+  of: 'series' | 'occurrence' | 'event';
   /** The zone one side is stored in, where the call read that side in another. */
   keptZone?: string;
 }
@@ -8193,7 +8193,7 @@ export interface UpdateCalendarEventResult {
   reminders?: ReminderOutcome;
   /** Set, and nothing written, on a dry run. */
   plan?: WritePlan;
-  /** Set, and nothing written, where the series or occurrence named already has every value passed (#146). */
+  /** Set, and nothing written, where what the call names already has every value passed (#146). */
   unchanged?: NoChange;
   /** Set when a change to one occurrence landed but was not shown to have done what was asked, or one to a whole series, or to an occurrence and every later one, could not be shown to have landed (#146). */
   unconfirmed?: {
@@ -9746,7 +9746,7 @@ export function describeEventLeft({ firstWas }: DroppedParts, is: 'is' | 'was'):
 }
 
 /** Why a call writes nothing. An edited occurrence may still hold another value than the series does. */
-export const describeNoChange = ({ of, keptZone }: NoChange) => `${of === 'series' ? 'the series' : 'this occurrence'} already has every value passed`
+export const describeNoChange = ({ of, keptZone }: NoChange) => `${{ series: 'the series', occurrence: 'this occurrence', event: 'this event' }[of]} already has every value passed`
   + (keptZone === undefined ? '' : `. It is still stored in time zone "${describeUntrustedAt(keptZone, ZONE_ECHO_LIMIT)}"; to store it in another, pass both start and end with timeZone`);
 
 export const describeOwnLengths = (n: number) => `${counted(n, 'edited occurrence')} ${n === 1 ? 'keeps its' : 'keep their'} own length`;
@@ -11274,13 +11274,13 @@ export class CalDAVCalendarClient {
         throw new InvalidInputError(`"${echoCallerText(calendarObjectTitle(obj.data, eventId))}" cannot be made to repeat here: ${refused}. Nothing was changed.`);
       }
     }
-    const onlyNotify = fields.title === undefined && fields.description === undefined && fields.start === undefined
+    const givesNoField = fields.title === undefined && fields.description === undefined && fields.start === undefined
       && fields.end === undefined && fields.location === undefined && fields.participants === undefined
-      && !(fields.clearFields && fields.clearFields.length > 0) && fields.timeZone === undefined
+      && !(fields.clearFields && fields.clearFields.length > 0)
       && fields.transparency === undefined && reminders === undefined && rule === undefined;
     // Explicit notify: true is itself a change on an organised event with a silent guest: it invites them.
-    if (fields.notify !== undefined && onlyNotify
-      && !(notifyArg && storedFacts.role === 'organised' && storedFacts.silent.length > 0)) {
+    const invitesSilentGuest = notifyArg && storedFacts.role === 'organised' && storedFacts.silent.length > 0;
+    if (fields.notify !== undefined && givesNoField && fields.timeZone === undefined && !invitesSilentGuest) {
       throw new InvalidInputError(
         'notify on its own changes nothing on this event: it says whether the call\'s other changes are mailed, and there are none. '
         + 'Only notify: true on an event you organise that has a silent guest is a change by itself: it invites them.',
@@ -11291,6 +11291,10 @@ export class CalDAVCalendarClient {
     const originalVevent = extractVEvent(normalizeMasterVEventFirst(obj.data))!;
     // Trimmed: returned as `eventId`, which a caller may feed to an exact-match lookup.
     const existingUid = parseICalValue(originalVevent, 'UID')?.trim() || eventId;
+    if (givesNoField && !invitesSilentGuest && asksFloating(fields.timeZone) && hasNoZone(originalVevent)) {
+      const unchanged: NoChange = { of: 'event' };
+      return { eventId: existingUid, ...(options.dryRun ? { plan: { ...NO_ONE_MAILED, unchanged } } : { unchanged, brokenCollections: asBrokenCollectionsField(brokenCollections) }) };
+    }
     fields = withClocksKept(fields, originalVevent, configuredZone);
     const patched = patchEventFields(normalizeMasterVEventFirst(obj.data), fields, configuredZone, rule && 'new-series');
     const { startSide, endSide, lineEnding } = patched;

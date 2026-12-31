@@ -146,3 +146,21 @@ describe('an event or one occurrence put on floating time with no times passed',
     assert.deepEqual([named.prompt['3_times'], /The start was|taken off/.test(named.text)], [undefined, false]);
   });
 });
+
+describe('an event already on floating time, asked to be put there', () => {
+  const stored = once('DTSTART:20270107T150000', 'DTEND:20270107T160000');
+
+  it('is not written, and says so', async () => {
+    const { prompt, text, sent } = await change([stored], {});
+    assert.deepEqual(sent, []);
+    assert.match(text, /^Nothing was written: this event already has every value passed\. Event ID: /);
+    assert.deepEqual([prompt['3_no_change'], prompt['3_times']], ['nothing will be written: this event already has every value passed', undefined]);
+  });
+
+  it('is written where the call asks for more', async () => {
+    assert.equal(property((await change([stored], { title: 'New' })).sent[0], 'SUMMARY'), 'SUMMARY:New');
+    const silent = vevent('DTSTART:20270107T150000', HOUR, `ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:guest@example.com', 'SUMMARY:Once', 'SEQUENCE:3');
+    assert.equal((await change([silent], { notify: true })).sent.length, 1);
+    assert.equal((await change([silent], { notify: false })).sent.length, 0);
+  });
+});
