@@ -6787,7 +6787,7 @@ export function unshownReason(value: string, limit?: number) {
 
 /**
  * An event's id or url quoted in a result, with a note after it where `describeUntrustedAt` does not
- * show the value whole, since the caller pastes what it is shown (#368). `read` names where to get it.
+ * show the value whole (#368). `read` names where to get it.
  */
 function quotedHandle(what: 'id' | 'url', value: string, limit: number, read = ''): string {
   const shown = describeUntrustedAt(value, limit);
