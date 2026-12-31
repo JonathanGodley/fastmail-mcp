@@ -274,7 +274,7 @@ asked for (the caller's url, or the addresses that calendar's own id query named
 calendar's. A record that would be a match and fails either test is **misdirected**. So is any
 record that the read of the caller's url answers with and that fails either, whatever it lacks,
 since it is not the record at that url; an answer with a blank url, or one at the calendar's own
-address that is not whole, is not taken as a record there. It joins
+address that is not whole, is not taken as a record there. A misdirected record joins
 `CalendarObjectLookup.unreadable`, and differs there from the other hits:
 
 - It counts even where another read returned the same address whole, because an answer that names a

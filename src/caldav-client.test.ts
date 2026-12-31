@@ -2603,7 +2603,7 @@ describe('CalDAVCalendarClient event lookup', () => {
         [WORK_URL]: [{ data: eventIcal('solo@fm'), url, withheldFrom: 'query' }],
       });
       const err = await outcome(client.deleteCalendarEvent('solo@fm'));
-      assert.equal(err?.message, unreadableRetryText('solo@fm', 'delete', '"Personal" (""), "Work" ("")', 2), JSON.stringify(url));
+      assert.equal(err?.message, unreadableRetryText('solo@fm', 'delete', '"Personal" (""), "Work" ("")', 2), `"${url}"`);
     }
   });
 
