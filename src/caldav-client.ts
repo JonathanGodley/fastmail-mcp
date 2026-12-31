@@ -1803,8 +1803,8 @@ interface SeriesShift {
   ruleEnd?: { before: string; after: string };
   move?: DateMove;
   zone?: ZoneChange;
-  /** The zone taken off the series' end, where its start had none. */
-  endZone?: string;
+  /** The zone taken off the series' end, where its start had none, and off the ends of how many edited occurrences stored so too. */
+  endZone?: { name: string; edited?: number };
   /** Each edited occurrence stored in another form than the series, or at the later clock of a skipped hour, that moved with it, in the same zone, as in `ZoneChange.retimed`. */
   tookAlong?: Array<{ of: string; start: string }>;
   switched?: KindSwitch;
@@ -2003,6 +2003,8 @@ function refuseSeriesReframe(master: string, fields: UpdateEventFields, refuse: 
     throw refuse('its times are stored in UTC, and this server does not put such a series in another time zone. Make this change in Fastmail');
   }
 }
+
+const FREEING = 'in a call that passes occurrence with start, end and timeZone "floating"';
 
 /** `block` with its start and end as the clocks they are stored at, in no zone. */
 function byClocksOf(block: string): string {
@@ -2913,6 +2915,21 @@ function planWholeSeries(
     if (byMs !== 0 && isNamedLate(edited)) return moved(startLine, byMs, own);
     return rezones && isOnSeriesClock(edited) ? moved(startLine, 0, own) : undefined;
   };
+  /** Whether an edited occurrence has the form of a series that starts in no zone and ends in one, which the call takes off. */
+  const losesEndZone = (edited: string) => {
+    if (!endsElsewhere || frame.frame !== 'floating' || startLineOf(edited) === undefined || !isOnSeriesClock(edited) || !hasTwoZones(edited)) return false;
+    const [end, seriesEnd] = [edited, master].map(b => zoneState(parseAllICalProperties(b, 'DTEND')[0]));
+    if (end === seriesEnd) return true;
+    refuseTwoZones(edited, 'An edited occurrence of this event', `Take the time zone off the occurrence of ${shownName(edited, configuredZone)} first, ${FREEING}`);
+    return false;
+  };
+  /** That occurrence with its clocks as its length. */
+  const withoutEndZone = (edited: string) => {
+    const lengthMs = blockTimes(byClocksOf(edited))?.lengthMs;
+    if (lengthMs === undefined) throw unreadOwnTime(edited);
+    if (lengthMs <= 0) throw refuse(`the edited occurrence of ${shownName(edited, configuredZone)} would end at or before it starts, by the clock times it is stored at. Take the time zone off that occurrence first, ${FREEING}`);
+    return withLength(edited, lengthMs);
+  };
   /** An edited occurrence with a time of its own, in an all-day series put on floating time, which the web app leaves as stored. */
   const isOwnTimed = (edited: string) => switches && losesZone && hasRecurrenceId(edited) && !startsOnADate(edited);
   const followed = (edited: string): string => {
@@ -2964,7 +2981,7 @@ function planWholeSeries(
     return out;
   };
 
-  let next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(b)));
+  let next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(losesEndZone(b) ? withoutEndZone(b) : b)));
   const zoneName = (d: DatePropertyFrame) => (d.frame === 'utc' ? 'UTC' : d.tzid ?? null);
   let switched: KindSwitch | undefined;
   if (switches) {
@@ -3039,7 +3056,8 @@ function planWholeSeries(
     const [was, is] = [shownStart(b, configuredZone), shownStart(next[i], configuredZone)];
     return was === is ? [] : [{ of: shownName(b, configuredZone), start: is }];
   });
-  const endZone = endsElsewhere && frame.frame === 'floating' ? zoneName(describeDateProperty(parseAllICalProperties(master, 'DTEND')[0])) : undefined;
+  const endZoneName = endsElsewhere && frame.frame === 'floating' ? zoneName(describeDateProperty(parseAllICalProperties(master, 'DTEND')[0])) : null;
+  const endsFreed = overrides.filter(losesEndZone).length;
   const newLengthMs = lengthMs ?? (switches ? lengthAsStored(block) : undefined);
   const { fewer, more } = moves && !isMoved && !rule ? describeDateMove(blocks.map(readable), next, true, configuredZone) : {};
   return {
@@ -3050,7 +3068,7 @@ function planWholeSeries(
       ...(newLengthMs === undefined ? {}
         : { length: { before: lengthInWords(blockTimes(measured)?.lengthMs ?? lengthAsStored(master)), after: lengthInWords(newLengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
       ...(ruleEnd ? { ruleEnd } : {}),
-      ...(endZone ? { endZone } : {}),
+      ...(endZoneName === null ? {} : { endZone: { name: endZoneName, ...(endsFreed ? { edited: endsFreed } : {}) } }),
       ...(!rezoned && retimed.length ? { tookAlong: retimed } : {}),
       ...(switched ? { switched } : {}),
       ...(fewer || more ? { recount: { ...(fewer ? { fewer } : {}), ...(more ? { more } : {}) } } : {}),
@@ -9803,6 +9821,8 @@ export const zoneInWords = (name: string | null, quote = '') => (name === null ?
 
 export const describeKind = ({ to, zone }: Pick<KindSwitch, 'to' | 'zone'>) => (zone === null ? `${to}, on floating time` : to);
 
+export const describeEndsFreed = ({ edited }: NonNullable<SeriesShift['endZone']>) => (edited ? `, and off the end of ${counted(edited, 'edited occurrence')}` : '');
+
 export const describeLeft = ({ left }: Pick<KindSwitch, 'left'>) => (left
   ? `, except ${counted(left.count, 'edited occurrence')} ${left.isWhole ? 'left as stored' : 'whose start and end stay as stored'}` : '');
 
@@ -9824,7 +9844,7 @@ function describeSeriesShift(shift: SeriesShift = {}, oneLeft: boolean): string 
     switched && `Every occurrence is now ${describeKind(switched)}${switched.byDefault ? ` and shown as ${switched.transparency}` : ''}${describeLeft(switched)}.`,
     from && `The first start was ${from}.`,
     zone && `The series' time zone changed from ${zoneInWords(zone.before, '"')} to ${zoneInWords(zone.after, '"')}.`,
-    endZone && `The series' end was stored in time zone ${zoneInWords(endZone, '"')}, which was taken off.`,
+    endZone && `The series' end was stored in time zone ${zoneInWords(endZone.name, '"')}, which was taken off${describeEndsFreed(endZone)}.`,
     zone?.clock && `On the series' own clock the first start moved from ${zone.clock.before} to ${zone.clock.after}.`,
     newRule && `The repeat rule changed from ${newRule.before} to ${newRule.after}.`,
     length && (oneLeft ? `The event left runs for ${length.after}; the series' occurrences ran for ${length.before}.`

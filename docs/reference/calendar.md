@@ -558,6 +558,7 @@ Refused: a series stored in UTC, and a timed series with an all-day edited occur
 - Every exclusion and original start goes on floating time with the series.
 - An edited occurrence in the series' own zone (in UTC, for a series stored in UTC) keeps its clock on floating time. One in another zone, in UTC, already on floating time or all-day is left as stored. Where the call also changes the clock time or the date, one at the series' clock digits [moves with it](#changing-or-deleting-a-whole-series), keeping its own zone.
 - `until` keeps its clock in the zone the series had, or, where the call changes the clock time or the date, becomes the last second of its day.
+- A series that starts with no zone and ends in one has it taken off the end, and so has an edited occurrence stored the same way, which the response counts. An edited occurrence that starts with no zone and ends in another is refused.
 - An all-day series is [made timed](#making-a-series-all-day-or-timed) at the times passed. An edited occurrence of it that has a time in a zone keeps its start and end as stored, and its reminders and free/busy unless the call passes them. The response says how many there are.
 - A series in a zone this server cannot resolve is switched by the clocks as they are stored. It is refused where its rule has an `until`, or a deleted or edited occurrence is named in another form than that zone's, because those would have to be converted. Another date is refused unless `recurrenceRule` is passed too.
 

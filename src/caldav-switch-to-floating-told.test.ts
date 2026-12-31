@@ -85,6 +85,36 @@ describe('the zone a change to floating time names', () => {
     }
   });
 
+  it('is taken off the end of an edited occurrence stored in that form too, and counted', async () => {
+    const series = weekly('DTSTART:20270107T130000', at('DTEND', '20270107T140000'));
+    const edited = own('RECURRENCE-ID:20270114T130000', 'DTSTART:20270114T130000', at('DTEND', '20270114T143000'));
+    // One that starts in a zone of its own is left as stored.
+    const abroad = own('RECURRENCE-ID:20270121T130000', tokyo('DTSTART', '20270121T130000'), at('DTEND', '20270121T160000'));
+    const { sent, text, prompt } = await change([series, edited, abroad], { series: true });
+    assert.ok(!sent.slice(0, 2).join().includes('TZID'), sent.join());
+    assert.deepEqual([property(sent[1], 'DTSTART'), property(sent[1], 'DURATION')], ['DTSTART:20270114T130000', 'DURATION:PT1H30M']);
+    assert.deepEqual([property(sent[2], 'DTSTART'), property(sent[2], 'DTEND')], [property(abroad, 'DTSTART'), property(abroad, 'DTEND')]);
+    assert.ok(text.includes('The series\' end was stored in time zone "Australia/Sydney", which was taken off, and off the end of 1 edited occurrence.'), text);
+    assert.equal(prompt['3_time_zone'], 'the end is stored in Australia/Sydney, which is taken off, and off the end of 1 edited occurrence');
+    const moved = await change([series, edited], { series: true, start: '2027-01-07T15:00:00', end: '2027-01-07T16:00:00' });
+    assert.deepEqual([property(moved.sent[1], 'DTSTART'), property(moved.sent[1], 'DURATION')], ['DTSTART:20270114T150000', 'DURATION:PT1H30M']);
+  });
+
+  it('is not guessed at for an edited occurrence whose end is in another, or before its start on its clocks', async () => {
+    const series = weekly('DTSTART:20270107T130000', at('DTEND', '20270107T140000'));
+    const ending = (end: string) => refusal([series, own('RECURRENCE-ID:20270114T130000', 'DTSTART:20270114T130000', end)], { series: true });
+    assert.equal(await ending(tokyo('DTEND', '20270114T140000')),
+      'An edited occurrence of this event starts in no time zone and ends in "Asia/Tokyo", and a repeating event keeps a length, which cannot carry the second zone. '
+      + 'Take the time zone off the occurrence of 2027-01-14T13:00:00 first, in a call that passes occurrence with start, end and timeZone "floating". Nothing was changed.');
+    assert.match(await ending(at('DTEND', '20270114T123000')), /the edited occurrence of 2027-01-14T13:00:00 would end at or before it starts, by the clock times it is stored at\. Take the time zone off that occurrence first, in a call that passes occurrence with start, end and timeZone "floating"\. Nothing was changed\.$/);
+    // What both say to do first is taken.
+    for (const end of [tokyo('DTEND', '20270114T140000'), at('DTEND', '20270114T123000')]) {
+      const { sent } = await change([series, own('RECURRENCE-ID:20270114T130000', 'DTSTART:20270114T130000', end)],
+        { occurrence: '2027-01-14T13:00:00', start: '2027-01-14T13:00:00', end: '2027-01-14T14:00:00' }, ['20270107T130000', '20270114T130000', '20270121T130000']);
+      assert.deepEqual([property(sent[1], 'DTSTART'), property(sent[1], 'DTEND'), property(sent[1], 'DURATION')], ['DTSTART:20270114T130000', undefined, HOUR]);
+    }
+  });
+
   it('is told from none by the stored form, also where it is named "floating"', async () => {
     const odd = inZone('floating');
     const { prompt, text } = await change([weekly(odd('DTSTART', '20270107T130000'), odd('DTEND', '20270107T140000'))], { series: true });

@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, describeKind, describeLeft, newSeriesRule, newTimesRefused, ruleInWords, zoneInWords } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEndsFreed, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, describeKind, describeLeft, newSeriesRule, newTimesRefused, ruleInWords, zoneInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarObjectLookup, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, TaskRecord, WritePlan } from './caldav-client.js';
 import { countBlocks, namesPeople, readTask } from './task-record.js';
 import type { TaskRow } from './task-record.js';
@@ -298,7 +298,7 @@ function repeatFields(plan: WritePlan): Record<string, string | undefined> {
     '3_starts': skippedStart && startWords(skippedStart, plan.occurrence !== undefined),
     '3_times': floating && `${[floating.start, floating.end].filter(Boolean).join(' to ')} on floating time${floating.losesZone ? ': the time zone is taken off' : ''}`,
     '3_time_zone': zone ? becomes({ before: zoneInWords(zone.before), after: zoneInWords(zone.after) })
-      : endZone && `the end is stored in ${zoneInWords(endZone)}, which is taken off`,
+      : endZone && `the end is stored in ${zoneInWords(endZone.name)}, which is taken off${describeEndsFreed(endZone)}`,
     '3_own_clock': zone?.clock && `on the series' own clock the first start moves from ${zone.clock.before} to ${zone.clock.after}`,
     '3_length': length && [length.before === length.after ? length.after : becomes(length), length.keepOwn && describeOwnLengths(length.keepOwn)].filter(Boolean).join('; '),
     '3_free_busy': switched && `${switched.transparency}, for ${series?.from ? 'all of them' : 'every occurrence'}${switched.left?.keepsFreeBusy ? ' but those left as stored' : ''}`,
