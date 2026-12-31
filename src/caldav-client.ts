@@ -7543,10 +7543,11 @@ function isReadableHit(obj: DAVCalendarObject): boolean {
 /** A hit a lookup could not use, as the refusal names it. */
 interface UnreadableHit extends CalendarEventCopy {
   /**
-   * It would be a match, but came under an address that was not asked for or is not strictly inside
-   * the calendar read (#347): an answer that names a wrong address cannot be trusted about what the
-   * calendar holds, so it stands even where another read returned that address whole. It is not the
-   * record at the url the caller passed, so never `addressed`.
+   * It would be a match, or is any record from the read of the caller's url, but came under an
+   * address that was not asked for or is not strictly inside the calendar read (#347): an answer
+   * that names a wrong address cannot be trusted about what the calendar holds, so it stands even
+   * where another read returned that address whole. It is not the record at the url the caller
+   * passed, so never `addressed`.
    */
   misdirected: boolean;
   /** The url the caller passed, fetched and not returned whole. */
@@ -7575,9 +7576,14 @@ function isInsideCalendar(url: string, calendarUrl: unknown): boolean {
     && isPathStrictlyInside(collectionPathSegments(collection.pathname), collectionPathSegments(entry.pathname));
 }
 
+/** See `UnreadableHit.wholeAnswer`. */
+function isCalendarsOwnAddress(url: string, calendar: DAVCalendar): boolean {
+  return addressComparisonKey(url) === addressComparisonKey(calendar.url);
+}
+
 /**
- * See `UnreadableHit.misdirected`. Asked only of an object that would otherwise be a match, and of
- * each answer by itself, before any is dropped as already read.
+ * See `UnreadableHit.misdirected`. Asked only of an object that has a url, and of each answer by
+ * itself, before any is dropped as already read.
  */
 function isMisdirected(calendar: DAVCalendar, { wasAsked }: AskedRead, obj: DAVCalendarObject): boolean {
   return !wasAsked(obj) || !isInsideCalendar(obj.url, calendar.url);
@@ -8133,7 +8139,7 @@ function eventNotFoundError(eventId: string, broken?: BrokenCollections): Invali
  * `get_calendar_event`'s answer where the id matched only records it could not use (#239): a
  * record is there, so "not found" would be false. "Could not use as this event" because the hits
  * include records read whole but unusable, a task among them. Misdirected records are told apart,
- * since they lack nothing.
+ * since their fault is the address, whatever else they lack.
  */
 function unusableMatchError(eventId: string, hits: UnusableCopy[], broken?: BrokenCollections): Error {
   const lead = `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}"`;
@@ -11101,13 +11107,18 @@ export class CalDAVCalendarClient {
       }
       if (read.objects.length > 0) isUrlAnswered = true;
       for (const obj of read.objects) {
-        if (isResolvedCalendarObject(obj) && isMisdirected(calendar, read, obj)) {
+        const isResolved = isResolvedCalendarObject(obj);
+        // Whatever a record lacks, one at an address that was not asked for is not the record at the
+        // caller's url. A blank url names no address, and the calendar's own names no record.
+        const isRecord = isResolved
+          || (typeof obj.url === 'string' && obj.url.trim() !== '' && !isCalendarsOwnAddress(obj.url, calendar));
+        if (isRecord && isMisdirected(calendar, read, obj)) {
           misdirectedAtUrl.push({ calendar, obj });
           continue;
         }
         // Resolved is enough for the read. Every object goes to the writes' list too, where one
         // that is readable is dropped as already read.
-        if (isResolvedCalendarObject(obj)) collect({ calendar, obj });
+        if (isResolved) collect({ calendar, obj });
         unreadable.push({ calendar, obj, fromUrlFetch: true });
       }
     }
@@ -11131,7 +11142,7 @@ export class CalDAVCalendarClient {
         calendar: calendarLabel(calendar),
         url,
         addressed: fromUrlFetch,
-        wholeAnswer: addressComparisonKey(url) === addressComparisonKey(calendar.url),
+        wholeAnswer: isCalendarsOwnAddress(url, calendar),
         ownUid: typeof obj.data === 'string' ? ownUid(obj) : undefined,
         misdirected: false,
         // A blank url names no address, inside or out, and is shown as the blank it is.

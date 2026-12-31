@@ -2667,6 +2667,19 @@ describe('CalDAVCalendarClient event lookup', () => {
       + ' The answer from the calendar "Personal" for that url could not be read.' + RETRY);
   });
 
+  // The library resolves every url against the calendar's, so only a stubbed client can show these.
+  it('does not call a record from the read by url misdirected where it came back with no url', async () => {
+    for (const url of ['', '  ', undefined as unknown as string]) {
+      const { client, mockDAVClient } = makeLookupClient(twoCalendars, {});
+      mockDAVClient.fetchCalendarObjects = mock.fn(async (params: FetchObjectsParams) => (params as { objectUrls?: string[] }).objectUrls
+        ? [{ url, etag: '"e1"', data: eventIcal('other@fm') } as DAVCalendarObject]
+        : []);
+      const err = await outcome(client.deleteCalendarEvent(PERSONAL_URL + 'x.ics'));
+      assert.equal(mockDAVClient.deleteCalendarObject.mock.callCount(), 0, `"${url}"`);
+      assert.equal(err?.message, unreadableAtUrlText(PERSONAL_URL + 'x.ics', 'delete', '"Personal" ("")'), `"${url}"`);
+    }
+  });
+
   // The record at the caller's url did not come back whole, and another record carries that url
   // as its UID: no other record is a way to the one the url addresses, so none is offered.
   it('refuses a url whose record did not come back whole, offering nothing', async () => {
