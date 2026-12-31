@@ -1048,8 +1048,9 @@ describe('update_calendar_event series: another time zone', () => {
       assert.equal((await startAfter('DTSTART:20270203T220000Z', eleven, floating, name)).start, 'DTSTART:20270203T220000Z');
     });
 
-    it('goes with its series still where its start is spelled as its name is', async () => {
-      assert.equal((await startAfter('DTSTART:20270203T220000Z', eleven, SERIES, 'RECURRENCE-ID:20270203T220000Z')).start, 'DTSTART:20270204T000000Z');
+    it('stays where its start and its name are spelled alike in UTC, the name still following the series', async () => {
+      assert.deepEqual(await startAfter('DTSTART:20270203T220000Z', eleven, SERIES, 'RECURRENCE-ID:20270203T220000Z'),
+        { start: 'DTSTART:20270203T220000Z', name: 'RECURRENCE-ID:20270204T000000Z', zone: undefined });
     });
 
     it('stays in an all-day series where it is stored as midnight with no zone', async () => {

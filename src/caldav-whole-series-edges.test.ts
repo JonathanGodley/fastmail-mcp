@@ -117,10 +117,11 @@ describe('a move of a series', () => {
       for (const name of NAMES) assert.deepEqual(await moveOn(name, '20271003T150000'), [at('RECURRENCE-ID', '20271003T033000'), at('DTSTART', '20271003T150000')], name);
     });
 
-    it('moves the start of an edited one still at the series\' own, whichever clock it is stored by', async () => {
-      for (const name of NAMES) for (const start of ['20271003T023000', '20271003T033000']) {
+    it('moves the start of an edited one stored at the series\' own clock, or as its name is, and not one stored at the later clock', async () => {
+      const [own, later] = NAMES;
+      for (const [name, start, after] of [[own, own, '20271003T053000'], [later, own, '20271003T053000'], [later, later, '20271003T053000'], [own, later, later]]) {
         assert.deepEqual(await moveOn(name, start, { start: '2027-09-26T05:30:00', end: '2027-09-26T06:30:00' }),
-          [at('RECURRENCE-ID', '20271003T053000'), at('DTSTART', '20271003T053000')], `${name} at ${start}`);
+          [at('RECURRENCE-ID', '20271003T053000'), at('DTSTART', after)], `${name} at ${start}`);
       }
     });
 

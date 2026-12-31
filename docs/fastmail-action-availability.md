@@ -949,11 +949,15 @@ from 2026-12-28 to 2026-12-31 on invented series, one run each, all under "All o
 | 13:00 Sydney in November, to New York and 15:00 | 11:00 Tokyo, the series' own moment | unchanged, under a name at 15:00 New York |
 | 13:00 with no zone, clock to 15:00 | `T130000Z` | `T150000Z` |
 | The same | in UTC, at two other clocks | unchanged |
+| 13:00 Sydney, clock to 15:00 | `T130000Z` | `T150000Z` |
+| The same | `T030000Z`, the series' own moment | unchanged |
+| The same | `T030000Z`, under a name written `T030000Z` too | unchanged, under a name at 15:00 Sydney |
+| 13:00 Sydney, to the next date | 13:00 Tokyo | 13:00 Tokyo on the next date |
+| 2:30 Sydney, clock to 5:00 | 3:30 Sydney, under a name at 2:30 on a day the clocks skip that hour | unchanged, under a name at 5:00 |
 
 So the app compares the date and clock as written, whatever zone the start is in, and the moment plays no
-part. One that goes with the series keeps its own zone. Not measured: a move of the date alone; a start
-in UTC in a series with a zone, under a move that keeps the zone; a start spelled in another zone than the series' together with
-its name; and a start at the later clock of an hour the series' zone skips that day.
+part. One that goes with the series keeps its own zone. Not measured: a start and a name both at the
+later clock of an hour the series' zone skips that day, which this server takes along.
 
 **A time move keeps an end-of-day `UNTIL` and rewrites one left by a split.** A series ending on
 5 February 2027 kept † `UNTIL=20270205T125959Z`, 23:59:59 that day in Sydney. A series whose `UNTIL`

@@ -2790,13 +2790,12 @@ function planWholeSeries(
     if (!moves || startLine === undefined) return undefined;
     const own = describeDateProperty(startLine);
     const isOnSeriesClock = onOneClock(own, frame);
-    // Once the clock or date moves, the web app takes a start on another clock along by its digits, not by its moment (measured,
-    // docs/fastmail-action-availability.md, "Editing a whole series"). One spelled as its name is was not measured.
-    if (byMs !== 0 && !isOnSeriesClock && !isWrittenAlike(startLine, nameLine)) {
-      const digits = own.frame === 'date' || frame.frame === 'date' ? undefined : seriesWallMs(startLine, own);
-      return digits !== undefined && digits === wallOf(edited, 'RECURRENCE-ID') ? moved(startLine, byMs, own, true) : undefined;
-    }
-    if (isAtItsOwn) return moved(startLine);
+    // Once the clock or date moves, the web app takes a start along by its digits, not by its moment (measured,
+    // docs/fastmail-action-availability.md, "Editing a whole series"). One on the series' own clock spelled as its name is was not measured.
+    const byDigits = byMs !== 0 && !(isOnSeriesClock && isWrittenAlike(startLine, nameLine));
+    const digits = (own.frame === 'date') === (frame.frame === 'date') ? seriesWallMs(startLine, own) : undefined;
+    const goesAlong = byDigits ? digits !== undefined && digits === wallOf(edited, 'RECURRENCE-ID') : isAtItsOwn;
+    if (goesAlong) return byDigits && !isOnSeriesClock ? moved(startLine, byMs, own, true) : moved(startLine);
     return rezones && isOnSeriesClock ? moved(startLine, 0, own) : undefined;
   };
   const followed = (edited: string): string => {
