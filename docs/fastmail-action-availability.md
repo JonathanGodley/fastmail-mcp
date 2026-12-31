@@ -555,11 +555,15 @@ Measured on 2026-12-31, one run each, on an invented record of a kind the web ap
 - **"This event only"**, its start changed there from 15:00 to 17:00, stored it from 17:00 to 18:00 in Sydney
   under `RECURRENCE-ID;TZID=Australia/Sydney:20130206T130000`, and raised `SEQUENCE` from 0 to 1 on both
   blocks. The expansion then held ten blocks, one for each day.
+- **"This event only" on another occurrence**, in a second record of the same kind with its edited occurrence
+  named `RECURRENCE-ID:20130403T130000`: a new title for the one on 2 April added an edited block for that day
+  and rewrote the 3 April one's name to `RECURRENCE-ID;TZID=Australia/Sydney:20130403T130000`, its start and
+  end unchanged. `SEQUENCE` stayed 0 on every block.
 
-Not measured: a delete of that occurrence, or a change to another one, to the whole series or from one
-occurrence on; a name whose digits are not the series' clock; a series in UTC, or in another zone than the
-account's; a series with guests; an occurrence named so that itself starts in another zone, in UTC, on floating time or on
-a date.
+Not measured: a delete of any occurrence, or a change to the whole series or from one occurrence on; a name
+whose digits are not the series' clock, are on a date the series excludes, or are a clock that is skipped that day; a
+series in UTC, or in another zone than the account's; a series with guests; an occurrence named so that itself
+starts in another zone, in UTC, on floating time or on a date.
 
 ### The stored time zone definition
 
