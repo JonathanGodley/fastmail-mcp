@@ -15166,6 +15166,18 @@ describe('a tsdav rejection is rendered as an untrusted value at every call site
     });
   }
 
+  // Nothing promises the library or a fetch rejects with an Error.
+  it('says what a rejection that is not an Error says', async () => {
+    for (const [thrown, text] of [
+      [{ message: 'socket hang up' }, 'socket hang up'],
+      [{ code: 'ECONNRESET' }, describeUntrustedAt("{ code: 'ECONNRESET' }", DAV_REJECTION_ECHO_LIMIT)],
+      ['plain text', 'plain text'], [undefined, 'undefined'], [null, 'null'], [5, '5'],
+    ] as const) {
+      const client = listing({ fetchCalendarObjects: mock.fn(async () => { throw thrown; }) });
+      await assert.rejects(() => client.getCalendarEventById('one@fm'), { name: 'Error', message: `CalDAV request failed: "${text}"` });
+    }
+  });
+
   it('lets an error of the server\'s own class through unchanged, by identity', async () => {
     const own = new InvalidInputError('A "quoted" refusal\nof the server\'s own.');
     const client = listing({ fetchCalendarObjects: mock.fn(async () => { throw own; }) });

@@ -15,6 +15,7 @@ import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './v
 import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt, walk } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
+import { inspect } from 'node:util';
 import { assertReminderForms, classifyAlarm, coerceReminders, describeReminder, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, REMINDER_COPY_PROPERTIES, reminderLines, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder, WritableReminderSpec } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
@@ -4328,7 +4329,8 @@ function displaySide(value: string, frame: DisplayFrame, configuredZone: string)
  * that UTC time, not a local one, and no `native` would carry it.
  */
 export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone: string): CalendarEvent {
-  const { timeZone, endTimeZone, startOnZone, endOnZone, recurrenceIdZone, recurrenceDateLines, ...row } = event;
+  // A bare end with no zone of its own shares start's; `null` is a zone of its own (see `endTimeZone`).
+  const { timeZone, endTimeZone = timeZone, startOnZone, endOnZone, recurrenceIdZone, recurrenceDateLines, ...row } = event;
   if (recurrenceDateLines !== undefined) row.recurrenceDates = presentRecurrenceDates(recurrenceDateLines, configuredZone);
   // Passed back as delete_calendar_event's `occurrence`, which reads a plain time the same way.
   if (row.recurrenceId !== undefined) {
@@ -4336,10 +4338,9 @@ export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone:
     row.recurrenceId = displaySide(row.recurrenceId, frame, configuredZone).shown;
   }
   const startFrame = row.start === undefined ? undefined : displayFrame(row.start, timeZone, configuredZone, !!startOnZone);
-  // A bare end with no zone of its own shares start's (see `endTimeZone`).
   const endFrame = row.end === undefined
     ? undefined
-    : displayFrame(row.end, endTimeZone === undefined ? timeZone : endTimeZone, configuredZone, !!endOnZone);
+    : displayFrame(row.end, endTimeZone, configuredZone, !!endOnZone);
   const utcMaster = (row.recurrenceRule !== undefined || row.recurrenceDates !== undefined)
     && startFrame?.kind === 'self' && !DATE_ONLY_EVENT_VALUE.test(row.start!.trim());
   const start = startFrame && !utcMaster ? displaySide(row.start!, startFrame, configuredZone) : undefined;
@@ -6689,7 +6690,8 @@ function isAddressedResourceMissing(err: unknown): boolean {
 function renderDavRejection(err: unknown): unknown {
   if (err instanceof InvalidInputError || err instanceof PathAccessError || err instanceof McpError) return err;
   if (err instanceof UnreadableDavAnswerError) return err;
-  const text = err instanceof Error ? err.message : String(err);
+  const said = typeof err === 'string' ? err : (err as { message?: unknown } | null | undefined)?.message;
+  const text = typeof said === 'string' ? said : inspect(err, { depth: 0 });
   return new Error(`CalDAV request failed: "${describeUntrustedAt(text, DAV_REJECTION_ECHO_LIMIT)}"`);
 }
 
@@ -8690,7 +8692,7 @@ function planGuests(
     let fate: GuestFate;
     if (role !== 'organised') fate = 'not mailed';
     // Marking an invited attendee silent itself sends them a cancel (probe case O7).
-    else if (e && e.guest.silent) fate = invited ? mailed('cancelled') : 'silent';
+    else if (e?.guest.silent) fate = invited ? mailed('cancelled') : 'silent';
     else if (e) fate = mailed(invited ? 'told' : 'invited');
     else fate = invited ? mailed('cancelled') : 'not mailed';
     const { email, name } = (e ?? b)!.guest;
@@ -12870,12 +12872,13 @@ export class CalDAVCalendarClient {
     let failure: string | undefined;
     if (settled.state === 'not-undone') {
       const isStillListed = settled.mismatch === STILL_LISTED;
-      failure = settled.isMailed
-        ? (isStillListed ? `Not removed: the calendar server still lists ${text} after the write. ${LEFT_AS_WRITTEN} It may now carry ${exclusion}, which may have removed a different occurrence.`
-          : `Not confirmed: after the write that deletes ${text} the calendar server ${settled.mismatch}. ${LEFT_AS_WRITTEN}`) + mayHaveMailed(mail)
-        : isStillListed
+      const leftAsWritten = isStillListed
+        ? `Not removed: the calendar server still lists ${text} after the write. ${LEFT_AS_WRITTEN} It may now carry ${exclusion}, which may have removed a different occurrence.`
+        : `Not confirmed: after the write that deletes ${text} the calendar server ${settled.mismatch}. ${LEFT_AS_WRITTEN}`;
+      const notPutBack = isStillListed
         ? `Not removed: the calendar server still lists ${text} after the write, and the series was not shown to be put back as it was. It may now carry ${exclusion}, which may have removed a different occurrence; check the series with list_calendar_events.`
         : `Not confirmed: after the write that deletes ${text} the calendar server ${settled.mismatch}, and the series was not shown to be put back as it was; check it with list_calendar_events.`;
+      failure = settled.isMailed ? leftAsWritten + mayHaveMailed(mail) : notPutBack;
     } else if (settled.state === 'unknown') {
       failure = settled.putError !== undefined
         ? `Not confirmed: the write that deletes ${text} gave an error (${settled.putError}), and ${settled.why}, so what became of it is unknown; check the series with list_calendar_events.${mayHaveMailed(mail)}`
