@@ -271,8 +271,11 @@ under the calendar it was read from, since the server chooses a response's href.
 **A match came under an address its read asked for, inside the calendar read** (#347). The writes
 go to the address the server's answer gave, so the lookup compares that address with the ones
 asked for (the caller's url, or the addresses that calendar's own id query named) and with the
-calendar's. A record that would be a match and fails either test is **misdirected**. It joins
-`CalendarObjectLookup.unreadable`, and differs there from a hit that is not whole:
+calendar's. A record that would be a match and fails either test is **misdirected**. So is any
+record that the read of the caller's url answers with and that fails either, whatever it lacks,
+since it is not the record at that url; an answer with a blank url, or one at the calendar's own
+address that is not whole, is not taken as a record there. A misdirected record joins
+`CalendarObjectLookup.unreadable`, and differs there from the other hits:
 
 - It counts even where another read returned the same address whole, because an answer that names a
   wrong address cannot be trusted about what that calendar holds. Nor does it count as a whole
@@ -283,7 +286,8 @@ calendar's. A record that would be a match and fails either test is **misdirecte
   that read does: the copy matched the url by its id alone, and an inviter chooses an event's id. It
   does not by itself hold back the addressed record's own UID, which is offered only where a lookup
   by it would meet no misdirected record.
-- It lacks nothing, so each message gives it a sentence and retry advice of its own.
+- Its fault is its address, whatever else it lacks, so each message gives it a sentence and retry
+  advice of its own.
 - The refusal, too, gives its url only where that is inside the calendar read.
 
 Two questions are asked of an address, and they are answered differently:

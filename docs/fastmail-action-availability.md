@@ -541,6 +541,52 @@ digits alone. So the series' own block stays exactly where the digits are the sa
 first occurrence's has no `RECURRENCE-ID`, and an occurrence of a floating series stored in UTC with the
 series' digits leaves none, being at the series' own moment.
 
+### An occurrence named with no time zone
+
+Measured on 2026-12-31 and 2027-01-01, one run each, on invented records of a kind the web app does not write
+([#343](https://github.com/JonathanGodley/fastmail-mcp/issues/343)): a daily series from 13:00 to 14:00 in
+`Australia/Sydney`, the account's own zone, with one edited occurrence stored with
+`RECURRENCE-ID:20130206T130000` and `DTSTART;TZID=Australia/Sydney:20130206T150000`.
+
+- **The server's expansion** for that day held two blocks: the series' own, with `DTSTART:20130206T020000Z` and
+  `RECURRENCE-ID:20130206T020000Z`, and the edited one, with `DTSTART:20130206T040000Z` and
+  `RECURRENCE-ID:20130206T130000Z`, its name's digits as UTC.
+- **The web app** showed one event that day, at 15:00, as the series' 13:00 occurrence.
+- **"This event only"**, its start changed there from 15:00 to 17:00, stored it from 17:00 to 18:00 in Sydney
+  under `RECURRENCE-ID;TZID=Australia/Sydney:20130206T130000`, and raised `SEQUENCE` from 0 to 1 on both
+  blocks. The expansion then held ten blocks, one for each day.
+- **"This event only" on another occurrence**, in a second record of the same kind with its edited occurrence
+  named `RECURRENCE-ID:20130403T130000`: a new title for the one on 2 April added an edited block for that day
+  and rewrote the 3 April one's name to `RECURRENCE-ID;TZID=Australia/Sydney:20130403T130000`, its start and
+  end unchanged. `SEQUENCE` stayed 0 on every block.
+
+Four more records of that shape, each ten days from 13:00 to 14:00 with the third day's occurrence at 15:00
+under a name with no zone, every block titled alike and at `SEQUENCE:0`, were each changed on 2027-01-01. This is what
+the first change to each left; two were [split later that day](#this-and-all-future-occurrences):
+
+- **Delete, "This event only"**, on the occurrence so named, 8 May 2013, left one block: the series, with
+  `EXDATE;TZID=Australia/Sydney:20130508T130000` and `SEQUENCE:1`. The expansion then held nine blocks.
+- **"All occurrences"**, a new title, opened from the 4 June occurrence: both blocks had the title and
+  `SEQUENCE:1`, and the edited one, still at 15:00, was named
+  `RECURRENCE-ID;TZID=Australia/Sydney:20130605T130000`. The expansion held ten blocks.
+- **"This and all future occurrences"**, a new title from 2 July, the day before the one so named. The original
+  was left with one block, from 1 July, under its old title, with `RRULE:FREQ=DAILY;UNTIL=20130701T030000Z` and
+  `SEQUENCE:1`. A new record had the new title on two blocks, both at `SEQUENCE:0`: the series from 13:00 on
+  2 July, with `RRULE:FREQ=DAILY;UNTIL=20130710T030000Z`, and the edited one, still at 15:00, named
+  `RECURRENCE-ID;TZID=Australia/Sydney:20130703T130000`. Both records had a `RELATED-TO`. The seeded rule was
+  `FREQ=DAILY;COUNT=10`; that both ended on dates is
+  [not due to the name](#this-and-all-future-occurrences).
+- **"This event only" with a guest**, whose invented address is on both blocks: a new title for 3 September, the
+  day before the one so named, added a block for that day named in the zone, and renamed the other
+  `RECURRENCE-ID;TZID=Australia/Sydney:20130904T130000`, its title and 15:00 start unchanged. `SEQUENCE` stayed 0
+  on all three. A mail search some minutes later found no message; the occurrences had ended in 2013.
+
+Not measured: a delete of another occurrence, of the whole series or from one occurrence on; new times for the
+whole series, for another occurrence, or from one occurrence on; a split at the occurrence so named; a name
+whose digits are not the series' clock, are on a date the series excludes, or are a clock that is skipped that day; a
+series in UTC, or in another zone than the account's; mail to guests of occurrences still to come; an occurrence named so that itself
+starts in another zone, in UTC, on floating time or on a date.
+
 ### The stored time zone definition
 
 Measured on 2026-12-25: a weekly event with no end, starting at 9:00 on 11 January 2027, was made in
@@ -1130,7 +1176,21 @@ occurrence had been deleted, ends at 16:00 on 7 March, the day before, as a fore
 That the deletion is what made the difference is *inferred* from comparing it with the timed series
 above, which had none deleted.
 
-A counted series gets no `UNTIL`.
+**A counted series can keep a count or get an end date.** The two weekly ones in the table kept a count, and so
+did two fresh daily ones of eight, below; none is recorded as having had an edited or deleted occurrence. Three
+daily ones of ten, 13:00 in Sydney, each with one, got an `UNTIL` on both records. Each was split once on
+2027-01-01, with only the title changed. The 3 June and 6 May ones are the records of "All occurrences" and of the
+delete [described above](#an-occurrence-named-with-no-time-zone), split after that first change:
+
+| The series | Split from | The original's end | The new series' end |
+| --- | --- | --- | --- |
+| From 1 July 2013, the third day's edited and [named with no time zone](#an-occurrence-named-with-no-time-zone) | 2 July | `UNTIL=20130701T030000Z` | `UNTIL=20130710T030000Z` |
+| From 3 June 2013, the third day's edited and named in Sydney | 4 June | `UNTIL=20130603T030000Z` | `UNTIL=20130612T030000Z` |
+| From 6 May 2013, the third day's deleted | 10 May | `UNTIL=20130509T030000Z`, the `EXDATE` kept | `UNTIL=20130515T030000Z` |
+
+Each original ends at the start of the occurrence before the chosen one, and each new series at the last start the
+count gave. In the last two the form already showed "Last occurs on" when it opened. What decides between the two is
+not measured ([#365](https://github.com/JonathanGodley/fastmail-mcp/issues/365)).
 
 **An edit can change the zone, or turn all day on, from the chosen occurrence.** Two forever weekly
 Sydney series from 5 February 2027 were each split at 19 February, and each original ended at its own
