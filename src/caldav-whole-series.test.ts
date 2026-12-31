@@ -1084,12 +1084,12 @@ describe('update_calendar_event series: another time zone', () => {
       changed(own, { RECURRENCE: ny('RECURRENCE-ID', '20270211T090000'), DTSTART: ny('DTSTART', '20270211T093000'), DTEND: 'DURATION:PT2H' }),
     ]));
     assert.deepEqual(zones(data), [NEW_YORK]);
-    assert.equal(zone?.before, 'floating');
+    assert.equal(zone?.before, null);
     assert.match(text, /The series' time zone changed from none \(floating time\) to "America\/New_York"\./);
     // On the configured clock nothing is at another time, and the zone is still a change.
     const sydney = await rezone(record([floating, own], []), { ...NINE, timeZone: SYDNEY });
     assert.ok(sydney.blocks[0].includes(at('DTSTART', '20270107T090000')));
-    assert.deepEqual(sydney.zone, { before: 'floating', after: SYDNEY, from: '2027-01-07T09:00:00' });
+    assert.deepEqual(sydney.zone, { before: null, after: SYDNEY, from: '2027-01-07T09:00:00' });
   });
 
   it('with one of the two, says only how to read it', async () => {

@@ -1803,6 +1803,8 @@ interface SeriesShift {
   ruleEnd?: { before: string; after: string };
   move?: DateMove;
   zone?: ZoneChange;
+  /** The zone the series' end was stored in and is no longer, where its start had none and has none. */
+  endZone?: string;
   /** Each edited occurrence stored in another form than the series that moved with it, in the same zone, as in `ZoneChange.retimed`. */
   tookAlong?: Array<{ of: string; start: string }>;
   switched?: KindSwitch;
@@ -1823,10 +1825,10 @@ interface PastEnd {
   firstGone?: true;
 }
 
-/** A series' change of zone (#146), `FLOATING` standing for none. */
+/** A series' change of zone (#146), null standing for none, since a stored zone can have any name. */
 interface ZoneChange {
-  before: string;
-  after: string;
+  before: string | null;
+  after: string | null;
   /** The first start before, as a read shows it. */
   from: string;
   /** Each edited occurrence that starts at another time than it did: the one it stands for before the change, and its start after it, as reads show them. */
@@ -1849,8 +1851,8 @@ interface KindSwitch {
   edited?: Array<{ of: string; start: string }>;
   /** Those of them that now start at midnight, having had a start of their own, each on the series' new clock. */
   midnight?: Array<{ of: string; start: string }>;
-  /** The series' new zone, where it is not the configured one; `FLOATING` where it has none. */
-  zone?: string;
+  /** The series' new zone, where it is not the configured one; null where it has none. */
+  zone?: string | null;
   /** Those of them that now have another date than a listing showed, having had a start of their own. */
   redated?: Array<{ of: string; start: string }>;
   /** The rule's own that are on another date than a listing showed, or were moved by other days than the first; see `datesOffListing`. */
@@ -2947,7 +2949,7 @@ function planWholeSeries(
   };
 
   let next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(b)));
-  const zoneName = (d: DatePropertyFrame) => (d.frame === 'utc' ? 'UTC' : d.tzid ?? FLOATING);
+  const zoneName = (d: DatePropertyFrame) => (d.frame === 'utc' ? 'UTC' : d.tzid ?? null);
   let switched: KindSwitch | undefined;
   if (switches) {
     const to = newFrame.frame === 'date' ? 'all-day' : 'timed';
@@ -3020,6 +3022,7 @@ function planWholeSeries(
     const [was, is] = [shownStart(b, configuredZone), shownStart(next[i], configuredZone)];
     return was === is ? [] : [{ of: shownName(b, configuredZone), start: is }];
   });
+  const endZone = endsElsewhere && frame.frame === 'floating' ? zoneName(describeDateProperty(parseAllICalProperties(master, 'DTEND')[0])) : undefined;
   const newLengthMs = lengthMs ?? (switches ? lengthAsStored(block) : undefined);
   const { fewer, more } = moves && !isMoved && !rule ? describeDateMove(blocks.map(readable), next, true, configuredZone) : {};
   return {
@@ -3030,6 +3033,7 @@ function planWholeSeries(
       ...(newLengthMs === undefined ? {}
         : { length: { before: lengthInWords(blockTimes(measured)?.lengthMs ?? lengthAsStored(master)), after: lengthInWords(newLengthMs), ...(keepOwn ? { keepOwn } : {}) } }),
       ...(ruleEnd ? { ruleEnd } : {}),
+      ...(endZone ? { endZone } : {}),
       ...(!rezoned && retimed.length ? { tookAlong: retimed } : {}),
       ...(switched ? { switched } : {}),
       ...(fewer || more ? { recount: { ...(fewer ? { fewer } : {}), ...(more ? { more } : {}) } } : {}),
@@ -9753,9 +9757,9 @@ export function describeMoveEffects({ move, recount, ruleEnd, zone, tookAlong, s
 }
 
 /** A time zone as a result names it, `quote` marking one that has a name. */
-export const zoneInWords = (name: string, quote = '') => (name === FLOATING ? 'none (floating time)' : `${quote}${describeUntrustedAt(name, ZONE_ECHO_LIMIT)}${quote}`);
+export const zoneInWords = (name: string | null, quote = '') => (name === null ? 'none (floating time)' : `${quote}${describeUntrustedAt(name, ZONE_ECHO_LIMIT)}${quote}`);
 
-export const describeKind = ({ to, zone }: Pick<KindSwitch, 'to' | 'zone'>) => (zone === FLOATING ? `${to}, on floating time` : to);
+export const describeKind = ({ to, zone }: Pick<KindSwitch, 'to' | 'zone'>) => (zone === null ? `${to}, on floating time` : to);
 
 export const describeSharedStarts = (count: number) => (count === 1 ? '1 start now has' : `${count} starts now have`) + ' more than one occurrence';
 
@@ -9768,19 +9772,20 @@ const LISTED_OCCURRENCES = 20;
 
 /** A length, which a mistaken `end` can make days long, and a rule end the call did not name, each before and after; and what a move did beside. */
 function describeSeriesShift(shift: SeriesShift = {}, oneLeft: boolean): string {
-  const { length, ruleEnd, move, zone, switched, sharedStarts } = shift;
+  const { length, ruleEnd, move, zone, endZone, switched, sharedStarts } = shift;
   const from = zone?.from ?? switched?.from ?? move?.from;
   const newRule = move?.rule ?? switched?.rule;
   return [
     switched && `Every occurrence is now ${describeKind(switched)}${switched.byDefault ? ` and shown as ${switched.transparency}` : ''}.`,
     from && `The first start was ${from}.`,
     zone && `The series' time zone changed from ${zoneInWords(zone.before, '"')} to ${zoneInWords(zone.after, '"')}.`,
+    endZone && `The series' end was stored in time zone ${zoneInWords(endZone, '"')}, which was taken off.`,
     zone?.clock && `On the series' own clock the first start moved from ${zone.clock.before} to ${zone.clock.after}.`,
     newRule && `The repeat rule changed from ${newRule.before} to ${newRule.after}.`,
     length && (oneLeft ? `The event left runs for ${length.after}; the series' occurrences ran for ${length.before}.`
       : `The series' length changed from ${length.before} to ${length.after}.`),
     length?.keepOwn && `${describeOwnLengths(length.keepOwn)}.`,
-    switched?.midnight && `${counted(switched.midnight.length, 'edited occurrence')} now ${switched.midnight.length === 1 ? 'starts' : 'start'} at midnight${switched.zone && switched.zone !== FLOATING ? ` in time zone ${zoneInWords(switched.zone, '"')}` : ''}: ${describeStarts(switched.midnight)}.`,
+    switched?.midnight && `${counted(switched.midnight.length, 'edited occurrence')} now ${switched.midnight.length === 1 ? 'starts' : 'start'} at midnight${switched.zone ? ` in time zone ${zoneInWords(switched.zone, '"')}` : ''}: ${describeStarts(switched.midnight)}.`,
     switched?.redated && `${counted(switched.redated.length, 'edited occurrence')} ${switched.redated.length === 1 ? 'is' : 'are'} now on another date than list_calendar_events showed: ${describeStarts(switched.redated)}.`,
     sharedStarts && `${describeSharedStarts(sharedStarts)}.`,
     ruleEnd && `The end of the repeat rule moved from ${ruleEnd.before} to ${ruleEnd.after}.`,

@@ -64,3 +64,21 @@ describe('a series whose own start and end are in two zones', () => {
     assert.deepEqual(longer.sent.map(block => property(block, 'DURATION')), ['DURATION:PT2H', 'DURATION:PT2H', 'DURATION:PT3H']);
   });
 });
+
+describe('the zone a change to floating time names', () => {
+  it('is the one an end was stored in, where the start had none', async () => {
+    for (const [line, zone] of [[at('DTEND', '20270107T140000'), '"Australia/Sydney"'], ['DTEND:20270107T140000Z', '"UTC"']]) {
+      const { prompt, text, result } = await change([weekly('DTSTART:20270107T130000', line)], { series: true });
+      assert.equal(result.series?.zone, undefined);
+      assert.ok(text.includes(`The series' end was stored in time zone ${zone}, which was taken off.`), text);
+      assert.equal(prompt['3_time_zone'], `the end is stored in ${zone.slice(1, -1)}, which is taken off`);
+    }
+  });
+
+  it('is told from none by the stored form, also where it is named "floating"', async () => {
+    const odd = inZone('floating');
+    const { prompt, text } = await change([weekly(odd('DTSTART', '20270107T130000'), odd('DTEND', '20270107T140000'))], { series: true });
+    assert.ok(text.includes('The series\' time zone changed from "floating" to none (floating time).'), text);
+    assert.equal(prompt['3_time_zone'], 'floating, which becomes none (floating time)');
+  });
+});

@@ -887,7 +887,7 @@ describe('bulk and event details', () => {
     });
 
     it('states a new time zone and the edited occurrences it puts at another time', async () => {
-      const zone = { before: 'floating', after: 'America/New_York', from: '2026-01-15T12:00:00', retimed: [{ of: '2026-02-05T12:00:00', start: '2026-02-06T04:00:00' }],
+      const zone = { before: null, after: 'America/New_York', from: '2026-01-15T12:00:00', retimed: [{ of: '2026-02-05T12:00:00', start: '2026-02-06T04:00:00' }],
         keepStart: [{ of: '2026-02-12T12:00:00', start: '2026-02-12T15:00:00' }, { of: '2026-02-19T12:00:00', start: '2026-02-20' }] };
       const changed = await show('update', { series: true, timeZone: 'America/New_York' }, { series: { firstStart, zone } });
       assert.equal(changed['3_time_zone'], 'none (floating time), which becomes America/New_York');
@@ -903,11 +903,11 @@ describe('bulk and event details', () => {
     });
 
     it('states floating time in words, a move on the series\' own clock with it', async () => {
-      const zone = { before: 'UTC', after: 'floating', from: '2026-01-15T12:00:00', clock: { before: '2026-01-15T01:00:00', after: '2026-01-15T12:00:00' } };
+      const zone = { before: 'UTC', after: null, from: '2026-01-15T12:00:00', clock: { before: '2026-01-15T01:00:00', after: '2026-01-15T12:00:00' } };
       const changed = await show('update', { series: true, timeZone: 'floating' }, { series: { firstStart, zone } });
       assert.equal(changed['3_time_zone'], 'UTC, which becomes none (floating time)');
       assert.equal(changed['3_own_clock'], 'on the series\' own clock the first start moves from 2026-01-15T01:00:00 to 2026-01-15T12:00:00');
-      const switched = { to: 'timed' as const, from: '2026-01-15', transparency: 'busy', zone: 'floating' };
+      const switched = { to: 'timed' as const, from: '2026-01-15', transparency: 'busy', zone: null };
       assert.equal((await show('update', { series: true, timeZone: 'floating' }, { series: { firstStart, switched } }))['3_becomes'], 'every occurrence becomes timed, on floating time');
     });
 

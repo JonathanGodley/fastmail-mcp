@@ -289,14 +289,15 @@ const startWords = ({ falls, clock, zone }: SkippedStart, isOneOccurrence: boole
 /** What a write does to the repeat (#146): the rule it sets, and what it does away with. */
 function repeatFields(plan: WritePlan): Record<string, string | undefined> {
   const { series, repeats, unchanged, skippedStart } = plan;
-  const { switched, length, zone } = series ?? {};
+  const { switched, length, zone, endZone } = series ?? {};
   const { otherDates, retimed, tookAlong, keepStart, undeleted, extra, fewer, more, pastEnd } = describeMoveEffects(series ?? {});
   return {
     '3_becomes': switched && `${series?.from ? 'that occurrence and every later one become' : 'every occurrence becomes'} ${describeKind(switched)}`,
     '3_no_change': unchanged && `nothing will be written: ${shown(describeNoChange(unchanged), REFUSAL_MAX)}`,
     '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats ? repeatWords(repeats.rule, repeats.untilZone) : becomes(series?.move?.rule ?? switched?.rule),
     '3_starts': skippedStart && startWords(skippedStart, plan.occurrence !== undefined),
-    '3_time_zone': zone && becomes({ before: zoneInWords(zone.before), after: zoneInWords(zone.after) }),
+    '3_time_zone': zone ? becomes({ before: zoneInWords(zone.before), after: zoneInWords(zone.after) })
+      : endZone && `the end is stored in ${zoneInWords(endZone)}, which is taken off`,
     '3_own_clock': zone?.clock && `on the series' own clock the first start moves from ${zone.clock.before} to ${zone.clock.after}`,
     '3_length': length && [length.before === length.after ? length.after : becomes(length), length.keepOwn && describeOwnLengths(length.keepOwn)].filter(Boolean).join('; '),
     '3_free_busy': switched && `${switched.transparency}, for ${series?.from ? 'all of them' : 'every occurrence'}`,
