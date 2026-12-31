@@ -2760,7 +2760,7 @@ describe('buildAmbiguousEventNote', () => {
     // parameter, which is the half a caller has to be told or they look for a new one.
     // ADDRESSES, not "names": this very note is printed because an id NAMED two records, so
     // promising that a url "names exactly one" would contradict the list beside it.
-    assert.match(note, /which they accept wherever they accept an id and which addresses exactly one record\.$/);
+    assert.match(note, /which addresses exactly one record and which they accept wherever they accept an id, unless another record's id is that same url\.$/);
   });
 
   it('agrees in number when several other copies are named', () => {
@@ -2772,7 +2772,7 @@ describe('buildAmbiguousEventNote', () => {
     assert.match(note, /2 other records/);
     // Both spellings are asserted, on the two sides: a singular that never varies reads
     // correctly on the commonest case and wrongly on every other.
-    assert.doesNotMatch(note, /other record[^s]/);
+    assert.doesNotMatch(note, /\bother record[^s]/);
   });
 
   it('renders a calendar name in double quotes, so the echo can neutralise a quote in it', () => {

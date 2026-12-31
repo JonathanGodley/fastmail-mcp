@@ -2111,7 +2111,7 @@ describe('CalDAVCalendarClient event lookup', () => {
           // hunting for an override flag, the same failure the repeating refusal met.
           assert.match(
             err.message,
-            /Pass the `url` of the copy you mean as eventId instead — a resource url addresses exactly one record, and this tool accepts it wherever it accepts an id\./,
+            /Pass the `url` of the copy you mean as eventId instead — a resource url addresses exactly one record, and this tool accepts it wherever it accepts an id, unless another record's id is that same url\./,
             tool,
           );
           assert.match(err.message, /get_calendar_event still works on this id/, tool);

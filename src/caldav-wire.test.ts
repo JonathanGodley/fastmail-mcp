@@ -1526,6 +1526,28 @@ describe('the event tools use only a record that was asked for and is inside its
     });
   }
 
+  it('where two records share an id and a third\'s id is the url of the first, the refusal and the note say which url would be refused, and it is', async () => {
+    const [first, second] = [record(`${PERSONAL}first.ics`, 'plan@fm', 'First'), record(`${WORK}second.ics`, 'plan@fm', 'Second')];
+    const stored = { [PERSONAL]: [first], [WORK]: [second, record(`${WORK}third.ics`, first.href, 'Third')] };
+    const lookup = (id: string) => eachTool(id, () => eventSetup(stored, () => undefined));
+    const exception = 'unless another record\'s id is that same url.';
+
+    const shared = await lookup('plan@fm');
+    assert.deepEqual(shared.sent, NOTHING);
+    for (const { message } of Object.values(shared.writes)) {
+      assert.ok(message?.includes(`The copies are: "Personal" ("${first.href}"), "Work" ("${second.href}").`), message);
+      assert.ok(message!.includes(`this tool accepts it wherever it accepts an id, ${exception}`), message);
+    }
+    const { otherCopies, addressedByUrl, addressCollision } = shared.get.value!;
+    const note = buildAmbiguousEventNote(otherCopies, addressedByUrl, addressCollision);
+    assert.ok(note.endsWith(`which they accept wherever they accept an id, ${exception}`), note);
+
+    const byFirst = await lookup(first.href);
+    assert.deepEqual(byFirst.sent, NOTHING);
+    for (const { message } of Object.values(byFirst.writes)) assert.match(message!, /no event id reaches that record alone through this server/);
+    assert.deepEqual((await lookup(second.href)).sent, { delete: [`delete ${second.href}`], update: [`put ${second.href}`], respond: [`put ${second.href}`] });
+  });
+
   it('where a url is answered with its own record and one at another spelling, neither holding the url as its id, the writes act on its own and the read says so', async () => {
     const [passed, other] = [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), record(`${PERSONAL}t%40fm`, 'other@fm', 'Other')];
     const result = await eachTool(passed.href, () => eventSetup({ [PERSONAL]: [passed, other] }, (_r, read) => (read === 'url' ? answering(other, passed) : undefined)));

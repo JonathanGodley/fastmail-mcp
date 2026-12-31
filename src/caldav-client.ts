@@ -8202,7 +8202,7 @@ export function ambiguousEventIdError(
     + `in this account, and this server will not ${actionVerb(action)} one of them without being told which. `
     + `The copies are: ${describeEventCopies(copies)}. `
     + 'Pass the `url` of the copy you mean as eventId instead — a resource url addresses exactly '
-    + 'one record, and this tool accepts it wherever it accepts an id. '
+    + 'one record, and this tool accepts it wherever it accepts an id, unless another record\'s id is that same url. '
     + 'get_calendar_event still works on this id: it returns the first copy and lists the others.'
     // The count is account-wide; an unsearched collection may hold another copy (#136).
     + describeBrokenCollections(broken),

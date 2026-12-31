@@ -371,8 +371,8 @@ export function buildAmbiguousEventNote(
     + 'copy this server finds, not a chosen one, and its `url` field names that copy alone. The id '
     + `also names ${others}: ${listed}. `
     + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse an id that names more than one '
-    + 'record — pass the `url` of the copy you mean in place of the id, which they accept '
-    + 'wherever they accept an id and which addresses exactly one record.'
+    + 'record — pass the `url` of the copy you mean in place of the id, which addresses exactly '
+    + 'one record and which they accept wherever they accept an id, unless another record\'s id is that same url.'
   );
 }
 
