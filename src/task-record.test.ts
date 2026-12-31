@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTask, editTask, orderTasks, readTask, tickTask } from './task-record.js';
+import { buildTask, countBlocks, editTask, namesPeople, orderTasks, readTask, taskIdOf, tickTask } from './task-record.js';
 import type { NewTask, TaskChanges, TaskClock, TaskRow, TaskTick } from './task-record.js';
 import { validateCallerTimezone } from './coerce.js';
 import { recurrenceRuleLine } from './caldav-client.js';
@@ -132,6 +132,20 @@ describe('building a task', () => {
     assert.deepEqual([due, timeZone], [START, 'America/New_York']);
   });
 
+  it('takes a zone whose name holds a hyphen or an offset further in', () => {
+    for (const timeZone of ['America/Port-au-Prince', 'Etc/GMT+10']) assert.equal(rowOf(build({ due: START, timeZone }).data).timeZone, timeZone);
+  });
+
+  it('takes an end with no Z as a clock in the task\'s zone, whatever zone the host is in', () => {
+    // Read on the host's own clock, each of these is an instant in the second pass of the task zone's repeated hour.
+    for (const [timeZone, secondPass] of [[SYDNEY, '2036-04-05T16:30:00Z'], ['America/New_York', '2036-11-02T06:30:00Z']]) {
+      const instant = new Date(secondPass);
+      const until = new Date(instant.getTime() - instant.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+      const { recurrenceRule } = rowOf(build({ due: START, timeZone, recurrenceRule: weekly({ until }) }).data);
+      assert.deepEqual(recurrenceRule, { frequency: 'weekly', until });
+    }
+  });
+
   it('keeps a clock daylight saving skips, saying when it falls, and one it repeats', () => {
     assert.equal(build({ due: '2036-10-05T02:30:00' }).skipped,
       'Daylight saving skips 2036-10-05T02:30:00 in time zone "Australia/Sydney", so the task falls at 2036-10-05T03:30:00 there.');
@@ -202,6 +216,7 @@ describe('reading a task', () => {
     [[`DTSTART;TZID=Europe/Paris:${T9}`, DUE, ...OPEN], 'its time to begin is not its due, in the same time zone'],
     [[`DTSTART:${T9}`, DUE, ...OPEN], 'its time to begin is not its due, in the same time zone'],
     [['DTSTART:20360205', 'DUE;VALUE=DATE:20360206', ...OPEN], 'its time to begin is not its due, in the same time zone'],
+    [[`DTSTART:${T9}`, `DUE;VALUE=DATE:${T9}`, ...OPEN], 'its time to begin is not its due, in the same time zone'],
     [[...inSydney(T9), `RECURRENCE-ID;TZID=${SYDNEY}:${T9}`, ...OPEN], 'it is one changed occurrence of a repeating task, stored by itself'],
     [[...repeat('RRULE:FREQ=WEEKLY'), `EXDATE;TZID=${SYDNEY}:20360212T090000`], 'it has dates excluded from its repeats'],
     [repeat(`RDATE;TZID=${SYDNEY}:20360212T090000`), 'it has extra dates added to its repeats'],
@@ -266,6 +281,7 @@ describe('reading a task', () => {
     ['a part closed that was never opened', 'END:VTODO\nBEGIN:VTODO\nEND:VTODO', 'its record is damaged'],
     ['a part opened across a fold', DATED.replace('BEGIN:VTODO', 'BEG\r\n IN:VTODO'), 'its record is damaged'],
     ['a part closed across a fold', DATED.replace('END:VTODO', 'EN\r\n D:VTODO'), 'its record is damaged'],
+    ['a part opened and closed across folds', DATED.replace('BEGIN:VTODO', 'BEG\r\n IN:VTODO').replace('END:VTODO', 'EN\r\n D:VTODO'), 'its record is damaged'],
     ['a part opened on a line that goes on', DATED.replace('BEGIN:VTODO', 'BEGIN:VTODO\r\n X'), 'its record is damaged'],
     ['a part closed on a line that goes on', DATED.replace('END:VTODO', 'END:VTODO\n\tX'), 'its record is damaged'],
   ];
@@ -282,7 +298,36 @@ describe('reading a task', () => {
     const mixed = WEEKLY.replace('END:VCALENDAR', `BEGIN:VEVENT\r\nUID:task-1\r\nDTSTART;TZID=${SYDNEY}:20260101T090000\r\nEND:VEVENT\r\nEND:VCALENDAR`);
     const fault = 'its record also holds a calendar event';
     assert.equal(rowOf(mixed).outOfShape, fault);
+    assert.equal(rowOf(mixed.replaceAll('\r\n', '\n')).outOfShape, fault);
     for (const change of [() => tickTask(mixed, true, CLOCK), () => editTask(mixed, { title: 'New' }, CLOCK)]) assert.ok(messageOf(change).includes(fault));
+  });
+
+  it('counts a block opened across a fold, whichever line endings the record has', () => {
+    for (const eol of ['\r\n', '\n']) {
+      const data = ['BEGIN:VCALENDAR', 'BEG', ' IN:VEVENT', 'END:VEVENT', 'BEGIN:VTODO', 'END:VTODO', 'END:VCALENDAR'].join(eol);
+      assert.deepEqual([countBlocks(data, 'VEVENT'), countBlocks(data, 'VTODO')], [1, 1]);
+    }
+    assert.equal(countBlocks(undefined, 'VTODO'), 0);
+  });
+
+  it('gives the id of a readable task, and of one whose record is damaged', () => {
+    assert.equal(taskIdOf(TIMED), 'task-1');
+    // Cut short, with the ids of an event before the task and of an alarm inside it ahead of the task's own.
+    const damaged = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:event', 'END:VEVENT', 'BEGIN:VTODO', 'SUMMARY:Bins', 'BEGIN:VALARM', 'UID:alarm', 'END:VALARM'];
+    for (const eol of ['\r\n', '\n']) {
+      assert.equal(taskIdOf([...damaged, 'UID: task\\,1 '].join(eol)), 'task,1');
+      assert.equal(taskIdOf(damaged.join(eol)), undefined);
+    }
+  });
+
+  it('knows a task that names people, whichever line endings its record has', () => {
+    for (const eol of ['\r\n', '\n']) {
+      for (const line of ['ORGANIZER:mailto:sam@example.com', 'ATTENDEE:mailto:sam@example.com']) {
+        assert.equal(namesPeople(record([...HEAD, line, ...OPEN]).replaceAll('\r\n', eol)), true);
+      }
+      assert.equal(namesPeople(UNDATED.replaceAll('\r\n', eol)), false);
+    }
+    assert.equal(namesPeople(undefined), false);
   });
 });
 
@@ -312,6 +357,7 @@ describe('the order of tasks', () => {
     const rows = [{ id: '3', title: 'b' }, { id: '2', title: 'a' }, { id: '1', title: 'b' }, { id: '4' }, {}];
     assert.deepEqual(order(rows), [undefined, '4', '2', '1', '3']);
     assert.deepEqual(order([...rows].reverse()), [undefined, '4', '2', '1', '3']);
+    assert.deepEqual(order([{ id: 'titled', title: 'A' }, { id: 'untitled' }]), ['untitled', 'titled']);
     assert.deepEqual(orderTasks([{ id: 'x', status: 'open' }, { id: 'x', status: 'completed' }], SYDNEY).map(row => row.status), ['open', 'completed']);
   });
 });
@@ -353,6 +399,12 @@ describe('ticking a task', () => {
       kind: 'moved', due: { from: '2036-02-05T09:00:00', to: '2036-02-12T09:00:00' },
       data: record([...written(), ...inSydney('20360212T090000'), 'RRULE:FREQ=WEEKLY', ...OPEN], [...paris, ...sydney()]),
     });
+  });
+
+  it('moves one stored with line feeds alone the same way, and keeps them', () => {
+    const lineFeeds = (data: string) => data.replaceAll('\r\n', '\n');
+    const moved = tickTask(WEEKLY, true, CLOCK) as { data: string };
+    assert.deepEqual(tickTask(lineFeeds(WEEKLY), true, CLOCK), { ...moved, data: lineFeeds(moved.data) });
   });
 
   it('quotes a stored zone name that needs it', () => {
