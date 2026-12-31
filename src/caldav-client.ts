@@ -1853,6 +1853,8 @@ interface KindSwitch {
   midnight?: Array<{ of: string; start: string }>;
   /** The series' new zone, where it is not the configured one; null where it has none. */
   zone?: string | null;
+  /** How many edited occurrences keep their start and end as stored; `isWhole` where all of them stays so, `keepsFreeBusy` where that does. */
+  left?: { count: number; isWhole?: true; keepsFreeBusy?: true };
   /** Those of them that now have another date than a listing showed, having had a start of their own. */
   redated?: Array<{ of: string; start: string }>;
   /** The rule's own that are on another date than a listing showed, or were moved by other days than the first; see `datesOffListing`. */
@@ -2962,7 +2964,8 @@ function planWholeSeries(
     next = reset.map(r => r.data);
     const replaced = [...new Map(reset.flatMap(r => r.replaced).map(r => [describeReminder(r), r])).values()];
     const keptTimed = next.filter(isDayStoredAsClock).length;
-    const defaults = reminders ? {} : { defaultsFor: to, ...(keptTimed ? { keptTimed } : {}) };
+    const left = blocks.filter(isOwnTimed).length;
+    const defaults = reminders ? {} : { defaultsFor: to, ...(keptTimed ? { keptTimed } : {}), ...(left ? { keptOwn: left } : {}) };
     reminderChanges = { added: reminders ? reminders.map(specReminder) : [], removed: replaced, ...defaults };
     reminderOutcome = {
       removed: [...new Set(reset.flatMap(r => r.removed))], leftDefaults: reminders !== undefined && followsDefaultReminders(master), unsupportedKept: 0, of: 'series',
@@ -2992,6 +2995,7 @@ function planWholeSeries(
       ...(!isGiven && blocks.some((b, i) => !keepsOwn(i) && readTransparency(b) !== transparency) ? { byDefault: true } : {}),
       ...(edited.length ? { edited: shownAs(edited) } : {}), ...(midnight.length ? { midnight: midnight.map(({ of, clock }) => ({ of, start: clock })) } : {}),
       ...(isShownZone ? { zone: zoneName(newFrame) } : {}),
+      ...(left ? { left: { count: left, ...(isGiven ? {} : { keepsFreeBusy: true as const, ...(reminders ? {} : { isWhole: true as const }) }) } } : {}),
       ...(redated.length ? { redated: shownAs(redated) } : {}),
       ...(otherDates ? { otherDates: { ...otherDates, ...(isMoved ? { isMoved: true as const } : {}) } } : {}),
       ...(movedRule && !isMoved ? { rule: movedRule } : {}),
@@ -4239,6 +4243,8 @@ export interface ReminderChanges {
   defaultsFor?: KindSwitch['to'];
   /** How many edited occurrences of one made all-day are stored with a time, to which the server gives its timed defaults (read from the Cyrus source). */
   keptTimed?: number;
+  /** How many edited occurrences of one made timed are left as stored, their reminders with them. */
+  keptOwn?: number;
 }
 
 /** What a `reminders` write did, for the response (#200). */
@@ -4255,6 +4261,7 @@ export interface ReminderOutcome {
   replaced?: CalendarReminder[];
   defaultsFor?: KindSwitch['to'];
   keptTimed?: number;
+  keptOwn?: number;
 }
 
 /**
@@ -9761,6 +9768,9 @@ export const zoneInWords = (name: string | null, quote = '') => (name === null ?
 
 export const describeKind = ({ to, zone }: Pick<KindSwitch, 'to' | 'zone'>) => (zone === null ? `${to}, on floating time` : to);
 
+export const describeLeft = ({ left }: Pick<KindSwitch, 'left'>) => (left
+  ? `, except ${counted(left.count, 'edited occurrence')} ${left.isWhole ? 'left as stored' : 'whose start and end stay as stored'}` : '');
+
 export const describeSharedStarts = (count: number) => (count === 1 ? '1 start now has' : `${count} starts now have`) + ' more than one occurrence';
 
 /** Edited occurrences, each by the one it stood for, with where it now starts. */
@@ -9776,7 +9786,7 @@ function describeSeriesShift(shift: SeriesShift = {}, oneLeft: boolean): string 
   const from = zone?.from ?? switched?.from ?? move?.from;
   const newRule = move?.rule ?? switched?.rule;
   return [
-    switched && `Every occurrence is now ${describeKind(switched)}${switched.byDefault ? ` and shown as ${switched.transparency}` : ''}.`,
+    switched && `Every occurrence is now ${describeKind(switched)}${switched.byDefault ? ` and shown as ${switched.transparency}` : ''}${describeLeft(switched)}.`,
     from && `The first start was ${from}.`,
     zone && `The series' time zone changed from ${zoneInWords(zone.before, '"')} to ${zoneInWords(zone.after, '"')}.`,
     endZone && `The series' end was stored in time zone ${zoneInWords(endZone, '"')}, which was taken off.`,
@@ -9796,9 +9806,10 @@ function describeSeriesShift(shift: SeriesShift = {}, oneLeft: boolean): string 
 /** Longer than any reminder in words but for the stored text of one this server cannot write. */
 const REMINDER_ECHO_LIMIT = 120;
 
-export function describeDefaults({ defaultsFor, keptTimed }: Pick<ReminderChanges, 'defaultsFor' | 'keptTimed'>): string | undefined {
+export function describeDefaults({ defaultsFor, keptTimed, keptOwn }: Pick<ReminderChanges, 'defaultsFor' | 'keptTimed' | 'keptOwn'>): string | undefined {
   if (!defaultsFor) return undefined;
-  const but = keptTimed ? ` (for timed events on ${counted(keptTimed, 'edited occurrence')} stored with a time)` : '';
+  const but = keptTimed ? ` (for timed events on ${counted(keptTimed, 'edited occurrence')} stored with a time)`
+    : keptOwn ? ` (except ${counted(keptOwn, 'edited occurrence')}, which ${keptOwn === 1 ? 'keeps its' : 'keep their'} own)` : '';
   return `the calendar's default reminders for ${defaultsFor} events${but}`;
 }
 

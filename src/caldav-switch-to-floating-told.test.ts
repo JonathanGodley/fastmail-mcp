@@ -82,3 +82,32 @@ describe('the zone a change to floating time names', () => {
     assert.equal(prompt['3_time_zone'], 'floating, which becomes none (floating time)');
   });
 });
+
+describe('an all-day series made timed on floating time', () => {
+  const day = (name: string, date: string) => `${name};VALUE=DATE:${date}`;
+  const days = vevent(day('DTSTART', '20270107'), 'DURATION:P1D', 'RRULE:FREQ=DAILY', 'SUMMARY:Planning', 'SEQUENCE:3', 'TRANSP:TRANSPARENT');
+  const timed = (date: string) => own(day('RECURRENCE-ID', date), at('DTSTART', `${date}T100000`), at('DTEND', `${date}T110000`), 'TRANSP:TRANSPARENT');
+  const nine = { series: true, start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' };
+
+  it('says how many timed occurrences are left as stored, their reminders and free/busy with them', async () => {
+    const one = await change([days, timed('20270109')], nine);
+    assert.ok(one.text.includes('Every occurrence is now timed, on floating time and shown as busy, except 1 edited occurrence left as stored.'), one.text);
+    assert.ok(one.text.includes('Every occurrence now has the calendar\'s default reminders for timed events (except 1 edited occurrence, which keeps its own).'), one.text);
+    assert.equal(one.prompt['3_becomes'], 'every occurrence becomes timed, on floating time, except 1 edited occurrence left as stored');
+    assert.equal(one.prompt['3_free_busy'], 'busy, for every occurrence but those left as stored');
+    assert.equal(one.prompt['5_reminders_added'], 'the calendar\'s default reminders for timed events (except 1 edited occurrence, which keeps its own)');
+    assert.match((await change([days, timed('20270109'), timed('20270111')], nine)).text, /except 2 edited occurrences, which keep their own\)/);
+  });
+
+  it('says so of what was passed for every occurrence no longer', async () => {
+    const { text, prompt } = await change([days, timed('20270109')], { ...nine, transparency: 'free', reminders: [{ amount: 10, unit: 'minutes' }] });
+    assert.ok(text.includes('Every occurrence is now timed, on floating time, except 1 edited occurrence whose start and end stay as stored.'), text);
+    assert.equal(prompt['3_free_busy'], 'free, for every occurrence');
+  });
+
+  it('says nothing of it where none is left', async () => {
+    const { text, prompt } = await change([days], nine);
+    assert.doesNotMatch(text, /except/);
+    assert.equal(prompt['3_free_busy'], 'busy, for every occurrence');
+  });
+});
