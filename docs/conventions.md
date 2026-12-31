@@ -253,7 +253,7 @@ other hit goes into `CalendarObjectLookup.unreadable`, and update and delete ref
 result, so an unreadable hit never counts toward the ambiguity or the url collision; the
 handlers' argument checks, the eventId's own checks (its type, emptiness and unsendable
 characters) and any request that fails come before it. The refusal offers a handle only where
-one reaches a readable record: a readable copy's url where nothing came back for the id's url
+one reaches a readable record: a readable copy's url where no record came back for the id's url
 form, since passing a url makes the UID query ask for that url instead; or, where the caller's
 url addressed a record read whole, that record's own UID if it reaches it alone. Where the
 record at the caller's url is itself the unreadable one, no other record is a way to it, and
@@ -266,8 +266,29 @@ UID) as a record it could not use as this event: in `unreadableCopies` beside an
 an error where there is none, since "not found" would deny a record that is there. The wording
 claims neither that the data was unreadable nor that the record is an event, because the hits
 include a record read whole without an etag and a task. A hit's url is given only where it lies
-under the calendar it was read from: the server chooses a response's href, and nothing compares
-it with the request.
+under the calendar it was read from, since the server chooses a response's href.
+
+**A match came under an address its read asked for, inside the calendar read** (#347). The writes
+go to the address the server's answer gave, so the lookup compares that address with the ones
+asked for (the caller's url, or the addresses that calendar's own id query named) and with the
+calendar's. A record that would be a match and fails either test is **misdirected**. It joins
+`CalendarObjectLookup.unreadable`, and differs there from a hit that is not whole:
+
+- It counts even where another read returned the same address whole, because an answer that names a
+  wrong address cannot be trusted about what that calendar holds. Nor does it count as a whole
+  read of that address. It is one entry for each calendar and address.
+- `get_calendar_event` names every one, with `misdirected: true`: none of the exceptions above
+  applies to it.
+- It is not the record at the caller's url, so it does not by itself hold back a handle. The
+  addressed record's own UID is offered only where a lookup by it would meet no misdirected record.
+- It lacks nothing, so each message gives it a sentence and retry advice of its own.
+- The refusal, too, gives its url only where that is inside the calendar read.
+
+Addresses are compared by `addressComparisonKey`, segment by segment after decoding, here and where
+a record is read again or a series expanded; the task tools use the same key. A server that answers
+under an alias or a redirected address makes that record unusable, which has not been seen from
+Fastmail. The writes have no address check of their own: each takes its address from a match, or
+from the address this server built for a record it has just created.
 
 **Addressing a record is not naming it.** Both forms of `eventId` are always tried, so a
 record whose UID literally spells another record's resource `url` puts two records in one
@@ -283,8 +304,8 @@ or destroy an event never shown under that id. That holds even when the addresse
 UID is the same url: two rows then list one id. `addressCollisionError` refuses, names both
 records' urls, and quotes the addressed record's own UID where that UID reaches it alone; the
 other record's url reaches that one. Where it does not (the url itself, a UID that is another
-resource's url, a UID another record also holds, or a UID whose query hands back a hit that is
-not whole (#239), each of which a refusal would then refuse in turn), the refusal offers no id
+resource's url, a UID another record also holds, or a UID whose lookup hands back a hit that is
+not whole (#239) or misdirected (#347), each of which a refusal would then refuse in turn), the refusal offers no id
 rather than one that loops. An addressed record with no
 UID never reaches this refusal: it is not whole, so the writes refuse it first. The url is
 therefore not an escape hatch in this one case, and saying "pass the url" would send the
