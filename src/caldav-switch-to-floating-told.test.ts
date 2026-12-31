@@ -178,6 +178,44 @@ describe('the zone a change to floating time names', () => {
   });
 });
 
+describe('a series put on floating time whose repeat goes in the same call', () => {
+  const alone = { series: true, clearFields: ['recurrenceRule'] };
+  const hour = { start: '2027-01-07T13:00:00', end: '2027-01-07T14:00:00' };
+  const endZoned = weekly('DTSTART:20270107T130000', at('DTEND', '20270107T140000'));
+  const startZoned = weekly(at('DTSTART', '20270107T130000'), 'DTEND:20270107T140000');
+
+  it('has the zone its end alone was stored in named, and no change of length', async () => {
+    for (const times of [{}, hour]) {
+      const { sent, result, text, prompt } = await change([endZoned], { ...alone, ...times });
+      assert.deepEqual(['DTSTART', 'DTEND', 'RRULE'].map(name => property(sent[0], name)), ['DTSTART:20270107T130000', 'DTEND:20270107T140000', undefined]);
+      assert.equal(result.series?.length, undefined);
+      assert.ok(text.includes('The series\' end was stored in time zone "Australia/Sydney", which was taken off.'), text);
+      assert.equal(prompt['3_time_zone'], 'the end is stored in Australia/Sydney, which is taken off');
+      assert.equal(prompt['3_length'], undefined);
+    }
+  });
+
+  it('has its length measured by its clocks where its start alone had a zone too', async () => {
+    for (const times of [{}, hour]) {
+      const { result, prompt } = await change([startZoned], { ...alone, ...times });
+      assert.equal(result.series?.length, undefined);
+      assert.equal(prompt['3_length'], undefined);
+    }
+    for (const series of [endZoned, startZoned]) {
+      const { result } = await change([series], { ...alone, ...hour, end: '2027-01-07T15:00:00' });
+      assert.deepEqual(result.series?.length, { before: '1 hour', after: '2 hours' });
+    }
+  });
+
+  it('is not refused for an edited occurrence that goes with the repeat, nor said to free its end', async () => {
+    for (const end of [tokyo('DTEND', '20270114T140000'), at('DTEND', '20270114T143000')]) {
+      const { sent, result } = await change([endZoned, own('RECURRENCE-ID:20270114T130000', 'DTSTART:20270114T130000', end)], alone);
+      assert.equal(sent.length, 1);
+      assert.deepEqual(result.series?.endZone, { name: 'Australia/Sydney' });
+    }
+  });
+});
+
 describe('an all-day series made timed on floating time', () => {
   const day = (name: string, date: string) => `${name};VALUE=DATE:${date}`;
   const days = vevent(day('DTSTART', '20270107'), 'DURATION:P1D', 'RRULE:FREQ=DAILY', 'SUMMARY:Planning', 'SEQUENCE:3', 'TRANSP:TRANSPARENT');

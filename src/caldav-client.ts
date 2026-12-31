@@ -2776,7 +2776,7 @@ function planWholeSeries(
   const isUnknownZone = losesZone && isTimeInUnknownZone(parseAllICalProperties(master, 'DTSTART')[0]);
   /** A block as its times can be read, where the zone taken off is one this server cannot resolve. */
   const readable = (b: string) => (isUnknownZone ? byDigitsOf(b, frame) : b);
-  const endsElsewhere = givesTimes && !endsRepeat && asksFloating(fields.timeZone) && !startsOnADate(master) && hasTwoZones(master);
+  const endsElsewhere = asksFloating(fields.timeZone) && !startsOnADate(master) && hasTwoZones(master);
   const endsUnplaced = endsElsewhere && hasUnplacedSide(master);
   const measured = endsUnplaced ? byClocksOf(master) : readable(master);
   // A new length goes to the occurrences that really ran as long as the series; where the call keeps its clocks, they are the length.
@@ -3075,7 +3075,7 @@ function planWholeSeries(
     return was === is ? [] : [{ of: shownName(b, configuredZone), start: is }];
   });
   const endZoneName = endsElsewhere && frame.frame === 'floating' ? zoneName(describeDateProperty(parseAllICalProperties(master, 'DTEND')[0])) : null;
-  const endsFreed = overrides.filter(losesEndZone).length;
+  const endsFreed = endsRepeat ? 0 : overrides.filter(losesEndZone).length;
   const newLengthMs = lengthMs ?? (switches ? lengthAsStored(block) : undefined);
   const { fewer, more } = moves && !isMoved && !rule ? describeDateMove(blocks.map(readable), next, true, configuredZone) : {};
   return {
