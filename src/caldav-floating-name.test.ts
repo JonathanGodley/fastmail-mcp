@@ -370,6 +370,16 @@ it('a series stored in a malformed form, with an extra date and no such name, is
   assert.equal(writes.length, 0);
 });
 
+/** A reminder with its END line folded, which a write refuses. */
+const FOLDED_END = ['BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT5M', 'END:VAL', ' ARM'];
+
+it('an occurrence named with no time zone fails no listing where its reminder\'s END line is folded', async () => {
+  const rows = async (...blocks: string[][]) => listed(serve(blocks), '2013-02-06').catch(String);
+  const own = [NAMED, '2013-02-06T15:00:00', 'Offsite', undefined];
+  assert.deepEqual(await rows(SERIES, inserted(EDITED, ...FOLDED_END)), [[NAMED, NAMED, 'Planning', undefined], own]);
+  assert.deepEqual(await rows(inserted(SERIES, ...FOLDED_END), EDITED), [own]);
+});
+
 it('a delete from one occurrence on that is confirmed says nothing of a failure', async () => {
   const { from } = await serve().client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: NAMED });
   assert.deepEqual([from !== undefined, 'failure' in from!], [true, false]);

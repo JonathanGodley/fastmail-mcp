@@ -472,19 +472,24 @@ function markerLine(text: string): string | null {
  * logical-to-physical mapping. A property whose text merely CONTAINS a marker is unaffected.
  */
 function refuseFoldedComponentMarkers(lines: string[]): void {
+  if (hasFoldedComponentMarker(lines)) {
+    // Worded generically: a resource with no VTIMEZONE at all can trip this.
+    throw new InvalidInputError(
+      'Stored calendar resource has a component boundary hidden behind a folded line.'
+    );
+  }
+}
+
+function hasFoldedComponentMarker(lines: string[]): boolean {
   for (let i = 0; i < lines.length; i++) {
     if (isFoldedContinuation(lines[i])) continue; // only ever reached as part of the group below
     let j = i + 1;
     while (j < lines.length && isFoldedContinuation(lines[j])) j++;
     if (j === i + 1) continue; // this logical line was never folded
     const logical = lines[i] + lines.slice(i + 1, j).map(l => l.slice(1)).join('');
-    if (/^(BEGIN|END):/i.test(logical)) {
-      // Worded generically: a resource with no VTIMEZONE at all can trip this.
-      throw new InvalidInputError(
-        'Stored calendar resource has a component boundary hidden behind a folded line.'
-      );
-    }
+    if (/^(BEGIN|END):/i.test(logical)) return true;
   }
+  return false;
 }
 
 /**
@@ -1127,6 +1132,8 @@ function onSeriesClock(record: string, configuredZone: string): ClockReading {
   const read = entries.flatMap(({ at, start, name: given }) => {
     const digits = floatingName(blocks[at]);
     if (digits === undefined || given === undefined || start === undefined) return [];
+    // Its name cannot be replaced.
+    if (hasFoldedComponentMarker(blocks[at].split(/\r?\n/))) return [];
     const own = describeDateProperty(parseAllICalProperties(blocks[at], 'DTSTART')[0]);
     if (own.frame !== 'zoned' || !zoneNamesEqual(own.tzid!, zone)) return [];
     const is = resolveCalendarInstantMs(wallClockIso(digits), zone);
