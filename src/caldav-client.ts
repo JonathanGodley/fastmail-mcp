@@ -2764,7 +2764,7 @@ function planWholeSeries(
   // No time passes between a clock with no zone and a moment.
   const endsUnplaced = endsElsewhere && ['DTSTART', 'DTEND'].some(name => parseAllICalProperties(master, name).some(line => describeDateProperty(line).frame === 'floating'));
   const measured = endsUnplaced ? byClocksOf(master) : readable(master);
-  // The clocks of a start and an end in two zones, where the call keeps them, are another length than the time that passes, which is the one a new length is given to.
+  // A new length goes to the occurrences that really ran as long as the series; where the call keeps its clocks, they are the length.
   const goesByClocks = endsUnplaced || (endsElsewhere && sameLength(byClocksOf(master), block));
   const isAsLong = (a: string, b: string) => (goesByClocks ? sameLength(byClocksOf(a), byClocksOf(b)) : sameLength(readable(a), readable(b)));
   /** The clock a listing shows a time stored in UTC at. */
@@ -2896,7 +2896,7 @@ function planWholeSeries(
       : refuse(`the edited occurrence of ${shownName(edited, configuredZone)} ends after the year 9999. Change that occurrence first, passing both start and end`);
   };
   const isOnSeriesClock = (edited: string) => onOneClock(describeDateProperty(startLineOf(edited) ?? 'DTSTART:'), frame);
-  /** Whether an edited occurrence's start and name are both written at the later clock of an hour the series' zone skips. The web app moves such a start with the series (measured, docs/fastmail-action-availability.md, "Editing a whole series"). */
+  /** Whether an edited occurrence's start and name are both written at the later clock of an hour the series' zone skips. */
   const isNamedLate = (edited: string) => {
     const nameLine = parseAllICalProperties(edited, 'RECURRENCE-ID')[0];
     return isOnSeriesClock(edited) && nameLine !== undefined && onOneClock(describeDateProperty(nameLine), frame)
@@ -2923,7 +2923,6 @@ function planWholeSeries(
     refuseTwoZones(edited, 'An edited occurrence of this event', `Take the time zone off the occurrence of ${shownName(edited, configuredZone)} first, ${FREEING}`);
     return false;
   };
-  /** That occurrence with its clocks as its length. */
   const withoutEndZone = (edited: string) => {
     const lengthMs = blockTimes(byClocksOf(edited))?.lengthMs;
     if (lengthMs === undefined) throw unreadOwnTime(edited);
