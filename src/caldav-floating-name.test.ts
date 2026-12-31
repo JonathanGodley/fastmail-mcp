@@ -288,6 +288,13 @@ describe('a name that is not one with no time zone at the series\' clock', () =>
   });
 });
 
+it('an occurrence the server lists at another start than the record has is not taken for the one so named', async () => {
+  const anHourOn: Shows = (...asked) => on(DAYS)(...asked).map(block => block.map(line => line.replace(/^(DTSTART|DTEND):20130206T0([45])/, (_, name, hour) => `${name}:20130206T0${Number(hour) + 1}`)));
+  const server = () => serve([SERIES, EDITED], 204, undefined, anHourOn);
+  assert.deepEqual((await listed(server(), '2013-02-06')).map(([, start]) => start), [NAMED, '2013-02-06T16:00:00']);
+  await assert.rejects(server().client.getCalendarEventById(UID, NAMED), /the calendar server does not list it/);
+});
+
 describe('an occurrence named with no time zone, where the series\' clock is that of UTC', () => {
   const inZone = (zone: string, ...blocks: string[][]) => blocks.map(block => block.map(line => line.replace(`TZID=${SYDNEY}`, `TZID=${zone}`)));
   const under = async <T>(zone: string, call: () => Promise<T>) => {
