@@ -345,6 +345,8 @@ describe('a whole series put on floating time', () => {
     assert.equal(await refusesAll([series(newYork('DTSTART', '20270107T150000'), 'FREQ=WEEKLY')], { start: '2027-01-08T07:00:00', end: '2027-01-08T08:00:00' }),
       '"Planning" is a repeating event, but all of it cannot be changed here in one call: its first occurrence starts at 2027-01-08T07:00:00, which is 2027-01-07T15:00:00 on the clock of "America/New_York", and the start passed is on another date than that. '
       + 'To put the series on floating time where it is, pass that clock time as start, or neither start nor end; to move every occurrence by those days too, pass moveSeriesTo: true as well; to change one occurrence, pass occurrence instead of series. Nothing was changed.');
+    assert.match(await refusesAll([series(utc('DTSTART', '20270107T200000'), 'FREQ=WEEKLY')], { start: '2027-01-08T07:00:00', end: '2027-01-08T08:00:00' }),
+      /: its first occurrence starts at 2027-01-08T07:00:00, which is 2027-01-07T20:00:00 on the clock of UTC, and the start passed is on another date than that\. /);
   });
 
   it('is one event at the same clock where the call stops it repeating (M19)', async () => {
@@ -386,6 +388,13 @@ describe('one occurrence and every later one put on floating time', () => {
       ['DTSTART:20270128T130000', HOUR, 'RRULE:FREQ=WEEKLY;UNTIL=20270318T235959Z', 'EXDATE:20270304T130000', 'SEQUENCE:3'],
       ['RECURRENCE-ID:20270204T130000', 'DTSTART:20270204T150000', HOUR, 'SEQUENCE:3'], ['RECURRENCE-ID:20270211T130000', tokyo('DTSTART', '20270211T130000'), HOUR, 'SEQUENCE:3'],
     ]);
+  });
+
+  it('says what became of the zone, and of the occurrence named only once', async () => {
+    const { text } = await split([series('FREQ=WEEKLY'), own(at('RECURRENCE-ID', '20270128T130000'), tokyo('DTSTART', '20270128T150000')), own(at('RECURRENCE-ID', '20270204T130000'), tokyo('DTSTART', '20270204T150000'))]);
+    assert.match(text, /time zone changed from "Australia\/Sydney" to none \(floating time\)\./);
+    assert.equal(text.match(/2027-01-28T17:00:00/g)?.length ?? 0, 0, text);
+    assert.match(text, /1 edited occurrence keeps its own start, which is not in the series' old time zone: the one of 2027-02-04T13:00:00 at 2027-02-04T17:00:00\./);
   });
 
   it('starts at the clock given, on another date too', async () => {

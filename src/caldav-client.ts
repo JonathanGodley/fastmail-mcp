@@ -3285,7 +3285,7 @@ function toldOfFirst(
   const hasNow = Object.keys(now).length > 0;
 
   // What is told of that one is not told again of the series.
-  const others = <K extends string>(of: Partial<Record<K, Array<{ of: string; start: string }>>>, ...keys: K[]) => (now.start === undefined ? {}
+  const others = <K extends string>(of: Partial<Record<K, Array<{ of: string; start: string }>>>, ...keys: K[]) => (now.start === undefined && !keepsStart ? {}
     : Object.fromEntries(keys.map((key) => { const list = of[key]?.filter(one => one.of !== shownName(was, configuredZone)); return [key, list?.length ? list : undefined]; })));
   const { zone, switched, length } = shift;
   const keepOwn = (length?.keepOwn ?? 0) - (losesLength && !sameLength(was, series) ? 1 : 0);
@@ -3294,7 +3294,7 @@ function toldOfFirst(
     shift: {
       ...shift,
       ...(length ? { length: { before: length.before, after: length.after, ...(keepOwn > 0 ? { keepOwn } : {}) } } : {}),
-      ...(zone ? { zone: { ...zone, ...others(zone, 'retimed') } } : {}),
+      ...(zone ? { zone: { ...zone, ...others(zone, 'retimed', 'keepStart') } } : {}),
       ...(switched ? { switched: { ...switched, ...others(switched, 'edited', 'midnight', 'redated') } } : {}),
     },
   };
