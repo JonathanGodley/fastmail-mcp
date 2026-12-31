@@ -18,7 +18,7 @@ const SERIES = vevent(at('DTSTART', '20130204T130000'), at('DTEND', '20130204T14
 const EDITED = vevent('RECURRENCE-ID:20130206T130000', at('DTSTART', '20130206T150000'), at('DTEND', '20130206T160000'), 'SUMMARY:Offsite', 'SEQUENCE:0');
 const NAMED = '2013-02-06T13:00:00';
 
-/** A server over one record of a series that occurs on `days`, read through the calendar library, which writes land in as `stores` has them. */
+/** A server over one record, read through the calendar library; a write lands in it as `stores` gives it. */
 function serve(blocks: string[][] = [SERIES, EDITED], status = 204, stores = (data: string) => data, days = DAYS) {
   const held = { href: EVENT_URL, data: record(blocks), etag: '"v0"' };
   const objects = [held];
@@ -76,11 +76,9 @@ describe('an edited occurrence named with no time zone, in a series that has one
   });
 });
 
-/** The same occurrence named in the series' zone. */
 const TWIN = EDITED.map(line => line.replace('RECURRENCE-ID:', `RECURRENCE-ID;TZID=${SYDNEY}:`));
 const NEXT = '2013-02-07T13:00:00';
 const HOUR_LATER = { start: '2013-02-06T17:00:00', end: '2013-02-06T18:00:00' };
-/** What a server stores that keeps no time zone on a name. */
 const withoutNameZones = (data: string) => data.replace(/^RECURRENCE-ID;TZID=[^:]+:/gm, 'RECURRENCE-ID:');
 type Call = (client: Server['client']) => Promise<object>;
 const update = (fields: UpdateEventFields, dryRun = false): Call => client => client.updateCalendarEvent(UID, fields, { dryRun });

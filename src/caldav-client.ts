@@ -1099,9 +1099,8 @@ interface ClockReading { data: string; names: ClockName[] }
  * Read an edited occurrence's name that has no time zone, in a series that has one, as the web app does: on
  * the series' clock (measured, docs/fastmail-action-availability.md, "An occurrence named with no time zone").
  * The server's expansion gives that name as its digits in UTC, and the series' own occurrence beside it.
- * Any other such name stays as stored, not having been measured, and so does one where another edited
- * occurrence has either moment: the expansion then does not say which of the two is which, and one that
- * starts at the occurrence's own moment would leave the expansion once the name is written in the zone.
+ * Any other such name stays as stored, not having been measured, as does one where another edited occurrence
+ * has either moment: the two could not be told apart, or writing the name in the zone would hide the other.
  */
 function onSeriesClock(record: string, configuredZone: string): ClockReading {
   const asStored: ClockReading = { data: record, names: [] };
@@ -1158,7 +1157,7 @@ function withClockNames(answer: string[], names: ClockName[]): string[] {
   });
 }
 
-/** `match` with its record as `onSeriesClock` reads it, for a call on part of the series or all of it. */
+/** `match` with its record as `onSeriesClock` reads it. */
 function matchOnSeriesClock(match: CalendarObjectMatch): CalendarObjectMatch {
   const { data } = match.object;
   if (typeof data !== 'string') return match;
@@ -1166,10 +1165,9 @@ function matchOnSeriesClock(match: CalendarObjectMatch): CalendarObjectMatch {
   return read === data ? match : { ...match, object: { ...match.object, data: read }, asHeld: data };
 }
 
-/** A record as `onSeriesClock` reads it. One read back after a write is judged so too: the server may store a name as it was before. */
+/** A record as `onSeriesClock` reads it. One read back after a write is judged so too: the server may have kept a name with no zone. */
 const readOnSeriesClock = (record: string): string => onSeriesClock(record, resolveUsableTimezone(getDefaultTimezone())).data;
 
-/** The record a match was read as, before `matchOnSeriesClock`. */
 const recordAsHeld = ({ object, asHeld }: CalendarObjectMatch): string => asHeld ?? object.data ?? '';
 
 /** A block of the server's expansion that is the series' own, though that occurrence is stored elsewhere as an edited one. */
