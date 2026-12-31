@@ -7,7 +7,9 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CalDAVCalendarClient, SeriesWriteError, readCalendarObjects } from './caldav-client.js';
-import { setDefaultTimezone } from './email-formatter.js';
+import { approvalPreview } from './approval-preview.js';
+import type { PreviewSources } from './approval-preview.js';
+import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { buildUnusableCopiesNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
 import { readTask } from './task-record.js';
 import { completeTaskTool, createTaskTool, deleteTaskTool, updateTaskTool } from './task-tools.js';
@@ -1723,6 +1725,49 @@ describe('the event tools use only a record that was asked for and is inside its
     const result = await eachTool(url, () => eventSetup({ [PERSONAL]: [met] }, (_r, read) => (read === 'url' ? answering(passed, met) : undefined)));
     assert.deepEqual(result.sent, NOTHING);
     assert.deepEqual([result.get.value?.event.title, result.get.value?.otherCopies], ['Passed', [{ calendar: 'Personal', url: respelled }]]);
+  });
+
+  describe('an approval preview', () => {
+    let zoneBefore: string | undefined;
+    before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone('Australia/Sydney'); });
+    after(() => setDefaultTimezone(zoneBefore));
+
+    const elsewhere = (href: string): FakeResource => {
+      const answered = record(href, 'asked@fm', 'Elsewhere');
+      return { ...answered, data: answered.data.replaceAll('20360401', '20360507') };
+    };
+    const misdirected = elsewhere(`${PERSONAL}elsewhere.ics`);
+    const previewOf = async (tool: string, input: Record<string, unknown>, { client }: ReturnType<typeof eventSetup>) => {
+      const [item] = await approvalPreview({ tool, input: JSON.stringify(input) }, { calendar: () => client } as unknown as PreviewSources);
+      return JSON.parse(item.text).hookSpecificOutput.updatedInput as Record<string, unknown>;
+    };
+    const ofMisdirected = (fields: Record<string, unknown>) => ['Elsewhere', '2036-05-07', 'elsewhere.ics'].filter(value => JSON.stringify(fields).includes(value));
+
+    for (const [tool, args, titleField] of [
+      ['update_calendar_event', { transparency: 'free' }, '1_change'],
+      ['delete_calendar_event', {}, '1_delete'],
+      ['respond_to_calendar_event', { response: 'accepted' }, '1_answer'],
+    ] as const) {
+      for (const [by, eventId] of [['id', 'asked@fm'], ['url', ASKED]] as const) {
+        const input = { eventId, ...args };
+        const stored = { [PERSONAL]: [record(ASKED, 'asked@fm', 'Asked')] };
+
+        it(`of ${tool} says the lookup failed where the read by ${by} gave a misdirected record alone`, async () => {
+          const fields = await previewOf(tool, input, eventSetup(stored,
+            ({ kind }, read) => (kind === 'multiget' && read === by ? answering(misdirected) : undefined)));
+          assert.deepEqual(ofMisdirected(fields), []);
+          assert.deepEqual(fields, { '1_lookup_failed': 'Could not look this up, so nothing here says what it affects.', ...input });
+        });
+
+        it(`of ${tool} shows the usable event where the read by ${by} gave a misdirected record before it`, async () => {
+          const fields = await previewOf(tool, input, eventSetup(stored,
+            ({ kind }, read) => (kind === 'multiget' && read === by ? answering(misdirected, stored[PERSONAL][0]) : undefined)));
+          assert.deepEqual(ofMisdirected(fields), []);
+          assert.equal(fields[titleField], 'Asked');
+          assert.match(String(fields['2_when']), /^2036-04-01T/);
+        });
+      }
+    }
   });
 
   for (const [name, twin] of [['x%FF.ics', 'x%25FF.ics'], ['s@fm', 's%40fm']]) {
