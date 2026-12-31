@@ -1114,8 +1114,9 @@ function onSeriesClock(record: string, configuredZone: string): ClockReading {
 
   const entries = editedEntries(blocks);
   const read = entries.flatMap(({ at, start, name: given }) => {
-    const startLine = parseAllICalProperties(blocks[at], 'DTSTART')[0];
-    if (!isNamedOnFloating(blocks[at]) || given === undefined || start === undefined || !['zoned', 'utc'].includes(describeDateProperty(startLine).frame)) return [];
+    if (!isNamedOnFloating(blocks[at]) || given === undefined || start === undefined) return [];
+    const own = describeDateProperty(parseAllICalProperties(blocks[at], 'DTSTART')[0]);
+    if (own.frame !== 'zoned' || !zoneNamesEqual(own.tzid!, zone)) return [];
     const digits = lineValue(nameOf(blocks[at]));
     const is = resolveCalendarInstantMs(wallClockIso(digits), zone);
     const isTaken = entries.some(other => other.at !== at && (other.name === is || other.name === given || (given !== is && other.start === given)));

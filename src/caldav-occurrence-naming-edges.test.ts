@@ -98,6 +98,9 @@ describe('which occurrence an edited one stands for', () => {
     for (const clock of ['20270211T100000', '20270212T090000']) {
       await refused(serve([SERIES, edited(`RECURRENCE-ID:${clock}`, at('DTSTART', '20270211T093000'))]), c => c.getCalendarEventById(UID, FOURTH), unread(clock));
     }
+    // Sydney skips 2:00 to 3:00 on 3 October 2027, so 3:30 is that day's moment and not the series' clock.
+    const night = vevent(at('DTSTART', '20270926T023000'), 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning');
+    await refused(serve([night, edited('RECURRENCE-ID:20271003T033000', at('DTSTART', '20271003T050000'))]), c => c.getCalendarEventById(UID, '2027-09-26T02:30:00'), unread('20271003T033000'));
   });
 
   it('is not guessed from a malformed name in a series with no zone', async () => {

@@ -558,7 +558,8 @@ Measured on 2026-12-31, one run each, on an invented record of a kind the web ap
 
 Not measured: a delete of that occurrence, or a change to another one, to the whole series or from one
 occurrence on; a name whose digits are not the series' clock; a series in UTC, or in another zone than the
-account's; an occurrence named so that itself starts in another zone, on floating time or on a date.
+account's; a series with guests; an occurrence named so that itself starts in another zone, in UTC, on floating time or on
+a date.
 
 ### The stored time zone definition
 
