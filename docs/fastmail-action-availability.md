@@ -1426,10 +1426,39 @@ minutes later.
 - `SEQUENCE` after changing one occurrence's description, location or length once the first
   such change has been made, except a location on an occurrence already edited.
 - Removing a guest from one occurrence as the first change to a series.
+- What is stored for the default-reminders flag when repeating is turned off, and on an invitation
+  received from someone else that repeats or follows the calendar's default reminders.
+- Two occurrences of a series swapped onto each other's starts.
+- Whether deleting an invitation answered "maybe" or "no" mails the organiser by default; only
+  deleting single occurrences of a series answered "no" was read.
+- A change other than a switch to floating time to an event whose stored end is in another zone than its
+  start. That switch was read on a single event, for both sides and for the start alone, and on a whole
+  series with one such occurrence.
+- A series stored in UTC put into a named zone.
+- Whether guests' answers are kept when only a new end is given to one occurrence of a series stored
+  in UTC, or to a single event stored in UTC in an hour that comes twice.
+- A series turned all-day and back where an edited occurrence has only its own length, or a start in
+  another zone.
+- Whether a change to reminders alone, on an event with guests that does not repeat, mails the guests.
 - Which side produces these stored states, the web client or the server. The client speaks JMAP, so
   a CalDAV write has to be taken to need to write them itself. What the server was seen to do on its
   own to a CalDAV write of a series is under
   ["The platform: writing and expanding a repeating event"](#the-platform-writing-and-expanding-a-repeating-event).
+
+### Departures from the app the operator ruled to keep
+
+Ruled on 2027-01-01. Each is a place where this server knowingly does not do what the web app does.
+
+- **Edited occurrences that share a start.** The app stores them in the order they were edited. This server
+  reorders them where that makes the calendar server list something at every start: see
+  ["Two occurrences at one start"](reference/calendar.md#two-occurrences-at-one-start).
+- **An edited occurrence stored and named at the later clock of an hour that daylight saving skips.** When
+  the whole series is then moved to another clock or to floating time, the app stores that occurrence as an
+  extra date, and a series of six is listed as seven. This server keeps it as an edited occurrence at the
+  same start, and six are listed, because these tools do not edit a series that has extra dates.
+- **One occurrence switched to floating time while another is in a time zone this server cannot read.** The
+  app saved the change. This server refuses it until such a zone can be read
+  ([#351](https://github.com/JonathanGodley/fastmail-mcp/issues/351)).
 
 ### How this server's writes render in the client
 
