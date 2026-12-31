@@ -1635,6 +1635,20 @@ describe('the event tools use only a record that was asked for and is inside its
     assert.deepEqual(result.sent, { delete: [`delete ${passed.href}`], update: [`put ${passed.href}`], respond: [`put ${passed.href}`] });
   });
 
+  it('where a url is answered with its own record and one at another spelling, and a third holds the url as its id, the note does not say both others hold it', async () => {
+    const [passed, spelled] = [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), record(`${PERSONAL}t%40fm`, 'spelled@fm', 'Spelled')];
+    const third = record(`${WORK}third.ics`, passed.href, 'Third');
+    const result = await eachTool(passed.href, () => eventSetup({ [PERSONAL]: [passed, spelled], [WORK]: [third] },
+      ({ url }, read) => (read === 'url' && url === PERSONAL ? answering(passed, spelled) : undefined)));
+    assert.deepEqual(result.sent, NOTHING);
+    const { event, otherCopies, addressedByUrl, addressCollision } = result.get.value!;
+    assert.deepEqual([event.title, addressedByUrl, addressCollision], ['Passed', true, { addressedUid: 'passed@fm' }]);
+    assert.deepEqual(otherCopies, [{ calendar: 'Work', url: third.href }, { calendar: 'Personal', url: spelled.href }]);
+    const note = buildAmbiguousEventNote(otherCopies, addressedByUrl, addressCollision);
+    assert.ok(note.startsWith('\n\nNote: this event id is a resource url, and 2 other records in this account each carry that same text as an id '
+      + 'or sit at another form of that url — 3 records answer to it in all: '), note);
+  });
+
   it('where a url is answered with its own record and one at another spelling that has no id, the writes refuse and the note says they do', async () => {
     const [passed, other] = [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), { href: `${PERSONAL}t%40fm`, data: NO_ID, etag: '"e1"' }];
     const result = await eachTool(passed.href, () => eventSetup({ [PERSONAL]: [passed, other] }, (_r, read) => (read === 'url' ? answering(passed, other) : undefined)));

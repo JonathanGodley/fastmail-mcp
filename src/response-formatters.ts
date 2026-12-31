@@ -347,9 +347,10 @@ export function buildAmbiguousEventNote(
     const reach = addressCollision.addressedUid
       ? 'Pass the event\'s own `id` to act on the event above, or'
       : 'No event id reaches the event above alone through this server;';
+    // One of several others may instead be from the read of the url, at another spelling of it.
+    const held = isOne ? 'carries that same text as an id' : 'each carry that same text as an id or sit at another form of that url';
     return (
-      `\n\nNote: this event id is a resource url, and ${others} in this account ${isOne ? 'carries' : 'carry'} `
-      + `that same text as an id — ${total} records answer to it in all: `
+      `\n\nNote: this event id is a resource url, and ${others} in this account ${held} — ${total} records answer to it in all: `
       + `${listed}. The event above is the record at that url, not one `
       + 'picked from the set. Because the listing shows another record under this same id, '
       + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id. '

@@ -2868,7 +2868,7 @@ describe('buildAmbiguousEventNote', () => {
       [{ calendar: 'Work', url: WORK }, { calendar: 'Shared', url: PERSONAL }],
       true, collision,
     );
-    assert.match(two, /2 other records in this account carry that same text as an id/);
+    assert.match(two, /2 other records in this account each carry that same text as an id or sit at another form of that url — 3 records/);
     assert.doesNotMatch(two, /\bother record[^s]/);
     assert.doesNotMatch(two, /records in this account carries/);
   });
