@@ -629,15 +629,6 @@ describe('update_calendar_event series: a move', () => {
     });
   });
 
-  it('timeZone "floating" is refused on a series whose times are not', async () => {
-    const no = /^timeZone "floating" is taken only by create_calendar_event, for an event that does not repeat, or for one whose times have no time zone already\. This server does not take the time zone off a repeating event\. Nothing was changed\.$/;
-    const both = { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00', timeZone: 'floating' };
-    await refusesAll(record([SERIES]), both, no);
-    await refusesAll(record([SERIES]), { start: both.start, timeZone: 'Floating' }, no);
-    const utc = vevent('DTSTART:20270106T220000Z', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3');
-    await refusesAll(record([utc], []), both, no);
-  });
-
   it('an exclusion in UTC with the digits of the series\' own clock moves as the moment it is', async () => {
     const { blocks } = await changeAll(record([swapped(SERIES, { EXDATE: 'EXDATE:20270121T090000Z' })]), { start: '2027-01-07T10:00:00' });
     assert.ok(blocks[0].some(line => /^EXDATE.*:20270121T(100000Z|210000)$/.test(line)), blocks[0].join('\n'));
