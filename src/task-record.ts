@@ -254,16 +254,24 @@ const SINGLE: Array<[string, string]> = [
   ['COMPLETED', 'completion time'], ['PERCENT-COMPLETE', 'percentage done'],
 ];
 
+/** A date or time line as read, and whether it is marked as the other of the two. A bare date with no mark is a date. */
+function readTimeLine(line: string) {
+  const read = describeDateProperty(line);
+  const isMarkedTime = /;VALUE="?DATE-TIME"?(?:;|$)/i.test(line.slice(0, findValueBoundary(line)));
+  return { ...read, isMismarked: read.frame === 'date' && (isMarkedTime || read.value.includes('T')) };
+}
+
 function timesFault(lines: BlockProperties): string | undefined {
-  const [due, begins] = ['DUE', 'DTSTART'].map(name => lines(name).map(line => describeDateProperty(line))[0]);
+  const [due, begins] = ['DUE', 'DTSTART'].map(name => lines(name).map(readTimeLine)[0]);
   if (!due) return begins && 'it has a time to begin but no due';
   if (!isStoredTime(due.value)) return 'its due cannot be read';
+  if (due.isMismarked) return 'its due is not a real date or time';
   if (due.frame === 'utc') return 'its due is a time in UTC, with no time zone named';
   if (due.frame === 'floating') return 'its due is a time with no time zone';
   if (due.frame === 'zoned' && !isUsableTimezone(due.tzid!)) return `its time zone ${shownZone(due.tzid!)} is not one this server can resolve`;
   if (!begins) return 'it has a due but no time to begin, which a task made here has at the same moment';
   const zoneOf = ({ tzid }: typeof due) => tzid === undefined ? undefined : canonicalZoneName(tzid);
-  const isSame = begins.value === due.value && begins.frame === due.frame && zoneOf(begins) === zoneOf(due);
+  const isSame = !begins.isMismarked && begins.value === due.value && zoneOf(begins) === zoneOf(due);
   return isSame ? undefined : 'its time to begin is not its due, in the same time zone';
 }
 
