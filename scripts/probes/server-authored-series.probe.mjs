@@ -39,8 +39,8 @@
 //           the later clock of a skipped hour (#348).
 //   seed328e Nothing by itself: leaves one more, whose edited occurrence is named by the later clock of a skipped hour
 //           and starts at the same clock in another zone (#348).
-//   seed343 Nothing by itself: leaves one more, a series in Sydney's zone whose edited occurrence has a RECURRENCE-ID
-//           with no zone (#343).
+//   seed343 Nothing by itself: leaves two more, each a series in Sydney's zone whose edited occurrence has a
+//           RECURRENCE-ID with no zone (#343).
 //   float328 Whether update_calendar_event with `timeZone: "floating"` and no times stores what the web app does
 //           (#328): on an event, a series, one occurrence, and one occurrence and every later one.
 //   read    What this server's list_calendar_events and get_calendar_event give for a record the web app
@@ -3636,12 +3636,13 @@ const SEEDS_328E = [
   ]],
 ].map(toSeed);
 
-const SEEDS_343 = [
-  ['floatname', RAW_ZONE_DEFINITION, [
-    [...seedHour(inSydney, '20130304', '13'), 'RRULE:FREQ=DAILY;COUNT=10'],
-    ['RECURRENCE-ID:20130306T130000', ...seedHour(inSydney, '20130306', '15')],
-  ]],
-].map(toSeed).map(seed => ({ ...seed, title: `MCP-146 app f343 ${seed.word}` }));
+/** An hour a day at 13:00 from `first`, the occurrence of `edited` at 15:00 under a name with no zone. */
+const floatName = (word, first, edited) => [word, RAW_ZONE_DEFINITION, [
+  [...seedHour(inSydney, first, '13'), 'RRULE:FREQ=DAILY;COUNT=10'],
+  [`RECURRENCE-ID:${edited}T130000`, ...seedHour(inSydney, edited, '15')],
+]];
+const SEEDS_343 = [floatName('floatname', '20130304', '20130306'), floatName('floatname-b', '20130401', '20130403')]
+  .map(toSeed).map(seed => ({ ...seed, title: `MCP-146 app f343 ${seed.word.replace('-', ' ')}` }));
 
 /** `printBeside`, pairing blocks by the RECURRENCE-ID as written: `editedKey` throws on a zone with no known offset. */
 function printSeed(sent, got) {
