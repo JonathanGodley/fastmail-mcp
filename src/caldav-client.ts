@@ -2709,8 +2709,8 @@ function planWholeSeries(
   }
 
   /** A line of an exclusion or an edited occurrence moved with the series; one left where it was would name nothing. */
-  const moved = (line: string, by = byMs, of = frame) => {
-    const shifted = shiftedLine(line, of, by, rezones ? newStart : undefined);
+  const moved = (line: string, by = byMs, of = frame, keepsZone = false) => {
+    const shifted = shiftedLine(line, of, by, rezones && !keepsZone ? newStart : undefined);
     // Only a list of exclusions may hold more than one, and what is told of a move reads each.
     const values = /^EXDATE[;:]/i.test(line) ? exclusionLines(line) : [line];
     if (shifted === undefined || values.some(value => placedKey(value) === undefined)) throw refuse('a deleted or edited occurrence of it is stored in a form that cannot be moved with the series');
@@ -2746,6 +2746,21 @@ function planWholeSeries(
     return lengthAsStored(edited) === undefined ? unreadOwnSide(edited, 'end')
       : refuse(`the edited occurrence of ${shownName(edited, configuredZone)} ends after the year 9999. Change that occurrence first, passing both start and end`);
   };
+  /** The start line of an edited occurrence that a change of the series' clock, date or zone writes again; undefined for one that keeps its start. */
+  const startAfterMove = (edited: string, isAtItsOwn: boolean): string | undefined => {
+    const [startLine, nameLine] = [startLineOf(edited), parseAllICalProperties(edited, 'RECURRENCE-ID')[0]];
+    if (!moves || startLine === undefined) return undefined;
+    const own = describeDateProperty(startLine);
+    const isOnSeriesClock = onOneClock(own, frame);
+    // Once the clock or date moves, the web app takes a start on another clock along by its digits, not by its moment (measured,
+    // docs/fastmail-action-availability.md, "Editing a whole series"). One spelled as its name is was not measured.
+    if (byMs !== 0 && !isOnSeriesClock && !isWrittenAlike(startLine, nameLine)) {
+      const digits = own.frame === 'date' || frame.frame === 'date' ? undefined : seriesWallMs(startLine, own);
+      return digits !== undefined && digits === wallOf(edited, 'RECURRENCE-ID') ? moved(startLine, byMs, own, true) : undefined;
+    }
+    if (isAtItsOwn) return moved(startLine);
+    return rezones && isOnSeriesClock ? moved(startLine, 0, own) : undefined;
+  };
   const followed = (edited: string): string => {
     let out = edited;
     for (const [field, property] of SERIES_TEXT_FIELDS) {
@@ -2776,11 +2791,11 @@ function planWholeSeries(
       const { frame: ownFrame, value } = describeDateProperty(startLine);
       return switchedOccurrence(out, moved(nameLine), newStart, lengthMs, { start: isAtItsOwn ? undefined : ownFrame === 'utc' ? shownClock(own.startMs) : value, lengthMs: ownLength });
     }
-    // One at the series' own moment goes with it, in whatever zone its start is spelled.
-    const movesToo = isAtItsOwn ? moves : rezones && onOneClock(describeDateProperty(parseAllICalProperties(edited, 'DTSTART')[0] ?? 'DTSTART:'), frame);
+    const movedStart = startAfterMove(edited, isAtItsOwn);
+    const movesToo = movedStart !== undefined;
     if (rezones && !movesToo) keepStart++;
     if (moves) out = mapICalProperties(out, 'RECURRENCE-ID', line => moved(line));
-    if (movesToo) out = mapICalProperties(out, 'DTSTART', () => (isAtItsOwn ? moved(startLine) : moved(startLine, 0, describeDateProperty(startLine))));
+    if (movesToo) out = mapICalProperties(out, 'DTSTART', () => movedStart);
     const takesLength = lengthMs !== undefined && followsLength(edited);
     if (takesLength || movesToo) {
       refuseUnreadableOwn(edited);

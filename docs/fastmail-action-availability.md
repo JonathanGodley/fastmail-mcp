@@ -934,6 +934,27 @@ was put in `Asia/Tokyo` at 9:00, then the series in `America/New_York`. The occu
 `RECURRENCE-ID;TZID=America/New_York:20270212T090000`, and the record held a definition for each of
 those two zones.
 
+**A move takes along an edited occurrence whose start has the clock digits of its name.** Measured
+from 2026-12-28 to 2026-12-31 on invented series, one run each, all under "All occurrences"
+([#348](https://github.com/JonathanGodley/fastmail-mcp/issues/348)):
+
+| Series, and the change | Edited occurrence before | After |
+| --- | --- | --- |
+| 13:00 Sydney, clock to 15:00 | 13:00 Tokyo | 15:00 Tokyo |
+| The same | 13:00, no zone | 15:00, no zone |
+| The same | 12:00 Tokyo, the series' own moment | unchanged |
+| The same | 14:00 Tokyo | unchanged |
+| 13:00 Sydney, to New York and 15:00 | 13:00 Tokyo | 15:00 Tokyo |
+| The same | 13:00, no zone | 15:00, no zone |
+| 13:00 Sydney in November, to New York and 15:00 | 11:00 Tokyo, the series' own moment | unchanged, under a name at 15:00 New York |
+| 13:00 with no zone, clock to 15:00 | `T130000Z` | `T150000Z` |
+| The same | in UTC, at two other clocks | unchanged |
+
+So the app compares the date and clock as written, whatever zone the start is in, and the moment plays no
+part. One that goes with the series keeps its own zone. Not measured: a move of the date alone; a start
+in UTC in a series with a zone, under a move that keeps the zone; a start spelled in another zone than the series' together with
+its name; and a start at the later clock of an hour the series' zone skips that day.
+
 **A time move keeps an end-of-day `UNTIL` and rewrites one left by a split.** A series ending on
 5 February 2027 kept † `UNTIL=20270205T125959Z`, 23:59:59 that day in Sydney. A series whose `UNTIL`
 had been left at an occurrence's clock time by "This and all future occurrences" (below) † had it
