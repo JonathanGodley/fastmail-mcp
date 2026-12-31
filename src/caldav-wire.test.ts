@@ -1531,8 +1531,10 @@ describe('the event tools use only a record that was asked for and is inside its
     const result = await eachTool(passed.href, () => eventSetup({ [PERSONAL]: [passed, other] }, (_r, read) => (read === 'url' ? answering(other, passed) : undefined)));
     const { event, otherCopies, addressedByUrl, addressCollision } = result.get.value!;
     assert.deepEqual([event.title, otherCopies, addressedByUrl, addressCollision], ['Passed', [{ calendar: 'Personal', url: other.href }], true, undefined]);
-    assert.match(buildAmbiguousEventNote(otherCopies, addressedByUrl, addressCollision),
-      /respond_to_calendar_event act on that same record when given this id\. To reach one of the others, pass its own `url`\.$/);
+    const note = buildAmbiguousEventNote(otherCopies, addressedByUrl, addressCollision);
+    assert.ok(note.startsWith('\n\nNote: this event id is a resource url, and the server answered it with one other record too, at another form of that url '
+      + `— 2 records in all: "Personal" ("${other.href}"). The event above is the record at that url, not one picked from the set, and `), note);
+    assert.match(note, /respond_to_calendar_event act on that same record when given this id\. To reach one of the others, pass its own `url`\.$/);
     assert.deepEqual(result.sent, { delete: [`delete ${passed.href}`], update: [`put ${passed.href}`], respond: [`put ${passed.href}`] });
   });
 

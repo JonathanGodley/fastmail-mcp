@@ -2830,9 +2830,9 @@ describe('buildAmbiguousEventNote', () => {
     assert.doesNotMatch(buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }]), /…and/);
   });
 
-  // An id that ADDRESSED a record resolved to exactly one, and the other records merely carry
-  // that url as their UID text. The write tools act on the addressed record rather than
-  // refusing it, so the note that describes a refusal is the wrong note here.
+  // The server answered the url with the record there and others at other spellings of it, and no
+  // record's UID is that url. The write tools act on the addressed record rather than refusing
+  // it, so the note that describes a refusal is the wrong note here.
   it('does not send a caller who addressed a record hunting for the url they already passed', () => {
     const note = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true);
     // The dead loop this branch exists to remove: told the writes REFUSE this id and to pass
@@ -2849,7 +2849,7 @@ describe('buildAmbiguousEventNote', () => {
     assert.match(note, /update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that same record/);
     // Still counted and still listed: the other copies exist, and the addressed reading
     // changes what the note SAYS about them rather than hiding them.
-    assert.match(note, /2 records answer to it in all/);
+    assert.match(note, /2 records in all/);
     assert.ok(note.includes(`"Work" ("${WORK}")`), note);
     // And the way out is named, since a caller may have addressed the wrong copy.
     assert.match(note, /To reach one of the others, pass its own `url`\.$/);
@@ -2859,17 +2859,26 @@ describe('buildAmbiguousEventNote', () => {
   // other arm where it is an object — so counting the noun alone leaves the agreement that
   // actually reads wrong ("one other record ... carry that same text") completely unpinned.
   it('agrees in number on the addressed branch too, verb included', () => {
-    const one = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true);
+    const collision = { addressedUid: 'real@fm' };
+    const one = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true, collision);
     assert.match(one, /one other record in this account carries that same text as an id/);
     assert.match(one, /2 records answer to it in all/);
     assert.doesNotMatch(one, /record in this account carry/);
     const two = buildAmbiguousEventNote(
       [{ calendar: 'Work', url: WORK }, { calendar: 'Shared', url: PERSONAL }],
-      true,
+      true, collision,
     );
     assert.match(two, /2 other records in this account carry that same text as an id/);
-    assert.doesNotMatch(two, /other record[^s]/);
+    assert.doesNotMatch(two, /\bother record[^s]/);
     assert.doesNotMatch(two, /records in this account carries/);
+  });
+
+  it('says the others came at other forms of the url where none has it as an id, one or several', () => {
+    const one = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }], true);
+    assert.match(one, /the server answered it with one other record too, at another form of that url — 2 records in all: /);
+    const two = buildAmbiguousEventNote([{ calendar: 'Work', url: WORK }, { calendar: 'Shared', url: PERSONAL }], true);
+    assert.match(two, /the server answered it with 2 other records too, each at another form of that url — 3 records in all: /);
+    for (const note of [one, two]) assert.doesNotMatch(note, /as an id/);
   });
 
   // The usual way an addressed id names more records: another record's UID IS that url, so the

@@ -341,28 +341,35 @@ export function buildAmbiguousEventNote(
   if (!otherCopies || otherCopies.length === 0) return '';
   const total = otherCopies.length + 1;
   const others = otherCopies.length === 1 ? 'one other record' : `${otherCopies.length} other records`;
-  // `others` is a subject in one arm and an object in the other, so the verb cannot ride inside it.
-  const othersCarry = otherCopies.length === 1 ? 'carries' : 'carry';
-  if (addressedByUrl) {
+  const isOne = otherCopies.length === 1;
+  const listed = describeEventCopies(otherCopies);
+  if (addressedByUrl && addressCollision) {
+    const reach = addressCollision.addressedUid
+      ? 'Pass the event\'s own `id` to act on the event above, or'
+      : 'No event id reaches the event above alone through this server;';
     return (
-      `\n\nNote: this event id is a resource url, and ${others} in this account ${othersCarry} `
+      `\n\nNote: this event id is a resource url, and ${others} in this account ${isOne ? 'carries' : 'carry'} `
       + `that same text as an id — ${total} records answer to it in all: `
-      + `${describeEventCopies(otherCopies)}. The event above is the record at that url, not one `
-      + (addressCollision
-        ? 'picked from the set. Because the listing shows another record under this same id, '
-          + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id. '
-          + (addressCollision.addressedUid
-            ? 'Pass the event\'s own `id` to act on the event above, or'
-            : 'No event id reaches the event above alone through this server;')
-          + ' pass the `url` of one of the others to act on that one.'
-        : 'picked from the set, and update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that '
-          + 'same record when given this id. To reach one of the others, pass its own `url`.')
+      + `${listed}. The event above is the record at that url, not one `
+      + 'picked from the set. Because the listing shows another record under this same id, '
+      + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id. '
+      + `${reach} pass the \`url\` of one of the others to act on that one.`
+    );
+  }
+  if (addressedByUrl) {
+    // No other record's id is this url, so each came from the read of the url itself.
+    return (
+      `\n\nNote: this event id is a resource url, and the server answered it with ${others} too, `
+      + `${isOne ? '' : 'each '}at another form of that url — ${total} records in all: `
+      + `${listed}. The event above is the record at that url, not one `
+      + 'picked from the set, and update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that '
+      + 'same record when given this id. To reach one of the others, pass its own `url`.'
     );
   }
   return (
     `\n\nNote: this event id names ${total} records in this account. The event above is the first `
     + 'copy this server finds, not a chosen one, and its `url` field names that copy alone. The id '
-    + `also names ${others}: ${describeEventCopies(otherCopies)}. `
+    + `also names ${others}: ${listed}. `
     + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse an id that names more than one '
     + 'record — pass the `url` of the copy you mean in place of the id, which they accept '
     + 'wherever they accept an id and which addresses exactly one record.'
