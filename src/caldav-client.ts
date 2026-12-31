@@ -10422,7 +10422,7 @@ function patchEventFields(stored: string, fields: UpdateEventFields, configuredZ
   }
 
   // `transparency` is clearable (#194) though an enum: removing TRANSP is the only way back to
-  // the shape the Fastmail client writes for a busy event, a change to the record, not the state.
+  // a record with no free/busy line, a change to the record, not the state.
   const CLEARABLE_FIELDS = new Set(['description', 'location', 'transparency']);
   const providedStringFields = new Set<string>();
   if (fields.description !== undefined) providedStringFields.add('description');
