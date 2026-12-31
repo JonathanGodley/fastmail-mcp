@@ -10,7 +10,7 @@ import { CalDAVCalendarClient, SeriesWriteError, readCalendarObjects } from './c
 import { approvalPreview } from './approval-preview.js';
 import type { PreviewSources } from './approval-preview.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
-import { buildUnusableCopiesNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
+import { buildAmbiguousEventNote, buildUnusableCopiesNote, calendarEventBody, formatCalendarEventList } from './response-formatters.js';
 import { readTask } from './task-record.js';
 import { completeTaskTool, createTaskTool, deleteTaskTool, updateTaskTool } from './task-tools.js';
 import {
@@ -1525,6 +1525,16 @@ describe('the event tools use only a record that was asked for and is inside its
       assert.deepEqual([result.get.value?.event.title, result.get.value?.otherCopies], ['Passed', [{ calendar: 'Personal', url: `${PERSONAL}t%40fm` }]]);
     });
   }
+
+  it('where a url is answered with its own record and one at another spelling, neither holding the url as its id, the writes act on its own and the read says so', async () => {
+    const [passed, other] = [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), record(`${PERSONAL}t%40fm`, 'other@fm', 'Other')];
+    const result = await eachTool(passed.href, () => eventSetup({ [PERSONAL]: [passed, other] }, (_r, read) => (read === 'url' ? answering(other, passed) : undefined)));
+    const { event, otherCopies, addressedByUrl, addressCollision } = result.get.value!;
+    assert.deepEqual([event.title, otherCopies, addressedByUrl, addressCollision], ['Passed', [{ calendar: 'Personal', url: other.href }], true, undefined]);
+    assert.match(buildAmbiguousEventNote(otherCopies, addressedByUrl, addressCollision),
+      /respond_to_calendar_event act on that same record when given this id\. To reach one of the others, pass its own `url`\.$/);
+    assert.deepEqual(result.sent, { delete: [`delete ${passed.href}`], update: [`put ${passed.href}`], respond: [`put ${passed.href}`] });
+  });
 
   it('where a url is answered with records at two other spellings of it, neither is the one addressed and the writes refuse', async () => {
     const [first, second] = [record(`${PERSONAL}t@fm`, 'first@fm', 'First'), record(`${PERSONAL}t%40fm`, 'second@fm', 'Second')];
