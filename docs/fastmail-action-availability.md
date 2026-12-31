@@ -1460,7 +1460,10 @@ carrying the name `DEFAULT_TASK_CALENDAR_NAME`, since the account had neither wh
 display name outside plain ASCII is stored as sent; anything the server does to a task later
 than the read that follows a write; whether an alarm on a task ever fires or is mailed; a task with
 an `EXDATE`, an email alarm; what a `time-range` or `<C:expand>` makes of a rule with an end, a
-date-only task or an undated one. Nothing here says what any Fastmail screen shows.
+date-only task or an undated one; whether the server will store a task and a calendar event in one
+record; whether it ever answers a task `PUT` or `DELETE` with a multi-status (`207`) reply; and
+whether completing, editing or deleting a task that another app gave attendees or an organizer
+sends them mail. Nothing here says what any Fastmail screen shows.
 
 **Dated, not permanent.** One account, and each write probe has run once. A task list that a CalDAV
 to-do app creates later would change what the read-only probe finds, so re-run it rather than cite
