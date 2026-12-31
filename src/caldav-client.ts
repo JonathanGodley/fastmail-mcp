@@ -11108,8 +11108,7 @@ export class CalDAVCalendarClient {
       if (read.objects.length > 0) isUrlAnswered = true;
       for (const obj of read.objects) {
         const isResolved = isResolvedCalendarObject(obj);
-        // Whatever a record lacks, one at an address that was not asked for is not the record at the
-        // caller's url. A blank url names no address, and the calendar's own names no record.
+        // Whatever it lacks, a record at an address not asked for is not the one at the caller's url.
         const isRecord = isResolved
           || (typeof obj.url === 'string' && obj.url.trim() !== '' && !isCalendarsOwnAddress(obj.url, calendar));
         if (isRecord && isMisdirected(calendar, read, obj)) {
