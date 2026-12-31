@@ -387,4 +387,16 @@ describe('a call on every occurrence of a series with an edited one whose name i
     assert.equal((await serve(invitation).client.respondToCalendarEvent(UID, 'declined', { series: true })).unconfirmed, undefined);
     assert.equal((await change(invitation, { transparency: 'free' })).result.unconfirmed, undefined);
   });
+
+  it('confirms each where two edited ones have no name of their own, or one name between them', async () => {
+    const people = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
+    const other = (block: string[]) => block.map(line => (line.startsWith('SUMMARY') ? 'SUMMARY:Another' : line));
+    for (const [what, one] of [['no name', nameless], ['one name', late(HOUR)]] as const) {
+      const blocks = [weekly(), one, other(one)];
+      const invitation = blocks.map(block => inserted(block, ...people));
+      assert.equal((await serve(invitation).client.respondToCalendarEvent(UID, 'declined', { series: true })).unconfirmed, undefined, `answer, ${what}`);
+      assert.equal((await change(invitation, { transparency: 'free' })).result.unconfirmed, undefined, `free/busy, ${what}`);
+      assert.equal((await change(blocks, { title: 'New' })).result.unconfirmed, undefined, `title, ${what}`);
+    }
+  });
 });

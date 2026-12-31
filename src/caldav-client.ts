@@ -9458,13 +9458,21 @@ const holdsInvitation = (isOwn: IsOwn) => (held: string, written: string, login:
   const texts = (block: string) => ['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(block, name));
   const ownPart = (block: string) => comparisonState([texts(block), [...answersOn(block, isOwn)].map(comparisonState).sort(), quietState(block, login)]);
   const state = (block: string) => comparisonState([timesState(block), ownPart(block), linesState(block, 'RRULE', ruleState(block)), [...new Set(exclusionLines(block).map(occurrenceNameKey))].sort()]);
-  // An edited block whose name is in its alarm alone is not the series' own.
-  const unnamedKey = (block: string) => (hasRecurrenceId(block) ? '' : undefined);
-  const nameOf = (block: string) => { const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0]; return line === undefined ? unnamedKey(block) : occurrenceNameKey(line); };
-  const byName = new Map(extractVEventBlocks(readOnSeriesClock(held)).map(block => [nameOf(block), block]));
-  const series = byName.get(undefined);
-  return series !== undefined && extractVEventBlocks(readOnSeriesClock(written)).every((block) => {
-    const is = byName.get(nameOf(block));
+  /** Each block by its name and its place among those of that name: two edited ones can share a name, or have none but in an alarm. */
+  const keyed = (data: string) => {
+    const counts = new Map<string, number>();
+    return extractVEventBlocks(readOnSeriesClock(data)).map((block): [string, string] => {
+      const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
+      const name = line === undefined ? '' : occurrenceNameKey(line);
+      const nth = counts.get(name) ?? 0;
+      counts.set(name, nth + 1);
+      return [`${nth} ${name}`, block];
+    });
+  };
+  const byKey = new Map(keyed(held).filter(([, block]) => hasRecurrenceId(block)));
+  const series = extractVEventBlocks(held).find(block => !hasRecurrenceId(block));
+  return series !== undefined && keyed(written).every(([key, block]) => {
+    const is = hasRecurrenceId(block) ? byKey.get(key) : series;
     return is !== undefined ? state(is) === state(block) : saysAsSeries(block, series, ownPart);
   });
 };
