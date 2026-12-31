@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEndsFreed, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, describeKind, describeLeft, newSeriesRule, newTimesRefused, ruleInWords, zoneInWords } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEndsFreed, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, describeKind, describeLeft, describeWhatIsLeft, newSeriesRule, newTimesRefused, ruleInWords, zoneInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarObjectLookup, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, TaskRecord, WritePlan } from './caldav-client.js';
 import { countBlocks, namesPeople, readTask } from './task-record.js';
 import type { TaskRow } from './task-record.js';
@@ -301,7 +301,7 @@ function repeatFields(plan: WritePlan): Record<string, string | undefined> {
       : endZone && `the end is stored in ${zoneInWords(endZone.name)}, which is taken off${describeEndsFreed(endZone)}`,
     '3_own_clock': zone?.clock && `on the series' own clock the first start moves from ${zone.clock.before} to ${zone.clock.after}`,
     '3_length': length && [length.before === length.after ? length.after : becomes(length), length.keepOwn && describeOwnLengths(length.keepOwn)].filter(Boolean).join('; '),
-    '3_free_busy': switched && `${switched.transparency}, for ${series?.from ? 'all of them' : 'every occurrence'}${switched.left?.keepsFreeBusy ? ' but those left as stored' : ''}`,
+    '3_free_busy': switched && `${switched.transparency}, for ${series?.from ? 'all of them' : 'every occurrence'}${switched.left?.keepsFreeBusy ? ` but those ${describeWhatIsLeft(switched.left)}` : ''}`,
     '3_repeat_end': becomes(series?.ruleEnd),
     '4_after_the_end': pastEnd,
     '4_shared_starts': series?.sharedStarts ? describeSharedStarts(series.sharedStarts) : plan.occurrence?.sharesStart && 'another occurrence of the series starts at that time too',

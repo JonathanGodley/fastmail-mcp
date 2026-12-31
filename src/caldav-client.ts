@@ -1853,7 +1853,7 @@ interface KindSwitch {
   midnight?: Array<{ of: string; start: string }>;
   /** The series' new zone, where it is not the configured one; null where it has none. */
   zone?: string | null;
-  /** How many edited occurrences keep their start and end as stored; `isWhole` where all of them stays so, `keepsFreeBusy` where that does. */
+  /** How many edited occurrences keep their start and end as stored; `isWhole` where no other field of any changes either, `keepsFreeBusy` where that does not. */
   left?: { count: number; isWhole?: true; keepsFreeBusy?: true };
   /** Those of them that now have another date than a listing showed, having had a start of their own. */
   redated?: Array<{ of: string; start: string }>;
@@ -3026,7 +3026,7 @@ function planWholeSeries(
       ...(!isGiven && blocks.some((b, i) => !keepsOwn(i) && readTransparency(b) !== transparency) ? { byDefault: true } : {}),
       ...(edited.length ? { edited: shownAs(edited) } : {}), ...(midnight.length ? { midnight: midnight.map(({ of, clock }) => ({ of, start: clock })) } : {}),
       ...(isShownZone ? { zone: zoneName(newFrame) } : {}),
-      ...(left ? { left: { count: left, ...(isGiven ? {} : { keepsFreeBusy: true as const, ...(reminders ? {} : { isWhole: true as const }) }) } } : {}),
+      ...(left ? { left: { count: left, ...(isGiven ? {} : { keepsFreeBusy: true as const }) } } : {}),
       ...(redated.length ? { redated: shownAs(redated) } : {}),
       ...(otherDates ? { otherDates: { ...otherDates, ...(isMoved ? { isMoved: true as const } : {}) } } : {}),
       ...(movedRule && !isMoved ? { rule: movedRule } : {}),
@@ -3038,6 +3038,10 @@ function planWholeSeries(
     end: after => seriesOver(from ? from.stored : stored, [after.join('\n'), ...(from ? [from.earlier] : [])], configuredZone, request.nowMs),
   }, blocks, next, blocks.indexOf(master), !from && changesStart(master, block), after => (endsRepeat ? after.filter(b => !hasRecurrenceId(b)) : after));
   next = people.next;
+  if (switched?.left) {
+    const besidesName = (b: string) => removeAllICalProperties(b, 'RECURRENCE-ID');
+    if (blocks.every((b, i) => !isOwnTimed(b) || besidesName(b) === besidesName(next[i]))) switched.left.isWhole = true;
+  }
   const sharedStarts = !(moves || rule) ? undefined : countSharedStarts(blocks, next, moves ? 'move' : 'rule', request.fromOccurrence ? 'fromOccurrence' : 'series', configuredZone, refuse, losesZone && byMs === 0);
   const raises = endsRepeat || next.some((b, i) => raisesNumber(blocks[i], b));
   const unchanged = !raises && next.every((b, i) => quietState(b, login) === quietState(blocks[i], login));
@@ -9823,8 +9827,9 @@ export const describeKind = ({ to, zone }: Pick<KindSwitch, 'to' | 'zone'>) => (
 
 export const describeEndsFreed = ({ edited }: NonNullable<SeriesShift['endZone']>) => (edited ? `, and off the end of ${counted(edited, 'edited occurrence')}` : '');
 
-export const describeLeft = ({ left }: Pick<KindSwitch, 'left'>) => (left
-  ? `, except ${counted(left.count, 'edited occurrence')} ${left.isWhole ? 'left as stored' : 'whose start and end stay as stored'}` : '');
+export const describeWhatIsLeft = ({ isWhole }: NonNullable<KindSwitch['left']>) => (isWhole ? 'left as stored' : 'whose start and end stay as stored');
+
+export const describeLeft = ({ left }: Pick<KindSwitch, 'left'>) => (left ? `, except ${counted(left.count, 'edited occurrence')} ${describeWhatIsLeft(left)}` : '');
 
 export const describeSharedStarts = (count: number) => (count === 1 ? '1 start now has' : `${count} starts now have`) + ' more than one occurrence';
 

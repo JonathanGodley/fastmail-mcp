@@ -139,6 +139,17 @@ describe('an all-day series made timed on floating time', () => {
     assert.match((await change([days, timed('20270109'), timed('20270111')], nine)).text, /except 2 edited occurrences, which keep their own\)/);
   });
 
+  it('says that the start and end alone stay, where the call reaches such an occurrence with something else', async () => {
+    const alike = timed('20270109').map(line => (line === 'SUMMARY:Offsite' ? 'SUMMARY:Planning' : line));
+    const { sent, text, prompt } = await change([days, alike], { ...nine, title: 'New' });
+    assert.equal(property(sent[1], 'SUMMARY'), 'SUMMARY:New');
+    assert.ok(text.includes('and shown as busy, except 1 edited occurrence whose start and end stay as stored.'), text);
+    assert.match(prompt['3_becomes'], /except 1 edited occurrence whose start and end stay as stored$/);
+    assert.equal(prompt['3_free_busy'], 'busy, for every occurrence but those whose start and end stay as stored');
+    // One with a title of its own is not reached.
+    assert.match((await change([days, timed('20270109')], { ...nine, title: 'New' })).text, /except 1 edited occurrence left as stored\./);
+  });
+
   it('says so of what was passed for every occurrence no longer', async () => {
     const busy = timed('20270109').map(line => line.replace('TRANSP:TRANSPARENT', 'TRANSP:OPAQUE'));
     const { text, prompt, sent } = await change([days, busy], { ...nine, transparency: 'free', reminders: [{ amount: 10, unit: 'minutes' }] });
