@@ -2870,14 +2870,19 @@ function planWholeSeries(
     }
   }
 
-  /** A line of an exclusion or an edited occurrence moved with the series; one left where it was would name nothing. */
-  const moved = (line: string, by = byMs, of = frame, keepsZone = false) => {
+  /** A line of an exclusion or an edited occurrence moved with the series; undefined for one that cannot be. */
+  const movedOrNone = (line: string, by: number, of: DatePropertyFrame, keepsZone = false) => {
     const shifted = shiftedLine(line, of, by, rezones && !keepsZone ? newStart : undefined);
     // Only a list of exclusions may hold more than one, and what is told of a move reads each.
     // Where the zone goes, what is left of a name is its clock, and its zone may be one that cannot be resolved.
     const placed = losesZone && shifted !== undefined ? shifted : line;
     const values = /^EXDATE[;:]/i.test(placed) ? exclusionLines(placed) : [placed];
-    if (shifted === undefined || values.some(value => placedKey(value) === undefined)) throw refuse('a deleted or edited occurrence of it is stored in a form that cannot be moved with the series');
+    return values.some(value => placedKey(value) === undefined) ? undefined : shifted;
+  };
+  /** An exclusion or an edited occurrence's name moved with the series; one left where it was would name nothing. */
+  const moved = (line: string) => {
+    const shifted = movedOrNone(line, byMs, frame);
+    if (shifted === undefined) throw refuse('a deleted or edited occurrence of it is stored in a form that cannot be moved with the series');
     return shifted;
   };
   if (moves) block = mapICalProperties(block, 'EXDATE', line => moved(line));
@@ -2932,9 +2937,14 @@ function planWholeSeries(
     // neither moved leaves one in another form as stored (measured, docs/fastmail-action-availability.md,
     // "Editing a whole series").
     const digits = digitsOf(startLine);
-    if (byMs !== 0 && digits !== undefined && digits === wallOf(edited, 'RECURRENCE-ID')) return isOnSeriesClock(edited) ? moved(startLine) : moved(startLine, byMs, own, true);
-    if (byMs !== 0 && isNamedLate(edited)) return moved(startLine, byMs, own, !isOnSeriesClock(edited));
-    return rezones && isOnSeriesClock(edited) ? moved(startLine, 0, own) : undefined;
+    const movedStart = (by: number, of: DatePropertyFrame) => {
+      const shifted = movedOrNone(startLine, by, of, !isOnSeriesClock(edited));
+      if (shifted === undefined) throw refuse(`the start of the edited occurrence of ${shownName(edited, configuredZone)} is stored in a form that cannot be moved with the series. Give it another start in Fastmail first`);
+      return shifted;
+    };
+    if (byMs !== 0 && digits !== undefined && digits === wallOf(edited, 'RECURRENCE-ID')) return movedStart(byMs, isOnSeriesClock(edited) ? frame : own);
+    if (byMs !== 0 && isNamedLate(edited)) return movedStart(byMs, own);
+    return rezones && isOnSeriesClock(edited) ? movedStart(0, own) : undefined;
   };
   /** Whether an edited occurrence has the form of a series that starts in no zone and ends in one, which the call takes off. */
   const losesEndZone = (edited: string) => {
@@ -2983,10 +2993,11 @@ function planWholeSeries(
       const { frame: ownFrame, value } = describeDateProperty(startLine);
       return switchedOccurrence(out, moved(nameLine), newStart, lengthMs, { start: isAtItsOwn ? undefined : ownFrame === 'utc' ? shownClock(own.startMs) : value, lengthMs: ownLength });
     }
+    // Before the start, whose refusal advises another start, no help where the name cannot be moved either.
+    if (moves) out = mapICalProperties(out, 'RECURRENCE-ID', line => moved(line));
     const movedStart = startAfterMove(edited);
     const movesToo = movedStart !== undefined;
     if (rezones && !movesToo) keepStart.push({ of: shownName(edited, configuredZone), start: shownStart(withItsDates(edited), configuredZone) });
-    if (moves) out = mapICalProperties(out, 'RECURRENCE-ID', line => moved(line));
     if (movesToo) out = mapICalProperties(out, 'DTSTART', () => movedStart);
     const takesLength = lengthMs !== undefined && followsLength(edited);
     if (takesLength || movesToo) {

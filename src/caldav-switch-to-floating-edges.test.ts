@@ -257,6 +257,43 @@ describe('a change to other than floating time', () => {
         assert.deepEqual(times[1], [nameAfter, startAfter, HOUR]);
       });
     }
+
+    it('refuses to move one that ends in another zone than it starts in', async () => {
+      const starts: Array<[string, string]> = [[tokyo('DTSTART', late), 'time zone "Asia/Tokyo"'], [utc('DTSTART', late), 'time zone "UTC"'], [plain('DTSTART', late), 'no time zone']];
+      for (const [start, zone] of starts) {
+        const message = await refusal([nights, own(at('RECURRENCE-ID', late), start, at('DTEND', '20271003T163000'))], { series: true, ...at5 });
+        assert.ok(message.includes(`An edited occurrence of this event starts in ${zone} and ends in "Australia/Sydney", `), message);
+      }
+    });
+
+    it('names one whose start is in a zone that cannot be resolved, and says what to do first', async () => {
+      const wanted = 'the start of the edited occurrence of 2027-10-03T03:30:00 is stored in a form that cannot be moved with the series. Give it another start in Fastmail first. Nothing was changed.';
+      const message = await refusal([nights, own(at('RECURRENCE-ID', late), probe('DTSTART', late), HOUR)], { series: true, ...at5 });
+      assert.ok(message.endsWith(wanted), message);
+    });
+
+    it('names one in such a zone at the series\' own clock too', async () => {
+      const wanted = 'the start of the edited occurrence of 2027-10-05T02:30:00 is stored in a form that cannot be moved with the series. Give it another start in Fastmail first. Nothing was changed.';
+      const message = await refusal([nights, own(at('RECURRENCE-ID', '20271005T023000'), probe('DTSTART', '20271005T023000'), HOUR)], { series: true, ...at5 });
+      assert.ok(message.endsWith(wanted), message);
+    });
+
+    it('does not advise another start for one whose name cannot be moved either', async () => {
+      // A day on, both would be in the year 10000.
+      const last = own(at('RECURRENCE-ID', '99991231T023000'), at('DTSTART', '99991231T023000'), HOUR);
+      const message = await refusal([nights, last], { series: true, start: '2027-10-02T02:30:00', moveSeriesTo: true });
+      assert.match(message, /: a deleted or edited occurrence of it is stored in a form that cannot be moved with the series\. Nothing was changed\.$/);
+    });
+
+    it('moves one in Tokyo with it and every later one, and says so', async () => {
+      const weekly = series('FREQ=WEEKLY', at('DTSTART', '20270919T023000'), HOUR);
+      const starts = ['20270919T023000', '20270926T023000', late, '20271010T023000'];
+      const { sent, result } = await change([weekly, own(at('RECURRENCE-ID', late), tokyo('DTSTART', late), HOUR)],
+        { fromOccurrence: '2027-09-26T02:30:00', start: '2027-09-26T05:00:00', end: '2027-09-26T06:00:00' }, starts);
+      const edited = sent.find(block => property(block, 'RECURRENCE-ID') !== undefined)!;
+      assert.deepEqual([property(edited, 'RECURRENCE-ID'), property(edited, 'DTSTART')], [at('RECURRENCE-ID', '20271003T050000'), tokyo('DTSTART', '20271003T060000')]);
+      assert.deepEqual(result.series?.tookAlong, [{ of: '2027-10-03T03:30:00', start: '2027-10-03T08:00:00' }]);
+    });
   });
 
   it('does not say an occurrence moved with a series that becomes all-day', async () => {

@@ -1060,7 +1060,8 @@ stored as a `DURATION`, but names the occurrence at 5:00, so it stays that day's
 
 Not measured in the app under such a name: a move of that series to another date, to another named zone or to
 floating time, or a start in UTC or with no zone. This server moves the start with the series' date or clock,
-in its own form, and leaves it as stored where only the zone changes.
+in its own form, and leaves it as stored where only the zone changes. It refuses to move one that ends in
+another zone, or whose zone it cannot resolve.
 
 **A time move keeps an end-of-day `UNTIL` and rewrites one left by a split.** A series ending on
 5 February 2027 kept † `UNTIL=20270205T125959Z`, 23:59:59 that day in Sydney. A series whose `UNTIL`
