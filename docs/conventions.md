@@ -248,8 +248,8 @@ matched to the id, by either path, is readable only with its data as a string, a
 with a UID, its url and its entity tag. The server matches UIDs case-insensitively, so only
 the parsed UID says whether a hit is a copy, and a hit missing any of those cannot be checked,
 or cannot be written safely. A readable hit whose UID differs from the id is not a copy; any
-other hit goes into `CalendarObjectLookup.unreadable`, and update and delete refuse through
-`refuseUnreadableMatches` without writing. It is the first check either makes on the lookup's
+other hit goes into `CalendarObjectLookup.unreadable`, and update, delete and respond refuse through
+`refuseUnreadableMatches` without writing. It is the first check each makes on the lookup's
 result, so an unreadable hit never counts toward the ambiguity or the url collision; the
 handlers' argument checks, the eventId's own checks (its type, emptiness and unsendable
 characters) and any request that fails come before it. The refusal offers a handle only where
