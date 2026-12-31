@@ -2911,7 +2911,7 @@ function planWholeSeries(
       : refuse(`the edited occurrence of ${shownName(edited, configuredZone)} ends after the year 9999. Change that occurrence first, passing both start and end`);
   };
   const isOnSeriesClock = (edited: string) => onOneClock(describeDateProperty(startLineOf(edited) ?? 'DTSTART:'), frame);
-  /** The date and clock a line is written at, whatever zone it is in; undefined for a date alone in a timed series, or a time in an all-day one. */
+  /** The date and clock a line is written at, whatever its zone; undefined for a date in a timed series, or a time in an all-day one. */
   const digitsOf = (line: string) => {
     const own = describeDateProperty(line);
     return (own.frame === 'date') === (frame.frame === 'date') ? seriesWallMs(line, own) : undefined;

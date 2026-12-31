@@ -1055,13 +1055,12 @@ at 2:30 to 3:00 in Sydney, clock to 5:00). The edited occurrence was at 3:30 to 
 app moved its start, end and name each by two and a half hours, and kept it as an edited block:
 `DTSTART;TZID=Asia/Tokyo:20161002T060000`, `DTEND;TZID=Asia/Tokyo:20161002T070000` and
 `RECURRENCE-ID;TZID=Australia/Sydney:20161002T060000`. That name is no longer the series' own occurrence that
-day, at 5:00, and the server then listed seven. This server moves the start and end the same way but names the
-occurrence at 5:00, so it stays that day's edited one and none is added.
+day, at 5:00, and the server then listed seven. This server moves the start the same way and keeps the length,
+stored as a `DURATION`, but names the occurrence at 5:00, so it stays that day's edited one and none is added.
 
-Not measured in the app for a start in another zone under such a name: a move to another date, to another
-named zone or to floating time. This server moves the start by as much as the series' date or clock moves, in
-its own zone, and leaves it as stored where only the zone changes. Nor was such a start in UTC or with no zone
-measured; this server treats it the same way.
+Not measured in the app under such a name: a move of that series to another date, to another named zone or to
+floating time, or a start in UTC or with no zone. This server moves the start with the series' date or clock,
+in its own form, and leaves it as stored where only the zone changes.
 
 **A time move keeps an end-of-day `UNTIL` and rewrites one left by a split.** A series ending on
 5 February 2027 kept † `UNTIL=20270205T125959Z`, 23:59:59 that day in Sydney. A series whose `UNTIL`
