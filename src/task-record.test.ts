@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildTask, countBlocks, editTask, namesPeople, orderTasks, readTask, taskIdOf, tickTask } from './task-record.js';
 import type { NewTask, TaskChanges, TaskClock, TaskRow, TaskTick } from './task-record.js';
-import { validateCallerTimezone } from './coerce.js';
+import { isUsableTimezone, validateCallerTimezone } from './coerce.js';
 import { recurrenceRuleLine } from './caldav-client.js';
 import { assertICalTextLimits } from './ical-limits.js';
 import { generateVTimezone } from './vtimezone.js';
@@ -428,6 +428,11 @@ describe('ticking a task', () => {
 
   it('quotes a stored zone name that needs it', () => {
     const data = record([...HEAD, ...both(';TZID="+10:00":20360205T090000'), 'RRULE:FREQ=WEEKLY', ...OPEN]);
+    // Node 20 takes no offset as a zone name, so the task is out of shape there.
+    if (!isUsableTimezone('+10:00')) {
+      assert.match(messageOf(() => tickTask(data, true, CLOCK)), /not in the form these tools write.*its time zone "\+10:00" is not one this server can resolve/);
+      return;
+    }
     const moved = tickTask(data, true, CLOCK) as { data: string };
     assert.deepEqual(moved.data.split('\r\n').filter(line => line.includes(';TZID=')), both(';TZID="+10:00":20360212T090000'));
   });
