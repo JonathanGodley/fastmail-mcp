@@ -35,6 +35,8 @@
 //           series, and one with a clock in an all-day series (#328, #343).
 //   seed328c Nothing by itself: leaves four more, whose edited occurrences start in a zone defined only in the
 //           record, in UTC, in another zone at the series' clock, and at the later clock of a skipped hour (#328, #348).
+//   seed328d Nothing by itself: leaves two more, whose edited occurrence has both its start and its RECURRENCE-ID at
+//           the later clock of a skipped hour (#348).
 //   read    What this server's list_calendar_events and get_calendar_event give for a record the web app
 //           left, above all an occurrence stored on a floating clock in a series stored in a time zone.
 //           For one, Fastmail's expansion gave two blocks under one RECURRENCE-ID, the replaced occurrence
@@ -59,7 +61,7 @@
 //   guests i-know-this-sends-mail [calendarName], and the same for guests2, answers and received
 //   reset i-know-this-sends-mail, which needs no calendar: it makes its own and deletes it
 //   utc i-know-this-sends-mail <calendarName>, which has no default
-//   seed328 <calendarName>, which has no default either, and the same for seed328b and seed328c
+//   seed328 <calendarName>, which has no default either, and the same for seed328b, seed328c and seed328d
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   read <from> <to> <calendarName>, two dates (YYYY-MM-DD), both included, and a name with no default
@@ -118,7 +120,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'seed328', 'seed328b', 'seed328c', 'invite', 'invite3', 'received', 'dump', 'read', 'retitle', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'seed328', 'seed328b', 'seed328c', 'seed328d', 'invite', 'invite3', 'received', 'dump', 'read', 'retitle', 'cleanup', 'mail'];
 const MAILING_MODES = ['guests', 'guests2', 'answers', 'reset', 'utc', 'received', 'retitle'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 const RETITLE_SUFFIX = ' (retitle probe)';
@@ -138,7 +140,7 @@ if (!MODES.includes(MODE)) {
   console.error(`      ${SCRIPT} utc ${MAIL_CONFIRMATION} <calendarName>`);
   console.error(`      ${SCRIPT} retitle ${MAIL_CONFIRMATION} <YYYY-MM-DD> <calendarName>`);
   console.error(`      ${SCRIPT} guests2 ${MAIL_CONFIRMATION} <calendarName> swap`);
-  console.error(`      ${SCRIPT} <seed328|seed328b|seed328c> <calendarName>`);
+  console.error(`      ${SCRIPT} <seed328|seed328b|seed328c|seed328d> <calendarName>`);
   console.error(`      ${SCRIPT} dump <calendarName> <fromISO> <toISO>`);
   console.error(`      ${SCRIPT} read <from> <to> <calendarName>`);
   console.error(`      ${SCRIPT} mail <sinceISO> [titlePrefix]`);
@@ -181,7 +183,7 @@ if (MODE === 'utc' && !process.argv[4]) {
   console.error(`      ${SCRIPT} utc ${MAIL_CONFIRMATION} <calendarName>`);
   process.exit(1);
 }
-if (['seed328', 'seed328b', 'seed328c'].includes(MODE) && !process.argv[3]) {
+if (['seed328', 'seed328b', 'seed328c', 'seed328d'].includes(MODE) && !process.argv[3]) {
   console.error(`FAIL  ${MODE} needs the name of a calendar this probe made, since it leaves its records there. Nothing was requested. To run it:`);
   console.error(`      ${SCRIPT} ${MODE} <calendarName>`);
   process.exit(1);
@@ -685,7 +687,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
 // Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but those of
 // `guests2`, `answers` and `reset` goes through `writeRaw`, which refuses a URL outside a minted collection and turns
 // scheduling off. The raw records are the probe's own and, but for the invitations and those of `utc`,
-// `seed328`, `seed328b` and `seed328c`, go at the end of the phase, so each other phase can be run again; `tool` and `app` then take the next occurrence that has
+// `seed328`, `seed328b`, `seed328c` and `seed328d`, go at the end of the phase, so each other phase can be run again; `tool` and `app` then take the next occurrence that has
 // not been edited.
 
 const measured = (label, value) => console.log(`MEASURED ${label}: ${value}`);
@@ -1341,7 +1343,7 @@ const DEFAULTS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
 
 async function writeRaw(method, url, body, headers = {}) {
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
-  if ((SENDS_MAIL || ['raw9', 'seed328', 'seed328b', 'seed328c'].includes(MODE)) && body !== undefined) guardPeople(body);
+  if ((SENDS_MAIL || ['raw9', 'seed328', 'seed328b', 'seed328c', 'seed328d'].includes(MODE)) && body !== undefined) guardPeople(body);
   return dav(method, url, {
     body, headers: { ...(body === undefined ? {} : { 'Content-Type': 'text/calendar; charset=utf-8' }), ...headers, 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' },
   });
@@ -3519,7 +3521,7 @@ async function runUtc(calendarUrl) {
   }
 }
 
-// --- seed328, seed328b and seed328c: records left for a person to switch to floating time in the web app, which cannot make most of them.
+// --- seed328 to seed328d: records left for a person to change in the web app, most by a switch to floating time, which cannot make most of them.
 
 const UNLISTED_ZONE = 'Probe/Unlisted';
 const fixedZone = (tzid, offset) => definitionOf(tzid, ['DTSTART:19700101T000000', `TZOFFSETFROM:${offset}`, `TZOFFSETTO:${offset}`]);
@@ -3606,6 +3608,13 @@ const SEEDS_328C = [
   ]],
 ].map(toSeed);
 
+/** Half an hour a day at 02:30 from `first`, the occurrence of `skipped` edited, its start and its name both at 03:30: Sydney skips 02:00 to 03:00 that day. */
+const laterBoth = (word, first, skipped) => [word, RAW_ZONE_DEFINITION, [
+  [inSydney('DTSTART', `${first}T023000`), inSydney('DTEND', `${first}T030000`), 'RRULE:FREQ=DAILY;COUNT=6'],
+  [inSydney('RECURRENCE-ID', `${skipped}T033000`), inSydney('DTSTART', `${skipped}T033000`), inSydney('DTEND', `${skipped}T040000`)],
+]];
+const SEEDS_328D = [laterBoth('laterboth', '20141003', '20141005'), laterBoth('laterboth2', '20151002', '20151004')].map(toSeed);
+
 /** `printBeside`, pairing blocks by the RECURRENCE-ID as written: `editedKey` throws on a zone with no known offset. */
 function printSeed(sent, got) {
   printLines('VCALENDAR', calendarLines(sent), calendarLines(got));
@@ -3647,7 +3656,7 @@ async function runSeeds(calendarUrl, seeds) {
   try {
     for (const seed of seeds) await section(seed.title, () => writeSeed(calendarUrl, seed));
   } finally {
-    console.log('\nWhat was written is LEFT IN PLACE, for a person to switch to floating time in the web app.');
+    console.log('\nWhat was written is LEFT IN PLACE, for a person to change in the web app.');
     console.log('To remove the calendar, with everything in it, scheduling off:');
     printCleanupCommand();
   }
@@ -4133,6 +4142,7 @@ async function runWrites() {
   if (MODE === 'seed328') return runSeeds(calendarUrl, SEEDS_328);
   if (MODE === 'seed328b') return runSeeds(calendarUrl, SEEDS_328B);
   if (MODE === 'seed328c') return runSeeds(calendarUrl, SEEDS_328C);
+  if (MODE === 'seed328d') return runSeeds(calendarUrl, SEEDS_328D);
   if (MODE === 'dump') return runDump(calendarUrl);
   if (MODE === 'invite') return runInvite(calendarUrl);
   if (MODE === 'invite3') return runInvite3(calendarUrl);
