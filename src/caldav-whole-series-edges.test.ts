@@ -7,7 +7,7 @@ import { CalDAVCalendarClient, updateCalendarEventContent, type UpdateEventField
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
-import { SYDNEY, UID, at, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
+import { LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
 
 let zoneBefore: string | undefined;
 before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
@@ -353,5 +353,38 @@ describe('the mail about a series with guests', () => {
     const moved = edited(at('RECURRENCE-ID', '20270114T090000'), at('DTSTART', '20290114T100000'), HOUR, ORGANISER, guest('ann'));
     const { result } = await change([four, moved], { fromOccurrence: '2027-01-21T09:00:00', title: 'New' }, { now: Date.parse('2028-01-01T00:00:00Z') });
     assert.deepEqual([result.scheduling?.notify, result.scheduling?.reason], [true, 'mailed-guests']);
+  });
+});
+
+describe('a call on every occurrence of a series with an edited one whose name is only in its alarm', () => {
+  const nameless = vevent(at('DTSTART', '20270121T110000'), HOUR, 'SUMMARY:Edited', 'SEQUENCE:3',
+    'BEGIN:VALARM', 'UID:a', 'TRIGGER:-PT5M', 'ACTION:DISPLAY', 'RECURRENCE-ID:20270121T090000', 'END:VALARM');
+  const besides: Array<[string, string[][]]> = [['alone', []], ['beside one named in the zone', [late(HOUR)]],
+    ['beside one named with no zone', [edited('RECURRENCE-ID:20270114T090000', at('DTSTART', '20270114T100000'), HOUR)]]];
+  const moves: UpdateEventFields[] = [HOUR_ON, { ...HOUR_ON, timeZone: 'Asia/Tokyo' }, { ...TO_TIMED, timeZone: 'floating' }, TO_ALL_DAY, { ...HOUR_ON, recurrenceRule: { frequency: 'weekly', count: 5 } }];
+
+  for (const [where, others] of besides) {
+    it(`refuses new times, ${where}`, async () => {
+      for (const fields of moves) await refused([weekly(), nameless, ...others], fields, /a deleted or edited occurrence of it is stored in a form that cannot be moved with the series\. Nothing was changed\.$/);
+    });
+
+    it(`gives a new rule, and leaves that one as it was, ${where}`, async () => {
+      const changed = change([weekly(), nameless, ...others], { recurrenceRule: { frequency: 'weekly', count: 5 } });
+      await assert.doesNotReject(changed);
+      const { result, written } = await changed;
+      assert.deepEqual([property(written[0], 'RRULE'), result.unconfirmed], ['RRULE:FREQ=WEEKLY;COUNT=5', undefined]);
+      assert.deepEqual(['DTSTART', 'SUMMARY', 'RECURRENCE-ID'].map(name => property(written[1], name)), ['DTSTART', 'SUMMARY', 'RECURRENCE-ID'].map(name => property(nameless, name)));
+    });
+  }
+
+  it('refuses a new end where the start of that one cannot be read either', async () => {
+    await refused([weekly(), nameless.map(line => (line.startsWith('DTSTART') ? 'DTSTART:soon' : line))], { end: HOUR_ON.end }, /the start of the edited occurrence of an unreadable start cannot be read\. Nothing was changed\.$/);
+  });
+
+  it('confirms an answer to an invitation, and a change of this account\'s own copy', async () => {
+    const people = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
+    const invitation = [weekly(), nameless].map(block => inserted(block, ...people));
+    assert.equal((await serve(invitation).client.respondToCalendarEvent(UID, 'declined', { series: true })).unconfirmed, undefined);
+    assert.equal((await change(invitation, { transparency: 'free' })).result.unconfirmed, undefined);
   });
 });

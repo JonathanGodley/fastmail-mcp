@@ -1056,7 +1056,8 @@ const isWrittenAlike = (a: string | undefined, b: string | undefined) =>
   a !== undefined && b !== undefined && a.slice(a.search(/[;:]/)) === b.slice(b.search(/[;:]/));
 
 /** `readOccurrenceKey`, with a clock that has no zone read as the server's expansion gives it: as that clock in UTC. */
-function placedKey(line: string): OccurrenceKey | undefined {
+function placedKey(line: string | undefined): OccurrenceKey | undefined {
+  if (line === undefined) return undefined;
   const { frame, value } = describeDateProperty(line);
   if (frame !== 'floating') return readOccurrenceKey(line);
   return storedParamFault(line) === undefined && isStoredTime(value) ? { kind: 'instant', ms: msFromICalDateTime(value) } : undefined;
@@ -2048,8 +2049,12 @@ function movedTo({ resolved, block, editedAt, currentStart, series }: ProvenOccu
 }
 
 /** The occurrence an edited block stands for, as a read shows it. */
-const shownName = (block: string, configuredZone: string): string =>
-  classifyWrittenLine(parseAllICalProperties(block, 'RECURRENCE-ID')[0], configuredZone).time ?? UNREADABLE_START;
+const shownName = (block: string, configuredZone: string): string => {
+  const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
+  return (line === undefined ? undefined : classifyWrittenLine(line, configuredZone).time) ?? UNREADABLE_START;
+};
+
+const UNMOVABLE_NAME = 'a deleted or edited occurrence of it is stored in a form that cannot be moved with the series';
 
 const droppedParts = ({ master, overrides }: RuledSeries): DroppedParts =>
   ({ exclusions: new Set(exclusionLines(master).map(line => occurrenceNameKey(line))).size, edited: overrides.length });
@@ -2967,10 +2972,12 @@ function planWholeSeries(
   /** An exclusion or an edited occurrence's name moved with the series; one left where it was would name nothing. */
   const moved = (line: string) => {
     const shifted = movedOrNone(line, byMs, frame);
-    if (shifted === undefined) throw refuse('a deleted or edited occurrence of it is stored in a form that cannot be moved with the series');
+    if (shifted === undefined) throw refuse(UNMOVABLE_NAME);
     return shifted;
   };
   if (moves) block = mapICalProperties(block, 'EXDATE', line => moved(line));
+  // A name in its alarm alone is no line that `moved` is given.
+  if (moves && !endsRepeat && overrides.some(edited => parseAllICalProperties(edited, 'RECURRENCE-ID').length === 0)) throw refuse(UNMOVABLE_NAME);
 
   let reminderOutcome: ReminderOutcome | undefined;
   let reminderChanges: ReminderChanges | undefined;
@@ -9453,7 +9460,9 @@ const holdsInvitation = (isOwn: IsOwn) => (held: string, written: string, login:
   const texts = (block: string) => ['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(block, name));
   const ownPart = (block: string) => comparisonState([texts(block), [...answersOn(block, isOwn)].map(comparisonState).sort(), quietState(block, login)]);
   const state = (block: string) => comparisonState([timesState(block), ownPart(block), linesState(block, 'RRULE', ruleState(block)), [...new Set(exclusionLines(block).map(occurrenceNameKey))].sort()]);
-  const nameOf = (block: string) => { const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0]; return line === undefined ? undefined : occurrenceNameKey(line); };
+  // An edited block whose name is in its alarm alone is not the series' own.
+  const unnamedKey = (block: string) => (hasRecurrenceId(block) ? '' : undefined);
+  const nameOf = (block: string) => { const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0]; return line === undefined ? unnamedKey(block) : occurrenceNameKey(line); };
   const byName = new Map(extractVEventBlocks(readOnSeriesClock(held)).map(block => [nameOf(block), block]));
   const series = byName.get(undefined);
   return series !== undefined && extractVEventBlocks(readOnSeriesClock(written)).every((block) => {
