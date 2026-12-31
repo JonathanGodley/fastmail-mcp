@@ -7251,7 +7251,7 @@ function isInsideCalendar(url: string, calendarUrl: unknown): boolean {
   if (typeof calendarUrl !== 'string') return false;
   const collection = resolveCollectionUrl(calendarUrl.trim(), CALDAV_URL_MATCH_BASE);
   const entry = resolveCollectionUrl(url, collection?.href ?? CALDAV_URL_MATCH_BASE);
-  if (collection === undefined || entry === undefined || entry.origin !== collection.origin) return false;
+  if (collection === undefined || entry?.origin !== collection.origin) return false;
   return isPathStrictlyInside(collectionPathSegments(collection.pathname), collectionPathSegments(entry.pathname));
 }
 
@@ -12770,9 +12770,9 @@ export class CalDAVCalendarClient {
         calendarObject: obj,
         ...(effective ? {} : { headers: { ...SUPPRESS_SCHEDULING_DELETE } }),
       });
-      const told = !effective ? undefined
-        : facts.role === 'organised' && (facts.mailed.length > 0 || facts.hasOtherGuests) ? 'Its guests may already have been mailed a cancellation'
-          : facts.role === 'received' && !facts.organizerSilent ? 'Its organizer may already have been mailed a decline' : undefined;
+      let told: string | undefined;
+      if (effective && facts.role === 'organised' && (facts.mailed.length > 0 || facts.hasOtherGuests)) told = 'Its guests may already have been mailed a cancellation';
+      else if (effective && facts.role === 'received' && !facts.organizerSilent) told = 'Its organizer may already have been mailed a decline';
       if (told) await this.sendEventWrite(client, match, obj.data ?? '', undefined, send, `${told}: look for it with list_calendar_events before trying again.`);
       else assertDavOk(await davCall(send), 'delete calendar event');
       const uid = ownUid(obj) || eventId;
