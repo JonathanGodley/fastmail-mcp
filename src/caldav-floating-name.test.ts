@@ -177,6 +177,28 @@ describe('a call on a series with an occurrence named with no time zone', () => 
     assert.deepEqual(await listed(server, '2013-02-06'), []);
   });
 
+  // Measured: docs/fastmail-action-availability.md, "An occurrence named with no time zone".
+  const [first, before] = ['20130204T130000', '20130205T130000'];
+  const named = at('RECURRENCE-ID', '20130206T130000');
+  const asWebApp: Array<[string, UpdateEventFields, string[], Array<Array<[string | undefined, string, string, number]>>]> = [
+    ['all', { series: true }, [], [[[undefined, first, 'New', 1], [named, '20130206T150000', 'New', 1]]]],
+    ['the day before and all after it', { fromOccurrence: '2013-02-05T13:00:00' }, [],
+      [[[undefined, before, 'New', 0], [named, '20130206T150000', 'New', 0]], [[undefined, first, 'Planning', 1]]]],
+    ['the day before alone, with a guest', { occurrence: '2013-02-05T13:00:00' }, GUESTS,
+      [[[undefined, first, 'Planning', 0], [named, '20130206T150000', 'Planning', 0], [at('RECURRENCE-ID', before), before, 'New', 0]]]],
+  ];
+  for (const [what, reach, people, expected] of asWebApp) {
+    it(`stores a new title for ${what} in the blocks and under the names the web app does`, async () => {
+      const edited = EDITED.map(line => line.replace('Offsite', 'Planning'));
+      const { client, writes } = serve([SERIES, edited].map(block => inserted(block, ...people)));
+      await client.updateCalendarEvent(UID, { ...reach, title: 'New' });
+      assert.deepEqual(
+        writes.map(data => eventBlocks(data).map(block => ['RECURRENCE-ID', 'DTSTART', 'SUMMARY', 'SEQUENCE'].map(name => property(block, name)))),
+        expected.map(blocks => blocks.map(([name, start, title, sequence]) => [name, at('DTSTART', start), `SUMMARY:${title}`, `SEQUENCE:${sequence}`])),
+      );
+    });
+  }
+
   it('reads as unchanged where a write that gave an error was not stored', async () => {
     for (const call of [update({ occurrence: NAMED, title: 'New' }), update({ occurrence: NAMED, ...HOUR_LATER }), (client => client.deleteCalendarEvent(UID, NAMED)) as Call]) {
       await assert.rejects(call(serve(undefined, 412).client), (err: Error & { previousICalendar?: string }) => {

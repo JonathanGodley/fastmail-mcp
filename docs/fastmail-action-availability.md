@@ -543,7 +543,7 @@ series' digits leaves none, being at the series' own moment.
 
 ### An occurrence named with no time zone
 
-Measured on 2026-12-31, one run each, on an invented record of a kind the web app does not write
+Measured on 2026-12-31 and 2027-01-01, one run each, on invented records of a kind the web app does not write
 ([#343](https://github.com/JonathanGodley/fastmail-mcp/issues/343)): a daily series from 13:00 to 14:00 in
 `Australia/Sydney`, the account's own zone, with one edited occurrence stored with
 `RECURRENCE-ID:20130206T130000` and `DTSTART;TZID=Australia/Sydney:20130206T150000`.
@@ -560,9 +560,30 @@ Measured on 2026-12-31, one run each, on an invented record of a kind the web ap
   and rewrote the 3 April one's name to `RECURRENCE-ID;TZID=Australia/Sydney:20130403T130000`, its start and
   end unchanged. `SEQUENCE` stayed 0 on every block.
 
-Not measured: a delete of any occurrence, or a change to the whole series or from one occurrence on; a name
+Four more records of that shape, each ten days from 13:00 to 14:00 with the third day's occurrence at 15:00
+under a name with no zone, every block titled alike and at `SEQUENCE:0`, were each changed once on 2027-01-01:
+
+- **Delete, "This event only"**, on the occurrence so named, 8 May 2013, left one block: the series, with
+  `EXDATE;TZID=Australia/Sydney:20130508T130000` and `SEQUENCE:1`. The expansion then held nine blocks.
+- **"All occurrences"**, a new title, opened from the 4 June occurrence: both blocks had the title and
+  `SEQUENCE:1`, and the edited one, still at 15:00, was named
+  `RECURRENCE-ID;TZID=Australia/Sydney:20130605T130000`. The expansion held ten blocks.
+- **"This and all future occurrences"**, a new title from 2 July, the day before the one so named. The original
+  was left with one block, from 1 July, under its old title, with `RRULE:FREQ=DAILY;UNTIL=20130701T030000Z` and
+  `SEQUENCE:1`. A new record had the new title on two blocks, both at `SEQUENCE:0`: the series from 13:00 on
+  2 July, with `RRULE:FREQ=DAILY;UNTIL=20130710T030000Z`, and the edited one, still at 15:00, named
+  `RECURRENCE-ID;TZID=Australia/Sydney:20130703T130000`. Both records had a `RELATED-TO`. The seeded rule was
+  `FREQ=DAILY;COUNT=10`, and other counted series split in the web app
+  [kept a count](#this-and-all-future-occurrences); what made this one differ is not known.
+- **"This event only" with a guest**, whose invented address is on both blocks: a new title for 3 September, the
+  day before the one so named, added a block for that day named in the zone, and renamed the other
+  `RECURRENCE-ID;TZID=Australia/Sydney:20130904T130000`, its title and 15:00 start unchanged. `SEQUENCE` stayed 0
+  on all three. A mail search some minutes later found no message; the occurrences had ended in 2013.
+
+Not measured: a delete of another occurrence, of the whole series or from one occurrence on; new times for the
+whole series, for another occurrence, or from one occurrence on; a split at the occurrence so named; a name
 whose digits are not the series' clock, are on a date the series excludes, or are a clock that is skipped that day; a
-series in UTC, or in another zone than the account's; a series with guests; an occurrence named so that itself
+series in UTC, or in another zone than the account's; mail to guests of occurrences still to come; an occurrence named so that itself
 starts in another zone, in UTC, on floating time or on a date.
 
 ### The stored time zone definition
@@ -1154,7 +1175,8 @@ occurrence had been deleted, ends at 16:00 on 7 March, the day before, as a fore
 That the deletion is what made the difference is *inferred* from comparing it with the timed series
 above, which had none deleted.
 
-A counted series gets no `UNTIL`.
+The counted series in the table got no `UNTIL`. A daily one with an occurrence
+[named with no time zone](#an-occurrence-named-with-no-time-zone) did, on both records.
 
 **An edit can change the zone, or turn all day on, from the chosen occurrence.** Two forever weekly
 Sydney series from 5 February 2027 were each split at 19 February, and each original ended at its own
