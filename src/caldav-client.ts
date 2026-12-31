@@ -6366,7 +6366,7 @@ function veventZoneInstants(vevent: string, startLabel: string): number[] {
   if (recurrenceIdLine) labeled.push({ label: 'the date an edited occurrence replaces', frame: describeDateProperty(recurrenceIdLine) });
   const instants = collectZoneInstants(labeled);
 
-  if (!endLine && startFrame && startFrame.frame === 'zoned' && startFrame.tzid && isUsableTimezone(startFrame.tzid)) {
+  if (!endLine && startFrame?.frame === 'zoned' && startFrame.tzid && isUsableTimezone(startFrame.tzid)) {
     const durationLine = parseAllICalProperties(vevent, 'DURATION')[0];
     if (durationLine) {
       const colonIdx = findValueBoundary(durationLine);
