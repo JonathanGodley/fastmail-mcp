@@ -391,6 +391,15 @@ describe('a record that cannot be edited, in a listing (#364)', () => {
     });
   }
 
+  it('has the rows it has with no line folded, one the server leaves out included', async () => {
+    // Moved onto the start of the occurrence on the 8th.
+    const onto = TWIN.map(line => line.replace(/^(DT\w+;.*:)20130206T1[56]/, (_, name: string) => `${name}20130208T${name.startsWith('DTSTART') ? 13 : 14}`));
+    const reminder = ['BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT5M', 'END:VALARM'];
+    const [folded, plain] = await Promise.all([FOLDED_END, reminder].map(lines => listed(serve([inserted(SERIES, ...lines), onto]), '2013-02-01', '2013-02-20').catch(String)));
+    assert.deepEqual(folded, plain);
+    assert.equal(plain.length, 10);
+  });
+
   it('does not fail the listing of the event beside it', async () => {
     const other = vevent('DTSTART:20130209T000000Z', 'DTEND:20130209T010000Z', 'SUMMARY:Dentist').map(line => line.replace(UID, 'dentist@example.com'));
     const rows = await rowsOf(serve([MISFOLDED], 204, undefined, undefined, [other])).catch(String);

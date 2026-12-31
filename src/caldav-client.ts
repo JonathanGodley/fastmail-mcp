@@ -2535,8 +2535,10 @@ interface RecoveredOccurrence {
  * copies of one occurrence.
  */
 function hiddenOccurrences(stored: string, configuredZone: string): RecoveredOccurrence[] {
-  const repeated = withoutRepeatedDates(stored, configuredZone);
-  const icalData = repeated?.isKnown ? repeated.data : stored;
+  // Unfolded: no property can be replaced in a record with a component's own line folded.
+  const unfolded = unfoldedICalLines(stored).join(detectLineEnding(stored));
+  const repeated = withoutRepeatedDates(unfolded, configuredZone);
+  const icalData = repeated?.isKnown ? repeated.data : unfolded;
   const blocks = extractVEventBlocks(icalData);
   if (!blocks.some(hasRecurrenceId) || 'reason' in wholeSeries(icalData)) return [];
   const expansion = expansionOf(blocks, configuredZone);
