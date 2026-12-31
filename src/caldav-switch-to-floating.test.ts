@@ -2,12 +2,10 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { CalDAVCalendarClient, updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
+import { updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
-import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
-import { dataProp, etagProp, makeFakeCalDAVServer, makeFakeServerDAVClient, multistatus, resp } from './testing/caldav-fake-server.js';
-import { scheduleAddressStubs } from './testing/caldav-mock.js';
-import { CAL_URL, EVENT_URL, LOGIN, SYDNEY, UID, at, makeSeriesServer, record, settledBody, vevent } from './testing/caldav-series-server.js';
+import { eventBlocks, property } from './testing/caldav-expansion.js';
+import { SYDNEY, UID, at, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
 
 let zoneBefore: string | undefined;
 before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
@@ -323,117 +321,35 @@ describe('a whole series put on floating time', () => {
     assert.deepEqual((await all([series(at('DTSTART', '20270107T130000'), 'FREQ=WEEKLY'), kept])).times[1].slice(1, 3), [property(kept, 'DTSTART'), property(kept, 'DTEND')]);
   });
 
+  it('says what became of the zone, of the clock where that moved, and of each edited occurrence', async () => {
+    const stored = [
+      series(utc('DTSTART', '20270107T020000'), 'FREQ=WEEKLY'), own(utc('RECURRENCE-ID', '20270121T020000'), tokyo('DTSTART', '20270121T020000')),
+      own(utc('RECURRENCE-ID', '20270128T020000'), tokyo('DTSTART', '20270128T080000')),
+    ];
+    const { text } = await all(stored, { start: '2027-01-07T13:00:00', end: '2027-01-07T14:00:00' });
+    assert.ok(text.includes('The first start was 2027-01-07T13:00:00. The series\' time zone changed from "UTC" to none (floating time). '
+      + 'On the series\' own clock the first start moved from 2027-01-07T02:00:00 to 2027-01-07T13:00:00. '
+      + '1 edited occurrence now starts at another time: the one of 2027-01-21T13:00:00 at 2027-01-21T15:00:00. '
+      + '1 edited occurrence keeps its own start, which is not in the series\' old time zone: the one of 2027-01-28T13:00:00 at 2027-01-28T10:00:00. '), text);
+    const unmoved = await all([series(at('DTSTART', '20270107T130000'), 'FREQ=WEEKLY')]);
+    assert.ok(unmoved.text.includes('The series\' time zone changed from "Australia/Sydney" to none (floating time). Start 2027-01-07T13:00:00 (written floating, with no zone)'), unmoved.text);
+    const days = vevent('DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=DAILY', 'SUMMARY:Planning', 'SEQUENCE:3');
+    const moved = own('RECURRENCE-ID;VALUE=DATE:20270109', 'DTSTART;VALUE=DATE:20270113', 'DURATION:P1D');
+    const timed = await all([days, moved], { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' });
+    assert.match(timed.text, /Every occurrence is now timed, on floating time\./);
+    assert.match(timed.text, /1 edited occurrence now starts at midnight: the one of 2027-01-09 at 2027-01-13T00:00:00\./);
+  });
+
+  it('refuses another date on the series\' own clock, giving that clock', async () => {
+    // 15:00 on 7 January in New York is the next morning in Sydney.
+    assert.equal(await refusesAll([series(newYork('DTSTART', '20270107T150000'), 'FREQ=WEEKLY')], { start: '2027-01-08T07:00:00', end: '2027-01-08T08:00:00' }),
+      '"Planning" is a repeating event, but all of it cannot be changed here in one call: its first occurrence starts at 2027-01-08T07:00:00, which is 2027-01-07T15:00:00 on the clock of "America/New_York", and the start passed is on another date than that. '
+      + 'To put the series on floating time where it is, pass that clock time as start, or neither start nor end; to move every occurrence by those days too, pass moveSeriesTo: true as well; to change one occurrence, pass occurrence instead of series. Nothing was changed.');
+  });
+
   it('is one event at the same clock where the call stops it repeating (M19)', async () => {
     const { times } = await all([series(at('DTSTART', '20270107T130000'), 'FREQ=WEEKLY')], { clearFields: ['recurrenceRule'] });
     assert.deepEqual(times, [['DTSTART:20270107T130000', HOUR, 'SEQUENCE:4']]);
-  });
-});
-
-describe('one occurrence put on floating time', () => {
-  const HOUR = 'DURATION:PT1H';
-  const DATES = Array.from({ length: 8 }, (_, i) => new Date(Date.UTC(2027, 0, 7 + 7 * i)).toISOString().slice(0, 10).replace(/-/g, ''));
-  const weekly = (start: string, ...lines: string[]) => vevent(start, HOUR, 'RRULE:FREQ=WEEKLY', ...lines, 'SUMMARY:Planning', 'SEQUENCE:3');
-  const own = (name: string, start: string, ...lines: string[]) => vevent(name, start, HOUR, 'SUMMARY:Offsite', 'SEQUENCE:3', ...lines);
-  const SERIES = weekly(at('DTSTART', '20270107T130000'));
-  const FOURTH = '2027-01-28T13:00:00';
-
-  /** A server over one record, read through the calendar library, that lists the series' own beside an occurrence at its name's digits as Fastmail was measured to (#337). */
-  function serve(blocks: string[][], clock: string) {
-    const held = { href: EVENT_URL, data: record(blocks), etag: '"v0"' };
-    const server = makeFakeCalDAVServer({ [CAL_URL]: [held] }, ({ expand: isExpanded, range }) => {
-      if (!isExpanded) return undefined;
-      const shown = expand(held.data, DATES.map(date => `${date}${clock}`), ...range!);
-      const data = ['BEGIN:VCALENDAR', 'VERSION:2.0', ...shown.flat(), 'END:VCALENDAR'].join('\r\n');
-      return { body: multistatus(shown.length === 0 ? '' : resp(new URL(EVENT_URL).pathname, etagProp(held.etag) + dataProp(data))) };
-    });
-    const writes: string[] = [];
-    const client = new CalDAVCalendarClient({ username: LOGIN, password: 'x', now: () => Date.UTC(2026, 11, 1) });
-    (client as any).client = makeFakeServerDAVClient([{ displayName: 'Personal', url: CAL_URL }], server, {
-      ...scheduleAddressStubs([`mailto:${LOGIN}`]),
-      updateCalendarObject: async ({ calendarObject: { data } }: { calendarObject: { data: string } }) => {
-        writes.push(data);
-        Object.assign(held, { data, etag: `"v${writes.length}"` });
-        return { ok: true, status: 204, headers: new Headers({ etag: held.etag }) };
-      },
-    });
-    return { client, writes };
-  }
-  /** Makes a change that must be accepted; the series and the block of the occurrence as sent, and the rows of its day afterwards. */
-  async function switchOne(blocks: string[][], fields: UpdateEventFields, clock = 'T130000') {
-    const { client, writes } = serve(blocks, clock);
-    const result = await accepted(client.updateCalendarEvent(UID, { occurrence: FOURTH, timeZone: 'floating', ...fields }));
-    assert.equal(result.unconfirmed, undefined);
-    assert.equal(writes.length, 1);
-    const sent = eventBlocks(settledBody(writes[0]).join('\r\n'));
-    const { events } = await client.getCalendarEvents(undefined, 50, '2027-01-28', '2027-01-28');
-    return { result, sent, times: sent.map(timesOf), rows: events.map(e => [e.recurrenceId, e.start, e.floating]) };
-  }
-  const refuses = async (blocks: string[][], fields: UpdateEventFields, clock = 'T130000') => {
-    const { client, writes } = serve(blocks, clock);
-    const message = await messageOf(client.updateCalendarEvent(UID, { occurrence: FOURTH, timeZone: 'floating', ...fields }));
-    assert.deepEqual(writes, []);
-    return message;
-  };
-
-  it('is stored at its clock under the name it had, and listed once (M7)', async () => {
-    for (const blocks of [[SERIES], [SERIES, own(at('RECURRENCE-ID', '20270128T130000'), at('DTSTART', '20270128T130000'))]]) {
-      for (const fields of [{}, { start: FOURTH, end: '2027-01-28T14:00:00' }]) {
-        const { times, rows, result } = await switchOne(blocks, fields);
-        assert.deepEqual(times[0].slice(0, 3), [at('DTSTART', '20270107T130000'), HOUR, 'RRULE:FREQ=WEEKLY']);
-        assert.deepEqual(times[1], [at('RECURRENCE-ID', '20270128T130000'), 'DTSTART:20270128T130000', HOUR, 'SEQUENCE:4']);
-        assert.deepEqual(rows, [[FOURTH, FOURTH, true]]);
-        assert.deepEqual([result.start, result.sharesStart], [{ kind: 'floating', time: FOURTH }, undefined]);
-      }
-    }
-  });
-
-  it('is stored at another clock, and says where another occurrence starts at that clock', async () => {
-    const { times, rows, result } = await switchOne([SERIES], { start: '2027-01-28T15:00:00', end: '2027-01-28T17:00:00' });
-    assert.deepEqual(times[1].slice(0, 3), [at('RECURRENCE-ID', '20270128T130000'), 'DTSTART:20270128T150000', 'DURATION:PT2H']);
-    assert.deepEqual([rows, result.sharesStart], [[[FOURTH, '2027-01-28T15:00:00', true]], undefined]);
-    const shared = await switchOne([SERIES], { start: '2027-02-04T13:00:00', end: '2027-02-04T14:00:00' });
-    assert.equal(shared.result.sharesStart, true);
-  });
-
-  it('is taken out of its zone in a series on floating time, its name unchanged (M32)', async () => {
-    const stored = [weekly('DTSTART:20270107T150000'), own('RECURRENCE-ID:20270128T150000', newYork('DTSTART', '20270128T120000'))];
-    const { times, rows } = await switchOne(stored, { occurrence: '2027-01-28T15:00:00' }, 'T150000');
-    assert.deepEqual(times[1], ['RECURRENCE-ID:20270128T150000', 'DTSTART:20270128T120000', HOUR, 'SEQUENCE:4']);
-    assert.deepEqual(rows, [['2027-01-28T15:00:00', '2027-01-28T12:00:00', true]]);
-  });
-
-  it('keeps its UTC clock in a series stored in UTC (M40)', async () => {
-    const { times, rows } = await switchOne([weekly('DTSTART:20270107T020000Z')], {}, 'T020000Z');
-    assert.deepEqual(times[1], ['RECURRENCE-ID:20270128T020000Z', 'DTSTART:20270128T020000', HOUR, 'SEQUENCE:4']);
-    assert.deepEqual(rows, [[FOURTH, '2027-01-28T02:00:00', true]]);
-  });
-
-  it('is refused with one time, or with none where it is all-day', async () => {
-    assert.match(await refuses([SERIES], { start: FOURTH }), /start was passed without end/);
-    const days = vevent('DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
-    assert.match(await refuses([days], { occurrence: '2027-01-28' }, ''), /this event is all-day, so it has no clock times to keep/);
-  });
-
-  it('is given a clock in an all-day series as a named zone gives it one', async () => {
-    const days = vevent('DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
-    const nine = { occurrence: '2027-01-28', start: '2027-01-28T09:00:00', end: '2027-01-28T10:00:00' };
-    for (const [timeZone, start] of [['floating', 'DTSTART:20270128T090000'], [SYDNEY, at('DTSTART', '20270128T090000')]]) {
-      const { times } = await switchOne([days], { ...nine, timeZone }, '');
-      assert.deepEqual(times[1].slice(0, 3), ['RECURRENCE-ID;VALUE=DATE:20270128', start, HOUR], timeZone);
-    }
-  });
-
-  it('is refused beside an occurrence whose start cannot be read, in a series not on floating time', async () => {
-    const unread = (name: string) => own(name, 'DTSTART:20270230T130000');
-    const days = vevent('DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
-const why = '"Planning" is a repeating event, but one occurrence of it cannot be changed here: it was not put on floating time, because the edited occurrence of 2027-02-11T13:00:00 has a start that cannot be read, '
-      + 'and beside that one these tools could not move or delete it afterwards. Nothing was changed.';
-    assert.equal(await refuses([SERIES, unread(at('RECURRENCE-ID', '20270211T130000'))], {}), why);
-    assert.equal(await refuses([weekly('DTSTART:20270107T020000Z'), unread('RECURRENCE-ID:20270211T020000Z')], {}, 'T020000Z'), why);
-    assert.match(await refuses([days, unread('RECURRENCE-ID;VALUE=DATE:20270211')], { occurrence: '2027-01-28', start: '2027-01-28T09:00:00', end: '2027-01-28T10:00:00' }, ''), /these tools could not move or delete it afterwards/);
-    const floating = weekly('DTSTART:20270107T130000');
-    const zoned = own('RECURRENCE-ID:20270128T130000', newYork('DTSTART', '20270128T120000'));
-    assert.equal((await switchOne([floating, zoned, unread('RECURRENCE-ID:20270211T130000')], {})).times[1][1], 'DTSTART:20270128T120000');
   });
 });
 

@@ -1823,8 +1823,10 @@ interface ZoneChange {
   from: string;
   /** Each edited occurrence that starts at another time than it did: the one it stands for before the change, and its start after it, as reads show them. */
   retimed?: Array<{ of: string; start: string }>;
-  /** How many edited occurrences keep a start of their own that is not on the series' old clock. */
-  keepStart?: number;
+  /** Each edited occurrence that keeps its start, which is not on the series' old clock: the one it stands for before the change, and that start, as reads show them. */
+  keepStart?: Array<{ of: string; start: string }>;
+  /** The first start on the series' own clock, where a series that loses its zone moves on it too. */
+  clock?: { before: string; after: string };
 }
 
 /** A series' change between all-day and timed (#146). */
@@ -1839,7 +1841,7 @@ interface KindSwitch {
   edited?: Array<{ of: string; start: string }>;
   /** Those of them that now start at midnight, having had a start of their own, each on the series' new clock. */
   midnight?: Array<{ of: string; start: string }>;
-  /** The series' new zone, where it is not the configured one. */
+  /** The series' new zone, where it is not the configured one; `FLOATING` where it has none. */
   zone?: string;
   /** Those of them that now have another date than a listing showed, having had a start of their own. */
   redated?: Array<{ of: string; start: string }>;
@@ -2827,7 +2829,7 @@ function planWholeSeries(
   const followsLength = (edited: string) => startsOnADate(edited) === startsOnADate(master) && sameLength(readable(edited), readable(master));
   const keepOwn = endsRepeat ? 0 : overrides.filter(edited => (switches ? !sameLength(edited, master) : !followsLength(edited))).length;
   const cleared = new Set(fields.clearFields);
-  let keepStart = 0;
+  const keepStart: NonNullable<ZoneChange['keepStart']> = [];
   const unreadOwnSide = (edited: string, side: 'end' | 'length') =>
     refuse(`the stored ${side} of the edited occurrence of ${shownName(edited, configuredZone)} cannot be read. Change that occurrence first, passing both start and end`);
   const refuseUnreadableOwn = (edited: string) => {
@@ -2891,7 +2893,7 @@ function planWholeSeries(
     }
     const movedStart = startAfterMove(edited, isAtItsOwn);
     const movesToo = movedStart !== undefined;
-    if (rezones && !movesToo) keepStart++;
+    if (rezones && !movesToo) keepStart.push({ of: shownName(edited, configuredZone), start: shownStart(withItsDates(edited), configuredZone) });
     if (moves) out = mapICalProperties(out, 'RECURRENCE-ID', line => moved(line));
     if (movesToo) out = mapICalProperties(out, 'DTSTART', () => movedStart);
     const takesLength = lengthMs !== undefined && followsLength(edited);
@@ -2908,6 +2910,7 @@ function planWholeSeries(
   };
 
   let next = blocks.map(b => (!hasRecurrenceId(b) ? block : endsRepeat ? b : followed(b)));
+  const zoneName = (d: DatePropertyFrame) => (d.frame === 'utc' ? 'UTC' : d.tzid ?? FLOATING);
   let switched: KindSwitch | undefined;
   if (switches) {
     const to = newFrame.frame === 'date' ? 'all-day' : 'timed';
@@ -2944,11 +2947,12 @@ function planWholeSeries(
     const named = [...exclusionLines(master), ...overrides.filter(hasOwnStart).flatMap(b => parseAllICalProperties(b, 'RECURRENCE-ID'))];
     const skip = new Set(named.flatMap((line) => { const key = placedKey(line); return key ? [expandedMs(key)] : []; }));
     const otherDates = listed && now && datesOffListing(listed, now, { shown: toDateMs, all: byMs }, skip, configuredZone);
+    const isShownZone = losesZone || (newFrame.tzid !== undefined && !zoneNamesEqual(newFrame.tzid, configuredZone));
     switched = {
       to, from: shownStart(master, configuredZone), transparency,
       ...(!isGiven && blocks.some((b, i) => !keepsOwn(i) && readTransparency(b) !== transparency) ? { byDefault: true } : {}),
       ...(edited.length ? { edited: shownAs(edited) } : {}), ...(midnight.length ? { midnight: midnight.map(({ of, clock }) => ({ of, start: clock })) } : {}),
-      ...(newFrame.tzid !== undefined && !zoneNamesEqual(newFrame.tzid, configuredZone) ? { zone: newFrame.tzid } : {}),
+      ...(isShownZone ? { zone: zoneName(newFrame) } : {}),
       ...(redated.length ? { redated: shownAs(redated) } : {}),
       ...(otherDates ? { otherDates: { ...otherDates, ...(isMoved ? { isMoved: true as const } : {}) } } : {}),
       ...(movedRule && !isMoved ? { rule: movedRule } : {}),
@@ -2980,7 +2984,6 @@ function planWholeSeries(
   });
   const newLengthMs = lengthMs ?? (switches ? lengthAsStored(block) : undefined);
   const { fewer, more } = moves && !isMoved && !rule ? describeDateMove(blocks.map(readable), next, true, configuredZone) : {};
-  const zoneName = (d: DatePropertyFrame) => (d.frame === 'utc' ? 'UTC' : d.tzid ?? FLOATING);
   return {
     data, newRule: rule, startSide, endSide, lengthNote: endsRepeat || !(startSide || endSide || rule) ? undefined : describeFixedLength(block), reminderOutcome, reminderChanges, dropped, ...(unchanged ? { unchanged } : {}),
     mail: unchanged ? NO_MAIL : people.mail,
@@ -2992,7 +2995,8 @@ function planWholeSeries(
       ...(switched ? { switched } : {}),
       ...(fewer || more ? { recount: { ...(fewer ? { fewer } : {}), ...(more ? { more } : {}) } } : {}),
       ...(sharedStarts ? { sharedStarts } : {}),
-      ...(rezoned ? { zone: { before: zoneName(frame), after: zoneName(newFrame), from: firstStart.before, ...(retimed.length ? { retimed } : {}), ...(keepStart ? { keepStart } : {}) } } : {}),
+      ...(rezoned ? { zone: { before: zoneName(frame), after: zoneName(newFrame), from: firstStart.before, ...(retimed.length ? { retimed } : {}), ...(keepStart.length ? { keepStart } : {}),
+        ...(losesZone && byMs !== 0 ? { clock: { before: formatWallClockIso(clockMs(master)), after: formatWallClockIso(clockMs(block)) } } : {}) } } : {}),
       ...(isMoved ? { move: { from: firstStart.before, ...(movedRule ? { rule: movedRule } : {}), ...describeDateMove(blocks.map(readable), next, !rule, configuredZone) } } : {}),
       ...(pastUntil !== undefined ? { pastEnd: describePastEnd(next, pastUntil) } : {}),
     },
@@ -9696,7 +9700,7 @@ export function describeMoveEffects({ move, recount, ruleEnd, zone, switched, pa
     ...(switched?.otherDates && { otherDates: otherDates(switched.otherDates) }),
     ...(retimed && { retimed: `${counted(retimed.length, 'edited occurrence')} now ${retimed.length === 1 ? 'starts' : 'start'} at another time: `
       + describeStarts(retimed) }),
-    ...(keepStart && { keepStart: `${counted(keepStart, 'edited occurrence')} ${keepStart === 1 ? 'keeps its own start, which is' : 'keep their own starts, which are'} not in the series' old time zone` }),
+    ...(keepStart && { keepStart: `${counted(keepStart.length, 'edited occurrence')} ${keepStart.length === 1 ? 'keeps its own start, which is' : 'keep their own starts, which are'} not in the series' old time zone: ${describeStarts(keepStart)}` }),
     ...(undeleted && { undeleted: `${counted(undeleted.length, 'deleted occurrence')} ${one ? 'is' : 'are'} no longer left out, because ${one ? 'its exclusion does' : 'their exclusions do'} not fall on a date the rule now gives: `
       + `${one ? 'it was' : 'they were'} deleted from ${joinCapped(undeleted, ', ', LISTED_OCCURRENCES)}` }),
     ...(extra && { extra: `${counted(extra, 'edited occurrence')} no longer ${extra === 1 ? 'stands in for one the rule gives, so it is an extra one' : 'stand in for ones the rule gives, so they are extra ones'}` }),
@@ -9706,6 +9710,12 @@ export function describeMoveEffects({ move, recount, ruleEnd, zone, switched, pa
       + `${edited ? ` except its ${counted(edited, 'edited one')}` : ''}. The series can still be read by its id${pastEnd.firstGone ? '' : ', and Fastmail shows it once, on its first date'}` }),
   };
 }
+
+/** A time zone as a result names it, `quote` marking one that has a name. */
+export const zoneInWords = (name: string, quote = '') => (name === FLOATING ? 'none (floating time)' : `${quote}${describeUntrustedAt(name, ZONE_ECHO_LIMIT)}${quote}`);
+
+/** What a switch between all-day and timed makes of each occurrence. */
+export const describeKind = ({ to, zone }: Pick<KindSwitch, 'to' | 'zone'>) => (zone === FLOATING ? `${to}, on floating time` : to);
 
 export const describeSharedStarts = (count: number) => (count === 1 ? '1 start now has' : `${count} starts now have`) + ' more than one occurrence';
 
@@ -9719,18 +9729,18 @@ const LISTED_OCCURRENCES = 20;
 /** A length, which a mistaken `end` can make days long, and a rule end the call did not name, each before and after; and what a move did beside. */
 function describeSeriesShift(shift: SeriesShift = {}, oneLeft: boolean): string {
   const { length, ruleEnd, move, zone, switched, sharedStarts } = shift;
-  const quoted = (name: string) => (name === FLOATING ? 'none (floating)' : `"${describeUntrustedAt(name, ZONE_ECHO_LIMIT)}"`);
   const from = zone?.from ?? switched?.from ?? move?.from;
   const newRule = move?.rule ?? switched?.rule;
   return [
-    switched && `Every occurrence is now ${switched.to}${switched.byDefault ? ` and shown as ${switched.transparency}` : ''}.`,
+    switched && `Every occurrence is now ${describeKind(switched)}${switched.byDefault ? ` and shown as ${switched.transparency}` : ''}.`,
     from && `The first start was ${from}.`,
-    zone && `The series' time zone changed from ${quoted(zone.before)} to ${quoted(zone.after)}.`,
+    zone && `The series' time zone changed from ${zoneInWords(zone.before, '"')} to ${zoneInWords(zone.after, '"')}.`,
+    zone?.clock && `On the series' own clock the first start moved from ${zone.clock.before} to ${zone.clock.after}.`,
     newRule && `The repeat rule changed from ${newRule.before} to ${newRule.after}.`,
     length && (oneLeft ? `The event left runs for ${length.after}; the series' occurrences ran for ${length.before}.`
       : `The series' length changed from ${length.before} to ${length.after}.`),
     length?.keepOwn && `${describeOwnLengths(length.keepOwn)}.`,
-    switched?.midnight && `${counted(switched.midnight.length, 'edited occurrence')} now ${switched.midnight.length === 1 ? 'starts' : 'start'} at midnight${switched.zone ? ` in time zone ${quoted(switched.zone)}` : ''}: ${describeStarts(switched.midnight)}.`,
+    switched?.midnight && `${counted(switched.midnight.length, 'edited occurrence')} now ${switched.midnight.length === 1 ? 'starts' : 'start'} at midnight${switched.zone && switched.zone !== FLOATING ? ` in time zone ${zoneInWords(switched.zone, '"')}` : ''}: ${describeStarts(switched.midnight)}.`,
     switched?.redated && `${counted(switched.redated.length, 'edited occurrence')} ${switched.redated.length === 1 ? 'is' : 'are'} now on another date than list_calendar_events showed: ${describeStarts(switched.redated)}.`,
     sharedStarts && `${describeSharedStarts(sharedStarts)}.`,
     ruleEnd && `The end of the repeat rule moved from ${ruleEnd.before} to ${ruleEnd.after}.`,

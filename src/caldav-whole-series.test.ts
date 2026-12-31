@@ -958,13 +958,13 @@ describe('update_calendar_event series: another time zone', () => {
     ]));
     assert.deepEqual(zones(data), [NEW_YORK, 'Asia/Tokyo']);
     assert.deepEqual(zone, { before: SYDNEY, after: NEW_YORK, from: '2027-01-07T09:00:00', retimed: [
-      { of: '2027-01-28T09:00:00', start: '2027-01-29T01:00:00' }, { of: '2027-02-11T09:00:00', start: '2027-02-12T01:30:00' }], keepStart: 1 });
+      { of: '2027-01-28T09:00:00', start: '2027-01-29T01:00:00' }, { of: '2027-02-11T09:00:00', start: '2027-02-12T01:30:00' }], keepStart: [{ of: '2027-02-25T09:00:00', start: '2027-02-25T13:00:00' }] });
     assert.deepEqual(result.series?.ruleEnd, { before: '2027-03-04T23:59:59', after: '2027-03-05T15:59:59' });
     assert.equal(result.series?.move, undefined);
     assert.ok(text.includes('The first start was 2027-01-07T09:00:00. The series\' time zone changed from "Australia/Sydney" to "America/New_York". '
       + 'The end of the repeat rule moved from 2027-03-04T23:59:59 to 2027-03-05T15:59:59. '
       + '2 edited occurrences now start at another time: the one of 2027-01-28T09:00:00 at 2027-01-29T01:00:00, the one of 2027-02-11T09:00:00 at 2027-02-12T01:30:00. '
-      + '1 edited occurrence keeps its own start, which is not in the series\' old time zone. '
+      + '1 edited occurrence keeps its own start, which is not in the series\' old time zone: the one of 2027-02-25T09:00:00 at 2027-02-25T13:00:00. '
       + 'Start 2027-01-08T01:00:00 (written in zone "America/New_York" as 2027-01-07T09:00:00)'), text);
     assert.match((await rezone(record([SERIES, FOLLOWER]))).text, / 1 edited occurrence now starts at another time: the one of 2027-01-28T09:00:00 at 2027-01-29T01:00:00\./);
   });
@@ -985,7 +985,7 @@ describe('update_calendar_event series: another time zone', () => {
     // At a moment of its own, half an hour later, it stays.
     const own = await rezone(record([SERIES, titled('DTSTART:20270203T223000Z', 'DURATION:PT1H')]));
     assert.ok(own.blocks[1].includes('DTSTART:20270203T223000Z'));
-    assert.deepEqual([own.zone?.retimed, own.zone?.keepStart], [undefined, 1]);
+    assert.deepEqual([own.zone?.retimed, own.zone?.keepStart], [undefined, [{ of: '2027-02-04T09:00:00', start: '2027-02-04T09:30:00' }]]);
   });
 
   describe('an edited occurrence at the series\' clock, or not, when the clock or date moves', () => {
@@ -1018,7 +1018,7 @@ describe('update_calendar_event series: another time zone', () => {
       // 09:00 in Sydney in February is 07:00 in Tokyo and 22:00 the day before in UTC.
       for (const own of [tokyo('20270204T070000'), 'DTSTART:20270203T220000Z', tokyo('20270204T100000')]) {
         for (const fields of [eleven, elevenInNewYork, { start: '2027-01-08T09:00:00', moveSeriesTo: true }]) assert.equal((await startAfter(own, fields)).start, own);
-        assert.equal((await startAfter(own, elevenInNewYork)).zone?.keepStart, 1);
+        assert.equal((await startAfter(own, elevenInNewYork)).zone?.keepStart?.length, 1);
       }
     });
 
@@ -1079,7 +1079,7 @@ describe('update_calendar_event series: another time zone', () => {
     ]));
     assert.deepEqual(zones(data), [NEW_YORK]);
     assert.equal(zone?.before, 'floating');
-    assert.match(text, /The series' time zone changed from none \(floating\) to "America\/New_York"\./);
+    assert.match(text, /The series' time zone changed from none \(floating time\) to "America\/New_York"\./);
     // On the configured clock nothing is at another time, and the zone is still a change.
     const sydney = await rezone(record([floating, own], []), { ...NINE, timeZone: SYDNEY });
     assert.ok(sydney.blocks[0].includes(at('DTSTART', '20270107T090000')));
