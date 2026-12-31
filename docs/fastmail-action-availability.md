@@ -1034,10 +1034,20 @@ from 2026-12-28 to 2026-12-31 on invented series, one run each, all under "All o
 | The same | `T030000Z`, under a name written `T030000Z` too | unchanged, under a name at 15:00 Sydney |
 | 13:00 Sydney, to the next date | 13:00 Tokyo | 13:00 Tokyo on the next date |
 | 2:30 Sydney, clock to 5:00 | 3:30 Sydney, under a name at 2:30 on a day the clocks skip that hour | unchanged, under a name at 5:00 |
+| The same | 3:30 Sydney, under a name at 3:30 | 6:00 Sydney, as an extra date (below) |
+| 2:30 Sydney, to floating time, nothing else | The same | 3:30, no zone, as an extra date (below) |
 
 So the app compares the date and clock as written, whatever zone the start is in, and the moment plays no
-part. One that goes with the series keeps its own zone. Not measured: a start and a name both at the
-later clock of an hour the series' zone skips that day, which this server leaves as stored too.
+part. One that goes with the series keeps its own zone.
+
+**A start and a name both at the later clock of a skipped hour** (2026-12-31, one run each, on daily
+series of six at 2:30 in Sydney, the edited occurrence on the day Sydney skips 2:00 to 3:00). The server
+took the record as sent and listed six occurrences, that day's at 3:30; the app said the series occurs seven
+times. On either change in the table the app dropped the edited block and wrote its start as an `RDATE`,
+moved by as much as the series: `RDATE;TZID=Australia/Sydney:20141005T060000`, and with no zone
+`RDATE:20151004T033000`. The server then listed seven, the day's own occurrence and the extra date beside it.
+This server writes no extra dates: it keeps the occurrence as that day's edited one, at the same start the
+app gives the extra date.
 
 **A time move keeps an end-of-day `UNTIL` and rewrites one left by a split.** A series ending on
 5 February 2027 kept † `UNTIL=20270205T125959Z`, 23:59:59 that day in Sydney. A series whose `UNTIL`

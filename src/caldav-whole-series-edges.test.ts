@@ -117,12 +117,24 @@ describe('a move of a series', () => {
       for (const name of NAMES) assert.deepEqual(await moveOn(name, '20271003T150000'), [at('RECURRENCE-ID', '20271003T033000'), at('DTSTART', '20271003T150000')], name);
     });
 
-    it('moves the start of an edited one stored at the series\' own clock, and not one stored at the later clock, whichever its name is stored by', async () => {
+    it('moves the start of an edited one stored at the series\' own clock, or at the later clock its name is stored at too, but not at the later clock under a name at the series\'', async () => {
       const [own, later] = NAMES;
-      for (const [name, start, after] of [[own, own, '20271003T053000'], [later, own, '20271003T053000'], [later, later, later], [own, later, later]]) {
+      for (const [name, start, after] of [[own, own, '20271003T053000'], [later, own, '20271003T053000'], [later, later, '20271003T063000'], [own, later, later]]) {
         assert.deepEqual(await moveOn(name, start, { start: '2027-09-26T05:30:00', end: '2027-09-26T06:30:00' }),
           [at('RECURRENCE-ID', '20271003T053000'), at('DTSTART', after)], `${name} at ${start}`);
       }
+    });
+
+    it('says that one stored at the later clock, with its name there, moved by as much as the series (M54)', async () => {
+      const daily = series(at('DTSTART', '20271001T023000'), ':FREQ=DAILY', HOUR);
+      const both = edited(at('RECURRENCE-ID', '20271003T033000'), at('DTSTART', '20271003T033000'), HOUR);
+      const at5 = { start: '2027-10-01T05:00:00', end: '2027-10-01T06:00:00' };
+      const told = '1 edited occurrence stored in another time zone than the series, in none, or at the later clock of an hour its zone skips, moved with it: the one of 2027-10-03T03:30:00 at 2027-10-03T06:00:00.';
+      const { written, text } = await change([daily, both], at5, { starts: [] });
+      assert.deepEqual([property(written[1], 'RECURRENCE-ID'), property(written[1], 'DTSTART')], [at('RECURRENCE-ID', '20271003T050000'), at('DTSTART', '20271003T060000')]);
+      assert.ok(text.includes(told), text);
+      const floating = await change([daily, both], { ...at5, timeZone: 'floating' }, { starts: [] });
+      assert.deepEqual([property(floating.written[1], 'RECURRENCE-ID'), property(floating.written[1], 'DTSTART')], ['RECURRENCE-ID:20271003T050000', 'DTSTART:20271003T060000']);
     });
 
     it('keeps one deleted that is named by the later clock', async () => {

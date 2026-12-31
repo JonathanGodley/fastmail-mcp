@@ -1004,7 +1004,7 @@ describe('update_calendar_event series: another time zone', () => {
         const plain = await startAfter(own, eleven);
         assert.deepEqual([plain.start, plain.name], [form('20270204T110000'), at('RECURRENCE-ID', '20270204T110000')]);
         assert.deepEqual(plain.tookAlong?.map(({ of }) => of), ['2027-02-04T09:00:00']);
-        assert.ok(plain.text.includes(` 1 edited occurrence stored in another time zone than the series, or in none, moved with it: the one of 2027-02-04T09:00:00 at ${plain.tookAlong![0].start}.`), plain.text);
+        assert.ok(plain.text.includes(` 1 edited occurrence stored in another time zone than the series, in none, or at the later clock of an hour its zone skips, moved with it: the one of 2027-02-04T09:00:00 at ${plain.tookAlong![0].start}.`), plain.text);
         const dated = await startAfter(own, { start: '2027-01-08T09:00:00', moveSeriesTo: true });
         assert.deepEqual([dated.start, dated.tookAlong?.length], [form('20270205T090000'), 1]);
       });

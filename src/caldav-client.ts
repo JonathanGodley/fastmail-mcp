@@ -1805,7 +1805,7 @@ interface SeriesShift {
   zone?: ZoneChange;
   /** The zone taken off the series' end, where its start had none. */
   endZone?: string;
-  /** Each edited occurrence stored in another form than the series that moved with it, in the same zone, as in `ZoneChange.retimed`. */
+  /** Each edited occurrence stored in another form than the series, or at the later clock of a skipped hour, that moved with it, in the same zone, as in `ZoneChange.retimed`. */
   tookAlong?: Array<{ of: string; start: string }>;
   switched?: KindSwitch;
   /** `DateMove`'s counts, where the series stays on its date and a rule end partway through its day went to the end of it. */
@@ -2891,18 +2891,25 @@ function planWholeSeries(
     return lengthAsStored(edited) === undefined ? unreadOwnSide(edited, 'end')
       : refuse(`the edited occurrence of ${shownName(edited, configuredZone)} ends after the year 9999. Change that occurrence first, passing both start and end`);
   };
+  const isOnSeriesClock = (edited: string) => onOneClock(describeDateProperty(startLineOf(edited) ?? 'DTSTART:'), frame);
+  /** Whether an edited occurrence's start and name are both written at the later clock of an hour the series' zone skips. The web app moves such a start with the series (measured, docs/fastmail-action-availability.md, "Editing a whole series"). */
+  const isNamedLate = (edited: string) => {
+    const nameLine = parseAllICalProperties(edited, 'RECURRENCE-ID')[0];
+    return isOnSeriesClock(edited) && nameLine !== undefined && onOneClock(describeDateProperty(nameLine), frame)
+      && lineValue(nameLine) === lineValue(startLineOf(edited)!) && seriesWallMs(nameLine, describeDateProperty(nameLine)) !== wallOf(edited, 'RECURRENCE-ID');
+  };
   /** The start line of an edited occurrence that a change of the series' clock, date or zone writes again; undefined for one that keeps its start. */
   const startAfterMove = (edited: string): string | undefined => {
     const startLine = startLineOf(edited);
     if (!moves || startLine === undefined) return undefined;
     const own = describeDateProperty(startLine);
-    const isOnSeriesClock = onOneClock(own, frame);
     // Once the clock or date moves, the web app takes a start along by its digits, not by its moment, and with
     // neither moved leaves one in another form as stored (measured, docs/fastmail-action-availability.md,
-    // "Editing a whole series"). One stored at the later clock of a skipped hour, with its name there too, was not measured.
+    // "Editing a whole series").
     const digits = (own.frame === 'date') === (frame.frame === 'date') ? seriesWallMs(startLine, own) : undefined;
-    if (byMs !== 0 && digits !== undefined && digits === wallOf(edited, 'RECURRENCE-ID')) return isOnSeriesClock ? moved(startLine) : moved(startLine, byMs, own, true);
-    return rezones && isOnSeriesClock ? moved(startLine, 0, own) : undefined;
+    if (byMs !== 0 && digits !== undefined && digits === wallOf(edited, 'RECURRENCE-ID')) return isOnSeriesClock(edited) ? moved(startLine) : moved(startLine, byMs, own, true);
+    if (byMs !== 0 && isNamedLate(edited)) return moved(startLine, byMs, own);
+    return rezones && isOnSeriesClock(edited) ? moved(startLine, 0, own) : undefined;
   };
   /** An edited occurrence with a time of its own, in an all-day series put on floating time, which the web app leaves as stored. */
   const isOwnTimed = (edited: string) => switches && losesZone && hasRecurrenceId(edited) && !startsOnADate(edited);
@@ -3025,9 +3032,8 @@ function planWholeSeries(
   const firstStart = { before: shownStart(master, configuredZone), after: shownStart(block, configuredZone) };
   const pastUntil = moves && ruleEnded([block], configuredZone) ? shownRule(block, configuredZone)?.until : undefined;
   const rezoned = rezones && !switches;
-  const isOnSeriesClock = (b: string) => onOneClock(describeDateProperty(startLineOf(b) ?? 'DTSTART:'), frame);
   const retimed = switches || !moves ? [] : blocks.flatMap((b, i) => {
-    if (!hasRecurrenceId(b) || (!rezoned && isOnSeriesClock(b))) return [];
+    if (!hasRecurrenceId(b) || (!rezoned && isOnSeriesClock(b) && !isNamedLate(b))) return [];
     const [was, is] = [shownStart(b, configuredZone), shownStart(next[i], configuredZone)];
     return was === is ? [] : [{ of: shownName(b, configuredZone), start: is }];
   });
@@ -9778,7 +9784,7 @@ export function describeMoveEffects({ move, recount, ruleEnd, zone, tookAlong, s
     ...(switched?.otherDates && { otherDates: otherDates(switched.otherDates) }),
     ...(retimed && { retimed: `${counted(retimed.length, 'edited occurrence')} now ${retimed.length === 1 ? 'starts' : 'start'} at another time: `
       + describeStarts(retimed) }),
-    ...(tookAlong && { tookAlong: `${counted(tookAlong.length, 'edited occurrence')} stored in another time zone than the series, or in none, moved with it: ${describeStarts(tookAlong)}` }),
+    ...(tookAlong && { tookAlong: `${counted(tookAlong.length, 'edited occurrence')} stored in another time zone than the series, in none, or at the later clock of an hour its zone skips, moved with it: ${describeStarts(tookAlong)}` }),
     ...(keepStart && { keepStart: `${counted(keepStart.length, 'edited occurrence')} ${keepStart.length === 1 ? 'keeps its own start, which is' : 'keep their own starts, which are'} not in the series' old time zone: ${describeStarts(keepStart)}` }),
     ...(undeleted && { undeleted: `${counted(undeleted.length, 'deleted occurrence')} ${one ? 'is' : 'are'} no longer left out, because ${one ? 'its exclusion does' : 'their exclusions do'} not fall on a date the rule now gives: `
       + `${one ? 'it was' : 'they were'} deleted from ${joinCapped(undeleted, ', ', LISTED_OCCURRENCES)}` }),

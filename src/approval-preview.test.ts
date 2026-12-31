@@ -899,7 +899,7 @@ describe('bulk and event details', () => {
 
     it('states the edited occurrences in another zone that a move takes along', async () => {
       const changed = await show('update', { series: true, start: '2026-01-15T13:00:00' }, { series: { firstStart, tookAlong: [{ of: '2026-02-05T12:00:00', start: '2026-02-05T15:00:00' }] } });
-      assert.equal(changed['4_moved_with_it'], '1 edited occurrence stored in another time zone than the series, or in none, moved with it: the one of 2026-02-05T12:00:00 at 2026-02-05T15:00:00');
+      assert.equal(changed['4_moved_with_it'], '1 edited occurrence stored in another time zone than the series, in none, or at the later clock of an hour its zone skips, moved with it: the one of 2026-02-05T12:00:00 at 2026-02-05T15:00:00');
     });
 
     it('states floating time in words, a move on the series\' own clock with it', async () => {
