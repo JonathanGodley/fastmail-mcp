@@ -472,19 +472,24 @@ function markerLine(text: string): string | null {
  * logical-to-physical mapping. A property whose text merely CONTAINS a marker is unaffected.
  */
 function refuseFoldedComponentMarkers(lines: string[]): void {
+  if (hasFoldedComponentMarker(lines)) {
+    // Worded generically: a resource with no VTIMEZONE at all can trip this.
+    throw new InvalidInputError(
+      'Stored calendar resource has a component boundary hidden behind a folded line.'
+    );
+  }
+}
+
+function hasFoldedComponentMarker(lines: string[]): boolean {
   for (let i = 0; i < lines.length; i++) {
     if (isFoldedContinuation(lines[i])) continue; // only ever reached as part of the group below
     let j = i + 1;
     while (j < lines.length && isFoldedContinuation(lines[j])) j++;
     if (j === i + 1) continue; // this logical line was never folded
     const logical = lines[i] + lines.slice(i + 1, j).map(l => l.slice(1)).join('');
-    if (/^(BEGIN|END):/i.test(logical)) {
-      // Worded generically: a resource with no VTIMEZONE at all can trip this.
-      throw new InvalidInputError(
-        'Stored calendar resource has a component boundary hidden behind a folded line.'
-      );
-    }
+    if (/^(BEGIN|END):/i.test(logical)) return true;
   }
+  return false;
 }
 
 /**
@@ -1057,7 +1062,8 @@ const isWrittenAlike = (a: string | undefined, b: string | undefined) =>
   a !== undefined && b !== undefined && a.slice(a.search(/[;:]/)) === b.slice(b.search(/[;:]/));
 
 /** `readOccurrenceKey`, with a clock that has no zone read as the server's expansion gives it: as that clock in UTC. */
-function placedKey(line: string): OccurrenceKey | undefined {
+function placedKey(line: string | undefined): OccurrenceKey | undefined {
+  if (line === undefined) return undefined;
   const { frame, value } = describeDateProperty(line);
   if (frame !== 'floating') return readOccurrenceKey(line);
   return storedParamFault(line) === undefined && isStoredTime(value) ? { kind: 'instant', ms: msFromICalDateTime(value) } : undefined;
@@ -1089,6 +1095,89 @@ function expandedOccurrenceKey(block: string): OccurrenceKey | undefined {
   return line === undefined ? undefined : readOccurrenceKey(line);
 }
 
+/** Of a name `onSeriesClock` reads: the moment the server's expansion gives it as, the start beside it, and the moment of the occurrence it is. */
+interface ClockName { given: number; start: number; is: number }
+
+/** A record with those names written in the series' zone, and the ones the server's expansion gives as another moment. */
+interface ClockReading { data: string; names: ClockName[] }
+
+/**
+ * Read an edited occurrence's name that has no time zone, in a series that has one, as the web app does: on
+ * the series' clock (measured, docs/fastmail-action-availability.md, "An occurrence named with no time zone").
+ * The server's expansion gives that name as its digits in UTC, and the series' own occurrence beside it.
+ * Any other such name stays as stored, not having been measured, as does one where another edited occurrence
+ * has either moment: the two could not be told apart, or writing the name in the zone would hide the other.
+ */
+function onSeriesClock(record: string, configuredZone: string): ClockReading {
+  const asStored: ClockReading = { data: record, names: [] };
+  const blocks = extractVEventBlocks(record);
+  /** The value of a block's one name, where that has no zone; `hasRecurrenceId` is true of one in an alarm alone too. */
+  const floatingName = (block: string) => {
+    const lines = parseAllICalProperties(block, 'RECURRENCE-ID');
+    return lines.length === 1 && describeDateProperty(lines[0]).frame === 'floating' ? lineValue(lines[0]) : undefined;
+  };
+  if (blocks.every(block => floatingName(block) === undefined)) return asStored;
+  const repeated = withoutRepeatedDates(record, configuredZone);
+  const dated = repeated?.isKnown ? repeated.data : record;
+  if ('reason' in wholeSeries(dated)) return asStored;
+  const master = extractVEventBlocks(dated).find(block => !hasRecurrenceId(block))!;
+  const steppable = steppableSeries([master], configuredZone);
+  const zone = steppable?.at.zone;
+  if (!steppable || zone === undefined || zoneNamesEqual(zone, 'UTC') || !zoneNamesEqual(zone, configuredZone)) return asStored;
+  const seriesLine = parseAllICalProperties(master, 'DTSTART')[0];
+  // Its zone could not be written on the name.
+  if (storedParamFault(seriesLine) !== undefined) return asStored;
+
+  const entries = editedEntries(blocks);
+  const read = entries.flatMap(({ at, start, name: given }) => {
+    const digits = floatingName(blocks[at]);
+    if (digits === undefined || given === undefined || start === undefined) return [];
+    // Its name cannot be replaced.
+    if (hasFoldedComponentMarker(blocks[at].split(/\r?\n/))) return [];
+    const own = describeDateProperty(parseAllICalProperties(blocks[at], 'DTSTART')[0]);
+    if (own.frame !== 'zoned' || !zoneNamesEqual(own.tzid!, zone)) return [];
+    const is = resolveCalendarInstantMs(wallClockIso(digits), zone);
+    const isTaken = entries.some(other => other.at !== at && (other.name === is || other.name === given || (given !== is && (other.start === given || other.start === is))));
+    return isTaken || digits.slice(9) !== lineValue(seriesLine).slice(9) ? [] : [{ at, digits, given, start, is }];
+  });
+  const givenAt = occurrencesAt(steppable.rule, steppable.at, read.map(({ is }) => is));
+  const named = new Map(read.filter(({ is }) => givenAt(is) === 'occurrence').map(name => [name.at, name]));
+  if (named.size === 0) return asStored;
+  const tzid = inheritableStoredTzid('DTSTART', seriesLine);
+  const data = editVEvents(record, (block, at) => {
+    const name = named.get(at);
+    return name ? replaceICalProperty(block, 'RECURRENCE-ID', foldICalLine(`RECURRENCE-ID;TZID=${tzid}:${name.digits}`, detectLineEnding(record))) : block;
+  });
+  return { data, names: [...named.values()].filter(({ given, is }) => given !== is) };
+}
+
+/** The blocks of an answer of the server's expansion, each of `names` given as the occurrence it is. */
+function withClockNames(answer: string[], names: ClockName[]): string[] {
+  if (names.length === 0) return answer;
+  return answer.map((block) => {
+    const [given, start] = ['RECURRENCE-ID', 'DTSTART'].map((property) => {
+      const line = parseAllICalProperties(block, property)[0];
+      const key = line === undefined ? undefined : placedKey(line);
+      return key && expandedMs(key);
+    });
+    const name = names.find(of => of.given === given && of.start === start);
+    return name ? replaceICalProperty(block, 'RECURRENCE-ID', `RECURRENCE-ID:${icalUtc(name.is)}`) : block;
+  });
+}
+
+/** `match` with its record as `onSeriesClock` reads it. */
+function matchOnSeriesClock(match: CalendarObjectMatch): CalendarObjectMatch {
+  const { data } = match.object;
+  if (typeof data !== 'string') return match;
+  const read = readOnSeriesClock(data);
+  return read === data ? match : { ...match, object: { ...match.object, data: read }, asHeld: data };
+}
+
+/** A record as `onSeriesClock` reads it. One read back after a write is judged so too: the server may have kept a name with no zone. */
+const readOnSeriesClock = (record: string): string => onSeriesClock(record, resolveUsableTimezone(getDefaultTimezone())).data;
+
+const recordAsHeld = ({ object, asHeld }: CalendarObjectMatch): string => asHeld ?? object.data ?? '';
+
 /** A block of the server's expansion that is the series' own, though that occurrence is stored elsewhere as an edited one. */
 interface Leftover {
   at: number;
@@ -1103,18 +1192,20 @@ const isStartIn = (ms: number, range: { start: string; end: string }) => ms >= D
 /**
  * The blocks in an answer of the server's expansion that are the series' own, at the original
  * moment of an occurrence stored on floating time in a series that is not, or in a time zone in a
- * series on floating time (docs/fastmail-action-availability.md, "One occurrence on floating time").
+ * series on floating time (docs/fastmail-action-availability.md, "One occurrence on floating time"), or
+ * of one of `names`.
  * None is a block that still carries its rule or extra dates, which stands for more than one date. Nor,
  * in a series on floating time, is one with no other beside it where no edited copy's start can be read,
  * or one starts in the `range` asked for and the record has none in its place: it may be the edited one.
  */
-function leftoversIn(answer: string[], record: string, range: { start: string; end: string }): Leftover[] {
+function leftoversIn(answer: string[], { data: record, names }: ClockReading, range: { start: string; end: string }): Leftover[] {
   const blocks = extractVEventBlocks(record);
   const series = blocks.find(block => !hasRecurrenceId(block));
   if (series === undefined) return [];
   const isFloating = isOnFloatingTime(series);
   const isOtherwise = isFloating ? isInNamedZone : isOnFloatingTime;
-  if (!blocks.some(isOtherwise)) return [];
+  if (names.length === 0 && !blocks.some(isOtherwise)) return [];
+  const isClockName = new Set(names.map(({ is }) => is));
   const entries = editedEntries(blocks);
   const held = heldByEdited(entries);
   const edited = new Map<string | undefined, typeof entries>();
@@ -1131,7 +1222,7 @@ function leftoversIn(answer: string[], record: string, range: { start: string; e
   const isMissing = ({ at, start }: EditedEntry) => start !== undefined && isStartIn(start, range) && held.get(start) === at;
   return shown.flatMap(({ block, name, original, start }, at): Leftover[] => {
     const own = edited.get(name);
-    if (!own?.some(of => isOtherwise(blocks[of.at])) || start !== original) return [];
+    if (!own?.some(of => isClockName.has(of.name!) || isOtherwise(blocks[of.at])) || start !== original) return [];
     const starts = own.map(of => of.start ?? Number.NaN);
     if (starts.includes(original)) return [];
     if (isFloating && !elsewhere.has(name) && (starts.every(Number.isNaN) || own.some(isMissing))) return [];
@@ -1499,12 +1590,15 @@ const valueLines = (block: string, name: string): string[] => parseAllICalProper
  * A series whose extra dates the rule gives anyway, without them: what the server can leave on an
  * invitation after an edit (measured, docs/fastmail-action-availability.md, "A repeating
  * invitation"). `isKnown` is false where the rule is not one this server can step, so that nothing
- * says whether they repeat it. Undefined for a series with none, or with one the rule does not give.
+ * says whether they repeat it. Undefined for a series with none, for one with a date the rule does not
+ * give, for a malformed record, and for one with a component's BEGIN or END line folded inside an event.
  */
 function withoutRepeatedDates(icalData: string, configuredZone: string): { data: string; isKnown: boolean } | undefined {
   const blocks = extractVEventBlocks(icalData);
   const master = blocks.find(block => !hasRecurrenceId(block));
   if (master === undefined || !blocks.some(block => hasICalProperty(block, 'RDATE')) || blocks.some(block => block !== master && hasICalProperty(block, 'RDATE'))) return undefined;
+  // `firstVEventBounds` can throw on any other.
+  if (!walkICalComponents(icalData) || blocks.some(block => hasFoldedComponentMarker(block.split(/\r?\n/)))) return undefined;
   const dates = valueLines(master, 'RDATE').map((line) => { const key = placedKey(line); return key && expandedMs(key); });
   const data = editVEvents(icalData, block => removeAllICalProperties(block, 'RDATE'));
   const { steppable } = seriesSteps([removeAllICalProperties(master, 'RDATE')], configuredZone);
@@ -1964,8 +2058,12 @@ function movedTo({ resolved, block, editedAt, currentStart, series }: ProvenOccu
 }
 
 /** The occurrence an edited block stands for, as a read shows it. */
-const shownName = (block: string, configuredZone: string): string =>
-  classifyWrittenLine(parseAllICalProperties(block, 'RECURRENCE-ID')[0], configuredZone).time ?? UNREADABLE_START;
+const shownName = (block: string, configuredZone: string): string => {
+  const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
+  return (line === undefined ? undefined : classifyWrittenLine(line, configuredZone).time) ?? UNREADABLE_START;
+};
+
+const UNMOVABLE_NAME = 'a deleted or edited occurrence of it is stored in a form that cannot be moved with the series';
 
 const droppedParts = ({ master, overrides }: RuledSeries): DroppedParts =>
   ({ exclusions: new Set(exclusionLines(master).map(line => occurrenceNameKey(line))).size, edited: overrides.length });
@@ -2435,8 +2533,10 @@ interface RecoveredOccurrence {
  * copies of one occurrence.
  */
 function hiddenOccurrences(stored: string, configuredZone: string): RecoveredOccurrence[] {
-  const repeated = withoutRepeatedDates(stored, configuredZone);
-  const icalData = repeated?.isKnown ? repeated.data : stored;
+  // Unfolded: no property can be replaced in a record with a component's own line folded.
+  const unfolded = unfoldedICalLines(stored).join(detectLineEnding(stored));
+  const repeated = withoutRepeatedDates(unfolded, configuredZone);
+  const icalData = repeated?.isKnown ? repeated.data : unfolded;
   const blocks = extractVEventBlocks(icalData);
   if (!blocks.some(hasRecurrenceId) || 'reason' in wholeSeries(icalData)) return [];
   const expansion = expansionOf(blocks, configuredZone);
@@ -2883,10 +2983,12 @@ function planWholeSeries(
   /** An exclusion or an edited occurrence's name moved with the series; one left where it was would name nothing. */
   const moved = (line: string) => {
     const shifted = movedOrNone(line, byMs, frame);
-    if (shifted === undefined) throw refuse('a deleted or edited occurrence of it is stored in a form that cannot be moved with the series');
+    if (shifted === undefined) throw refuse(UNMOVABLE_NAME);
     return shifted;
   };
   if (moves) block = mapICalProperties(block, 'EXDATE', line => moved(line));
+  // A name in its alarm alone is no line that `moved` is given.
+  if (moves && !endsRepeat && overrides.some(edited => parseAllICalProperties(edited, 'RECURRENCE-ID').length === 0)) throw refuse(UNMOVABLE_NAME);
 
   let reminderOutcome: ReminderOutcome | undefined;
   let reminderChanges: ReminderChanges | undefined;
@@ -3569,7 +3671,7 @@ const peopleState = (block: string) => ['ORGANIZER', 'ATTENDEE'].flatMap(name =>
  * occurrences there are and who is on the event, beside the fields a change can set.
  */
 function storesSeriesAs(held: string, written: string, login: string): boolean {
-  const state = (data: string) => comparisonState(extractVEventBlocks(data).map(block => comparisonState([
+  const state = (data: string) => comparisonState(extractVEventBlocks(readOnSeriesClock(data)).map(block => comparisonState([
     linesState(block, 'RECURRENCE-ID', occurrenceNameKey),
     appliesToRange(block),
     mainState(block),
@@ -6899,6 +7001,8 @@ function componentFilter(component: 'VEVENT' | 'VTODO', conditions: object = {})
  */
 interface CalendarObjectMatch {
   object: DAVCalendarObject;
+  /** The record as the server holds it, where `object.data` is `onSeriesClock`'s reading of it. */
+  asHeld?: string;
   calendarLabel: string;
   calendar: DAVCalendar;
 }
@@ -7287,9 +7391,9 @@ async function readStoredRecords(
  * too, or `hiddenOccurrences` gives it, and needs none where each edited copy starts outside `range`,
  * which the server was asked for.
  */
-function sortedLeftovers(blocks: string[], record: string, configuredZone: string, range: { start: string; end: string }): { dropped: Set<number>; all: Set<string> } {
+function sortedLeftovers(blocks: string[], record: ClockReading, configuredZone: string, range: { start: string; end: string }): { dropped: Set<number>; all: Set<string> } {
   const leftovers = leftoversIn(blocks, record, range);
-  const hidden = new Set(leftovers.length === 0 ? [] : hiddenOccurrences(record, configuredZone).map(({ key }) => key));
+  const hidden = new Set(leftovers.length === 0 ? [] : hiddenOccurrences(record.data, configuredZone).map(({ key }) => key));
   const isKept = ({ isBesideEdited, name, starts }: Leftover) => !isBesideEdited && !hidden.has(name) && starts.some(start => Number.isNaN(start) || isStartIn(start, range));
   return {
     dropped: new Set(leftovers.filter(of => !isKept(of)).map(({ at }) => at)),
@@ -7298,7 +7402,7 @@ function sortedLeftovers(blocks: string[], record: string, configuredZone: strin
 }
 
 /** In place, since the listing holds these rows already. Returns every leftover, those dropped too. */
-function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'>, record: string, configuredZone: string, range: { start: string; end: string }): Set<string> {
+function dropLeftovers({ blocks, rows }: Pick<StoredReadEntry, 'blocks' | 'rows'>, record: ClockReading, configuredZone: string, range: { start: string; end: string }): Set<string> {
   const { dropped, all } = sortedLeftovers(blocks, record, configuredZone, range);
   for (const at of [...dropped].reverse()) {
     blocks.splice(at, 1);
@@ -7314,7 +7418,8 @@ async function withoutLeftovers(client: DAVClient, calendar: DAVCalendar, object
   const asked = new Map([[url, { requestHref: toRequestHref(object.url, calendar.url) }]]);
   const record = (await readStoredRecords(client, calendar, asked).catch(() => undefined))?.get(url);
   if (record === undefined) return blocks;
-  const { dropped } = sortedLeftovers(blocks, record, configuredZone, range);
+  const read = onSeriesClock(record, configuredZone);
+  const { dropped } = sortedLeftovers(withClockNames(blocks, read.names), read, configuredZone, range);
   return blocks.filter((_, at) => !dropped.has(at));
 }
 
@@ -9515,12 +9620,24 @@ const holdsInvitation = (isOwn: IsOwn) => (held: string, written: string, login:
   const texts = (block: string) => ['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(block, name));
   const ownPart = (block: string) => comparisonState([texts(block), [...answersOn(block, isOwn)].map(comparisonState).sort(), quietState(block, login)]);
   const state = (block: string) => comparisonState([timesState(block), ownPart(block), linesState(block, 'RRULE', ruleState(block)), [...new Set(exclusionLines(block).map(occurrenceNameKey))].sort()]);
-  const nameOf = (block: string) => { const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0]; return line === undefined ? undefined : occurrenceNameKey(line); };
-  const byName = new Map(extractVEventBlocks(held).map(block => [nameOf(block), block]));
-  const series = byName.get(undefined);
-  return series !== undefined && extractVEventBlocks(written).every((block) => {
-    const is = byName.get(nameOf(block));
-    return is !== undefined ? state(is) === state(block) : saysAsSeries(block, series, ownPart);
+  const isSame = (is: string, block: string) => state(is) === state(block);
+  /** The edited blocks by name, in their order: two can share a name, or have none but in an alarm. */
+  const editedByName = (blocks: string[]) => {
+    const byName = new Map<string, string[]>();
+    for (const block of blocks.filter(hasRecurrenceId)) {
+      const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
+      const name = line === undefined ? '' : occurrenceNameKey(line);
+      byName.set(name, [...byName.get(name) ?? [], block]);
+    }
+    return byName;
+  };
+  const [is, sent] = [held, written].map(data => extractVEventBlocks(readOnSeriesClock(data)));
+  const series = is.find(block => !hasRecurrenceId(block));
+  if (series === undefined || !sent.every(block => hasRecurrenceId(block) || isSame(series, block))) return false;
+  const kept = editedByName(is);
+  return [...editedByName(sent)].every(([name, blocks]) => {
+    const now = kept.get(name) ?? [];
+    return now.length <= blocks.length && blocks.every((block, at) => (at < now.length ? isSame(now[at], block) : saysAsSeries(block, series, ownPart)));
   });
 };
 
@@ -10476,7 +10593,7 @@ type OccurrenceCheck = { mismatch?: string; isUnchanged?: boolean } | { unusable
  */
 function heldAsEdited(record: string, target: OccurrenceKey, block: string, login: string, seen: { mismatch?: string; isUnchanged: boolean }): OccurrenceCheck {
   const content = (of: string) => comparisonState([['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(of, name)), peopleState(of), quietState(of, login)]);
-  const held = extractVEventBlocks(record);
+  const held = extractVEventBlocks(readOnSeriesClock(record));
   const series = held.find(of => !hasRecurrenceId(of));
   const isHeld = held.some(of => hasRecurrenceId(of) && isNamed(of, expandedMs(target))) || (series !== undefined && saysAsSeries(block, series, content));
   return seen.mismatch !== undefined || isHeld ? seen : { unusable: 'the record read back does not hold that occurrence as an edited one' };
@@ -10983,8 +11100,14 @@ export class CalDAVCalendarClient {
       }
       const stored = await readStoredRecords(client, cal, toRead);
       for (const [url, entry] of toRead) {
-        const record = stored.get(url)!;
-        const leftovers = dropLeftovers(entry, record, configuredZone, fetchOptions.timeRange);
+        const read = onSeriesClock(stored.get(url)!, configuredZone);
+        const { data: record } = read;
+        withClockNames(entry.blocks, read.names).forEach((block, at) => {
+          if (block === entry.blocks[at]) return;
+          entry.blocks[at] = block;
+          [entry.rows[at]] = parseCalendarObjects(entry.object, { expanded: true, configuredZone, blocks: [block] });
+        });
+        const leftovers = dropLeftovers(entry, read, configuredZone, fetchOptions.timeRange);
         applyStoredRecord(entry, record, !!fetchOptions.expand, configuredZone, leftovers);
         const listed = new Set(entry.blocks.map((block) => { const key = expandedOccurrenceKey(block); return key && occurrenceMapKey(key); }));
         const blocks = hiddenOccurrences(record, configuredZone).filter(o => !listed.has(o.key) && isWithin(o, fetchOptions.timeRange)).map(o => o.block);
@@ -11218,7 +11341,7 @@ export class CalDAVCalendarClient {
     let data = obj.data ?? '';
     const one = occurrence !== undefined && occurrence !== null;
     if (one) {
-      const { block } = await this.proveOccurrence(await this.getClient(), matches[0], occurrence, 'read', eventId, configuredZone);
+      const { block } = await this.proveOccurrence(await this.getClient(), matchOnSeriesClock(matches[0]), occurrence, 'read', eventId, configuredZone);
       data = ['BEGIN:VCALENDAR', block, 'END:VCALENDAR'].join('\n');
     }
     const parsed = parseCalendarObject({ ...obj, data }, { includeParticipants: true, includeDefaultTransparency: true, configuredZone, reminderLogin: this.config.username });
@@ -11459,15 +11582,16 @@ export class CalDAVCalendarClient {
     // Before the fields are validated: only a scope can make this legal. Keyed on the
     // resolved RESOURCE, so the url form of the id reaches it too (#146).
     if (isRecurringSeriesResource(obj.data)) {
-      const { url } = matches[0].calendar;
-      const { data } = obj;
+      const match = matchOnSeriesClock(matches[0]);
+      const { url } = match.calendar;
+      const data = match.object.data!;
       if (scope === 'occurrence') {
-        return this.updateOneOccurrence(client, matches[0], eventId, fields, { reminders, replaceReminders, rule, endsRepeat, notify: notifyArg }, options.dryRun ?? false, brokenCollections);
+        return this.updateOneOccurrence(client, match, eventId, fields, { reminders, replaceReminders, rule, endsRepeat, notify: notifyArg }, options.dryRun ?? false, brokenCollections);
       }
       const request = { rule, endsRepeat, moveSeriesTo, reminders, replaceReminders: replaceReminders ?? false, notify: notifyArg };
-      if (scope === 'fromOccurrence') return this.updateFromOccurrence(client, matches[0], eventId, fields, request, options.dryRun ?? false, brokenCollections);
+      if (scope === 'fromOccurrence') return this.updateFromOccurrence(client, match, eventId, fields, request, options.dryRun ?? false, brokenCollections);
       if (scope === 'series') {
-        return this.updateWholeSeries(client, matches[0], eventId, fields, request, options.dryRun ?? false, brokenCollections);
+        return this.updateWholeSeries(client, match, eventId, fields, request, options.dryRun ?? false, brokenCollections);
       }
       const assessed = assessOccurrenceSeries(await this.datesReading(client, url, data));
       // Refused whatever the answers, so a failed address lookup only leaves a reason out.
@@ -11793,16 +11917,16 @@ export class CalDAVCalendarClient {
 
     if (change.unchanged) return { eventId: eventUid, unchanged: { of: 'series' }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
 
-    const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), previousICalendar, data,
+    const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), data,
       () => client.updateCalendarObject({ calendarObject: { ...obj, data }, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS } }), mail);
     if (failure !== undefined) {
-      return { eventId: eventUid, ...(mail.outcome && { scheduling: withoutReset(mail.outcome) }), unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+      return { eventId: eventUid, ...(mail.outcome && { scheduling: withoutReset(mail.outcome) }), unconfirmed: { failure, previousICalendar: wholeRecord(recordAsHeld(match)) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
     }
     return {
       eventId: eventUid,
       ...told.result,
       ...(mail.outcome && { scheduling: mail.outcome }),
-      ...(dropped ? { stoppedRepeating: { start: firstStart.after, dropped, previousICalendar: wholeRecord(previousICalendar) } } : {}),
+      ...(dropped ? { stoppedRepeating: { start: firstStart.after, dropped, previousICalendar: wholeRecord(recordAsHeld(match)) } } : {}),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -11828,9 +11952,9 @@ export class CalDAVCalendarClient {
       const planned = { firstStart: { before: start, after: start }, dropped: droppedParts(series), ...(remakeable ? {} : { notRemakeable: true as const }) };
       return { ...ids, plan: { ...mail.plan, series: planned } };
     }
-    const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), previousICalendar, undefined,
+    const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), undefined,
       () => client.deleteCalendarObject({ calendarObject: obj, headers: { ...seriesDeleteHeaders(mail) } }), mail);
-    return { ...ids, ...(mail.outcome && { scheduling: mail.outcome }), series: { previousICalendar: wholeRecord(previousICalendar), remakeable, ...(failure === undefined ? {} : { failure }) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    return { ...ids, ...(mail.outcome && { scheduling: mail.outcome }), series: { previousICalendar: wholeRecord(recordAsHeld(match)), remakeable, ...(failure === undefined ? {} : { failure }) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
   }
 
   /** Why this server will not cut this stored series in two, whichever occurrence is named, or undefined. */
@@ -11950,14 +12074,14 @@ export class CalDAVCalendarClient {
     const title = echoCallerText(calendarObjectTitle(previousICalendar, eventId));
     const newSeries = `the new series for the occurrence of ${from.at} and every later one of "${title}"`;
     const scheduling = mail.outcome && { scheduling: mail.outcome };
-    const unfinished = (failure: string): UpdateCalendarEventResult => ({ ...ids, ...scheduling, unconfirmed: { failure: `${failure}${mayHaveMailed(mail)}`, previousICalendar: wholeRecord(previousICalendar) }, ...broken });
-    const nothingChanged = (what: string) => new SeriesWriteError(`Nothing was changed: ${what}`, wholeRecord(previousICalendar));
+    const unfinished = (failure: string): UpdateCalendarEventResult => ({ ...ids, ...scheduling, unconfirmed: { failure: `${failure}${mayHaveMailed(mail)}`, previousICalendar: wholeRecord(recordAsHeld(match)) }, ...broken });
+    const nothingChanged = (what: string) => new SeriesWriteError(`Nothing was changed: ${what}`, wholeRecord(recordAsHeld(match)));
 
     if (mail.isOn) {
       // The new series could not be taken back if the original then turned out to have been changed meanwhile.
       const held = (await this.readRecord(client, match).catch(() => undefined))?.held;
       if (held === undefined) throw nothingChanged(`"${title}" could not be read again just before the change, so nothing was sent.`);
-      if (recordText(held.data) !== recordText(previousICalendar)) throw nothingChanged(`"${title}" was changed by someone else while this call was made, so nothing was sent. Make the call again.`);
+      if (recordText(held.data) !== recordText(recordAsHeld(match))) throw nothingChanged(`"${title}" was changed by someone else while this call was made, so nothing was sent. Make the call again.`);
     }
     const made = await this.judgeWrite(client, created, undefined, data, () => client.createCalendarObject({
       calendar: { ...match.calendar, url: home }, filename, iCalString: data, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS },
@@ -11972,7 +12096,7 @@ export class CalDAVCalendarClient {
         + `Look for event ID "${newEventId}" with get_calendar_event before trying again: if it is there, those occurrences are listed twice until it is deleted with delete_calendar_event and series: true.`);
     }
 
-    const ended = await this.judgeWrite(client, match, previousICalendar, earlier,
+    const ended = await this.judgeWrite(client, match, recordAsHeld(match), earlier,
       () => client.updateCalendarObject({ calendarObject: { ...obj, data: earlier }, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS } }), { readsRefusal: true });
     if (ended.state === 'done') return { ...ids, split: { ...from, newEventId }, ...told.result, ...scheduling, ...broken };
     const twice = `listed twice: to finish the change, call delete_calendar_event on the original with fromOccurrence "${from.at}"; `
@@ -12025,10 +12149,10 @@ export class CalDAVCalendarClient {
     if (dryRun) {
       return { ...ids, plan: { ...mail.plan, series: { firstStart: { before: from.at, after: from.at }, dropped: from.parts, from: { ...from, ...now } } } };
     }
-    const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), previousICalendar, data,
+    const failure = await this.settleSeriesWrite(client, match, calendarObjectTitle(previousICalendar, eventId), data,
       () => client.updateCalendarObject({ calendarObject: { ...obj, data }, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS } }), mail,
       { verb: 'delete', reach: `the occurrence of ${from.at} and every later one` });
-    return { ...ids, ...(mail.outcome && { scheduling: mail.outcome }), from: { ...from, previousICalendar: wholeRecord(previousICalendar), ...(failure === undefined ? {} : { failure }) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+    return { ...ids, ...(mail.outcome && { scheduling: mail.outcome }), from: { ...from, previousICalendar: wholeRecord(recordAsHeld(match)), ...(failure === undefined ? {} : { failure }) }, brokenCollections: asBrokenCollectionsField(brokenCollections) };
   }
 
   /**
@@ -12072,7 +12196,7 @@ export class CalDAVCalendarClient {
       if (currentStart === undefined) throw occurrenceSeriesRefusal(action, title, 'that occurrence has been edited, and its own start cannot be read');
     }
 
-    const around = await this.expandAround(client, match, [target, currentStart], series.start, configuredZone, data, action === 'delete' ? occurrenceMapKey(target) : undefined);
+    const around = await this.expandAround(client, match, [target, currentStart], series.start, configuredZone, recordAsHeld(match), action === 'delete' ? occurrenceMapKey(target) : undefined);
     if ('unusable' in around) throw unusableExpansion(action, title, named, around.unusable);
     const expandedBlock = around.shown.get(occurrenceMapKey(target));
     // The series' own block for it shows that it is there, and a read gives it as stored.
@@ -12098,7 +12222,7 @@ export class CalDAVCalendarClient {
    */
   private async expandAround(
     client: DAVClient, match: CalendarObjectMatch, keys: OccurrenceKey[], seriesStart: OccurrenceKey, configuredZone: string,
-    record = match.object.data ?? '', target?: string,
+    record = recordAsHeld(match), target?: string,
   ): Promise<ShownOccurrences | { unusable: string }> {
     return this.expandWindows(client, match, occurrenceWindows(keys), seriesStart, configuredZone, { record }, target);
   }
@@ -12114,7 +12238,7 @@ export class CalDAVCalendarClient {
     const start = `${clockOf(display)}Z`;
     if ('unusable' in around) return around;
     if (isStartIn(Date.parse(start), occurrenceWindow(newStart))) return { ...around, atClock: new Map() };
-    const past = await this.expandWindows(client, match, [{ start, end: shiftIsoMs(start, 1000) }], seriesStart, configuredZone, { record: match.object.data ?? '' });
+    const past = await this.expandWindows(client, match, [{ start, end: shiftIsoMs(start, 1000) }], seriesStart, configuredZone, { record: recordAsHeld(match) });
     return 'unusable' in past ? past : { ...around, atClock: past.shown };
   }
 
@@ -12147,9 +12271,10 @@ export class CalDAVCalendarClient {
     const shown = new Map<string, string>();
     const leftovers = new Map<string, boolean>();
     let held: HeldRecord = { record };
+    let read = onSeriesClock(record, configuredZone);
     let mayReread = reread;
     // A write that was not stored leaves the record there was before it.
-    const either = [record, match.object.data ?? ''];
+    const either = [read, onSeriesClock(recordAsHeld(match), configuredZone)];
     const daysAsClocks = new Set(extractVEventBlocks(match.object.data ?? '').filter(isDayStoredAsClock).map((block) => {
       const key = expandedOccurrenceKey(block);
       return key && occurrenceMapKey(key);
@@ -12164,13 +12289,19 @@ export class CalDAVCalendarClient {
       if ('unusable' in expanded) return expanded;
       if ('absent' in expanded) continue;
       const answered = new Set<string>();
-      if (mayReread && either.some(of => leftoversIn(expanded.blocks, of, window).length > 0)) {
+      const dependsOn = (of: ClockReading) => {
+        const answer = withClockNames(expanded.blocks, of.names);
+        return answer.some((block, at) => block !== expanded.blocks[at]) || leftoversIn(answer, of, window).length > 0;
+      };
+      if (mayReread && either.some(dependsOn)) {
         held = await mayReread('which occurrences have been edited');
         if ('unusable' in held) return held;
+        read = onSeriesClock(held.record, configuredZone);
         mayReread = undefined;
       }
-      const leftBeside = new Set(leftoversIn(expanded.blocks, held.record, window).map(({ at }) => at));
-      for (const [at, given] of expanded.blocks.entries()) {
+      const answer = withClockNames(expanded.blocks, read.names);
+      const leftBeside = new Set(leftoversIn(answer, read, window).map(({ at }) => at));
+      for (const [at, given] of answer.entries()) {
         const occurrence = expandedOccurrenceKey(given)!;
         if (!hasRecurrenceId(given) && !sameOccurrence(occurrence, seriesStart)) {
           return { unusable: 'the answer does not say which occurrence one of its entries is' };
@@ -12192,12 +12323,15 @@ export class CalDAVCalendarClient {
       }
     }
     for (const name of leftovers.keys()) leftovers.set(name, shown.has(name));
-    const isUnsure = either.some(of => [...shown.values()].some(endsAsStored(of, configuredZone).isUnsure));
-    if (mayReread && isUnsure) held = await mayReread('the end as it is stored');
-    if ('unusable' in held) return held;
-    const { withItsEnd } = endsAsStored(held.record, configuredZone);
+    const isUnsure = either.some(of => [...shown.values()].some(endsAsStored(of.data, configuredZone).isUnsure));
+    if (mayReread && isUnsure) {
+      held = await mayReread('the end as it is stored');
+      if ('unusable' in held) return held;
+      read = onSeriesClock(held.record, configuredZone);
+    }
+    const { withItsEnd } = endsAsStored(read.data, configuredZone);
     for (const [key, block] of shown) shown.set(key, withItsEnd(block));
-    for (const hidden of hiddenOccurrences(held.record, configuredZone)) {
+    for (const hidden of hiddenOccurrences(read.data, configuredZone)) {
       if (!shown.has(hidden.key) && windows.some(window => isWithin(hidden, window))) shown.set(hidden.key, withItsClock(hidden.key, hidden.block));
     }
     return { shown, leftovers, ...held };
@@ -12443,13 +12577,13 @@ export class CalDAVCalendarClient {
       if (!isShown && mismatch === undefined) {
         const held = (await this.readRecord(client, match)).held?.data;
         if (typeof held === 'string' && storesSeriesAs(held, data, username)) return { isUnchanged: false };
-        if (textAsStored(held) === textAsStored(previousICalendar)) return { mismatch: 'does not show the change on it', isUnchanged: true };
+        if (textAsStored(held) === textAsStored(recordAsHeld(match))) return { mismatch: 'does not show the change on it', isUnchanged: true };
         return { unusable: 'what the calendar server now holds is neither the series as it was nor what was asked for' };
       }
       return heldAsEdited(after.record, resolved.target, block, username, { mismatch, isUnchanged: isSameListing(before, after.shown) });
     };
     const settled = await this.settleOccurrenceWrite(client, match, data, 'change', mail, check);
-    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(previousICalendar));
+    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(recordAsHeld(match)));
     if (settled.state === 'unchanged') throw failed(settled.message);
     if (settled.state === 'undone') throw failed(`Nothing was changed: ${occurrenceText} could not be changed as asked, because after the write the calendar server ${settled.mismatch}. The series ${settled.now}.`);
     const failure = settled.state === 'done' ? undefined
@@ -12460,7 +12594,7 @@ export class CalDAVCalendarClient {
         : settled.putError !== undefined
           ? `Not confirmed: the write that changes ${occurrenceText} gave an error (${settled.putError}), and ${settled.why}, so whether the change is stored is unknown; check it with list_calendar_events.${mayHaveMailed(mail)}`
           : `Not confirmed: the change to ${occurrenceText} was written, but ${settled.why}, so whether the series now reads as asked is unknown; check it with list_calendar_events.${mayHaveMailed(mail)}`;
-    const unconfirmed = failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(previousICalendar) } };
+    const unconfirmed = failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(recordAsHeld(match)) } };
     const scheduling = mail.outcome && { scheduling: failure === undefined ? mail.outcome : withoutReset(mail.outcome) };
     if (settled.state === 'not-undone') return { eventId: eventUid, ...scheduling, ...unconfirmed, brokenCollections: asBrokenCollectionsField(brokenCollections) };
 
@@ -12513,7 +12647,7 @@ export class CalDAVCalendarClient {
     if (mismatch === undefined) return { state: 'done' };
     if (putError !== undefined) return { state: 'unknown', putError, why: `after it the calendar server ${mismatch}` };
     if (mail.isOn) return { state: 'not-undone', mismatch, isMailed: true };
-    const now = await this.restoreRecord(client, match, put, { before: match.object.data!, written: data }, written);
+    const now = await this.restoreRecord(client, match, put, { before: recordAsHeld(match), written: data }, written);
     return now === undefined ? { state: 'not-undone', mismatch } : { state: 'undone', mismatch, now };
   }
 
@@ -12551,7 +12685,7 @@ export class CalDAVCalendarClient {
       ...ids,
       ...(outcome && failure === undefined ? { reminders: outcome } : {}),
       scheduling: OWN_COPY_OUTCOME,
-      ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(stored) } }),
+      ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(recordAsHeld(match)) } }),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -12584,7 +12718,7 @@ export class CalDAVCalendarClient {
       ...ids,
       ...(outcome && failure === undefined ? { reminders: outcome } : {}),
       scheduling: OWN_COPY_OUTCOME,
-      ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(before) } }),
+      ...(failure === undefined ? {} : { unconfirmed: { failure, previousICalendar: wholeRecord(recordAsHeld(match)) } }),
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -12624,7 +12758,7 @@ export class CalDAVCalendarClient {
     return {
       ...ids,
       scheduling: mail.outcome,
-      occurrence: { excluded: resolved.display, written: resolved.written, isDeclined: true, previousICalendar: wholeRecord(stored), ...(failure === undefined ? {} : { failure }) },
+      occurrence: { excluded: resolved.display, written: resolved.written, isDeclined: true, previousICalendar: wholeRecord(recordAsHeld(match)), ...(failure === undefined ? {} : { failure }) },
       brokenCollections: asBrokenCollectionsField(brokenCollections),
     };
   }
@@ -12665,7 +12799,7 @@ export class CalDAVCalendarClient {
     const outcome: SchedulingOutcome = { notify: true, source: 'caller', role: 'received' };
     const mailOf = (reached: string[], end: ScopeEnd): SeriesMail => ({ isOn: true, outcome, isReceived: true, plan: receivedPlan(reached, isOwn, outcome, end) });
     const result = (failure: string | undefined, answered: string[], keptAnswers = 0) => ({
-      ...(failure === undefined ? { answered } : { unconfirmed: { failure, previousICalendar: wholeRecord(stored) } }), ...(keptAnswers > 0 ? { keptAnswers } : {}),
+      ...(failure === undefined ? { answered } : { unconfirmed: { failure, previousICalendar: wholeRecord(recordAsHeld(match)) } }), ...(keptAnswers > 0 ? { keptAnswers } : {}),
     });
 
     if (of !== 'series') {
@@ -12718,7 +12852,7 @@ export class CalDAVCalendarClient {
   /** `settleSeriesWrite` for a write that changes every occurrence of an invitation. */
   private settleReceivedSeries(client: DAVClient, match: CalendarObjectMatch, title: string, data: string, mail: SeriesMail, isOwn: IsOwn, verb: 'update' | 'answer'): Promise<string | undefined> {
     const { object } = match;
-    return this.settleSeriesWrite(client, match, title, object.data!, data,
+    return this.settleSeriesWrite(client, match, title, data,
       () => client.updateCalendarObject({ calendarObject: { ...object, data }, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS } }), mail,
       { verb, reach: 'every occurrence', holds: holdsInvitation(isOwn), look: 'check it with get_calendar_event' });
   }
@@ -12733,7 +12867,6 @@ export class CalDAVCalendarClient {
   private async settleReceivedOccurrence(
     client: DAVClient, match: CalendarObjectMatch, title: string, proven: ProvenOccurrence, block: string, data: string, mail: SeriesMail, isOwn: IsOwn, action: EventWriteAction, configuredZone: string,
   ): Promise<string | undefined> {
-    const stored = match.object.data!;
     const { username } = this.config;
     const isFloating = proven.series.frame === 'floating';
     const contentOf = (shown: string) => occurrenceContent(shown, configuredZone, username, isFloating);
@@ -12749,7 +12882,7 @@ export class CalDAVCalendarClient {
     const check = async (): Promise<OccurrenceCheck> => {
       const held = (await this.readRecord(client, match)).held?.data;
       if (typeof held !== 'string') return { unusable: 'the read that would show it did not return the event' };
-      const isUnchanged = textAsStored(held) === textAsStored(stored);
+      const isUnchanged = textAsStored(held) === textAsStored(recordAsHeld(match));
       const isHeld = holdsInvitation(isOwn)(held, data, username);
       if (!isHeld && isUnchanged) return { mismatch: words.missing, isUnchanged };
       const listing = this.expandAround(client, match, [proven.resolved.target, proven.currentStart], proven.series.start, configuredZone, held, targetKey);
@@ -12770,7 +12903,7 @@ export class CalDAVCalendarClient {
     };
     const settled = await this.settleOccurrenceWrite(client, match, data, ({ delete: 'delete', update: 'change', respond: 'answer' } as const)[action], mail, check, CHECK_OCCURRENCE);
     const text = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
-    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(stored));
+    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(recordAsHeld(match)));
     switch (settled.state) {
       case 'done': return undefined;
       case 'unchanged': throw failed(settled.message);
@@ -12872,9 +13005,10 @@ export class CalDAVCalendarClient {
    * reason `judgeWrite` gives.
    */
   private async settleSeriesWrite(
-    client: DAVClient, match: CalendarObjectMatch, title: string, before: string, written: string | undefined, send: () => Promise<unknown>, mail: SeriesMail,
+    client: DAVClient, match: CalendarObjectMatch, title: string, written: string | undefined, send: () => Promise<unknown>, mail: SeriesMail,
     { verb, reach, holds, look = 'check it with list_calendar_events' }: { verb: 'update' | 'delete' | 'answer'; reach: string; holds?: typeof storesSeriesAs; look?: string } = { verb: written === undefined ? 'delete' : 'update', reach: 'every occurrence' },
   ): Promise<string | undefined> {
+    const before = recordAsHeld(match);
     const judged = await this.judgeWrite(client, match, before, written, send, { readsRefusal: mail.isOn, holds, op: verb });
     const failed = (message: string) => new SeriesWriteError(message, wholeRecord(before));
     if (judged.state === 'done') return undefined;
@@ -13186,7 +13320,7 @@ export class CalDAVCalendarClient {
     const lookup = options.found ?? await this.findCalendarObjectByUID(eventId);
     refuseUnreadableMatches(eventId, 'delete', lookup);
     const { matches, addressed, collision, brokenCollections } = lookup;
-    const match = matches[0];
+    const match = matches[0] && matchOnSeriesClock(matches[0]);
     const obj = match?.object;
     if (!obj) {
       throw eventNotFoundError(eventId, brokenCollections);
@@ -13344,19 +13478,19 @@ export class CalDAVCalendarClient {
       if ('unusable' in after) return after;
       const { record } = after;
       // An occurrence `expandWindows` adds from `record` is not in the server's answer, so the record must say this one is gone.
-      const held = assessOccurrenceSeries(record);
+      const held = assessOccurrenceSeries(readOnSeriesClock(record));
       const holds = (keys: OccurrenceKey[]) => keys.some(key => sameOccurrence(key, resolved.target));
       const isHeldDeleted = 'series' in held && holds(held.series.exclusions) && !holds(held.series.overrides);
       return {
         mismatch: occurrenceMismatch(before.shown, after.shown, targetKey, mayUncover, undefined, contentOf) ?? (isHeldDeleted ? undefined : 'does not hold it as deleted'),
-        isUnchanged: isSameListing(before.shown, after.shown) || textAsStored(record) === textAsStored(previousICalendar),
+        isUnchanged: isSameListing(before.shown, after.shown) || textAsStored(record) === textAsStored(recordAsHeld(match)),
       };
     };
     const settled = await this.settleOccurrenceWrite(client, match, data, 'delete', mail, check);
 
     const named = `occurrence "${echoCallerText(proven.named)}"`;
     const text = `${named} of "${echoCallerText(title)}"`;
-    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(previousICalendar));
+    const failed = (message: string) => new SeriesWriteError(message, wholeRecord(recordAsHeld(match)));
     if (settled.state === 'unchanged') throw failed(settled.message);
     if (settled.state === 'undone') throw failed(`Nothing was deleted: ${text} could not be deleted as asked, because after the write the calendar server ${settled.mismatch}. The series ${settled.now}.`);
     const exclusion = `an exclusion for ${describeExcludedOccurrence(resolved.display, resolved.written, resolved.writtenAs)}`;
@@ -13384,7 +13518,7 @@ export class CalDAVCalendarClient {
         written: resolved.written,
         ...(resolved.writtenAs !== undefined && { writtenAs: resolved.writtenAs }),
         ...(isEdited && { wasEdited: true as const }),
-        previousICalendar: wholeRecord(previousICalendar),
+        previousICalendar: wholeRecord(recordAsHeld(match)),
         ...(failure !== undefined && { failure }),
       },
       brokenCollections: asBrokenCollectionsField(brokenCollections),
@@ -13403,10 +13537,10 @@ export class CalDAVCalendarClient {
     const around = [resolved.target, currentStart];
     if ([...shown.keys()].some(key => key !== targetKey)) return { shown, windows: occurrenceWindows(around) };
 
-    const record = match.object.data!;
+    const record = recordAsHeld(match);
     const at = expandedMs(resolved.target);
     const startOf = (block: string) => expandedStart(block, true);
-    const { from, to } = seriesExtent(extractVEventBlocks(record), configuredZone);
+    const { from, to } = seriesExtent(extractVEventBlocks(match.object.data!), configuredZone);
     const reach = searchReachMs(master);
     const [earliest, latest] = [EARLIEST_REPRESENTABLE_INSTANT, LATEST_REPRESENTABLE_INSTANT].map(iso => Date.parse(iso));
     const inRange = (ms: number) => Math.min(Math.max(ms, earliest), latest);

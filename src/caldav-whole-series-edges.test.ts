@@ -7,7 +7,7 @@ import { CalDAVCalendarClient, updateCalendarEventContent, type UpdateEventField
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
-import { SYDNEY, UID, at, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
+import { LOGIN, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
 
 let zoneBefore: string | undefined;
 before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
@@ -353,5 +353,73 @@ describe('the mail about a series with guests', () => {
     const moved = edited(at('RECURRENCE-ID', '20270114T090000'), at('DTSTART', '20290114T100000'), HOUR, ORGANISER, guest('ann'));
     const { result } = await change([four, moved], { fromOccurrence: '2027-01-21T09:00:00', title: 'New' }, { now: Date.parse('2028-01-01T00:00:00Z') });
     assert.deepEqual([result.scheduling?.notify, result.scheduling?.reason], [true, 'mailed-guests']);
+  });
+});
+
+describe('a call on every occurrence of a series with an edited one whose name is only in its alarm', () => {
+  const nameless = vevent(at('DTSTART', '20270121T110000'), HOUR, 'SUMMARY:Edited', 'SEQUENCE:3',
+    'BEGIN:VALARM', 'UID:a', 'TRIGGER:-PT5M', 'ACTION:DISPLAY', 'RECURRENCE-ID:20270121T090000', 'END:VALARM');
+  const besides: Array<[string, string[][]]> = [['alone', []], ['beside one named in the zone', [late(HOUR)]],
+    ['beside one named with no zone', [edited('RECURRENCE-ID:20270114T090000', at('DTSTART', '20270114T100000'), HOUR)]]];
+  const moves: UpdateEventFields[] = [HOUR_ON, { ...HOUR_ON, timeZone: 'Asia/Tokyo' }, { ...TO_TIMED, timeZone: 'floating' }, TO_ALL_DAY, { ...HOUR_ON, recurrenceRule: { frequency: 'weekly', count: 5 } }];
+
+  for (const [where, others] of besides) {
+    it(`refuses new times, ${where}`, async () => {
+      for (const fields of moves) await refused([weekly(), nameless, ...others], fields, /a deleted or edited occurrence of it is stored in a form that cannot be moved with the series\. Nothing was changed\.$/);
+    });
+
+    it(`gives a new rule, and leaves that one as it was, ${where}`, async () => {
+      const changed = change([weekly(), nameless, ...others], { recurrenceRule: { frequency: 'weekly', count: 5 } });
+      await assert.doesNotReject(changed);
+      const { result, written } = await changed;
+      assert.deepEqual([property(written[0], 'RRULE'), result.unconfirmed], ['RRULE:FREQ=WEEKLY;COUNT=5', undefined]);
+      assert.deepEqual(['DTSTART', 'SUMMARY', 'RECURRENCE-ID'].map(name => property(written[1], name)), ['DTSTART', 'SUMMARY', 'RECURRENCE-ID'].map(name => property(nameless, name)));
+    });
+  }
+
+  it('refuses a new end where the start of that one cannot be read either', async () => {
+    await refused([weekly(), nameless.map(line => (line.startsWith('DTSTART') ? 'DTSTART:soon' : line))], { end: HOUR_ON.end }, /the start of the edited occurrence of an unreadable start cannot be read\. Nothing was changed\.$/);
+  });
+
+  it('confirms an answer to an invitation, and a change of this account\'s own copy', async () => {
+    const people = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
+    const invitation = [weekly(), nameless].map(block => inserted(block, ...people));
+    assert.equal((await serve(invitation).client.respondToCalendarEvent(UID, 'declined', { series: true })).unconfirmed, undefined);
+    assert.equal((await change(invitation, { transparency: 'free' })).result.unconfirmed, undefined);
+  });
+
+  describe('answered with every other occurrence of an invitation', () => {
+    const people = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
+    /** What the answer says is not confirmed, where the server stores the blocks sent as `stores` gives them. */
+    const unconfirmed = async (blocks: string[][], stores: (sent: string[][]) => string[][]) => {
+      const { client } = makeSeriesServer(record(blocks.map(block => inserted(block, ...people))), {
+        starts: THURSDAYS, onWrite: (land, sent) => { land(record(stores(eventBlocks(sent)))); return { status: 204 }; },
+      });
+      return (await client.respondToCalendarEvent(UID, 'declined', { series: true })).unconfirmed?.failure;
+    };
+
+    it('is confirmed where the server stores the series\' own block at another place', async () => {
+      assert.equal(await unconfirmed([nameless, weekly()], ([one, own]) => [own, one]), undefined);
+    });
+
+    it('is not confirmed where the server holds one more under a name that was sent', async () => {
+      const more = (sent: string[][]) => [...sent, sent[1].map(line => (line.startsWith('SUMMARY') ? 'SUMMARY:Another' : line))];
+      for (const one of [late(HOUR), nameless]) {
+        assert.equal(await unconfirmed([weekly(), one], sent => sent), undefined);
+        assert.match(await unconfirmed([weekly(), one], more) ?? 'confirmed', /^Not confirmed: the answer to every occurrence/);
+      }
+    });
+  });
+
+  it('confirms each where two edited ones have no name of their own, or one name between them', async () => {
+    const people = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
+    const other = (block: string[]) => block.map(line => (line.startsWith('SUMMARY') ? 'SUMMARY:Another' : line));
+    for (const [what, one] of [['no name', nameless], ['one name', late(HOUR)]] as const) {
+      const blocks = [weekly(), one, other(one)];
+      const invitation = blocks.map(block => inserted(block, ...people));
+      assert.equal((await serve(invitation).client.respondToCalendarEvent(UID, 'declined', { series: true })).unconfirmed, undefined, `answer, ${what}`);
+      assert.equal((await change(invitation, { transparency: 'free' })).result.unconfirmed, undefined, `free/busy, ${what}`);
+      assert.equal((await change(blocks, { title: 'New' })).result.unconfirmed, undefined, `title, ${what}`);
+    }
   });
 });

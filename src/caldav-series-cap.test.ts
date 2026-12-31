@@ -137,6 +137,14 @@ describe('CalDAVCalendarClient.getCalendarEvents caps how dense one series may b
     await assert.rejects(() => list(CALENDAR_MAX_OCCURRENCES_PER_SERIES - 1, async () => { throw new Error('offline'); }), new RegExp(`expands to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences`));
   });
 
+  it('is what refuses a dense series stored in a malformed form, with an extra date', async () => {
+    const stored = ['BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:dose@fm', 'DTSTART;TZID=Australia/Sydney:20270301T130000', 'RRULE:FREQ=DAILY;COUNT=10',
+      'RDATE;TZID=Australia/Sydney:20270304T130000', 'SUMMARY:Dose', 'END:VALARM', ' folded', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+    const client = clientOver({ '/cal/work/': [{ data: expandedBlob('dose@fm', 'Dose', CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1), url: '/w-dose.ics' }] });
+    (client as any).client.calendarMultiGet = async (p: { objectUrls: string[] }) => p.objectUrls.map(href => ({ href, props: { getetag: '"e1"', calendarData: { _cdata: stored } } }));
+    await assert.rejects(() => client.getCalendarEvents(undefined, 1, WINDOW_START, WINDOW_END), new RegExp(`expands to ${CALENDAR_MAX_OCCURRENCES_PER_SERIES + 1} occurrences`));
+  });
+
   it('falls back to the URL when the dense series sits in a nameless calendar', async () => {
     // The message names the calendar so the caller can narrow to it. An empty
     // `<displayname/>` parses to `{}`, and stringifying that put "[object Object]" in the
