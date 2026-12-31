@@ -399,7 +399,7 @@ function isFoldedContinuation(line: string): boolean {
 
 /**
  * Whether an iCalendar block contains the named property as a whole logical line. It fronts
- * the recurrence refusal on update/delete and the ORGANIZER/ATTENDEE patch routing.
+ * the recurrence refusal on update/delete/respond and the ORGANIZER/ATTENDEE patch routing.
  *
  * CASE-INSENSITIVE (RFC 5545 §3.1): libical upper-cases names, but a third party can PUT
  * `rrule:`, and missing a real rule lets a delete destroy a series it should refuse. At any
@@ -524,8 +524,8 @@ export function extractVEvent(data: string): string | null {
 }
 
 /**
- * Whether a STORED calendar resource holds a repeating series; what update and delete refuse on
- * without `occurrence`.
+ * Whether a STORED calendar resource holds a repeating series; what update, delete and respond
+ * refuse on where the call names no part of it.
  * Read off the resource, never a listing row, whose RRULE expansion has stripped.
  *
  * Fails CLOSED, since it fronts an irreversible write. Any of four markers is enough: an
@@ -536,7 +536,7 @@ export function extractVEvent(data: string): string | null {
  *
  * The scan is VEVENT-WIDE, not position-aware, so a marker inside a VALARM counts. The reads
  * are position-aware (`ICalProperty.own`) and ignore it, so such an event reads as one-off
- * while update/delete refuse it as repeating. The split is deliberate: the payload is
+ * while update/delete/respond refuse it as repeating. The split is deliberate: the payload is
  * malformed, and refusing an irreversible write is the fail-closed direction. For the same
  * reason a marker hidden behind a fold throws: the block count cannot see the VEVENT it opens.
  */
@@ -8226,7 +8226,7 @@ const changedSince = (task: TaskRecord, undone: string): Record<number, string> 
 };
 
 /**
- * The one "no event matched that id" error, raised by get/update/delete alike.
+ * The one "no event matched that id" error, raised by get/update/delete/respond alike.
  *
  * Carries the broken-collection clause (#136): an unsearched collection may hold the record.
  *

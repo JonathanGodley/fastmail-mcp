@@ -591,7 +591,7 @@ default with a hidden-count note. The accepted residuals:
   `emailId`/`attachmentId` there is `InvalidParams` naming what to pass instead, because
   `get_email_attachments` enumerates the same parts on request for the same caller.
 - **The same per-id oracle extends to calendar events and contacts.** `update_calendar_event`,
-  `delete_calendar_event`, `update_contact` and `delete_contact` return `InvalidParams` for an id
+  `delete_calendar_event`, `respond_to_calendar_event`, `update_contact` and `delete_contact` return `InvalidParams` for an id
   that resolves to nothing, so each confirms whether that event or contact exists.
   `create_calendar_event` does the same for a `calendarId`. Accepted on exactly the footing above: every one of these ids is
   already readable through `list_calendar_events` / `get_calendar_event` / `list_contacts` /
