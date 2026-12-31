@@ -22,8 +22,8 @@ const NAMED = '2013-02-06T13:00:00';
 type Shows = (data: string, from: number, to: number) => string[][];
 const on = (days: string[]): Shows => (data, from, to) => expand(data, days, from, to);
 /** A server over one record, read through the calendar library; a write lands in it as `stores` gives it. */
-function serve(blocks: string[][] = [SERIES, EDITED], status = 204, stores = (data: string) => data, shows = on(DAYS), beside: string[][] = []) {
-  const held = { href: EVENT_URL, data: record(blocks), etag: '"v0"' };
+function serve(blocks: string[][] = [SERIES, EDITED], status = 204, stores = (data: string) => data, shows = on(DAYS), beside: string[][] = [], as = (data: string) => data) {
+  const held = { href: EVENT_URL, data: as(record(blocks)), etag: '"v0"' };
   const others = beside.map((block, i) => ({ href: `${CAL_URL}other${i}.ics`, data: record([block]), etag: '"o0"' }));
   const objects = [held, ...others];
   const server = makeFakeCalDAVServer({ [CAL_URL]: objects }, ({ expand: isExpanded, range }) => {
@@ -413,6 +413,15 @@ it('an occurrence named with no time zone fails no listing where its reminder\'s
   const own = [NAMED, '2013-02-06T15:00:00', 'Offsite', undefined];
   assert.deepEqual(await rows(SERIES, inserted(EDITED, ...FOLDED_END)), [[NAMED, NAMED, 'Planning', undefined], own]);
   assert.deepEqual(await rows(inserted(SERIES, ...FOLDED_END), EDITED), [own]);
+});
+
+it('an occurrence named with no time zone is read beside an extra date the rule gives where the time zone definition has a folded END line', async () => {
+  const [plain, folded] = [(data: string) => data, (data: string) => data.replace('END:VTIMEZONE', 'END:VTIMEZ\r\n ONE')].map(async (as) => {
+    const server = serve([inserted(SERIES, at('RDATE', '20130207T130000')), EDITED], 204, undefined, undefined, [], as);
+    return listed(server, '2013-02-06');
+  });
+  assert.deepEqual(await folded, [[NAMED, '2013-02-06T15:00:00', 'Offsite', undefined]]);
+  assert.deepEqual(await folded, await plain);
 });
 
 it('a delete from one occurrence on that is confirmed says nothing of a failure', async () => {
