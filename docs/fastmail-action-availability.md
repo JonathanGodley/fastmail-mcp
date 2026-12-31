@@ -1444,6 +1444,21 @@ minutes later.
   own to a CalDAV write of a series is under
   ["The platform: writing and expanding a repeating event"](#the-platform-writing-and-expanding-a-repeating-event).
 
+### Departures from the app the operator ruled to keep
+
+Ruled on 2027-01-01. Each is a place where this server knowingly does not do what the web app does.
+
+- **Edited occurrences that share a start.** The app stores them in the order they were edited. This server
+  reorders them where that makes the calendar server list something at every start: see
+  ["Two occurrences at one start"](reference/calendar.md#two-occurrences-at-one-start).
+- **An edited occurrence stored and named at the later clock of an hour that daylight saving skips.** When
+  the whole series is then moved to another clock or to floating time, the app stores that occurrence as an
+  extra date, and a series of six is listed as seven. This server keeps it as an edited occurrence at the
+  same start, and six are listed, because these tools do not edit a series that has extra dates.
+- **One occurrence switched to floating time while another is in a time zone this server cannot read.** The
+  app saved the change. This server refuses it until such a zone can be read
+  ([#351](https://github.com/JonathanGodley/fastmail-mcp/issues/351)).
+
 ### How this server's writes render in the client
 
 The section above reads the client's bytes. This reads the client's *pixels*, for bytes this server
