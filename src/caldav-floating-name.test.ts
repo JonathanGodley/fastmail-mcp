@@ -424,6 +424,26 @@ it('an occurrence named with no time zone fails no listing where its reminder\'s
   assert.deepEqual(await rows(inserted(SERIES, ...FOLDED_END), EDITED), [own]);
 });
 
+describe('an occurrence named with no time zone fails no listing where a reminder\'s END line is folded', () => {
+  const own = [NAMED, '2013-02-06T15:00:00', 'Offsite', undefined];
+  const both = [[NAMED, NAMED, 'Planning', undefined], own];
+  const dated = inserted(SERIES, at('RDATE', '20130207T130000'));
+  const withLineFeeds = (data: string) => data.replaceAll('\r\n', '\n');
+  const fromLineFeeds: Shows = (data, ...range) => on(DAYS)(data.replaceAll('\n', '\r\n'), ...range);
+  const rows = (server: Server) => listed(server, '2013-02-06').catch(String);
+
+  it('in a record with bare line feeds', async () => {
+    assert.deepEqual(await rows(serve([SERIES, inserted(EDITED, ...FOLDED_END)], 204, undefined, fromLineFeeds, [], withLineFeeds)), both);
+  });
+
+  it('in one event of a record with an extra date the rule gives, also with bare line feeds', async () => {
+    for (const blocks of [[dated, inserted(EDITED, ...FOLDED_END)], [inserted(dated, ...FOLDED_END), EDITED]]) {
+      assert.deepEqual(await rows(serve(blocks)), both);
+      assert.deepEqual(await rows(serve(blocks, 204, undefined, fromLineFeeds, [], withLineFeeds)), both);
+    }
+  });
+});
+
 it('an occurrence named with no time zone is read beside an extra date the rule gives where the time zone definition has a folded END line', async () => {
   const [plain, folded] = [(data: string) => data, (data: string) => data.replace('END:VTIMEZONE', 'END:VTIMEZ\r\n ONE')].map(async (as) => {
     const server = serve([inserted(SERIES, at('RDATE', '20130207T130000')), EDITED], 204, undefined, undefined, [], as);
