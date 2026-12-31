@@ -23,6 +23,8 @@ A comment earns its place by changing what the next reader would do. `attachMail
 
 **Fix it; file it only when it pre-dates the change, or when its fix cannot land now and the build is sound without it.** A small defect with an obvious fix is fixed in the change in front of you, or, where nothing is in flight, in the pass that found it; a build that touches an area owns the defects it finds there. A pre-existing defect found during other work is filed first and closed by its fix, so the record shows it. A defect caused by the change in hand is fixed without an issue. A defect that would leave the merged build broken is never trackable: if it genuinely cannot be fixed now, the build does not merge and it goes to the operator. A finding is filed and left unfixed only when the work genuinely cannot land now: the fix is design work of its own (judged on the minimal fix, not the ideal one), it needs a decision with a real trade-off nobody has made, it is the residual half of a partly-fixed change, or the area is fenced off from the current session. A review that surfaces a question answers it or surfaces it to the operator; it does not file it. A symmetric case scoped out of a fix is a finding like any other and needs its own disposition. Upstream bookkeeping is exempt: the per-PR adoption issues and the sync's audit-ledger issue (`docs/upstream-sync.md`) are filed unfiltered.
 
+Before a defect is filed or a fix for it is built, say whether Fastmail, or data that can be stored on the account, has been seen producing the case. A case produced only on the test server is put to the operator in one line, and is neither filed nor built until he rules.
+
 ## Parallel work
 
 Parallel work follows `/orchestrate`.
