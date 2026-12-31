@@ -1100,10 +1100,13 @@ describe('the task calls on the wire (#197)', () => {
     }
   });
 
-  it('an encoded slash, a last slash or an escape that does not decode makes another address, and nothing is written', async () => {
-    for (const [asked, answered] of [['a%2Fb', 'a/b'], ['a/b', 'a%2Fb'], ['t.ics', 't.ics/'], ['t.ics', ''], ['t%FF.ics', 't%25FF.ics'], ['t%25FF.ics', 't%FF.ics']]) {
+  it('an encoded slash, a last slash, an added query or an escape that does not decode makes another address, and nothing is written', async () => {
+    for (const [asked, answered] of [
+      ['a%2Fb', 'a/b'], ['a/b', 'a%2Fb'], ['t.ics', 't.ics/'], ['t.ics', ''], ['t%FF.ics', 't%25FF.ics'], ['t%25FF.ics', 't%FF.ics'], ['t.ics', 't.ics?x=1'], ['t.ics?x=1', 't.ics?x=2'],
+    ]) {
+      const { pathname, search } = new URL(`${REMINDERS}${answered}`);
       const { client, server } = taskSetup(r => (r.kind === 'multiget'
-        ? { body: multistatus(resp(new URL(`${REMINDERS}${answered}`).pathname, etagProp('"t1"') + dataProp(task('t1')))) } : undefined));
+        ? { body: multistatus(resp(pathname + search, etagProp('"t1"') + dataProp(task('t1')))) } : undefined));
       await assert.rejects(deleteTaskTool({ taskId: `${REMINDERS}${asked}` }, client), /with an address it was not asked for, so nothing was changed/, `${asked} answered as ${answered}`);
       assert.deepEqual(sent(server.requests), []);
     }
@@ -1243,7 +1246,7 @@ describe('the event tools use only a record that was asked for and is inside its
     'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
   const record = (href: string, uid: string, summary: string): FakeResource => ({ href, data: invitation(uid, summary), etag: '"e1"' });
   const answering = (...records: FakeResource[]) => multistatus(records.map(({ href, data, etag }) =>
-    resp(href.startsWith(ORIGIN) ? new URL(href).pathname : href, (etag === undefined ? '' : etagProp(etag)) + dataProp(data))).join(''));
+    resp(href.startsWith(ORIGIN) ? new URL(href).pathname + new URL(href).search : href, (etag === undefined ? '' : etagProp(etag)) + dataProp(data))).join(''));
 
   /** What replaces the answer to a read: `read` is the way in, by the event's id or by its url. */
   type Answer = (request: FakeRequest, read: 'id' | 'url') => string | undefined;
@@ -1498,6 +1501,48 @@ describe('the event tools use only a record that was asked for and is inside its
       assertRefused(result, `"Personal" ("${twinUrl}")`);
     });
   }
+
+  // What a write would carry to an address that was never asked for.
+  const withUser = ASKED.replace('https://', 'https://someone:else@');
+  for (const [what, href] of [['a query', `${ASKED}?target=victim.ics`], ['a user name', withUser]]) {
+    it(`a read by url answered at the same address with ${what} added is refused by every write, and is not the event`, async () => {
+      const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [] }, (_r, read) => (read === 'url' ? answering(record(href, 'asked@fm', 'Asked')) : undefined)));
+      assertRefused(result, `"Personal" ("${href}")`);
+      assert.equal(result.get.value, undefined);
+    });
+
+    it(`a read by id answered at the address the query named with ${what} added is refused by every write, and is not the event`, async () => {
+      const result = await eachTool('asked@fm', () => eventSetup({ [PERSONAL]: [record(ASKED, 'asked@fm', 'Asked')] },
+        ({ kind }) => (kind === 'multiget' ? answering(record(href, 'asked@fm', 'Asked')) : undefined)));
+      assertRefused(result, `"Personal" ("${href}")`);
+      assert.equal(result.get.value, undefined);
+    });
+  }
+
+  it('an expansion answered with a query added is not this record\'s, and nothing is written', async () => {
+    const series: FakeResource = { href: `${PERSONAL}a.ics`, data: daily('s@fm'), etag: '"e1"' };
+    const occurrence = '2036-04-02T10:00:00Z';
+    const calls: Array<[string, (client: CalDAVCalendarClient) => Promise<unknown>]> = [
+      ['delete one', client => client.deleteCalendarEvent('s@fm', occurrence)],
+      ['delete from', client => client.deleteCalendarEvent('s@fm', undefined, undefined, { fromOccurrence: occurrence })],
+      ['update one', client => client.updateCalendarEvent('s@fm', { occurrence, title: 'New' })],
+      ['update from', client => client.updateCalendarEvent('s@fm', { fromOccurrence: occurrence, title: 'New' })],
+    ];
+    for (const [what, call] of calls) {
+      const { client, server } = homeSetup({ [PERSONAL]: [series] }, [[PERSONAL, 'Personal']], ({ range }) => (range
+        ? { body: answering({ ...series, href: `${series.href}?other`, data: expandedDaily(daily('other@fm'), range) }) } : undefined));
+      const { message } = await outcomeOf(call(client));
+      assert.deepEqual(sentBy(server.requests), [], `${what}: ${message}`);
+      assert.ok(message, what);
+    }
+  });
+
+  it('a write read back at the same address with a query added is not confirmed', async () => {
+    const { client, store } = homeSetup({ [PERSONAL]: [{ href: `${PERSONAL}s.ics`, data: daily('s@fm'), etag: '"e1"' }] }, [[PERSONAL, 'Personal']],
+      ({ kind }) => (kind === 'multiget' && /RENAMED/.test(store[PERSONAL][0].data) ? { body: answering({ ...store[PERSONAL][0], href: `${PERSONAL}s.ics?other` }) } : undefined));
+    const { value, message } = await outcomeOf(client.updateCalendarEvent('s@fm', { series: true, title: 'RENAMED' }));
+    assert.ok(message ?? value?.unconfirmed, JSON.stringify(value));
+  });
 
   it('a record in a calendar named c%25FF is not inside one named c%FF', async () => {
     const [read, other] = [`${HOME}c%FF/`, `${HOME}c%25FF/a.ics`];

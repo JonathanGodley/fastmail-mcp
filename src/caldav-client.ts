@@ -6563,15 +6563,25 @@ function resolveEventUrlTargets(
 }
 
 /**
- * A record's address as compared with another: its origin, then each path segment decoded on its
- * own, for the reasons at `collectionPathSegments`. An empty segment counts, so a last slash makes
- * another address. The fragment and query are dropped: tsdav never sends a fragment, and a server
- * may answer a query with the resource's own href.
+ * A record's place, however its address spells it: its origin, then each path segment decoded on
+ * its own, for the reasons at `collectionPathSegments`. An empty segment counts, so a last slash
+ * makes another place. The rest of the address is left to `isAnswerFor`.
  */
 function addressComparisonKey(url: string): string {
   const parsed = resolveCollectionUrl(url, CALDAV_URL_MATCH_BASE);
   if (parsed === undefined) return url;
   return comparisonState([parsed.origin, ...parsed.pathname.split('/').map(segment => collectionPathSegments(segment)[0] ?? '')]);
+}
+
+/**
+ * Whether an answer at the address `answered` is the one asked for at `asked`. The spelling may
+ * differ, and a server may answer a query with the resource's own href; but a query or user name the
+ * answer adds makes another address, since a write would carry it. A fragment is never sent.
+ */
+function isAnswerFor(asked: string, answered: string): boolean {
+  if (addressComparisonKey(asked) !== addressComparisonKey(answered)) return false;
+  const [from, to] = [asked, answered].map(url => resolveCollectionUrl(url, CALDAV_URL_MATCH_BASE));
+  return (['search', 'username', 'password'] as const).every(part => !to?.[part] || to[part] === from?.[part]);
 }
 
 /** A record's address as written, less the fragment, which is never sent. */
@@ -6587,9 +6597,9 @@ function writtenAddress(url: string): string {
  * at another spelling of it. An answer can list both, and then they are two records.
  */
 function objectAt(objects: DAVCalendarObject[], url: string, collectionUrl: string | undefined): DAVCalendarObject | undefined {
-  const isAt = (form: (url: string) => string) => (o: DAVCalendarObject) =>
-    typeof o.url === 'string' && form(resolveResponseHref(o.url, collectionUrl)) === form(resolveResponseHref(url, collectionUrl));
-  return objects.find(isAt(writtenAddress)) ?? objects.find(isAt(addressComparisonKey));
+  const asked = resolveResponseHref(url, collectionUrl);
+  const answers = objects.filter(o => typeof o.url === 'string' && isAnswerFor(asked, resolveResponseHref(o.url, collectionUrl)));
+  return answers.find(o => writtenAddress(resolveResponseHref(o.url, collectionUrl)) === writtenAddress(asked)) ?? answers[0];
 }
 
 /**
@@ -6872,11 +6882,21 @@ interface AskedRead {
 async function readAskedObjects(
   client: DAVClient, calendar: DAVCalendar, options: { objectUrls: string[] } | { filters: CalendarQueryFilters },
 ): Promise<AskedRead> {
-  let asked = 'objectUrls' in options ? new Set(options.objectUrls.map(addressComparisonKey)) : undefined;
+  const byPlace = (urls: string[]) => {
+    const places = new Map<string, string[]>();
+    for (const url of urls) {
+      const key = addressComparisonKey(url);
+      const spelled = places.get(key);
+      if (spelled) spelled.push(url);
+      else places.set(key, [url]);
+    }
+    return places;
+  };
+  let asked = 'objectUrls' in options ? byPlace(options.objectUrls) : undefined;
   const objects = await readCalendarObjects(client, calendar, options, (entries) => {
-    asked ??= new Set(entries.map(({ href }) => addressComparisonKey(resolveResponseHref(href ?? '', calendar.url))));
+    asked ??= byPlace(entries.map(({ href }) => resolveResponseHref(href ?? '', calendar.url)));
   });
-  return { objects, wasAsked: ({ url }) => asked?.has(addressComparisonKey(url)) ?? true };
+  return { objects, wasAsked: ({ url }) => !asked || !!asked.get(addressComparisonKey(url))?.some(askedUrl => isAnswerFor(askedUrl, url)) };
 }
 
 /**
@@ -10823,10 +10843,8 @@ export class CalDAVCalendarClient {
 
     // The addressed copy LEADS (see CalendarObjectLookup); every other order is untouched.
     // The one at the url as the caller wrote it comes before another spelling of it.
-    const addressedAt = (form: (url: string) => string) =>
-      matches.findIndex(m => urlTargets.some(t => form(t.objectUrl) === form(m.object.url)));
-    const asWritten = addressedAt(writtenAddress);
-    const addressedIndex = asWritten === -1 ? addressedAt(addressComparisonKey) : asWritten;
+    const asWritten = matches.findIndex(m => urlTargets.some(t => writtenAddress(t.objectUrl) === writtenAddress(m.object.url)));
+    const addressedIndex = asWritten === -1 ? matches.findIndex(m => urlTargets.some(t => isAnswerFor(t.objectUrl, m.object.url))) : asWritten;
     if (addressedIndex > 0) matches.unshift(...matches.splice(addressedIndex, 1));
     const addressed = addressedIndex !== -1;
 
@@ -12446,8 +12464,7 @@ export class CalDAVCalendarClient {
    * got a 404, so the answer is looked at again. Neither is set when the answer does not say.
    */
   private async readRecord(client: DAVClient, { calendar, object }: Pick<CalendarObjectMatch, 'calendar' | 'object'>): Promise<{ held?: DAVCalendarObject; gone?: true }> {
-    const wanted = addressComparisonKey(object.url);
-    const isWanted = (url: unknown) => typeof url === 'string' && addressComparisonKey(resolveResponseHref(url, calendar.url)) === wanted;
+    const isWanted = (url: unknown) => typeof url === 'string' && isAnswerFor(object.url, resolveResponseHref(url, calendar.url));
     let answer: DAVResponse[] | undefined;
     try {
       const objects = await readCalendarObjects(client, calendar, { objectUrls: [object.url] }, (entries) => { answer = entries; });

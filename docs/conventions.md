@@ -288,7 +288,9 @@ calendar's. A record that would be a match and fails either test is **misdirecte
 
 Addresses are compared by `addressComparisonKey`, segment by segment after decoding, here and where
 a record is read again or a series expanded; the task tools use the same key. A segment that does
-not decode equals only itself as written. The key says whether an answer is the record asked for,
+not decode equals only itself as written. `isAnswerFor` adds that a query or user name the answer
+carries, and the address asked for did not, makes another address, since a write would send it; a
+query the caller passed may be answered without it. The key says whether an answer is the record asked for,
 and whether two reads met one record; whole records at two spellings in one answer are two, while a
 hit that is not whole is dropped where the other spelling was read whole. A server that
 answers under an alias or a redirected address makes that record unusable, which has not been seen
