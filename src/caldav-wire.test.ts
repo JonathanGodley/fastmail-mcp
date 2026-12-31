@@ -1350,6 +1350,18 @@ describe('the event tools use only a record that was asked for and is inside its
     }
   });
 
+  it('where the read by url gave records at two other spellings, no record matched by its id alone is offered', async () => {
+    const url = `${PERSONAL}t@fm`;
+    const spelled = ['t%40fm', '%74@fm'].map(name => record(`${PERSONAL}${name}`, `${name}-id`, 'Spelled'));
+    const work = [{ ...record(`${WORK}partial.ics`, url, 'Partial'), query: 'noetag' as const }, record(`${WORK}decoy.ics`, url, 'Decoy')];
+    const result = await eachTool(url, () => eventSetup({ [PERSONAL]: [], [WORK]: work }, (_r, read) => (read === 'url' ? answering(...spelled) : undefined)));
+    assert.deepEqual(result.sent, NOTHING);
+    for (const { message } of Object.values(result.writes)) {
+      assert.ok(message?.includes(`or its entity tag: "Work" ("${WORK}partial.ics").`), message);
+      assert.doesNotMatch(message!, /pass its url as eventId|decoy/);
+    }
+  });
+
   it('a record whose own id is its url is not offered that id, which would read the url again', async () => {
     const asked = record(ASKED, ASKED, 'Asked');
     const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [asked] },

@@ -279,10 +279,10 @@ calendar's. A record that would be a match and fails either test is **misdirecte
   read of that address. It is one entry for each calendar and address as written.
 - `get_calendar_event` names every one, with `misdirected: true`: none of the exceptions above
   applies to it.
-- Met on the read of the caller's url, it holds back the offer of a copy's url: that copy matched the
-  url by its id alone, and an inviter chooses an event's id. It does not by itself hold back the
-  addressed record's own UID, which is offered only where a lookup by it would meet no misdirected
-  record.
+- Met on the read of the caller's url, it holds back the offer of a copy's url, as any record from
+  that read does: the copy matched the url by its id alone, and an inviter chooses an event's id. It
+  does not by itself hold back the addressed record's own UID, which is offered only where a lookup
+  by it would meet no misdirected record.
 - It lacks nothing, so each message gives it a sentence and retry advice of its own.
 - The refusal, too, gives its url only where that is inside the calendar read.
 
@@ -311,7 +311,8 @@ record whose UID literally spells another record's resource `url` puts two recor
 result. The disambiguation is made on the RESULT rather than on the look of the string: where a
 match's own `url` is one the lookup resolved from the caller's text, the caller **addressed**
 that record. At most one match can be: the one at the url as passed, or, where nothing whole or not
-was answered there, the only one at another spelling of it. That match leads the order, and the writes act on it, with one exception.
+was answered there, the only one at another spelling of it. That match leads the order, and the
+writes act on it, with one exception.
 
 **But the writes refuse an address that is also another record's UID.** Where any other
 match's UID is the caller's string, `list_calendar_events` shows that record's id as this very

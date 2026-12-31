@@ -6919,8 +6919,8 @@ export interface CalendarObjectLookup {
   addressed: boolean;
   collision?: { addressedUid: string | undefined };
   unreadable: UnreadableHit[];
-  /** The read of the url passed as the id met a misdirected record (see `UnreadableHit`). */
-  isUrlMisdirected?: boolean;
+  /** The read of the url passed as the id gave a record of any kind, usable or not. */
+  isUrlAnswered?: boolean;
   addressedUid?: string;
   brokenCollections: BrokenCollections;
 }
@@ -8203,12 +8203,12 @@ export function ambiguousEventIdError(
  * as eventId makes the UID query ask for that url, so the unreadable hit is not met again), and
  * the addressed record's own UID only where that record was read whole and the UID reaches it
  * alone. A record the caller's url addresses that did not come back whole gets no handle: no other
- * record is a way to it. A misdirected record met on the url read holds back the copy's url, since a
- * copy matched to a url by its id alone can be one whose id an inviter chose; it does not hold back
- * the addressed record's own UID.
+ * record is a way to it. Any record at all from the url read holds back the copy's url, since a copy
+ * matched to a url by its id alone can be one whose id an inviter chose; a misdirected one does not
+ * hold back the addressed record's own UID.
  */
 function refuseUnreadableMatches(eventId: string, action: EventWriteAction, lookup: CalendarObjectLookup): void {
-  const { unreadable, matches, addressed, isUrlMisdirected, addressedUid, brokenCollections } = lookup;
+  const { unreadable, matches, addressed, isUrlAnswered, addressedUid, brokenCollections } = lookup;
   if (unreadable.length === 0) return;
   const records = (hits: UnreadableHit[]) => hits.filter(h => !h.wholeAnswer);
   const answers = (hits: UnreadableHit[]) => hits.filter(h => h.wholeAnswer);
@@ -8238,7 +8238,7 @@ function refuseUnreadableMatches(eventId: string, action: EventWriteAction, look
   const lead = `This server will not ${actionVerb(action)} anything for the event id `
     + `"${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}". Nothing was changed. ${parts.join(' ')}`;
   const broken = describeBrokenCollections(brokenCollections);
-  if (atUrl.length === 0 && !isUrlMisdirected && !addressed && matches.length > 0) {
+  if (!isUrlAnswered && !addressed && matches.length > 0) {
     throw new InvalidInputError(
       `${lead} To act on a copy this server could read, pass its url as eventId: `
       + `${describeEventCopies(matchesToCopies(matches))}.${broken}`,
@@ -11063,6 +11063,7 @@ export class CalDAVCalendarClient {
 
     const unreadable: Array<LookupHit & { fromUrlFetch: boolean }> = [];
     const misdirectedAtUrl: LookupHit[] = [];
+    let isUrlAnswered = false;
     const byUid = await uidHolders(wanted);
     byUid.holders.forEach(collect);
     for (const hit of byUid.unreadableHolders) unreadable.push({ ...hit, fromUrlFetch: false });
@@ -11082,6 +11083,7 @@ export class CalDAVCalendarClient {
         if (!isAddressedResourceMissing(err)) throw renderDavRejection(err);
         continue;
       }
+      if (read.objects.length > 0) isUrlAnswered = true;
       for (const obj of read.objects) {
         if (isResolvedCalendarObject(obj) && isMisdirected(calendar, read, obj)) {
           misdirectedAtUrl.push({ calendar, obj });
@@ -11170,7 +11172,7 @@ export class CalDAVCalendarClient {
       addressed,
       collision,
       unreadable: unreadableHits,
-      isUrlMisdirected: misdirectedAtUrl.length > 0,
+      isUrlAnswered,
       addressedUid,
       brokenCollections,
     };
