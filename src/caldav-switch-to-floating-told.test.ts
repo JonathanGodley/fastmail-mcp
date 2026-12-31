@@ -53,16 +53,16 @@ describe('a series whose own start and end are in two zones', () => {
     }
   });
 
-  it('gives a new length to the occurrences that really ran as long as it did, and to no other', async () => {
-    const series = weekly(at('DTSTART', '20270107T130000'), tokyo('DTEND', '20270107T140000'));
-    const [hour, three] = [HOUR, 'DURATION:PT3H'].map((length, i) => own(at('RECURRENCE-ID', `202701${21 + 7 * i}T130000`), at('DTSTART', `202701${21 + 7 * i}T150000`), length));
-    for (const scope of [{ series: true }, { fromOccurrence: '2027-01-14T13:00:00' }]) {
-      const day = scope.series ? '07' : '14';
-      const { sent, result } = await change([series, hour, three], { ...scope, start: `2027-01-${day}T13:00:00`, end: `2027-01-${day}T15:00:00` }, ['07', '14', '21', '28'].map(d => `202701${d}T130000`));
+  for (const [day, scope] of [['07', { series: true }], ['14', { fromOccurrence: '2027-01-14T13:00:00' }]] as const) {
+    it(`gives a new length to the occurrences that really ran as long as it did, and to no other, with ${Object.keys(scope)[0]}`, async () => {
+      const series = weekly(at('DTSTART', '20270107T130000'), tokyo('DTEND', '20270107T140000'));
+      const [hour, three] = [HOUR, 'DURATION:PT3H'].map((length, i) => own(at('RECURRENCE-ID', `202701${21 + 7 * i}T130000`), at('DTSTART', `202701${21 + 7 * i}T150000`), length));
+      const { sent, result, prompt } = await change([series, hour, three], { ...scope, start: `2027-01-${day}T13:00:00`, end: `2027-01-${day}T15:00:00` }, ['07', '14', '21', '28'].map(d => `202701${d}T130000`));
       assert.deepEqual(sent.slice(0, 3).map(block => property(block, 'DURATION')), ['DURATION:PT2H', HOUR, 'DURATION:PT2H']);
       assert.deepEqual(result.series?.length, { before: '3 hours', after: '2 hours', keepOwn: 1 });
-    }
-  });
+      assert.equal(prompt['3_length'], '3 hours, which becomes 2 hours; 1 edited occurrence keeps its own length');
+    });
+  }
 
   it('is measured by its clocks where the start has no zone, there being no other length to state', async () => {
     const series = weekly('DTSTART:20270107T130000', at('DTEND', '20270107T140000'));
