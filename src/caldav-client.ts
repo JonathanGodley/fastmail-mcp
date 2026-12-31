@@ -2256,7 +2256,7 @@ function hiddenStarts(blocks: string[], configuredZone: string): HiddenStart[] {
 /** The edited occurrence whose start cannot be read, which stops every hidden one from being worked out, whatever the rule. */
 const unreadStart = (blocks: string[]) => blocks.find(block => hasRecurrenceId(block) && expandedStart(block, true) === undefined);
 
-/** The hidden edited blocks that, in a series on floating time, the server lists the series' own for: those in a time zone with the digits the series gave them (`leftoversIn`). */
+/** The hidden edited blocks that, in a series on floating time, the server lists the series' own for (`leftoversIn`). */
 function hiddenBesideOwn(blocks: string[]): Array<{ name?: number; start: number }> {
   const edited = editedEntries(blocks);
   const held = heldByEdited(edited);
@@ -3395,7 +3395,7 @@ type JudgedWrite =
 const readAs = (isChanged?: true) => `read as ${isChanged ? 'still stored (changed since it was first read)' : 'unchanged'} just afterwards`;
 const changedNotDeleted = (noun: 'event' | 'series') => `The ${noun} has changed since it was first read, and nothing was deleted.`;
 
-/** One occurrence the server's own expansion has shown to exist, for a change or a read, with that expansion around it and where it is now. */
+/** One occurrence the server's own expansion has shown to exist, for a change or a read. */
 interface ProvenOccurrence extends ShownOccurrences {
   /** The caller's own value. */
   named: string;
@@ -6958,7 +6958,7 @@ async function readStoredRecords(
  * `leftoversIn`, as a listing takes them: `all` as they are, and `dropped` by place, but for one whose
  * date would have no row without it. An occurrence has its row where its edited block is in the answer
  * too, or `hiddenOccurrences` gives it, and needs none where each edited copy starts outside `range`,
- * which the server was asked for. The edited block can be on either side of the leftover, by its zone.
+ * which the server was asked for.
  */
 function sortedLeftovers(blocks: string[], record: string, configuredZone: string, range: { start: string; end: string }): { dropped: Set<number>; all: Set<string> } {
   const leftovers = leftoversIn(blocks, record, range);
