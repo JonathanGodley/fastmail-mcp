@@ -31,6 +31,8 @@
 //           person to edit there (#328).
 //   seed328 Nothing by itself: leaves nine records, most of them shapes the web app cannot make, for a
 //           person to switch to floating time there (#328).
+//   seed328b Nothing by itself: leaves two more, an edited occurrence whose RECURRENCE-ID has no zone, in a zoned
+//           series, and one with a clock in an all-day series (#328, #343).
 //   read    What this server's list_calendar_events and get_calendar_event give for a record the web app
 //           left, above all an occurrence stored on a floating clock in a series stored in a time zone.
 //           For one, Fastmail's expansion gave two blocks under one RECURRENCE-ID, the replaced occurrence
@@ -55,7 +57,7 @@
 //   guests i-know-this-sends-mail [calendarName], and the same for guests2, answers and received
 //   reset i-know-this-sends-mail, which needs no calendar: it makes its own and deletes it
 //   utc i-know-this-sends-mail <calendarName>, which has no default
-//   seed328 <calendarName>, which has no default either
+//   seed328 <calendarName>, which has no default either, and the same for seed328b
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   read <from> <to> <calendarName>, two dates (YYYY-MM-DD), both included, and a name with no default
@@ -114,7 +116,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'seed328', 'invite', 'invite3', 'received', 'dump', 'read', 'retitle', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'seed328', 'seed328b', 'invite', 'invite3', 'received', 'dump', 'read', 'retitle', 'cleanup', 'mail'];
 const MAILING_MODES = ['guests', 'guests2', 'answers', 'reset', 'utc', 'received', 'retitle'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 const RETITLE_SUFFIX = ' (retitle probe)';
@@ -134,7 +136,7 @@ if (!MODES.includes(MODE)) {
   console.error(`      ${SCRIPT} utc ${MAIL_CONFIRMATION} <calendarName>`);
   console.error(`      ${SCRIPT} retitle ${MAIL_CONFIRMATION} <YYYY-MM-DD> <calendarName>`);
   console.error(`      ${SCRIPT} guests2 ${MAIL_CONFIRMATION} <calendarName> swap`);
-  console.error(`      ${SCRIPT} seed328 <calendarName>`);
+  console.error(`      ${SCRIPT} <seed328|seed328b> <calendarName>`);
   console.error(`      ${SCRIPT} dump <calendarName> <fromISO> <toISO>`);
   console.error(`      ${SCRIPT} read <from> <to> <calendarName>`);
   console.error(`      ${SCRIPT} mail <sinceISO> [titlePrefix]`);
@@ -177,9 +179,9 @@ if (MODE === 'utc' && !process.argv[4]) {
   console.error(`      ${SCRIPT} utc ${MAIL_CONFIRMATION} <calendarName>`);
   process.exit(1);
 }
-if (MODE === 'seed328' && !process.argv[3]) {
-  console.error('FAIL  seed328 needs the name of a calendar this probe made, since it leaves nine records there. Nothing was requested. To run it:');
-  console.error(`      ${SCRIPT} seed328 <calendarName>`);
+if (['seed328', 'seed328b'].includes(MODE) && !process.argv[3]) {
+  console.error(`FAIL  ${MODE} needs the name of a calendar this probe made, since it leaves its records there. Nothing was requested. To run it:`);
+  console.error(`      ${SCRIPT} ${MODE} <calendarName>`);
   process.exit(1);
 }
 // Real addresses the operator owns, which `guests2` invites in place of invented ones and `mail` labels.
@@ -680,8 +682,8 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
 // promises, or a step the phase needs; a MEASURED line is a fact about Fastmail and never fails.
 // Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but those of
 // `guests2`, `answers` and `reset` goes through `writeRaw`, which refuses a URL outside a minted collection and turns
-// scheduling off. The raw records are the probe's own and, but for the invitations and those of `utc`
-// and `seed328`, go at the end of the phase, so each other phase can be run again; `tool` and `app` then take the next occurrence that has
+// scheduling off. The raw records are the probe's own and, but for the invitations and those of `utc`,
+// `seed328` and `seed328b`, go at the end of the phase, so each other phase can be run again; `tool` and `app` then take the next occurrence that has
 // not been edited.
 
 const measured = (label, value) => console.log(`MEASURED ${label}: ${value}`);
@@ -1337,7 +1339,7 @@ const DEFAULTS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
 
 async function writeRaw(method, url, body, headers = {}) {
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
-  if ((SENDS_MAIL || ['raw9', 'seed328'].includes(MODE)) && body !== undefined) guardPeople(body);
+  if ((SENDS_MAIL || ['raw9', 'seed328', 'seed328b'].includes(MODE)) && body !== undefined) guardPeople(body);
   return dav(method, url, {
     body, headers: { ...(body === undefined ? {} : { 'Content-Type': 'text/calendar; charset=utf-8' }), ...headers, 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' },
   });
@@ -3515,7 +3517,7 @@ async function runUtc(calendarUrl) {
   }
 }
 
-// --- seed328: records left for a person to switch to floating time in the web app, which cannot make most of them.
+// --- seed328 and seed328b: records left for a person to switch to floating time in the web app, which cannot make most of them.
 
 const UNLISTED_ZONE = 'Probe/Unlisted';
 const fixedZone = (tzid, offset) => definitionOf(tzid, ['DTSTART:19700101T000000', `TZOFFSETFROM:${offset}`, `TZOFFSETTO:${offset}`]);
@@ -3526,6 +3528,9 @@ const onDate = (name, day) => `${name};VALUE=DATE:${day}`;
 /** One hour from `hour` on `day`. */
 const seedHour = (line, day, hour) => [line('DTSTART', `${day}T${hour}0000`), line('DTEND', `${day}T${String(+hour + 1).padStart(2, '0')}0000`)];
 const seedEdited = (line, day, hour, times) => [line('RECURRENCE-ID', `${day}T${hour}0000`), ...times];
+
+// `dump` prints only titles that begin "MCP-146 app".
+const toSeed = ([word, definition, blocks]) => ({ word, definition, blocks, title: `MCP-146 app f328 ${word}` });
 
 const SEEDS_328 = [
   // Sydney is at +10:00 until 7 October 2012, then at +11:00.
@@ -3562,8 +3567,18 @@ const SEEDS_328 = [
     [...seedHour(inUtc, '20121120', '02'), 'RRULE:FREQ=DAILY;COUNT=8'],
     seedEdited(inUtc, '20121122', '02', seedHour(inUtc, '20121122', '04')),
   ]],
-  // `dump` prints only titles that begin "MCP-146 app".
-].map(([word, definition, blocks]) => ({ word, definition, blocks, title: `MCP-146 app f328 ${word}` }));
+].map(toSeed);
+
+const SEEDS_328B = [
+  ['floatname', RAW_ZONE_DEFINITION, [
+    [...seedHour(inSydney, '20130204', '13'), 'RRULE:FREQ=DAILY;COUNT=10'],
+    ['RECURRENCE-ID:20130206T130000', ...seedHour(inSydney, '20130206', '15')],
+  ]],
+  ['alldayzoned', RAW_ZONE_DEFINITION, [
+    [onDate('DTSTART', '20130304'), onDate('DTEND', '20130305'), 'RRULE:FREQ=DAILY;COUNT=8'],
+    [onDate('RECURRENCE-ID', '20130306'), ...seedHour(inSydney, '20130306', '10')],
+  ]],
+].map(toSeed);
 
 /** `printBeside`, pairing blocks by the RECURRENCE-ID as written: `editedKey` throws on a zone with no known offset. */
 function printSeed(sent, got) {
@@ -3579,7 +3594,7 @@ function printSeed(sent, got) {
 }
 
 async function writeSeed(calendarUrl, { word, title, definition, blocks }) {
-  const uid = `mcp-146-seed328-${word}-${RUN}`.toLowerCase();
+  const uid = `mcp-146-${MODE}-${word}-${RUN}`.toLowerCase();
   const url = new URL(`${uid}.ics`, calendarUrl).href;
   const body = recordText(uid, definition, blocks.map(lines => [...lines, `SUMMARY:${title}`, 'SEQUENCE:0']));
   const put = await writeRaw('PUT', url, body, { 'If-None-Match': '*' });
@@ -3597,14 +3612,14 @@ async function writeSeed(calendarUrl, { word, title, definition, blocks }) {
   }
 }
 
-async function runSeed328(calendarUrl) {
+async function runSeeds(calendarUrl, seeds) {
   const held = new Set((await fetchResources(calendarUrl)).flatMap(({ data }) => recordBlocks(data).map(titleOf)));
-  const already = SEEDS_328.filter(({ title }) => held.has(title));
-  check('none of the nine records is in the calendar yet', already.length === 0,
+  const already = seeds.filter(({ title }) => held.has(title));
+  check(`none of the ${seeds.length} records is in the calendar yet`, already.length === 0,
     already.length ? `from an earlier run: ${already.map(({ title }) => title).join(', ')}; nothing was written` : '');
   if (already.length) return;
   try {
-    for (const seed of SEEDS_328) await section(seed.title, () => writeSeed(calendarUrl, seed));
+    for (const seed of seeds) await section(seed.title, () => writeSeed(calendarUrl, seed));
   } finally {
     console.log('\nWhat was written is LEFT IN PLACE, for a person to switch to floating time in the web app.');
     console.log('To remove the calendar, with everything in it, scheduling off:');
@@ -4089,7 +4104,8 @@ async function runWrites() {
   if (MODE === 'guests2') return runGuests2(calendarUrl);
   if (MODE === 'answers') return runAnswers(calendarUrl);
   if (MODE === 'utc') return runUtc(calendarUrl);
-  if (MODE === 'seed328') return runSeed328(calendarUrl);
+  if (MODE === 'seed328') return runSeeds(calendarUrl, SEEDS_328);
+  if (MODE === 'seed328b') return runSeeds(calendarUrl, SEEDS_328B);
   if (MODE === 'dump') return runDump(calendarUrl);
   if (MODE === 'invite') return runInvite(calendarUrl);
   if (MODE === 'invite3') return runInvite3(calendarUrl);
