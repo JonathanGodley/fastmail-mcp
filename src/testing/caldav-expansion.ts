@@ -60,7 +60,7 @@ export function expand(data: string, starts: string[], from: number, to: number)
 
   const at = new Map<number, { source: string[]; names: number } | undefined>();
   for (const value of starts) at.set(instant(`X${params}:${value}`), { source: series, names: instant(`X${params}:${value}`) });
-  // A date alone excludes nothing from a timed series (measured).
+  // A date alone excludes nothing from a timed series (probe of 25 December 2026).
   for (const line of series.filter(l => l.startsWith('EXDATE') && (day || !isDate(valueOf(l))))) at.set(instant(line), undefined);
   for (const source of blocks.filter(b => property(b, 'RECURRENCE-ID'))) {
     const names = instant(property(source, 'RECURRENCE-ID')!);
@@ -73,7 +73,7 @@ export function expand(data: string, starts: string[], from: number, to: number)
     const { source, names } = shown;
     if (start >= to || start + length(source) <= from) return [];
     const ownDay = isDate(valueOf(property(source, 'DTSTART')!));
-    // A reminder's own lines come back as stored, a DURATION among them (measured).
+    // A reminder's own lines come back as stored, a DURATION among them (probe of 28 December 2026).
     let inReminder = false;
     const rest = source.slice(1).filter((line) => {
       if (/^(BEGIN|END):VALARM$/.test(line)) inReminder = line.startsWith('BEGIN');

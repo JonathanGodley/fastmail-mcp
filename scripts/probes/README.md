@@ -171,6 +171,22 @@ outlive the probe; nothing sweeps them, because they arrive as ordinary inbound
 mail rather than as an artifact the probe created and can track. Expect them,
 and clear them by hand if you care.
 
+## Measuring what the web app stores
+
+To measure one behaviour of the Fastmail web app with `server-authored-series.probe.mjs`, under the
+[safety rules](#safety-rules) above:
+
+1. Run `create`. It makes a calendar that holds invented events only. Give every later phase but
+   `mail` the same calendar name.
+2. In the web app, make the event to be changed in that calendar, with a title that begins
+   `MCP-146 app`: `dump` prints no other.
+3. Run `dump <calendarName> <fromISO> <toISO>`, make one change in the web app and save it, then run
+   `dump` again and compare the two. Its output carries UIDs, so keep it outside the repo.
+4. Where a save can mail guests, make each guest an invented address at `.invalid` or one you own, and
+   read what was mailed with `mail <sinceISO> "MCP-146 app"`.
+5. Record the result with its date in `docs/fastmail-action-availability.md`, as one run.
+6. Run `cleanup`, which removes the calendar.
+
 ## Inventory
 
 | Probe | Covers |

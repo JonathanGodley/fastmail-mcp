@@ -1426,6 +1426,19 @@ minutes later.
 - `SEQUENCE` after changing one occurrence's description, location or length once the first
   such change has been made, except a location on an occurrence already edited.
 - Removing a guest from one occurrence as the first change to a series.
+- What is stored for the default-reminders flag when repeating is turned off, and on an invitation
+  received from someone else.
+- Two occurrences of a series swapped onto each other's starts.
+- Whether deleting an invitation answered "maybe" or "no" mails the organiser by default; only one
+  occurrence of a series answered "no" was read.
+- An event whose stored end is in another zone than its start; only a series with one such
+  occurrence, switched to floating time, was read.
+- A series stored in UTC put into a named zone.
+- Whether guests' answers are kept when only a new end is given to one occurrence of a series stored
+  in UTC, or to a single event stored in UTC in an hour that comes twice.
+- A series turned all-day and back where an edited occurrence has only its own length, or a start in
+  another zone.
+- Whether a change to reminders alone, on an event with guests that does not repeat, mails the guests.
 - Which side produces these stored states, the web client or the server. The client speaks JMAP, so
   a CalDAV write has to be taken to need to write them itself. What the server was seen to do on its
   own to a CalDAV write of a series is under
