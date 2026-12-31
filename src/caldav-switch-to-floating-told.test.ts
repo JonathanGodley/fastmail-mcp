@@ -99,7 +99,9 @@ describe('an all-day series made timed on floating time', () => {
   });
 
   it('says so of what was passed for every occurrence no longer', async () => {
-    const { text, prompt } = await change([days, timed('20270109')], { ...nine, transparency: 'free', reminders: [{ amount: 10, unit: 'minutes' }] });
+    const busy = timed('20270109').map(line => line.replace('TRANSP:TRANSPARENT', 'TRANSP:OPAQUE'));
+    const { text, prompt, sent } = await change([days, busy], { ...nine, transparency: 'free', reminders: [{ amount: 10, unit: 'minutes' }] });
+    assert.deepEqual(['DTSTART', 'TRANSP', 'TRIGGER'].map(name => property(sent[1], name)), [at('DTSTART', '20270109T100000'), 'TRANSP:TRANSPARENT', 'TRIGGER;RELATED=START:-PT10M']);
     assert.ok(text.includes('Every occurrence is now timed, on floating time, except 1 edited occurrence whose start and end stay as stored.'), text);
     assert.equal(prompt['3_free_busy'], 'free, for every occurrence');
   });
