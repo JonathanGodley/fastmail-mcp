@@ -182,8 +182,8 @@ To measure one behaviour of the Fastmail web app with `server-authored-series.pr
    `MCP-146 app`: `dump` prints no other.
 3. Run `dump <calendarName> <fromISO> <toISO>`, make one change in the web app and save it, then run
    `dump` again and compare the two. Its output carries UIDs, so keep it outside the repo.
-4. Where a save can mail guests, make each guest an invented address at `.invalid` or one you own, and
-   read what was mailed with `mail <sinceISO> "MCP-146 app"`.
+4. Where a save can mail guests, make each guest an invented address at `.invalid`, and read what
+   was mailed with `mail <sinceISO> "MCP-146 app"`.
 5. Record the result with its date in `docs/fastmail-action-availability.md`, as one run.
 6. Run `cleanup`, which removes the calendar.
 

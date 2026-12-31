@@ -1427,12 +1427,13 @@ minutes later.
   such change has been made, except a location on an occurrence already edited.
 - Removing a guest from one occurrence as the first change to a series.
 - What is stored for the default-reminders flag when repeating is turned off, and on an invitation
-  received from someone else.
+  received from someone else that repeats or follows the calendar's default reminders.
 - Two occurrences of a series swapped onto each other's starts.
-- Whether deleting an invitation answered "maybe" or "no" mails the organiser by default; only one
-  occurrence of a series answered "no" was read.
-- An event whose stored end is in another zone than its start; only a series with one such
-  occurrence, switched to floating time, was read.
+- Whether deleting an invitation answered "maybe" or "no" mails the organiser by default; only
+  deleting single occurrences of a series answered "no" was read.
+- A change other than a switch to floating time to an event whose stored end is in another zone than its
+  start. That switch was read on a single event, for both sides and for the start alone, and on a whole
+  series with one such occurrence.
 - A series stored in UTC put into a named zone.
 - Whether guests' answers are kept when only a new end is given to one occurrence of a series stored
   in UTC, or to a single event stored in UTC in an hour that comes twice.
