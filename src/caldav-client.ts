@@ -10841,9 +10841,9 @@ export class CalDAVCalendarClient {
 
   /**
    * The one task `taskId` is the url or the id of, looked for in every task list. A url is tried
-   * first and beats an id spelled like it. Throws an `InvalidInputError` for none, and for an id
-   * that several tasks have, and as `taskAtUrl` does. One that came without its data or version
-   * is still given, and the writes refuse it.
+   * first and beats an id spelled like it. Throws an `InvalidInputError` for none and for an id
+   * that several tasks have; `taskAtUrl` has a refusal of its own. One that came without its data
+   * or version is still given, and the writes refuse it.
    */
   async findTask(taskId: unknown): Promise<{ task: TaskRecord; brokenCollections?: BrokenCollections }> {
     const hint = 'pass a task\'s id or url from list_tasks';
