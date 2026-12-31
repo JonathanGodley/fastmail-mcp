@@ -73,7 +73,8 @@
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   read <from> <to> <calendarName>, two dates (YYYY-MM-DD), both included, and a name with no default
-//   retitle i-know-this-sends-mail <YYYY-MM-DD> <calendarName>, which has no default either
+//   retitle i-know-this-sends-mail <YYYY-MM-DD> <calendarName> [title], a name with no default either, and the
+//           exact title of the occurrence, for a day that has more than one it could take
 //   cleanup
 //   mail <sinceISO> [titlePrefix], which needs neither the calendar nor a build
 //
@@ -146,7 +147,7 @@ if (!MODES.includes(MODE)) {
   console.error(`      ${SCRIPT} <${MAILING_MODES.filter(mode => !['reset', 'utc', 'retitle'].includes(mode)).join('|')}> ${MAIL_CONFIRMATION} [calendarName]`);
   console.error(`      ${SCRIPT} reset ${MAIL_CONFIRMATION}`);
   console.error(`      ${SCRIPT} utc ${MAIL_CONFIRMATION} <calendarName>`);
-  console.error(`      ${SCRIPT} retitle ${MAIL_CONFIRMATION} <YYYY-MM-DD> <calendarName>`);
+  console.error(`      ${SCRIPT} retitle ${MAIL_CONFIRMATION} <YYYY-MM-DD> <calendarName> [title]`);
   console.error(`      ${SCRIPT} guests2 ${MAIL_CONFIRMATION} <calendarName> swap`);
   console.error(`      ${SCRIPT} <seed328|seed328b|seed328c|seed328d|seed328e|seed343|float328> <calendarName>`);
   console.error(`      ${SCRIPT} dump <calendarName> <fromISO> <toISO>`);
@@ -172,7 +173,7 @@ if (MODE === 'read' && !(isDay(READ_FROM) && isDay(READ_TO) && READ_FROM <= READ
 const SENDS_MAIL = MAILING_MODES.includes(MODE);
 if (SENDS_MAIL && process.argv[3] !== MAIL_CONFIRMATION) {
   console.error(`FAIL  ${MODE} sends real mail from this account, which bounces back to it. Nothing was requested. To run it:`);
-  console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION}${{ reset: '', utc: ' <calendarName>', retitle: ' <YYYY-MM-DD> <calendarName>' }[MODE] ?? ' [calendarName]'}`);
+  console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION}${{ reset: '', utc: ' <calendarName>', retitle: ' <YYYY-MM-DD> <calendarName> [title]' }[MODE] ?? ' [calendarName]'}`);
   if (MODE === 'retitle') {
     console.error(`      It would add ${JSON.stringify(RETITLE_SUFFIX)} to the title of the one occurrence that day on floating time in a series that is not,`);
     console.error('      in a time zone in one that is, or named with no zone in one that has one, read it back, then put the title back and read it again: two update_calendar_event calls, each of which can mail that occurrence\'s guests.');
@@ -180,10 +181,10 @@ if (SENDS_MAIL && process.argv[3] !== MAIL_CONFIRMATION) {
   }
   process.exit(1);
 }
-const [RETITLE_DAY, RETITLE_NAME] = process.argv.slice(4, 6);
+const [RETITLE_DAY, RETITLE_NAME, RETITLE_TITLE] = process.argv.slice(4, 7);
 if (MODE === 'retitle' && !(isDay(RETITLE_DAY) && RETITLE_NAME)) {
   console.error('FAIL  retitle needs a date (YYYY-MM-DD), then the name of a calendar this probe made. Nothing was requested. To run it:');
-  console.error(`      ${SCRIPT} retitle ${MAIL_CONFIRMATION} <YYYY-MM-DD> <calendarName>`);
+  console.error(`      ${SCRIPT} retitle ${MAIL_CONFIRMATION} <YYYY-MM-DD> <calendarName> [title]`);
   process.exit(1);
 }
 if (MODE === 'utc' && !process.argv[4]) {
@@ -4177,22 +4178,24 @@ async function readEvent(client, row, occurrence) {
   return undefined;
 }
 
-/** The day as it stands, with the one occurrence to retitle; undefined, having said why, when there is not exactly one or
- *  its title could not be put back. */
+/** The day as it stands, with the one occurrence to retitle, of the title given if one was; undefined, having said why,
+ *  when there is not exactly one or its title could not be put back. */
 async function findRetitled(client, calendarUrl, zone) {
   const rows = await rowsListed(client, calendarUrl, RETITLE_DAY, RETITLE_DAY);
   if (rows === undefined) return undefined;
-  const found = [];
+  const candidates = [];
   const isTimed = ({ start }) => start?.includes('T');
   for (const [, listed] of grouped(rows.filter(({ url, recurrenceId }) => recurrenceId !== undefined && isUnder(calendarUrl, url)), ({ url }) => url)) {
     const series = await readEvent(client, listed[0]);
     if (series === undefined) return undefined;
     const names = recordBlocks((await readRecord(listed[0])).text).filter(isOccurrence).map(block => prop(block, 'RECURRENCE-ID')).filter(line => formOf(line) === 'floating');
     const isNamedApart = row => names.some(line => isShownAs(row.recurrenceId, clockShown(line, zone)));
-    found.push(...listed.filter(row => (series.floating ? !row.floating && isTimed(row) : row.floating || isNamedApart(row))));
+    candidates.push(...listed.filter(row => (series.floating ? !row.floating && isTimed(row) : row.floating || isNamedApart(row))));
   }
-  for (const row of found) console.log(`  ${shownRow(row)}`);
-  check(`${RETITLE_DAY} has exactly one occurrence on floating time in a series that is not, in a time zone in one that is, or named with no zone in one that has one`, found.length === 1,
+  for (const row of candidates) console.log(`  ${shownRow(row)}`);
+  const found = candidates.filter(({ title }) => RETITLE_TITLE === undefined || title === RETITLE_TITLE);
+  const titled = RETITLE_TITLE === undefined ? '' : ` titled ${JSON.stringify(RETITLE_TITLE)}`;
+  check(`${RETITLE_DAY} has exactly one occurrence${titled} on floating time in a series that is not, in a time zone in one that is, or named with no zone in one that has one`, found.length === 1,
     `${found.length || 'none'} of ${rows.length} row(s) listed`);
   if (found.length !== 1) return undefined;
   const [row] = found;
