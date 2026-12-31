@@ -1104,28 +1104,34 @@ interface ClockReading { data: string; names: ClockName[] }
 function onSeriesClock(record: string, configuredZone: string): ClockReading {
   const asStored: ClockReading = { data: record, names: [] };
   const blocks = extractVEventBlocks(record);
-  const nameOf = (block: string) => parseAllICalProperties(block, 'RECURRENCE-ID')[0];
-  const isNamedOnFloating = (block: string) => hasRecurrenceId(block) && describeDateProperty(nameOf(block)).frame === 'floating';
-  if (!blocks.some(isNamedOnFloating) || 'reason' in wholeSeries(record)) return asStored;
+  /** The value of a block's one name, where that has no zone; `hasRecurrenceId` is true of one in an alarm alone too. */
+  const floatingName = (block: string) => {
+    const lines = parseAllICalProperties(block, 'RECURRENCE-ID');
+    return lines.length === 1 && describeDateProperty(lines[0]).frame === 'floating' ? lineValue(lines[0]) : undefined;
+  };
+  if (blocks.every(block => floatingName(block) === undefined) || 'reason' in wholeSeries(record)) return asStored;
   const master = blocks.find(block => !hasRecurrenceId(block))!;
   const steppable = steppableSeries([master], configuredZone);
   const zone = steppable?.at.zone;
   if (!steppable || zone === undefined || zoneNamesEqual(zone, 'UTC') || !zoneNamesEqual(zone, configuredZone)) return asStored;
+  const seriesLine = parseAllICalProperties(master, 'DTSTART')[0];
+  // Its zone could not be written on the name.
+  if (storedParamFault(seriesLine) !== undefined) return asStored;
 
   const entries = editedEntries(blocks);
   const read = entries.flatMap(({ at, start, name: given }) => {
-    if (!isNamedOnFloating(blocks[at]) || given === undefined || start === undefined) return [];
+    const digits = floatingName(blocks[at]);
+    if (digits === undefined || given === undefined || start === undefined) return [];
     const own = describeDateProperty(parseAllICalProperties(blocks[at], 'DTSTART')[0]);
     if (own.frame !== 'zoned' || !zoneNamesEqual(own.tzid!, zone)) return [];
-    const digits = lineValue(nameOf(blocks[at]));
     const is = resolveCalendarInstantMs(wallClockIso(digits), zone);
     const isTaken = entries.some(other => other.at !== at && (other.name === is || other.name === given || (given !== is && other.start === given)));
-    return isTaken || digits.slice(9) !== lineValue(parseAllICalProperties(master, 'DTSTART')[0]).slice(9) ? [] : [{ at, digits, given, start, is }];
+    return isTaken || digits.slice(9) !== lineValue(seriesLine).slice(9) ? [] : [{ at, digits, given, start, is }];
   });
   const givenAt = occurrencesAt(steppable.rule, steppable.at, read.map(({ is }) => is));
   const named = new Map(read.filter(({ is }) => givenAt(is) === 'occurrence').map(name => [name.at, name]));
   if (named.size === 0) return asStored;
-  const tzid = inheritableStoredTzid('DTSTART', parseAllICalProperties(master, 'DTSTART')[0]);
+  const tzid = inheritableStoredTzid('DTSTART', seriesLine);
   const data = editVEvents(record, (block, at) => {
     const name = named.get(at);
     return name ? replaceICalProperty(block, 'RECURRENCE-ID', foldICalLine(`RECURRENCE-ID;TZID=${tzid}:${name.digits}`, detectLineEnding(record))) : block;

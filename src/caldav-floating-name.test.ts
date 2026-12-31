@@ -188,3 +188,27 @@ describe('the row of an occurrence named with no time zone', () => {
     }
   });
 });
+
+describe('an occurrence named with no time zone, in a record with a name or a start stored wrongly', () => {
+  const alarm = ['BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT5M', 'RECURRENCE-ID:20130209T130000', 'END:VALARM'];
+  const inAlarm = vevent(at('DTSTART', '20130209T150000'), 'DURATION:PT1H', 'SUMMARY:Alarmed', 'SEQUENCE:0', ...alarm);
+
+  it('is read, and a block whose only name is in its alarm is left as it was', async () => {
+    const server = serve([SERIES, inAlarm, EDITED]);
+    const rows = await listed(server, '2013-02-06').catch(String);
+    assert.deepEqual(rows, [[NAMED, '2013-02-06T15:00:00', 'Offsite', undefined]]);
+    await server.client.updateCalendarEvent(UID, { series: true, title: 'New' });
+    const [, other, edited] = eventBlocks(server.writes[0]);
+    assert.deepEqual([property(edited, 'RECURRENCE-ID'), other.filter(line => line.startsWith('RECURRENCE-ID'))], [at('RECURRENCE-ID', '20130206T130000'), ['RECURRENCE-ID:20130209T130000']]);
+  });
+
+  it('is left as it was where it has two names', async () => {
+    const twice = EDITED.flatMap(line => (line.startsWith('RECURRENCE-ID') ? [line, 'RECURRENCE-ID:20130207T130000'] : line));
+    assert.equal((await listed(serve([SERIES, twice]), '2013-02-06')).length, 2);
+  });
+
+  it('fails no listing where the start of the series has a parameter that cannot be read', async () => {
+    const fault = SERIES.map(line => line.replace(/^DTSTART;/, 'DTSTART;X-NOTE=a"b";'));
+    await assert.doesNotReject(listed(serve([fault, EDITED]), '2013-02-06'));
+  });
+});
