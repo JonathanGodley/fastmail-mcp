@@ -6759,7 +6759,7 @@ function isPathStrictlyInside(container: string[], entry: string[]): boolean {
  * keeps a query or fragment of the collection's.
  */
 function newRecordAddress(collectionUrl: string, filename: string, base?: string): { home: string; url: string } {
-  const home = collectionUrl.trim().replace(/[?#].*$/s, '').replace(/\/?$/, '/');
+  const home = collectionUrl.replace(/[?#].*/s, '').replace(/\/?$/, '/');
   return { home, url: new URL(filename, new URL(home, base)).href };
 }
 
@@ -7564,7 +7564,7 @@ interface UnreadableHit extends CalendarEventCopy {
 
 /** Whether a non-blank `url` lies strictly under the collection `calendarUrl`. */
 function isInsideCalendar(url: string, calendarUrl: unknown): boolean {
-  if (typeof calendarUrl !== 'string' || calendarUrl.trim() === '') return false;
+  if (typeof calendarUrl !== 'string') return false;
   const collection = resolveCollectionUrl(calendarUrl.trim(), CALDAV_URL_MATCH_BASE);
   if (collection === undefined) return false;
   const entry = resolveCollectionUrl(url, collection.href);
@@ -7606,8 +7606,9 @@ function misdirectedHits(found: LookupHit[]): UnreadableHit[] {
       url: obj.url,
       misdirected: true,
       addressed: false,
-      wholeAnswer: addressComparisonKey(obj.url) === addressComparisonKey(calendar.url),
-      ownUid: ownUid(obj),
+      // Neither is read of a misdirected record.
+      wholeAnswer: false,
+      ownUid: undefined,
       insideCalendar: isInsideCalendar(obj.url, calendar.url),
     });
   }
@@ -11144,7 +11145,7 @@ export class CalDAVCalendarClient {
     // the same url.
     const passedUrl = urlTargets[0]?.objectUrl;
     const answersUrl = new Set([...matches.map(m => m.object), ...unreadable.map(h => h.obj)]
-      .filter(obj => passedUrl !== undefined && typeof obj.url === 'string' && isAnswerFor(passedUrl, obj.url))
+      .filter(obj => passedUrl !== undefined && isAnswerFor(passedUrl, obj.url))
       .map(obj => writtenAddress(obj.url)));
     const isTheOne = (address: string) => answersUrl.has(address) && (answersUrl.size === 1 || address === writtenAddress(passedUrl));
     const addressedIndex = matches.findIndex(m => isTheOne(writtenAddress(m.object.url)));
