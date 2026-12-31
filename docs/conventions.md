@@ -253,7 +253,7 @@ other hit goes into `CalendarObjectLookup.unreadable`, and update and delete ref
 result, so an unreadable hit never counts toward the ambiguity or the url collision; the
 handlers' argument checks, the eventId's own checks (its type, emptiness and unsendable
 characters) and any request that fails come before it. The refusal offers a handle only where
-one reaches a readable record: a readable copy's url where no record came back for the id's url
+one reaches a readable record: a readable copy's url where nothing came back for the id's url
 form, since passing a url makes the UID query ask for that url instead; or, where the caller's
 url addressed a record read whole, that record's own UID if it reaches it alone. Where the
 record at the caller's url is itself the unreadable one, no other record is a way to it, and
@@ -279,8 +279,10 @@ calendar's. A record that would be a match and fails either test is **misdirecte
   read of that address. It is one entry for each calendar and address.
 - `get_calendar_event` names every one, with `misdirected: true`: none of the exceptions above
   applies to it.
-- It is not the record at the caller's url, so it does not by itself hold back a handle. The
-  addressed record's own UID is offered only where a lookup by it would meet no misdirected record.
+- Met on the read of the caller's url, it holds back the offer of a copy's url: that copy matched the
+  url by its id alone, and an inviter chooses an event's id. It does not by itself hold back the
+  addressed record's own UID, which is offered only where a lookup by it would meet no misdirected
+  record.
 - It lacks nothing, so each message gives it a sentence and retry advice of its own.
 - The refusal, too, gives its url only where that is inside the calendar read.
 

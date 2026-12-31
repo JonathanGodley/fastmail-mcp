@@ -1335,6 +1335,17 @@ describe('the event tools use only a record that was asked for and is inside its
     });
   }
 
+  it('where the read by url met a misdirected record, no other record\'s url is offered', async () => {
+    const decoy = record(`${WORK}decoy.ics`, ASKED, 'Decoy');
+    const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [record(ASKED, 'asked@fm', 'Asked')], [WORK]: [decoy] },
+      ({ url }, read) => (read === 'url' && url === PERSONAL ? answering(record(`${PERSONAL}other.ics`, 'other@fm', 'Other')) : undefined)));
+    assertRefused(result, `"Personal" ("${PERSONAL}other.ics")`);
+    for (const { message } of Object.values(result.writes)) {
+      assert.ok(!message!.includes(decoy.href), message);
+      assert.match(message!, /^Error: .*Retry the call: this refusal lifts if the server answers with no record at such an address\.$/);
+    }
+  });
+
   it('a record whose own id is its url is not offered that id, which would read the url again', async () => {
     const asked = record(ASKED, ASKED, 'Asked');
     const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [asked] },

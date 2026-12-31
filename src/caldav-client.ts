@@ -6685,6 +6685,8 @@ export interface CalendarObjectLookup {
   addressed: boolean;
   collision?: { addressedUid: string | undefined };
   unreadable: UnreadableHit[];
+  /** The read of the url passed as the id met a misdirected record (see `UnreadableHit`). */
+  isUrlMisdirected?: boolean;
   addressedUid?: string;
   brokenCollections: BrokenCollections;
 }
@@ -7306,9 +7308,10 @@ interface UnreadableHit extends CalendarEventCopy {
 function isInsideCalendar(url: string, calendarUrl: unknown): boolean {
   if (typeof calendarUrl !== 'string' || calendarUrl.trim() === '') return false;
   const collection = resolveCollectionUrl(calendarUrl.trim(), CALDAV_URL_MATCH_BASE);
-  const entry = resolveCollectionUrl(url, collection?.href ?? CALDAV_URL_MATCH_BASE);
-  if (collection === undefined || entry?.origin !== collection.origin) return false;
-  return isPathStrictlyInside(collectionPathSegments(collection.pathname), collectionPathSegments(entry.pathname));
+  if (collection === undefined) return false;
+  const entry = resolveCollectionUrl(url, collection.href);
+  return entry?.origin === collection.origin
+    && isPathStrictlyInside(collectionPathSegments(collection.pathname), collectionPathSegments(entry.pathname));
 }
 
 /**
@@ -7981,10 +7984,12 @@ export function ambiguousEventIdError(
  * as eventId makes the UID query ask for that url, so the unreadable hit is not met again), and
  * the addressed record's own UID only where that record was read whole and the UID reaches it
  * alone. A record the caller's url addresses that did not come back whole gets no handle: no other
- * record is a way to it. A misdirected record is not that record, so it holds back neither handle.
+ * record is a way to it. A misdirected record met on the url read holds back the copy's url, since a
+ * copy matched to a url by its id alone can be one whose id an inviter chose; it does not hold back
+ * the addressed record's own UID.
  */
 function refuseUnreadableMatches(eventId: string, action: EventWriteAction, lookup: CalendarObjectLookup): void {
-  const { unreadable, matches, addressed, addressedUid, brokenCollections } = lookup;
+  const { unreadable, matches, addressed, isUrlMisdirected, addressedUid, brokenCollections } = lookup;
   if (unreadable.length === 0) return;
   const records = (hits: UnreadableHit[]) => hits.filter(h => !h.wholeAnswer);
   const answers = (hits: UnreadableHit[]) => hits.filter(h => h.wholeAnswer);
@@ -8014,7 +8019,7 @@ function refuseUnreadableMatches(eventId: string, action: EventWriteAction, look
   const lead = `This server will not ${actionVerb(action)} anything for the event id `
     + `"${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}". Nothing was changed. ${parts.join(' ')}`;
   const broken = describeBrokenCollections(brokenCollections);
-  if (atUrl.length === 0 && !addressed && matches.length > 0) {
+  if (atUrl.length === 0 && !isUrlMisdirected && !addressed && matches.length > 0) {
     throw new InvalidInputError(
       `${lead} To act on a copy this server could read, pass its url as eventId: `
       + `${describeEventCopies(matchesToCopies(matches))}.${broken}`,
@@ -10858,6 +10863,7 @@ export class CalDAVCalendarClient {
       addressed,
       collision,
       unreadable: unreadableHits,
+      isUrlMisdirected: misdirectedAtUrl.length > 0,
       addressedUid,
       brokenCollections,
     };
