@@ -15174,6 +15174,7 @@ describe('a tsdav rejection is rendered as an untrusted value at every call site
     for (const [thrown, text] of [
       [{ message: 'socket hang up' }, 'socket hang up'],
       [{ code: 'ECONNRESET' }, describeUntrustedAt("{ code: 'ECONNRESET' }", DAV_REJECTION_ECHO_LIMIT)],
+      [{ code: 5, sent: { to: 'x' } }, '{ code: 5, sent: [Object] }'],
       ['plain text', 'plain text'], [undefined, 'undefined'], [null, 'null'], [5, '5'],
     ] as const) {
       const client = listing({ fetchCalendarObjects: mock.fn(async () => { throw thrown; }) });

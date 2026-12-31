@@ -542,6 +542,17 @@ describe('get_calendar_event names a record it matched and could not use (#239)'
     );
   });
 
+  it('writes a record it could not use and a misdirected one in a note each', () => {
+    const refuse = 'The event above is a record it could use. update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id while';
+    const misdirectedNote = '\n\nNote: asked about this event id, the server answered the read of a calendar with a record at an address that was not asked for or is not inside that calendar: '
+      + `"Work" (at an address not inside that calendar). ${refuse} the server answers like that.`;
+    assert.equal(
+      buildUnusableCopiesNote([{ calendar: 'Work', misdirected: true }, { calendar: 'Personal', url: `${PERSONAL}solo.ics` }]),
+      `\n\nNote: this event id also matched a record this server could not use as this event: "Personal" ("${PERSONAL}solo.ics"). ${refuse} that record cannot be used.${misdirectedNote}`,
+    );
+    assert.equal(buildUnusableCopiesNote([{ calendar: 'Work', misdirected: true }]), misdirectedNote);
+  });
+
   it('names a copy matched by an id that came with surrounding whitespace', async () => {
     const { client } = setup({ [WORK]: [{ href: `${WORK}solo.ics`, data: ical('solo@fm'), etag: '"e2"', query: 'noetag' }] });
     await assert.rejects(client.getCalendarEventById('  solo@fm  '), { message: unusable('solo@fm', `"Work" ("${WORK}solo.ics")`) });
@@ -1381,6 +1392,13 @@ describe('the event tools use only a record that was asked for and is inside its
     }
   });
 
+  it('where the read by url gave no record at all, the record matched by its id alone is offered', async () => {
+    const work = [{ ...record(`${WORK}partial.ics`, ASKED, 'Partial'), query: 'noetag' as const }, record(`${WORK}copy.ics`, ASKED, 'Copy')];
+    const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [], [WORK]: work }, (_r, read) => (read === 'url' ? answering() : undefined)));
+    assert.deepEqual(result.sent, NOTHING);
+    for (const { message } of Object.values(result.writes)) assert.ok(message?.endsWith(`pass its url as eventId: "Work" ("${WORK}copy.ics").`), message);
+  });
+
   it('a record whose own id is its url is not offered that id, which would read the url again', async () => {
     const asked = record(ASKED, ASKED, 'Asked');
     const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [asked] },
@@ -1452,6 +1470,12 @@ describe('the event tools use only a record that was asked for and is inside its
     assert.ok(message?.includes(`The server answered the reads of its calendars with 2 records, each ${MISDIRECTED} the calendar read: "Personal" ${NOT_NAMED}, "Work" ("${WORK}other.ics").`), message);
     const { message: read } = await outcomeOf(client.getCalendarEventById(ASKED));
     assert.ok(read?.includes('2 records'), read);
+  });
+
+  it('of one address answered twice under two fragments, the first is the one named', async () => {
+    const at = (fragment: string) => record(`${new URL(PERSONAL).pathname}other.ics#${fragment}`, 'other@fm', 'Other');
+    const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [] }, (_r, read) => (read === 'url' ? answering(at('a'), at('b')) : undefined)));
+    assertRefused(result, `"Personal" ("${PERSONAL}other.ics#a")`);
   });
 
   it('a record that lacks its entity tag is listed apart from a misdirected one at the same address', async () => {
@@ -1651,6 +1675,15 @@ describe('the event tools use only a record that was asked for and is inside its
       ({ kind }) => (kind === 'multiget' && /RENAMED/.test(store[PERSONAL][0].data) ? { body: answering({ ...store[PERSONAL][0], href: `${PERSONAL}s.ics?other` }) } : undefined));
     const { value, message } = await outcomeOf(client.updateCalendarEvent('s@fm', { series: true, title: 'RENAMED' }));
     assert.ok(message ?? value?.unconfirmed, JSON.stringify(value));
+  });
+
+  it('a read back that names no address does not show a record named "undefined" gone', async () => {
+    const unaddressed = multistatus('<d:response><d:status>HTTP/1.1 404 Not Found</d:status></d:response>');
+    const { client, server } = homeSetup({ [PERSONAL]: [{ href: `${PERSONAL}undefined`, data: daily('s@fm'), etag: '"e1"' }] }, [[PERSONAL, 'Personal']],
+      ({ kind }): FakeOverride | undefined => (kind === 'multiget' && sentBy(server.requests).length > 0 ? { body: unaddressed } : undefined));
+    const { value, message } = await outcomeOf(client.deleteCalendarEvent('s@fm', undefined, undefined, { series: true }));
+    assert.deepEqual(sentBy(server.requests), [`delete ${PERSONAL}undefined`]);
+    assert.match(`${message ?? value?.series?.failure}`, /the read that would show it failed, so whether it was done is unknown/);
   });
 
   it('a record in a calendar named c%25FF is not inside one named c%FF', async () => {
