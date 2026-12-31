@@ -2234,11 +2234,12 @@ function expansionOf(blocks: string[], configuredZone: string) {
   const { steppable: series, isEnded } = seriesSteps([master], configuredZone);
   // Past the rule's end the first start is the one occurrence there is, which Fastmail shows and the server does not.
   const onlyStart = !series && isEnded ? placed(placedKey(parseAllICalProperties(master, 'DTSTART')[0])) : undefined;
-  const given = series ? occurrencesAt(series.rule, series.at, moved.flatMap(({ start }) => start ?? []))
-    : (start: number) => (onlyStart === undefined ? 'limit' : start === onlyStart ? 'occurrence' : 'none');
+  const givenAt = (starts: number[]) => (series ? occurrencesAt(series.rule, series.at, starts)
+    : (start: number) => (onlyStart === undefined ? 'limit' : start === onlyStart ? 'occurrence' : 'none'));
+  const given = givenAt(moved.flatMap(({ start }) => start ?? []));
 
   const replaced = new Set([...edited.map(({ name }) => name), ...exclusionLines(master).map(line => placed(placedKey(line)))]);
-  return { edited, moved, joined, isShared, master, isListed: series !== undefined, given, replaced, held: heldByEdited(edited) };
+  return { edited, moved, joined, isShared, master, isListed: series !== undefined, given, givenAt, replaced, held: heldByEdited(edited) };
 }
 
 /** Each edited occurrence that the server's expansion would not list beside all the others. */
@@ -2487,9 +2488,47 @@ function inListedOrder(icalData: string, configuredZone: string): string {
   return order ? editVEvents(icalData, (_, at) => blocks[order[at]]) : icalData;
 }
 
+/** The moments `zone` shows at `clock`, a clock as if it were UTC: two where it comes twice, none where it is skipped. */
+function momentsShownAt(clock: number, zone: string): number[] {
+  const moments = [-DAY_MS, DAY_MS].map(by => clock - zoneOffsetMsAt(clock + by, zone));
+  return [...new Set(moments)].filter(ms => ms + zoneOffsetMsAt(ms, zone) === clock);
+}
+
+/**
+ * How many starts have more than one occurrence, as a listing shows them. Where one of two is on
+ * floating time and the other is not, they start together where their clocks do (`sharesClock`);
+ * any other two do at one moment. An occurrence the rule is too far on to be stepped to is not counted.
+ */
+function startsListedTwice(blocks: string[], configuredZone: string): number {
+  const expansion = expansionOf(blocks, configuredZone);
+  if (!expansion) return 0;
+  const { edited, master, givenAt, replaced } = expansion;
+  const rows = edited.flatMap(({ at, start }) => {
+    const shown = shownStart(withItsDates(blocks[at]), configuredZone);
+    return start === undefined || shown === UNREADABLE_START ? [] : [{ start, shown, clock: clockOf(shown), isFloating: isOnFloatingTime(blocks[at]) }];
+  });
+  type Row = typeof rows[number];
+  const [isFloating, isAllDay] = [isOnFloatingTime(master), startsOnADate(master)];
+  /** Where the series' own occurrence would be that starts with this one. */
+  const besideOwn = (row: Row): number[] => {
+    if (row.isFloating === isFloating) return [row.start];
+    const clock = Date.parse(`${row.clock}Z`);
+    return isFloating || isAllDay ? [clock] : momentsShownAt(clock, configuredZone);
+  };
+  const given = givenAt(rows.flatMap(besideOwn));
+  const isBesideOwn = (row: Row) => besideOwn(row).some(ms => !replaced.has(ms) && given(ms) === 'occurrence');
+  const starts = rows.flatMap((row) => {
+    const sameKind = rows.filter(other => other.isFloating === row.isFloating && other.start === row.start);
+    if (sameKind.length > 1 || (row.isFloating === isFloating && isBesideOwn(row))) return [sameKind[0].shown];
+    const isShared = isBesideOwn(row) || rows.some(other => other.isFloating !== row.isFloating && other.clock === row.clock);
+    return isShared ? [row.clock] : [];
+  });
+  return new Set(starts.map(shown => (shown.length === 10 ? clockOf(shown) : shown))).size;
+}
+
 /**
  * How many starts a change of the series' times or rule leaves with more than one occurrence, or
- * undefined for none. Refuses one after which a read could not tell: every read here goes by what
+ * undefined for none. Refuses, by the moments, one after which a read could not tell: every read here goes by what
  * the server lists and by `hiddenOccurrences`. Both lists hold the record's blocks in its own
  * order, before the change and after it.
  */
@@ -2511,8 +2550,7 @@ function countSharedStarts(before: string[], after: string[], by: 'move' | 'rule
       throw refuse(`the edited occurrence of ${shownName(before[unlisted], configuredZone)}, which ${startsWhere(unlisted)}, and another would then have taken each other's starts, and the calendar server would not list both. `
         + `Give that occurrence another start first, with occurrence in place of ${scope}`);
     }
-    const shared = new Set(all.filter(({ why }) => why === 'shared').map(({ start }) => start));
-    return shared.size || undefined;
+    return startsListedTwice(after, configuredZone) || undefined;
   }
   const { at, why } = hidden;
   const of = `the edited occurrence of ${shownName(before[at], configuredZone)}`;

@@ -1840,6 +1840,66 @@ describe('update_calendar_event series: a move that is refused', () => {
       assert.equal(await shared(stored, { start: '2027-01-07T09:00:00', title }), undefined);
     });
 
+    describe('where one is on floating time and the other is not', () => {
+      const daily = (start: string, ...lines: string[]) => vevent(start, 'DURATION:PT1H', 'RRULE:FREQ=DAILY', 'SEQUENCE:3', ...lines);
+      const zoned = daily(at('DTSTART', '20270107T130000'));
+      const own = (name: string, start: string) => vevent(name, start, 'DURATION:PT1H', 'SEQUENCE:3');
+      const from12 = (start: string) => own(at('RECURRENCE-ID', '20270112T130000'), start);
+      const to = (clock: string) => ({ start: `2027-01-07T${clock}:00` });
+
+      it('are not told of one that goes with the series, by the moment it had', async () => {
+        assert.equal(await shared(record([zoned, from12('DTSTART:20270112T130000')]), to('00:00')), undefined);
+      });
+
+      it('are not told where only the moments are one', async () => {
+        // Listed at 14:00 and 01:00: 14:00 UTC is 01:00 the next day in Sydney.
+        assert.equal(await shared(record([zoned, from12('DTSTART:20270112T140000')]), to('01:00')), undefined);
+        const zonedOne = own(at('RECURRENCE-ID', '20270115T130000'), at('DTSTART', '20270113T013000'));
+        assert.equal(await shared(record([zoned, from12('DTSTART:20270112T143000'), zonedOne]), to('15:00')), undefined, 'two edited ones');
+      });
+
+      it('are told where a listing shows one clock, in a series with a zone', async () => {
+        assert.equal(await shared(record([zoned, from12('DTSTART:20270114T150000')]), to('15:00')), 1);
+        const zonedOne = own(at('RECURRENCE-ID', '20270115T130000'), at('DTSTART', '20270116T100000'));
+        assert.equal(await shared(record([zoned, from12('DTSTART:20270116T100000'), zonedOne]), to('15:00')), 1, 'two edited ones');
+        // Three on one start are one start.
+        const third = own(at('RECURRENCE-ID', '20270117T130000'), at('DTSTART', '20270114T150000'));
+        assert.equal(await shared(record([zoned, from12('DTSTART:20270114T150000'), third]), to('15:00')), 1);
+      });
+
+      it('are told where a listing shows one clock, in a series with none', async () => {
+        // 20:00 in Tokyo is 22:00 in Sydney.
+        const inTokyo = own('RECURRENCE-ID:20270112T130000', 'DTSTART;TZID=Asia/Tokyo:20270114T200000');
+        assert.equal(await shared(record([daily('DTSTART:20270107T130000'), inTokyo]), to('22:00')), 1);
+      });
+
+      it('are told in an all-day series, whose dates start at midnight', async () => {
+        const days = daily('DTSTART;VALUE=DATE:20270107');
+        const midnight = own('RECURRENCE-ID;VALUE=DATE:20270112', 'DTSTART:20270115T000000');
+        assert.equal(await shared(record([swapped(days, { DURATION: 'DURATION:P1D' }), midnight]), { start: '2027-01-08', moveSeriesTo: true }), 1);
+      });
+
+      it('are not told of one that is deleted, edited away or at a clock the rule gives no occurrence', async () => {
+        const deleted = daily(at('DTSTART', '20270107T130000'), at('EXDATE', '20270114T130000'));
+        const away = own(at('RECURRENCE-ID', '20270114T130000'), at('DTSTART', '20270114T170000'));
+        const there = from12('DTSTART:20270114T150000');
+        assert.equal(await shared(record([deleted, there]), to('15:00')), undefined);
+        assert.equal(await shared(record([zoned, there, away]), to('15:00')), undefined);
+        assert.equal(await shared(record([zoned, there]), to('15:30')), undefined);
+      });
+
+      it('are told at a clock that comes twice in the configured zone, and not at one it skips', async () => {
+        // The clocks go back at 3:00 on 4 April 2027 and forward at 2:00 on 3 October.
+        const ends = (date: string) => own(at('RECURRENCE-ID', '20270112T130000'), `DTSTART:${date}T023000`);
+        assert.equal(await shared(record([zoned, ends('20270404')]), to('02:30')), 1);
+        const utc = vevent('DTSTART:20270107T130000Z', 'DURATION:PT1H', 'RRULE:FREQ=DAILY', 'SEQUENCE:3');
+        // 16:30 UTC on 3 April is the second 2:30 in Sydney.
+        const second = own('RECURRENCE-ID:20270112T130000Z', 'DTSTART:20270404T023000');
+        assert.equal(await shared(record([utc, second], []), { start: '2027-01-07T16:30:00Z' }), 1);
+        assert.equal(await shared(record([zoned, ends('20271003')]), to('02:30')), undefined);
+      });
+    });
+
     it('unless the other one is deleted, edited to another start or past the end of the rule', async () => {
       assert.equal(await shared(record([SERIES, ownAt('20270121T110000')]), { start }), undefined);
       const vacates = swapped(FOLLOWER, { DTSTART: at('DTSTART', '20270129T080000') });
