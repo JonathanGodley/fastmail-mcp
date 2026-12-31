@@ -2067,6 +2067,11 @@ function refuseSeriesMove(
       throw refuse(`${first}, and the start passed is on another date${clock}. start and end are the first occurrence's own times, not a later row's. `
         + 'To move every occurrence by those days, pass moveSeriesTo: true as well; to change one occurrence, pass occurrence instead of series');
     }
+    const startLine = parseAllICalProperties(was, 'DTSTART')[0];
+    if (rule !== 'follows' && isTimeInUnknownZone(startLine)) {
+      throw refuse(`${unknownZoneReason(series.tzid)}, so the days of its repeat rule cannot be moved with the start. `
+        + 'Pass recurrenceRule too, with the whole rule the series is to have from the new start');
+    }
     if (rule !== 'follows') {
       throw refuse(`${first}, and its repeat rule ${rule === 'ended' ? 'ends before that' : 'is not one this server can step through'}, so its days cannot be moved with the start. `
         + 'Pass recurrenceRule too, with the whole rule the series is to have from the new start');
@@ -8487,7 +8492,12 @@ function withClocksKept(fields: UpdateEventFields, block: string, utcZone = 'UTC
     return formatWallClockIso(ms + zoneOffsetMsAt(ms, utcZone));
   };
   const endLine = parseAllICalProperties(block, 'DTEND')[0];
-  return { ...fields, start: clockOf(startLineOf(block), 'start'), ...(endLine === undefined ? {} : { end: clockOf(endLine, 'end') }) };
+  const kept = { start: clockOf(startLineOf(block), 'start'), ...(endLine === undefined ? {} : { end: clockOf(endLine, 'end') }) };
+  // One stored with no length keeps having none.
+  if (kept.end !== undefined && (kept.end < kept.start || (kept.end === kept.start && (blockTimes(block)?.lengthMs ?? 0) !== 0))) {
+    throw refuse(`the clock times it would keep, ${kept.start} to ${kept.end}, end at or before they start`);
+  }
+  return { ...fields, ...kept };
 }
 
 /** Times a single event may have and a series may not. */

@@ -158,9 +158,30 @@ describe('an event already on floating time, asked to be put there', () => {
   });
 
   it('is written where the call asks for more', async () => {
-    assert.equal(property((await change([stored], { title: 'New' })).sent[0], 'SUMMARY'), 'SUMMARY:New');
+    assert.equal(property((await change([stored], { title: 'New' })).sent[0] ?? [], 'SUMMARY'), 'SUMMARY:New');
     const silent = vevent('DTSTART:20270107T150000', HOUR, `ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;SCHEDULE-AGENT=NONE:mailto:guest@example.com', 'SUMMARY:Once', 'SEQUENCE:3');
     assert.equal((await change([silent], { notify: true })).sent.length, 1);
     assert.equal((await change([silent], { notify: false })).sent.length, 0);
+  });
+});
+
+describe('a switch to floating time refused for its cause', () => {
+  it('says so where the clocks it would keep end before they start', async () => {
+    const why = (start: string, end: string) => `timeZone "floating" was passed with no times, and the clock times it would keep, ${start} to ${end}, end at or before they start. Pass both start and end, as plain clock times. Nothing was changed.`;
+    const zones = [at('DTSTART', '20270107T130000'), tokyo('DTEND', '20270107T123000')];
+    assert.equal(await refusal([once(...zones)]), why('2027-01-07T13:00:00', '2027-01-07T12:30:00'));
+    assert.equal(await refusal([weekly(...zones)], { series: true }), why('2027-01-07T13:00:00', '2027-01-07T12:30:00'));
+    // Sydney's clocks go back from 3:00 to 2:00 at 16:00 in UTC on 3 April 2027.
+    assert.equal(await refusal([once('DTSTART:20270403T153000Z', 'DTEND:20270403T161500Z')]), why('2027-04-04T02:30:00', '2027-04-04T02:15:00'));
+    assert.equal(await refusal([once('DTSTART:20270403T153000Z', 'DTEND:20270403T163000Z')]), why('2027-04-04T02:30:00', '2027-04-04T02:30:00'));
+  });
+
+  it('names the zone that cannot be resolved where a new date would move the days of the rule', async () => {
+    const probe = inZone('Probe/Unlisted');
+    const series = weekly(probe('DTSTART', '20270107T130000'), probe('DTEND', '20270107T140000'));
+    const next = { series: true, start: '2027-01-08T13:00:00', end: '2027-01-08T14:00:00', moveSeriesTo: true };
+    assert.match(await refusal([series], next), /in one call: its times are in time zone "Probe\/Unlisted", which this server cannot resolve, so the days of its repeat rule cannot be moved with the start\. Pass recurrenceRule too, with the whole rule the series is to have from the new start\. Nothing was changed\.$/);
+    const { sent } = await change([series], { ...next, recurrenceRule: { frequency: 'weekly' } });
+    assert.equal(property(sent[0], 'DTSTART'), 'DTSTART:20270108T130000');
   });
 });
