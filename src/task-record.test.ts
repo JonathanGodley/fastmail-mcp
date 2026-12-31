@@ -8,6 +8,7 @@ import { assertICalTextLimits } from './ical-limits.js';
 import { generateVTimezone } from './vtimezone.js';
 
 const SYDNEY = 'Australia/Sydney';
+const HOST_ZONE = new Intl.DateTimeFormat().resolvedOptions().timeZone;
 const CLOCK: TaskClock = { now: Date.UTC(2036, 0, 20, 1, 2, 3, 987), configuredZone: SYDNEY };
 const STAMP = '20360120T010203Z';
 const at = (iso: string, configuredZone = SYDNEY): TaskClock => ({ now: Date.parse(iso), configuredZone });
@@ -216,12 +217,16 @@ describe('reading a task', () => {
     [[`DTSTART;TZID=Europe/Paris:${T9}`, DUE, ...OPEN], 'its time to begin is not its due, in the same time zone'],
     [[`DTSTART:${T9}`, DUE, ...OPEN], 'its time to begin is not its due, in the same time zone'],
     [['DTSTART:20360205', 'DUE;VALUE=DATE:20360206', ...OPEN], 'its time to begin is not its due, in the same time zone'],
-    [[`DTSTART:${T9}`, `DUE;VALUE=DATE:${T9}`, ...OPEN], 'its due is not a real date or time'],
-    [[...onDate(T9), ...OPEN], 'its due is not a real date or time'],
-    [[...onDate(`${T9}Z`), ...OPEN], 'its due is not a real date or time'],
-    [[...both(';VALUE=DATE-TIME:20360205'), ...OPEN], 'its due is not a real date or time'],
-    [['DUE;VALUE=DATE-TIME:20360205', ...OPEN], 'its due is not a real date or time'],
-    [['DTSTART;VALUE=DATE-TIME:20360205', 'DUE;VALUE=DATE:20360205', ...OPEN], 'its time to begin is not its due, in the same time zone'],
+    // A start with no zone would match a due in the host's own zone if a missing zone were read as the host's.
+    [[`DTSTART:${T9}`, `DUE;TZID=${HOST_ZONE}:${T9}`, ...OPEN], 'its time to begin is not its due, in the same time zone'],
+    [[`DTSTART:${T9}`, `DUE;VALUE=DATE:${T9}`, ...OPEN], 'its due is marked as a date but holds a time'],
+    [[...onDate(T9), ...OPEN], 'its due is marked as a date but holds a time'],
+    [[...onDate(`${T9}Z`), ...OPEN], 'its due is marked as a date but holds a time'],
+    [[...both(';VALUE=DATE-TIME:20360205'), ...OPEN], 'its due is marked as a time but holds a date'],
+    [['DUE;VALUE=DATE-TIME:20360205', ...OPEN], 'its due is marked as a time but holds a date'],
+    [['DTSTART;VALUE=DATE-TIME:20360205', 'DUE;VALUE=DATE:20360205', ...OPEN], 'its time to begin is marked as a time but holds a date'],
+    [[`DTSTART;VALUE=DATE:${T9}`, DUE, ...OPEN], 'its time to begin is marked as a date but holds a time'],
+    [['DTSTART;VALUE=DATE:TOMORROW', DUE, ...OPEN], 'its time to begin is not its due, in the same time zone'],
     [[...inSydney(T9), `RECURRENCE-ID;TZID=${SYDNEY}:${T9}`, ...OPEN], 'it is one changed occurrence of a repeating task, stored by itself'],
     [[...repeat('RRULE:FREQ=WEEKLY'), `EXDATE;TZID=${SYDNEY}:20360212T090000`], 'it has dates excluded from its repeats'],
     [repeat(`RDATE;TZID=${SYDNEY}:20360212T090000`), 'it has extra dates added to its repeats'],
@@ -249,7 +254,7 @@ describe('reading a task', () => {
   it('refuses to tick or edit a repeating task whose date holds a time, and takes a bare date marked or not', () => {
     const malformed = record([...HEAD, ...onDate(T9), 'RRULE:FREQ=WEEKLY', ...OPEN]);
     for (const change of [() => tickTask(malformed, true, CLOCK), () => editTask(malformed, { title: 'New' }, CLOCK)]) {
-      assert.equal(messageOf(change), 'This task is not in the form these tools write, so it cannot be changed here: its due is not a real date or time. Change it in the app that made it.');
+      assert.equal(messageOf(change), 'This task is not in the form these tools write, so it cannot be changed here: its due is marked as a date but holds a time. Change it in the app that made it.');
     }
     for (const times of [onDate('20360205'), both(':20360205')]) assert.equal(faultOf([...times, ...OPEN]), undefined);
     assert.equal(faultOf([...both(`;VALUE=DATE-TIME;TZID=${SYDNEY}:${T9}`), ...OPEN]), undefined);

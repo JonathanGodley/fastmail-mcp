@@ -95,6 +95,7 @@ The tools list and delete any task. They tick and edit only one in the form abov
 - its record holds more than one `VTODO`, or states `DUE`, `DTSTART`, `RRULE`, `STATUS`, `COMPLETED` or `PERCENT-COMPLETE` twice;
 - it has only one of `DTSTART` and `DUE`, or the two differ in time or in zone;
 - its due is not a real date or time, is in UTC (a `Z`), or is a time with no zone;
+- its `DUE` or `DTSTART` is marked as a date (`VALUE=DATE`) but holds a time, or is marked as a time (`VALUE=DATE-TIME`) but holds a date;
 - its zone is not one this server can resolve, such as a Windows zone name;
 - it repeats with no due, or by a rule that cannot be read or is not one of those above;
 - its rule ends before the due, or runs past the year 9999 or for more than 36600 days (about 100 years) from it. Write a rule that never ends with no `COUNT` or `UNTIL`, not with an end far ahead;
