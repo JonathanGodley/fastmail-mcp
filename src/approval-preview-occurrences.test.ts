@@ -22,6 +22,7 @@ function sources(plan: Partial<WritePlan> | Error, scheduling = RECEIVED, onPlan
   return {
     mail: notUsed,
     contacts: notUsed,
+    tasks: notUsed,
     calendar: () => ({
       findCalendarObjectByUID: async () => ({ matches: [], addressed: false, unreadable: [], brokenCollections: [] }),
       getCalendarEventById: async () => ({ event: EVENT, scheduling }),

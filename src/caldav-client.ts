@@ -7,6 +7,7 @@ import { InvalidInputError, PathAccessError, coerceBool, coerceStringArrayStrict
 import type { RelativeDateResolution } from './coerce.js';
 import { trimEnd } from './trim-end.js';
 import { foldICalLine } from './ical-fold.js';
+import { MAX_ICAL_FIELD_BYTES } from './ical-limits.js';
 // A calendar window interprets local dates in the same zone the rest of the server displays,
 // so it reads that stored value rather than re-deriving one from the environment.
 import { getDefaultTimezone } from './email-formatter.js';
@@ -17,6 +18,8 @@ import { randomUUID } from 'node:crypto';
 import { assertReminderForms, classifyAlarm, coerceReminders, describeReminder, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, REMINDER_COPY_PROPERTIES, reminderLines, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder, WritableReminderSpec } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
+// A cycle: task-record.ts imports from here too. Neither file may use the other's exports while it loads.
+import { countBlocks, taskIdOf } from './task-record.js';
 
 export { findValueBoundary };
 
@@ -429,7 +432,7 @@ function unfoldedLine(text: string): string {
 }
 
 /** A BEGIN: or END: line's kind and component name, upper-cased ('' for a bare marker); null for any other line. */
-function componentMarker(text: string): { begin: boolean; name: string } | null {
+export function componentMarker(text: string): { begin: boolean; name: string } | null {
   const marker = markerLine(text);
   if (marker === null) return null;
   if (marker.startsWith('BEGIN:')) return { begin: true, name: marker.slice('BEGIN:'.length) };
@@ -644,7 +647,7 @@ function msFromICalDateTime(value: string): number {
 }
 
 /** Whether a stored value is a date or a time in the form one is stored in, on a day and at a time that exist. */
-const isStoredTime = (value: string) => /^\d{8}(?:T\d{6}Z?)?$/.test(value) && !rollsOver(formatICalDate(value)!);
+export const isStoredTime = (value: string) => /^\d{8}(?:T\d{6}Z?)?$/.test(value) && !rollsOver(formatICalDate(value)!);
 
 function wallClockIso(value: string): string {
   return `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T${value.slice(9, 11)}:${value.slice(11, 13)}:${value.slice(13, 15)}`;
@@ -1189,7 +1192,7 @@ const MAX_ICAL_INTEGER = 2_147_483_647;
  * One above the highest SEQUENCE on any of `blocks`, or undefined where that is not a number the
  * property can hold, or a stored one is not: a write refuses rather than replace such a value.
  */
-function raisedSequence(blocks: string[]): number | undefined {
+export function raisedSequence(blocks: string[]): number | undefined {
   const stored = blocks.map((block) => {
     const lines = parseAllICalProperties(block, 'SEQUENCE');
     const value = parseICalValue(block, 'SEQUENCE')?.trim() ?? '';
@@ -1388,7 +1391,7 @@ function seriesClockAt(ms: number, start: string, zone: string): number | undefi
 }
 
 /** A line's clock where daylight saving skips it that day, its zone, and the instant it falls at; undefined for any other line. */
-function skippedClock(line: string): { clock: string; zone: string; ms: number } | undefined {
+export function skippedClock(line: string): { clock: string; zone: string; ms: number } | undefined {
   const d = describeDateProperty(line);
   // One on no day or at no time is not one daylight saving skips.
   if (!isStoredTime(d.value)) return undefined;
@@ -2850,7 +2853,7 @@ interface FromOccurrence {
   bothOn?: { count: number; first: string[] };
 }
 
-const newEventUid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}@fastmail-mcp`;
+export const newEventUid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}@fastmail-mcp`;
 
 const NOT_STEPPED = 'its repeat rule is not one create_calendar_event could make, so this server cannot work out where to cut the series';
 
@@ -3309,7 +3312,7 @@ const textAsStored = (data: unknown) => (typeof data !== 'string' ? undefined : 
 /** A fetched record with its final line ending, which the CalDAV library trims, so that putting it back stores the same bytes. */
 const wholeRecord = (data: string) => (data.endsWith('\n') ? data : data + detectLineEnding(data));
 
-/** A write to a series, in whole or in part, or one that can mail an event's guests, that was sent and not done, with the record as it was before it (#146, #304). */
+/** A write to a series, in whole or in part, or one that can mail an event's guests, that was sent and not done, with the record as it was before it (#146, #304). Also a delete of a task (#197). */
 export class SeriesWriteError extends Error {
   readonly previousICalendar: string;
   constructor(message: string, previousICalendar: string) {
@@ -3490,7 +3493,7 @@ interface ICalProperty {
  * edit in this file that finds a property by name goes through here. Component markers are
  * read on physical lines (see the line model above).
  */
-function icalProperties(lines: string[]): ICalProperty[] {
+export function icalProperties(lines: string[]): ICalProperty[] {
   const out: ICalProperty[] = [];
   const components: string[] = [];
   let base: number | undefined;
@@ -4180,7 +4183,7 @@ function parseICalDurationComponents(duration: string): ParsedICalDuration | und
 const WALL_CLOCK_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
 
 /** `ms`'s UTC components as `YYYY-MM-DDTHH:MM:SS`, the year four digits wide. */
-function formatWallClockIso(ms: number): string {
+export function formatWallClockIso(ms: number): string {
   const e = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${String(e.getUTCFullYear()).padStart(4, '0')}-${pad(e.getUTCMonth() + 1)}-${pad(e.getUTCDate())}T${pad(e.getUTCHours())}:${pad(e.getUTCMinutes())}:${pad(e.getUTCSeconds())}`;
@@ -4814,7 +4817,7 @@ function ruleNumbers(value: string, min: number, max: number, signed: boolean): 
  * On an all-day series the date an UNTIL is written with is the last day, whatever time follows
  * it: the web app stores midnight UTC, which on the configured clock can be the day before.
  */
-function parseRecurrenceRule(text: string, configuredZone: string, frame: DateFrame): CalendarRecurrenceRule | undefined {
+export function parseRecurrenceRule(text: string, configuredZone: string, frame: DateFrame): CalendarRecurrenceRule | undefined {
   const parts = new Map<string, string>();
   for (const part of text.split(';')) {
     // A part with no `=` has an empty value, which no part accepts; an empty name is unknown.
@@ -5071,7 +5074,7 @@ const UNSAFE_ICAL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u202A-\u202E\u20
  * `requireNonEmpty`, judged on what `escapeICalText` will leave: a value made only of stripped
  * characters survives `trim()` but would be written as an empty property.
  */
-function requireNonEmptyText(value: unknown, fieldName: string, hint?: string): string {
+export function requireNonEmptyText(value: unknown, fieldName: string, hint?: string): string {
   if (typeof value === 'string') requireNonEmpty(value.replace(UNSAFE_ICAL_CHARS, ''), fieldName, hint);
   return requireNonEmpty(value, fieldName, hint);
 }
@@ -5324,13 +5327,13 @@ export interface FormattedDateProperty {
 }
 
 /** `ms` as a plain clock on `zone`, or why there is none. `zone` must be usable. */
-function plainClockIn(ms: number, zone: string): string | 'second-pass' | 'out-of-range' {
+export function plainClockIn(ms: number, zone: string): string | 'second-pass' | 'out-of-range' {
   const wall = formatWallClockIso(ms + zoneOffsetMsAt(ms, zone));
   if (!/^(?!0000)\d{4}-/.test(wall)) return 'out-of-range';
   return resolveCalendarInstantMs(wall, zone) === ms ? wall : 'second-pass';
 }
 
-function icalUtc(ms: number): string {
+export function icalUtc(ms: number): string {
   return `${formatWallClockIso(ms).replace(/[-:]/g, '')}Z`;
 }
 
@@ -5726,7 +5729,7 @@ function describeSideValue(label: 'start' | 'end', d: DatePropertyFrame): string
  * @param displayOverride the caller's own input, echoed in errors instead of our rendering.
  * @param tzidSourceOverride see `DatePropertyFrame.tzidSource`; omitted for a stored line.
  */
-function describeDateProperty(rawLine: string, displayOverride?: string, tzidSourceOverride?: TzidSource): DatePropertyFrame {
+export function describeDateProperty(rawLine: string, displayOverride?: string, tzidSourceOverride?: TzidSource): DatePropertyFrame {
   // Unfold first: a long TZID can push the line past the 75-octet fold width.
   const line = unfoldedLine(rawLine);
   const colonIdx = findValueBoundary(line);
@@ -5925,7 +5928,7 @@ function extractVTimezoneBlocks(lines: string[]): Array<{ tzid: string; start: n
  * same-zone block under another spelling ('/America/New_York') may still be referenced by a
  * TZID nothing regenerates, and `removeOrphanedVTimezones` drops it once it is not.
  */
-function stripVTimezoneBlockFor(icalData: string, tzid: string): string {
+export function stripVTimezoneBlockFor(icalData: string, tzid: string): string {
   const lineEnding = detectLineEnding(icalData);
   const lines = icalData.split(/\r?\n/);
   const toRemove = extractVTimezoneBlocks(lines).filter(b => b.tzid === tzid);
@@ -6530,17 +6533,21 @@ function calendarResourceUrlFilter(collectionUrl: string | undefined): (url: str
  * xml-js escapes only `<`, `>` and `&` in `_text`, so a UID cannot inject markup; characters
  * XML cannot carry are refused before this, see XML_UNSENDABLE_CHARS.
  */
-function uidEqualsFilter(uid: string): CalendarQueryFilters {
+function uidEqualsFilter(uid: string, component: 'VEVENT' | 'VTODO' = 'VEVENT'): CalendarQueryFilters {
+  return componentFilter(component, {
+    'prop-filter': {
+      _attributes: { name: 'UID' },
+      'text-match': { _attributes: { 'match-type': 'equals' }, _text: uid },
+    },
+  });
+}
+
+/** The filter that asks for the resources holding a component. A task read must pass one: tsdav's default asks for events. */
+function componentFilter(component: 'VEVENT' | 'VTODO', conditions: object = {}): CalendarQueryFilters {
   return [{
     'comp-filter': {
       _attributes: { name: 'VCALENDAR' },
-      'comp-filter': {
-        _attributes: { name: 'VEVENT' },
-        'prop-filter': {
-          _attributes: { name: 'UID' },
-          'text-match': { _attributes: { 'match-type': 'equals' }, _text: uid },
-        },
-      },
+      'comp-filter': { _attributes: { name: component }, ...conditions },
     },
   }] as unknown as CalendarQueryFilters;
 }
@@ -7303,7 +7310,7 @@ export interface BrokenCollectionSummary {
  * (see `BrokenCollections`). Each path is echoed as a value, never the finished sentence
  * (docs/conventions.md).
  */
-export function summariseBrokenCollections(broken: BrokenCollections): BrokenCollectionSummary {
+export function summariseBrokenCollections(broken: BrokenCollections, noun: 'calendar' | 'task list' = 'calendar'): BrokenCollectionSummary {
   const shown = broken
     .slice(0, BROKEN_COLLECTION_LIST_CAP)
     .map(p => `"${echoCallerText(p, BROKEN_COLLECTION_PATH_ECHO_LIMIT)}"`)
@@ -7312,14 +7319,15 @@ export function summariseBrokenCollections(broken: BrokenCollections): BrokenCol
     ? `, …and ${broken.length - BROKEN_COLLECTION_LIST_CAP} more`
     : '';
   const plural = broken.length !== 1;
+  const phrase = noun === 'calendar' ? BROKEN_COLLECTION_PHRASE : 'in the account failed to list';
   return {
     subject: plural
-      ? `${broken.length} collections ${BROKEN_COLLECTION_PHRASE}`
-      : `a collection ${BROKEN_COLLECTION_PHRASE}`,
+      ? `${broken.length} collections ${phrase}`
+      : `a collection ${phrase}`,
     paths: `${shown}${more}`,
     disclaimer: plural
-      ? 'The failure destroyed their names and their types, so it cannot be said whether they were calendars.'
-      : 'The failure destroyed its name and its type, so it cannot be said whether it was a calendar.',
+      ? `The failure destroyed their names and their types, so it cannot be said whether they were ${noun}s.`
+      : `The failure destroyed its name and its type, so it cannot be said whether it was a ${noun}.`,
     plural,
   };
 }
@@ -7328,9 +7336,9 @@ export function summariseBrokenCollections(broken: BrokenCollections): BrokenCol
  * The clause naming broken collections inside a THROWN message (#136), worded as an aside: the
  * caller's own problem in front of it may well be the real one.
  */
-function describeBrokenCollections(broken: BrokenCollections | undefined): string {
+function describeBrokenCollections(broken: BrokenCollections | undefined, noun?: 'task list'): string {
   if (!broken || broken.length === 0) return '';
-  const s = summariseBrokenCollections(broken);
+  const s = summariseBrokenCollections(broken, noun);
   return ` Separately, ${s.subject}, so nothing in ${s.plural ? 'them' : 'it'} could be read: `
     + `${s.paths}. ${s.disclaimer}`;
 }
@@ -7379,9 +7387,42 @@ export function unwrapDisplayName(raw: unknown): string | undefined {
   return undefined;
 }
 
-/** The calendars a caller is able to name, which is the only set worth listing back at them. */
+/**
+ * The collections the event tools read, write and name: not one that declares a component set
+ * without events (a task list), nor the one hidden by name. A collection that declares no set is
+ * kept, since CalDAV lets it hold any component, events included.
+ */
 function selectableCalendars(calendars: DAVCalendar[]): DAVCalendar[] {
-  return calendars.filter(c => unwrapDisplayName(c.displayName) !== HIDDEN_TASK_CALENDAR_NAME);
+  return calendars.filter(({ displayName, components }) =>
+    unwrapDisplayName(displayName) !== HIDDEN_TASK_CALENDAR_NAME && (!components?.length || components.includes('VEVENT')));
+}
+
+/**
+ * The task lists: the collections that declare they hold tasks (#197). One that declares no set is
+ * not one, though CalDAV lets it hold any component; the event tools offer it.
+ */
+function taskLists(collections: DAVCalendar[]): DAVCalendar[] {
+  return collections.filter(({ components }) => components?.includes('VTODO'));
+}
+
+/** Collections as a refusal offers them, quoted and capped; '' for none. */
+function namedCollections(collections: DAVCalendar[]): string {
+  // A nameless collection is listed by its URL, an id that works, at the URL bound so it survives
+  // being pasted back.
+  const entries = collections
+    .map(c => {
+      const name = unwrapDisplayName(c.displayName);
+      if (name !== undefined) return { text: name, limit: undefined };
+      const url = typeof c.url === 'string' ? c.url.trim() : '';
+      return url.length > 0 ? { text: url, limit: CALENDAR_URL_ECHO_LIMIT } : undefined;
+    })
+    .filter((e): e is { text: string; limit: number | undefined } => e !== undefined);
+  const shown = entries
+    .slice(0, CALENDAR_NAME_LIST_CAP)
+    .map(e => `"${echoCallerText(e.text, e.limit)}"`)
+    .join(', ');
+  const more = entries.length > CALENDAR_NAME_LIST_CAP ? `, …and ${entries.length - CALENDAR_NAME_LIST_CAP} more` : '';
+  return `${shown}${more}`;
 }
 
 /**
@@ -7400,22 +7441,8 @@ function calendarNotFoundError(
   available: DAVCalendar[],
   broken?: BrokenCollections,
 ): InvalidInputError {
-  // A nameless calendar is listed by its URL, a `calendarId` that works, at the URL bound so it
-  // survives being pasted back.
-  const entries = selectableCalendars(available)
-    .map(c => {
-      const name = unwrapDisplayName(c.displayName);
-      if (name !== undefined) return { text: name, limit: undefined };
-      const url = typeof c.url === 'string' ? c.url.trim() : '';
-      return url.length > 0 ? { text: url, limit: CALENDAR_URL_ECHO_LIMIT } : undefined;
-    })
-    .filter((e): e is { text: string; limit: number | undefined } => e !== undefined);
-  const shown = entries
-    .slice(0, CALENDAR_NAME_LIST_CAP)
-    .map(e => `"${echoCallerText(e.text, e.limit)}"`)
-    .join(', ');
-  const more = entries.length > CALENDAR_NAME_LIST_CAP ? `, …and ${entries.length - CALENDAR_NAME_LIST_CAP} more` : '';
-  const listing = entries.length > 0 ? ` Available calendars: ${shown}${more}.` : '';
+  const names = namedCollections(selectableCalendars(available));
+  const listing = names === '' ? '' : ` Available calendars: ${names}.`;
   // Quoted so an empty or blank value is visible; at the URL bound because the rejected value is
   // often a mistyped URL, which 60 characters would not distinguish.
   return new InvalidInputError(
@@ -7479,7 +7506,16 @@ function resolveCalendarTarget(
   selectable: DAVCalendar[],
   broken?: BrokenCollections,
 ): DAVCalendar {
-  const requested = typeof calendarId === 'string' ? calendarId.trim() : calendarId;
+  const matched = matchCollections(calendarId, selectable);
+  // A miss must throw: an empty read would answer "you are free" because of a typo.
+  if (matched.length === 0) throw calendarNotFoundError(calendarId, selectable, broken);
+  if (matched.length > 1) throw ambiguousCalendarNameError(calendarId, matched, broken);
+  return matched[0]!;
+}
+
+/** `resolveCalendarTarget`'s match, for a task list too: the one collection the id is the url of, else every one it names. */
+function matchCollections(id: unknown, selectable: DAVCalendar[]): DAVCalendar[] {
+  const requested = typeof id === 'string' ? id.trim() : id;
   // BOTH SIDES through the same normaliser: tsdav delivers a calendar called "2026" as a number.
   const requestedName = unwrapDisplayName(requested);
 
@@ -7487,16 +7523,162 @@ function resolveCalendarTarget(
   const addressed = selectable.find(
     c => typeof c.url === 'string' && c.url.length > 0 && c.url === requested,
   );
-  if (addressed) return addressed;
-
-  const named = requestedName === undefined
+  if (addressed) return [addressed];
+  return requestedName === undefined
     ? []
     : selectable.filter(c => unwrapDisplayName(c.displayName) === requestedName);
-  // A miss must throw: an empty read would answer "you are free" because of a typo.
-  if (named.length === 0) throw calendarNotFoundError(calendarId, selectable, broken);
-  if (named.length > 1) throw ambiguousCalendarNameError(calendarId, named, broken);
-  return named[0]!;
 }
+
+// ---- Task lists and tasks as the server holds them (#197) ----
+//
+// What a stored task means is decided in task-record.ts. Every message here speaks of tasks: the
+// event tools' own refusals name calendarId, eventId and list_calendar_events.
+
+/** A task list. `name` is its url where it has no name of its own, so either is a `listId`. */
+export interface TaskList {
+  name: string;
+  url: string;
+}
+
+/** A task as the server gave it. `data` or `version` is absent where the server sent none, and then it is not written. */
+export interface TaskRecord {
+  list: TaskList;
+  url: string;
+  version?: string;
+  data?: string;
+}
+
+const asTaskList = (list: DAVCalendar): TaskList => ({ name: calendarLabel(list), url: list.url });
+
+function asTaskRecord(list: DAVCalendar, { url, etag, data }: DAVCalendarObject): TaskRecord {
+  const text = (value: unknown) => (typeof value === 'string' && value.trim() !== '' ? value : undefined);
+  const [version, stored] = [text(etag), text(data)];
+  return { list: asTaskList(list), url, ...(version !== undefined && { version }), ...(stored !== undefined && { data: stored }) };
+}
+
+/**
+ * A name as these tools would show it once stored, by the library's own writer and parser: text
+ * that looks like a number or a boolean, or that holds an entity, comes back as something else.
+ */
+async function nameAsShown(name: string): Promise<string | undefined> {
+  const [entry] = await davRequest({
+    url: CALDAV_URL_MATCH_BASE,
+    init: { method: 'PROPFIND', namespace: 'd', body: { multistatus: { response: { propstat: { prop: { displayname: name } } } } } },
+    fetch: async (_url, init) => new Response(init?.body, { status: 207, headers: { 'content-type': 'application/xml' } }),
+  });
+  return unwrapDisplayName(entry.props?.displayname);
+}
+
+const quotedList = ({ name, url }: TaskList) => `"${echoCallerText(name, CALENDAR_URL_ECHO_LIMIT)}" ("${echoCallerText(url, CALENDAR_URL_ECHO_LIMIT)}")`;
+
+function capped<T>(items: T[], cap: number, show: (item: T) => string): string {
+  return `${items.slice(0, cap).map(show).join(', ')}${items.length > cap ? `, …and ${items.length - cap} more` : ''}`;
+}
+
+function resolveTaskListTarget(listId: unknown, lists: DAVCalendar[], broken: BrokenCollections): DAVCalendar {
+  const matched = matchCollections(listId, lists);
+  if (matched.length === 1) return matched[0];
+  const asked = `"${echoCallerText(listId, CALENDAR_URL_ECHO_LIMIT)}"`;
+  const brokenClause = describeBrokenCollections(broken, 'task list');
+  if (matched.length > 1) {
+    throw new InvalidInputError(
+      `The listId ${asked} names ${matched.length} task lists, and this server will not guess which one you mean: `
+      + `${capped(matched.map(asTaskList), CALENDAR_NAME_LIST_CAP, quotedList)}. Pass the url of the one you mean as listId.${brokenClause}`,
+    );
+  }
+  const names = namedCollections(lists);
+  throw new InvalidInputError(
+    `Task list not found: ${asked}. listId takes a task list's url or its name, both from list_task_lists, and a name is matched case-sensitively.`
+    + `${names === '' ? ' There are no task lists; create_task_list makes one.' : ` The task lists are: ${names}.`}${brokenClause}`,
+  );
+}
+
+function taskReadError(err: unknown, list: DAVCalendar): unknown {
+  if (!(err instanceof UnreadableDavAnswerError)) return renderDavRejection(err);
+  return new Error(
+    `The server answered a read of the task list "${echoCallerText(calendarLabel(list), CALENDAR_URL_ECHO_LIMIT)}" with a success status but not with a whole `
+    + 'answer, so what the list holds is unknown. Nothing was changed. Try the call again; a failure that persists is the server, not this request.',
+  );
+}
+
+/**
+ * A task's address as compared with the one asked for: its origin, then each path segment decoded
+ * on its own, for the reasons at `collectionPathSegments`. An empty segment counts, so a last slash
+ * makes another address. Query and fragment are dropped, as in `addressComparisonKey`.
+ */
+function taskAddressKey(url: string): string {
+  const parsed = resolveCollectionUrl(url, CALDAV_URL_MATCH_BASE);
+  if (parsed === undefined) return url;
+  return comparisonState([parsed.origin,...parsed.pathname.split('/').map(segment => collectionPathSegments(segment)[0] ?? '')]);
+}
+
+/**
+ * EVERY read of stored tasks: those one list answers with. A write goes to the address a record
+ * came under, so a record from any address but those asked for, or outside the list, fails the
+ * read. A url with nothing at it gives none, and a record that holds an event and no task is left out.
+ */
+async function readTaskRecords(client: DAVClient, list: DAVCalendar, options: { objectUrls: string[] } | { filters: CalendarQueryFilters }): Promise<TaskRecord[]> {
+  // A query is answered first with addresses alone, which the library then asks for. Undefined after it only for a stubbed client.
+  let asked = 'objectUrls' in options ? new Set(options.objectUrls.map(taskAddressKey)) : undefined;
+  let objects: DAVCalendarObject[];
+  try {
+    objects = await readCalendarObjects(client, list, options, (entries) => {
+      asked ??= new Set(entries.map(({ href }) => taskAddressKey(resolveResponseHref(href ?? '', list.url))));
+    });
+  } catch (err) {
+    if ('objectUrls' in options && isAddressedResourceMissing(err)) return [];
+    throw taskReadError(err, list);
+  }
+  const isAskedFor = ({ url }: DAVCalendarObject) => (asked?.has(taskAddressKey(url)) ?? true) && resolveEventUrlTargets(url, [list]).length > 0;
+  if (!objects.every(isAskedFor)) {
+    throw new Error(
+      `The server answered a read of the task list "${echoCallerText(calendarLabel(list), CALENDAR_URL_ECHO_LIMIT)}" with an address it was not asked for, `
+      + 'so nothing was changed. Try the call again, with any task\'s url spelled as list_tasks gives it.',
+    );
+  }
+  return objects.map(obj => asTaskRecord(list, obj)).filter(({ data }) => countBlocks(data, 'VTODO') > 0 || countBlocks(data, 'VEVENT') === 0);
+}
+
+const quotedTask = ({ url }: TaskRecord) => `The task at "${echoCallerText(url, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}"`;
+
+/**
+ * The version a write of this task presents. Refused without one: tsdav drops an empty condition,
+ * and `*` holds for any record, so the write would replace whatever is there.
+ */
+function taskVersion(task: TaskRecord): string {
+  if (task.version !== undefined && !['', '*'].includes(task.version.trim())) return task.version;
+  throw new Error(`${quotedTask(task)} was read without the version that shows whether it has changed since, so it cannot be written safely and nothing was changed. Try the call again.`);
+}
+
+/**
+ * Send one write of a task or a task list: undefined once the server has accepted it, else what
+ * went wrong. `none` closes the message of a write the server refused, and `unsure` that of one it
+ * may yet have done. `refusals` words a status of its own. A 207 is one it may have done: it should
+ * list what failed, but a server can send one after doing the write.
+ */
+async function taskWriteFailure(
+  action: string, send: () => Promise<unknown>, { none, unsure, refusals = {} }: { none: string; unsure: string; refusals?: Record<number, string> },
+): Promise<string | undefined> {
+  let answer: unknown;
+  try {
+    answer = await davCall(send);
+    assertDavOk(answer, action);
+    if (![answer].flat().some(result => (result as { status?: unknown }).status === 207)) return undefined;
+    return `Failed to ${action}: the server answered with a list of results (207), which does not settle whether it was done. ${unsure}`;
+  } catch (err) {
+    const status = ([answer].flat()[0] as { status?: unknown } | undefined)?.status;
+    const { message } = err as Error;
+    if (typeof status !== 'number' || status < 300 || status >= 500) return `${message}. ${unsure}`;
+    return refusals[status] ?? `${message}. ${none}`;
+  }
+}
+
+const LOOK_FIRST = 'Look at it with list_tasks before trying again.';
+
+const changedSince = (task: TaskRecord, undone: string): Record<number, string> => {
+  const gone = `${quotedTask(task)} is no longer there, so ${undone}. List the tasks again.`;
+  return { 412: `${quotedTask(task)} has changed since it was read, so ${undone}. Read it again with list_tasks, then repeat the call.`, 404: gone, 410: gone };
+};
 
 /**
  * The one "no event matched that id" error, raised by get/update/delete alike.
@@ -9165,7 +9347,7 @@ function describeCalendarZoneWrite(info: CalendarZoneWriteInfo): string {
 }
 
 /** Refuse a present, non-string text field by its type; escapeICalText throws a TypeError on one. */
-function assertTextType(name: string, value: unknown): void {
+export function assertTextType(name: string, value: unknown): void {
   if (value != null && typeof value !== 'string') {
     throw new InvalidInputError(`${name} must be a string; received ${Array.isArray(value) ? 'array' : typeof value}.`);
   }
@@ -9844,6 +10026,27 @@ export class CalDAVCalendarClient {
       return { calendars: this.calendars, brokenCollections: [] };
     }
 
+    const { calendars, brokenCollections } = await this.listCalendarHome(client);
+    // A home that holds only what these tools do not offer is as empty to them as one that lists nothing.
+    if (selectableCalendars(calendars).length > 0) {
+      // NEVER CACHED WHILE A COLLECTION IS BROKEN, or a transient failure would become permanent
+      // and its note would vanish on the next call.
+      if (brokenCollections.length === 0) this.calendars = calendars;
+      return { calendars, brokenCollections };
+    }
+
+    // Empty: re-ask with a status-checked PROPFIND, since the status is what fetchCalendars
+    // discarded. Only on the already-broken path.
+    await this.assertCalendarHomeReachable();
+    throw new Error(
+      'Calendar discovery returned no calendars. The CalDAV server answered successfully but listed ' +
+      'no calendar these tools can use, so no calendar could be read — this is reported as an error rather ' +
+      `than an empty result, because an empty result would read as "there are no events".${describeBrokenCollections(brokenCollections)}`,
+    );
+  }
+
+  /** Every collection in the calendar home, asked for afresh, with what failed beside it and the answer it was read from. */
+  private async listCalendarHome(client: DAVClient): Promise<DiscoveredCalendars & { answer: CapturedDavAnswer | undefined }> {
     // THE SAME ANSWER TSDAV PARSED, NEVER A SECOND REQUEST (#136), which could disagree. The
     // wrapper delegates to the client's own fetch, so `redirect: 'error'` still applies. The
     // FIRST request is the home PROPFIND; if a future tsdav reorders, nothing sits under the home
@@ -9869,22 +10072,7 @@ export class CalDAVCalendarClient {
     const brokenCollections = typeof homeUrl === 'string' && capturedHomeListing !== undefined
       ? await brokenCollectionsInAnswer(capturedHomeListing, homeUrl)
       : [];
-
-    if (calendars.length > 0) {
-      // NEVER CACHED WHILE A COLLECTION IS BROKEN, or a transient failure would become permanent
-      // and its note would vanish on the next call.
-      if (brokenCollections.length === 0) this.calendars = calendars;
-      return { calendars, brokenCollections };
-    }
-
-    // Empty: re-ask with a status-checked PROPFIND, since the status is what fetchCalendars
-    // discarded. Only on the already-broken path.
-    await this.assertCalendarHomeReachable();
-    throw new Error(
-      'Calendar discovery returned no calendars. The CalDAV server answered successfully but listed ' +
-      'no calendar collections, so no calendar could be read — this is reported as an error rather ' +
-      'than an empty result, because an empty result would read as "there are no events".',
-    );
+    return { calendars, brokenCollections, answer: capturedHomeListing };
   }
 
   /** Status-check the calendar-home PROPFIND that discovery runs, and throw on any non-2xx. */
@@ -9900,6 +10088,186 @@ export class CalDAVCalendarClient {
       depth: '1',
     }));
     assertDavOk(responses, 'discover calendars');
+  }
+
+  // ---- Task lists and tasks (#197) ----
+
+  /**
+   * The task lists, and every collection beside them. Asked for on every call and never kept, nor
+   * read from the event tools' list: that lasts until restart, and another client can add a task
+   * list at any time. An empty home is a normal answer, so one that failed, or was cut short, must
+   * not read as it: tsdav gives `[]` for the first and the part it parsed for the second.
+   */
+  private async discoverTaskLists(client: DAVClient): Promise<{ all: DAVCalendar[]; lists: DAVCalendar[]; brokenCollections: BrokenCollections }> {
+    const { calendars, brokenCollections, answer } = await this.listCalendarHome(client);
+    // Undefined only for a stubbed client that never calls the fetch.
+    if (answer !== undefined) {
+      const { body, status, contentType } = answer;
+      if (status < 200 || status >= 300) throw new Error(`The task lists could not be listed: the server returned ${status}.`);
+      const entries = await readMultistatus(body, status, contentType, this.serverUrl());
+      if (entries === undefined || !multistatusClosesWhole(body)) {
+        throw new Error('The task lists could not be listed: the server answered with a success status but not with a whole answer. Try the call again.');
+      }
+      // The home's own entry can fail inside a success, or one that names no collection.
+      const failed = entries.filter(isBrokenCalendarHomeEntry);
+      if (calendars.length === 0 && failed.length > brokenCollections.length) {
+        throw new Error('The task lists could not be listed: the server answered that it could not list them. Try the call again.');
+      }
+    }
+    return { all: calendars, lists: taskLists(calendars), brokenCollections };
+  }
+
+  async listTaskLists(): Promise<{ lists: TaskList[]; brokenCollections?: BrokenCollections }> {
+    const { lists, brokenCollections } = await this.discoverTaskLists(await this.getClient());
+    return { lists: lists.map(asTaskList), brokenCollections: asBrokenCollectionsField(brokenCollections) };
+  }
+
+  /** The one task list `listId` is the url or the name of. Throws an `InvalidInputError` for none or several. */
+  async resolveTaskList(listId: unknown): Promise<{ list: TaskList; brokenCollections?: BrokenCollections }> {
+    const { lists, brokenCollections } = await this.discoverTaskLists(await this.getClient());
+    return { list: asTaskList(resolveTaskListTarget(listId, lists, brokenCollections)), brokenCollections: asBrokenCollectionsField(brokenCollections) };
+  }
+
+  /** Make a task list, and give it as the server then shows it. A name any calendar or task list has is refused, since a name is an id here. */
+  async createTaskList(name: unknown): Promise<{ list: TaskList; brokenCollections?: BrokenCollections }> {
+    assertTextType('name', name);
+    const wanted = requireNonEmptyText(name, 'name', 'pass a name for the task list');
+    const size = Buffer.byteLength(wanted, 'utf8');
+    if (size > MAX_ICAL_FIELD_BYTES) throw new InvalidInputError(`name is too large: ${size} bytes; the limit is ${MAX_ICAL_FIELD_BYTES} bytes.`);
+    // Tab and the line breaks are what `UNSAFE_ICAL_CHARS` leaves to its writers.
+    if (wanted.replace(UNSAFE_ICAL_CHARS, '') !== wanted || /[\t\r\n]/.test(wanted) || XML_UNSENDABLE_CHARS.test(wanted)) {
+      throw new InvalidInputError('name holds a control or invisible formatting character, which a task list\'s name cannot. Pass it without.');
+    }
+    const shown = `"${echoCallerText(wanted)}"`;
+    const readBack = await nameAsShown(wanted);
+    if (readBack !== wanted) {
+      throw new InvalidInputError(`A task list named ${shown} would be shown as "${echoCallerText(readBack)}", and a list is found by the name shown, so none was made. Pass another name.`);
+    }
+    const client = await this.getClient();
+    const { all, brokenCollections } = await this.discoverTaskLists(client);
+    if (all.some(c => unwrapDisplayName(c.displayName) === wanted)) {
+      throw new InvalidInputError(`A calendar or task list named ${shown} is already there, and a list is found by its name, so none was made. Pass another name.`);
+    }
+    const homeUrl = client.account?.homeUrl;
+    if (!homeUrl) throw new Error('The task list was not made: the account names no place to make one.');
+
+    const url = new URL(`${randomUUID()}/`, homeUrl).href;
+    const unsure = 'The task list may have been made all the same: call list_task_lists before trying again.';
+    const failure = await taskWriteFailure(`make the task list ${shown}`, () => client.makeCalendar({
+      url,
+      props: { displayname: wanted, 'c:supported-calendar-component-set': { 'c:comp': { _attributes: { name: 'VTODO' } } } },
+    }), { none: 'No task list was made.', unsure });
+    if (failure !== undefined) throw new Error(failure);
+
+    let entry: DAVResponse | undefined;
+    try {
+      const answer = await davCall(() => client.propfind({ url, props: { 'd:displayname': {} }, depth: '0' }));
+      assertDavOk(answer, 'read the new task list back');
+      [entry] = answer;
+    } catch (err) {
+      throw new Error(`${(err as Error).message}. ${unsure}`);
+    }
+    if (!entry?.props) throw new Error(`The new task list could not be read back. ${unsure}`);
+    const made = { displayName: entry.props.displayname?._cdata ?? entry.props.displayname, url: resolveResponseHref(entry.href ?? '', url) };
+    return { list: asTaskList(made), brokenCollections: asBrokenCollectionsField(brokenCollections) };
+  }
+
+  /** A task that came without its data or version is among them. */
+  async readTasks(listId?: unknown): Promise<{ lists: TaskList[]; tasks: TaskRecord[]; brokenCollections?: BrokenCollections }> {
+    const client = await this.getClient();
+    const { lists, brokenCollections } = await this.discoverTaskLists(client);
+    // Presence, not truthiness: an empty listId is refused, never read as every list.
+    const read = listId === undefined || listId === null ? lists : [resolveTaskListTarget(listId, lists, brokenCollections)];
+    const tasks = await this.queryTasks(client, read, componentFilter('VTODO'));
+    return { lists: read.map(asTaskList), tasks, brokenCollections: asBrokenCollectionsField(brokenCollections) };
+  }
+
+  private async queryTasks(client: DAVClient, lists: DAVCalendar[], filters: CalendarQueryFilters): Promise<TaskRecord[]> {
+    return (await Promise.all(lists.map(list => readTaskRecords(client, list, { filters })))).flat();
+  }
+
+  /**
+   * The one task `taskId` is the url or the id of, looked for in every task list. A url is tried
+   * first and beats an id spelled like it. Throws an `InvalidInputError` for none, and for an id
+   * that several tasks have. One that came without its data or version is still given, and the
+   * writes refuse it.
+   */
+  async findTask(taskId: unknown): Promise<{ task: TaskRecord; brokenCollections?: BrokenCollections }> {
+    const hint = 'pass a task\'s id or url from list_tasks';
+    assertTextType('taskId', taskId);
+    const wanted = requireNonEmpty(taskId, 'taskId', hint);
+    if (XML_UNSENDABLE_CHARS.test(wanted)) throw new InvalidInputError(`taskId holds a character that no task's id or url has; ${hint}.`);
+    const client = await this.getClient();
+    const { lists, brokenCollections } = await this.discoverTaskLists(client);
+    const broken = { brokenCollections: asBrokenCollectionsField(brokenCollections) };
+
+    const addressed = await this.taskAtUrl(client, wanted, lists);
+    if (addressed) return { task: addressed, ...broken };
+
+    // The server compares ids without regard to case, and those of every part of a record. A task it could not send is
+    // kept, as what may be the one asked for.
+    const isWanted = ({ data }: TaskRecord) => data === undefined || taskIdOf(data) === wanted;
+    const found = (await this.queryTasks(client, lists, uidEqualsFilter(wanted, 'VTODO'))).filter(isWanted);
+    const asked = `"${echoCallerText(wanted, CALENDAR_URL_ECHO_LIMIT)}"`;
+    const clause = describeBrokenCollections(brokenCollections, 'task list');
+    if (found.length === 0) throw new InvalidInputError(`Task not found: ${asked}. taskId takes a task's id or url from list_tasks, and only task lists are searched.${clause}`);
+    if (found.length > 1) {
+      const copies = capped(found, AMBIGUOUS_COPY_LIST_CAP, ({ list, url }) =>
+        `"${echoCallerText(list.name, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}" ("${echoCallerText(url, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}")`);
+      throw new InvalidInputError(`The taskId ${asked} names ${found.length} tasks, and this server will not guess which one you mean: ${copies}. Pass the url of the one you mean as taskId.${clause}`);
+    }
+    return { task: found[0], ...broken };
+  }
+
+  /** The task a url inside a task list addresses; undefined for any other text and where no task is there. */
+  private async taskAtUrl(client: DAVClient, text: string, lists: DAVCalendar[]): Promise<TaskRecord | undefined> {
+    for (const { calendar: list, objectUrl } of resolveEventUrlTargets(text, lists)) {
+      const [task] = await readTaskRecords(client, list, { objectUrls: [objectUrl] });
+      if (task) return task;
+    }
+    return undefined;
+  }
+
+  /** `uid` is the id in `data`. */
+  async createTask(list: TaskList, uid: string, data: string): Promise<{ url: string }> {
+    const client = await this.getClient();
+    const filename = `${uid}.ics`;
+    // Without the last slash, the file name would take the place of the list's own.
+    const home = list.url.replace(/\/?$/, '/');
+    const unsure = `The task may be stored all the same: look for the id "${echoCallerText(uid, CALENDAR_UID_ECHO_LIMIT)}" with list_tasks before trying again, or there may be two.`;
+    const failure = await taskWriteFailure('store the task', () => client.createCalendarObject({
+      calendar: { url: home }, filename, iCalString: data,
+    }), {
+      none: 'Nothing was stored.', unsure,
+      // Its id is new, so what is already there can only be this task, from a request that was sent twice on its way.
+      refusals: { 412: `The server says something is already stored where the task was to go. ${unsure}` },
+    });
+    if (failure !== undefined) throw new Error(failure);
+    return { url: new URL(filename, home).href };
+  }
+
+  async replaceTask(task: TaskRecord, data: string): Promise<void> {
+    const etag = taskVersion(task);
+    const client = await this.getClient();
+    const failure = await taskWriteFailure('change the task', () => client.updateCalendarObject({ calendarObject: { url: task.url, etag, data: wholeRecord(data) } }), {
+      none: 'Nothing was changed.', unsure: `The task may have been changed all the same. ${LOOK_FIRST}`, refusals: changedSince(task, 'nothing was changed'),
+    });
+    if (failure !== undefined) throw new Error(failure);
+  }
+
+  /** Any failure once the request was sent is a `SeriesWriteError`, which carries the record too. */
+  async deleteTask(task: TaskRecord): Promise<{ previousICalendar: string }> {
+    const etag = taskVersion(task);
+    if (task.data === undefined) {
+      throw new Error(`${quotedTask(task)} was read without its contents, which a delete gives back so that it can be undone, so it was not deleted. Try the call again.`);
+    }
+    const previousICalendar = wholeRecord(task.data);
+    const client = await this.getClient();
+    const failure = await taskWriteFailure('delete the task', () => client.deleteCalendarObject({ calendarObject: { url: task.url, etag } }), {
+      none: 'It was not deleted.', unsure: `The task may have been deleted all the same. ${LOOK_FIRST}`, refusals: changedSince(task, 'it was not deleted'),
+    });
+    if (failure !== undefined) throw new SeriesWriteError(failure, previousICalendar);
+    return { previousICalendar };
   }
 
   async getCalendars(): Promise<CalendarListResult> {

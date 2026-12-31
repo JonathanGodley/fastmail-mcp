@@ -16,7 +16,7 @@ const CITATION = /RFC[\s-]*(\d|$)/;
 
 // iCalendar's own names for what a caller passes as start, end, participants and the rest. A
 // literal holding whitespace is prose; one without is stored data, such as a line being written.
-const ICAL_NAME = /\b(UID|DTSTART|DTEND|DTSTAMP|DURATION|VEVENT|VALARM|VCALENDAR|VTIMEZONE|VTODO|VJOURNAL|VFREEBUSY|ORGANIZER|ATTENDEE|SCHEDULE-AGENT|SCHEDULE-STATUS|RRULE|RDATE|EXDATE|EXRULE|TZID|TZOFFSETFROM|TZOFFSETTO|TZNAME|PARTSTAT|RECURRENCE-ID|TRANSP|OPAQUE|TRANSPARENT|SEQUENCE|LAST-MODIFIED|SUMMARY|LOCATION|DESCRIPTION|RSVP|CUTYPE|PRODID|CALSCALE|TRIGGER)s?\b|\b(BEGIN|END):/;
+const ICAL_NAME = /\b(UID|DTSTART|DTEND|DTSTAMP|DURATION|VEVENT|VALARM|VCALENDAR|VTIMEZONE|VTODO|VJOURNAL|VFREEBUSY|ORGANIZER|ATTENDEE|SCHEDULE-AGENT|SCHEDULE-STATUS|RRULE|RDATE|EXDATE|EXRULE|TZID|TZOFFSETFROM|TZOFFSETTO|TZNAME|PARTSTAT|RECURRENCE-ID|TRANSP|OPAQUE|TRANSPARENT|SEQUENCE|LAST-MODIFIED|SUMMARY|LOCATION|DESCRIPTION|RSVP|CUTYPE|PRODID|CALSCALE|TRIGGER|DUE|COMPLETED|PERCENT-COMPLETE|STATUS)s?\b|\b(BEGIN|END):/;
 const isProse = (text: string) => /\s/.test(text);
 
 // Capitals are not used for emphasis. Three all-caps words in a row are emphasis unless each is
@@ -192,7 +192,7 @@ describe('no caller-visible text cites an RFC or names an iCalendar property', (
         assert.match(m[2], /^\s*description:/m, `${m[1]} in src/${file} has no description`);
       }
     }
-    assert.ok(tools >= 47, `only ${tools} tools were found`);
+    assert.ok(tools >= 54, `only ${tools} tools were found`);
   });
 
   it('finds no citation in any literal', () => {

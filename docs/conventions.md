@@ -595,7 +595,8 @@ by what the tool can actually write back, not by what the echo contains.
 documented limit; a destroy aimed at a record KIND the create surface cannot produce at all is
 refused outright, because there the echo is worth nothing. The rule, with `delete_contact` and
 `update_contact` as its example, is in `CONTRIBUTING.md` ("A destroy must not remove what the
-server cannot recreate").
+server cannot recreate"). So is its one exception: `delete_task` removes a task in any shape and
+returns the raw record, though `create_task` cannot make one again that was not in shape.
 
 **The override is scoped to the field that was actually ambiguous**, not to the call.
 `allowEntryReplace` is checked per entry array, after that array's own merge has run — so a

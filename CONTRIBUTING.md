@@ -95,6 +95,11 @@ still safe. For example, `delete_email` moves to Trash, so no content is lost,
 but it writes `mailboxIds` as a whole value, so the message's other labels are
 dropped (#123).
 
+`delete_task` is the one exception. It removes a task in any shape, including
+one `create_task` could not make, on the owner's ruling that these lists have
+one user and that his own tools are their only writers. It returns the stored
+record raw, so nothing stored is lost.
+
 ### Bumping the version
 
 The version string is hand-edited in four places:

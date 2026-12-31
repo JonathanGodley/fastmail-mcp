@@ -91,9 +91,9 @@ Then set the environment variables:
 | `FASTMAIL_DOWNLOAD_DIR` | Optional | Where `download_attachment` saves, confined to this directory. Defaults to `~/Downloads/fastmail-mcp/`. |
 | `FASTMAIL_ATTACH_DIR` | Optional | Turns on attaching local files to outgoing mail, confined to this directory. |
 | `FASTMAIL_ALLOW_BLOB_ATTACH` | Optional | `true` or `1` allows attaching content already in the account (a `blobId`, or one part of a message). |
-| `FASTMAIL_TIMEZONE` | Optional | Full IANA zone name for email dates, verbose contact times and calendar times. Defaults to the host's zone; an invalid name stops the server starting. |
-| `FASTMAIL_CALDAV_USERNAME` | For calendar tools | Your Fastmail address. See [CalDAV setup](docs/reference/configuration.md#caldav-setup). |
-| `FASTMAIL_CALDAV_PASSWORD` | For calendar tools | A Fastmail app password with CalDAV access. |
+| `FASTMAIL_TIMEZONE` | Optional | Full IANA zone name for email dates, verbose contact times, calendar times and the due times of tasks. Defaults to the host's zone; an invalid name stops the server starting. |
+| `FASTMAIL_CALDAV_USERNAME` | For calendar and task tools | Your Fastmail address. See [CalDAV setup](docs/reference/configuration.md#caldav-setup). |
+| `FASTMAIL_CALDAV_PASSWORD` | For calendar and task tools | A Fastmail app password with CalDAV access. |
 | `FASTMAIL_CALDAV_DISPLAY_NAME` | Optional | Organizer name on events you create with participants. Defaults to the CalDAV username. |
 | `FASTMAIL_EXPERIMENTAL_SNOOZE` | Optional | `1` turns on the experimental snooze tools. |
 | `FASTMAIL_WEB_COOKIE` | For snooze tools | The session cookie of a Fastmail web login. Read [Experimental: snooze](docs/reference/tools.md#experimental-snooze) before setting it. |
@@ -104,7 +104,7 @@ If the calendar or contacts tools report themselves unavailable or forbidden, ru
 
 ## Tools
 
-The server has 44 tools. Each one's parameters and behaviour are in [docs/reference/tools.md](docs/reference/tools.md).
+The server has 51 tools. Each one's parameters and behaviour are in [docs/reference/tools.md](docs/reference/tools.md).
 
 | Group | Tools |
 |---|---|
@@ -115,6 +115,7 @@ The server has 44 tools. Each one's parameters and behaviour are in [docs/refere
 | Attachments | `get_email_attachments`, `download_attachment` |
 | Contacts | `list_contacts`, `get_contact`, `search_contacts`, `create_contact`, `update_contact`, `delete_contact` |
 | Calendar | `list_calendars`, `list_calendar_events`, `get_calendar_event`, `create_calendar_event`, `update_calendar_event`, `delete_calendar_event`, `respond_to_calendar_event` |
+| Tasks | `list_task_lists`, `create_task_list`, `list_tasks`, `create_task`, `update_task`, `complete_task`, `delete_task` |
 | Account and diagnostics | `list_identities`, `get_mailbox_stats`, `get_account_summary`, `check_function_availability`, `test_bulk_operations` |
 
 The experimental snooze tools are off by default and not counted above. See [Experimental: snooze](docs/reference/tools.md#experimental-snooze).
@@ -132,6 +133,7 @@ The experimental snooze tools are off by default and not counted above. See [Exp
 - [email.md](docs/reference/email.md): mailboxes, identities, archiving, replies, message bodies, signatures and attachments.
 - [contacts.md](docs/reference/contacts.md): contact fields and how contact writes merge.
 - [calendar.md](docs/reference/calendar.md): invitations, event ids, dates and time zones, free/busy and repeating events.
+- [tasks.md](docs/reference/tasks.md): the stored form of a task, for another app that writes the same lists.
 - [configuration.md](docs/reference/configuration.md): environment variables, the settings file, the Desktop Extension and CalDAV setup.
 - [embedding.md](docs/reference/embedding.md): spawning the server from your own program.
 
