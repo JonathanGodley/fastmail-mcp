@@ -147,7 +147,7 @@ function answerWithData(path: string, o: FakeResource, mode: FakeAnswerMode, dat
 
 function collectionEntry(c: FakeCollection): string {
   const comps = (c.components ?? []).map(name => `<c:comp name="${name}"/>`).join('');
-  return resp(xmlEscape(new URL(c.href).pathname),
+  return resp(xmlEscape(new URL(c.href).pathname + new URL(c.href).search),
     `<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>${xmlEscape(c.displayName)}</d:displayname>`
     + (c.components ? `<c:supported-calendar-component-set>${comps}</c:supported-calendar-component-set>` : ''));
 }
@@ -156,9 +156,9 @@ function homeListing(home: FakeHome): string {
   return resp(xmlEscape(new URL(home.href).pathname), '<d:resourcetype><d:collection/></d:resourcetype>') + home.collections.map(collectionEntry).join('');
 }
 
-/** The key `store` holds the calendar at `url` under, whichever of the two is spelled with a last slash. */
+/** The key `store` holds the calendar at `url` under, whichever of the two is spelled with a last slash or a query. */
 function storeKey(store: Record<string, FakeResource[]>, url: string): string {
-  const bare = url.replace(/\/$/, '');
+  const bare = url.split('?')[0].replace(/\/$/, '');
   return [url, bare, `${bare}/`].find(key => key in store) ?? url;
 }
 

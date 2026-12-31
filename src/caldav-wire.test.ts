@@ -1542,17 +1542,19 @@ describe('the event tools use only a record that was asked for and is inside its
 
 describe('a new event goes inside its calendar (#347)', () => {
   const NOSLASH = `${HOME}noslash`;
-  const noSlashSetup = (resources: FakeResource[], override?: (request: FakeRequest) => FakeOverride | undefined) =>
-    homeSetup({ [NOSLASH]: resources }, [[NOSLASH, 'No slash']], override);
+  const noSlashSetup = (resources: FakeResource[], override?: (request: FakeRequest) => FakeOverride | undefined, query = '') =>
+    homeSetup({ [NOSLASH]: resources }, [[`${NOSLASH}${query}`, 'No slash']], override);
   const create = (client: CalDAVCalendarClient) =>
     client.createCalendarEvent({ calendarId: 'No slash', title: 'New', start: '2036-01-01T10:00:00', end: '2036-01-01T11:00:00' });
 
-  it('a new event is stored inside a calendar whose address has no last slash', async () => {
-    const { client, server, store } = noSlashSetup([]);
-    const { eventId } = await create(client);
-    assert.deepEqual(sentBy(server.requests), [`put ${NOSLASH}/${eventId}.ics`]);
-    assert.deepEqual(store[NOSLASH].map(r => r.href), [`${NOSLASH}/${eventId}.ics`]);
-  });
+  for (const query of ['', '?x=1']) {
+    it(`a new event is stored inside a calendar whose address has no last slash${query && ', and a query'}`, async () => {
+      const { client, server, store } = noSlashSetup([], undefined, query);
+      const { eventId } = await create(client);
+      assert.deepEqual(sentBy(server.requests), [`put ${NOSLASH}/${eventId}.ics`]);
+      assert.deepEqual(store[NOSLASH].map(r => r.href), [`${NOSLASH}/${eventId}.ics`]);
+    });
+  }
 
   it('a new event whose write gave an error is read back at the address it was sent to', async () => {
     const { client, server } = noSlashSetup([], ({ kind }) => (kind === 'put' ? { status: 500 } : undefined));
@@ -1566,15 +1568,17 @@ describe('a new event goes inside its calendar (#347)', () => {
   const series = (): FakeResource => ({ href: `${NOSLASH}/s.ics`, data: daily('s@fm'), etag: '"e1"' });
   const split = (client: CalDAVCalendarClient) => client.updateCalendarEvent('s@fm', { fromOccurrence: '2036-04-02T10:00:00Z', title: 'Later' });
 
-  it('a series split in a calendar whose address has no last slash puts the new series inside it, and reads it there', async () => {
-    const { client, server, store } = noSlashSetup([series()], r => (r.range ? expandedAs(`${NOSLASH}/s.ics`, store[NOSLASH][0], r) : undefined));
-    const { value, message } = await outcomeOf(split(client));
-    const made = server.requests.find(r => r.kind === 'put')?.url;
-    assert.equal(made && new URL('.', made).href, `${NOSLASH}/`, `${message}`);
-    assert.equal(made, `${NOSLASH}/${value?.split?.newEventId}.ics`, `${message}`);
-    assert.deepEqual(sentBy(server.requests), [`put ${made}`, `put ${NOSLASH}/s.ics`]);
-    assert.ok(server.requests.some(r => r.kind === 'multiget' && r.hrefs[0] === new URL(made!).pathname));
-  });
+  for (const query of ['', '?x=1']) {
+    it(`a series split in a calendar whose address has no last slash${query && ', and a query,'} puts the new series inside it, and reads it there`, async () => {
+      const { client, server, store } = noSlashSetup([series()], r => (r.range ? expandedAs(`${NOSLASH}/s.ics`, store[NOSLASH][0], r) : undefined), query);
+      const { value, message } = await outcomeOf(split(client));
+      const made = server.requests.find(r => r.kind === 'put')?.url;
+      assert.equal(made && new URL('.', made).href, `${NOSLASH}/`, `${message}`);
+      assert.equal(made, `${NOSLASH}/${value?.split?.newEventId}.ics`, `${message}`);
+      assert.deepEqual(sentBy(server.requests), [`put ${made}`, `put ${NOSLASH}/s.ics`]);
+      assert.ok(server.requests.some(r => r.kind === 'multiget' && r.hrefs[0] === new URL(made!).pathname));
+    });
+  }
 
   it('a split that cannot end the original removes the new series from where it was stored', async () => {
     const { client, server, store } = noSlashSetup([series()], (r) => {

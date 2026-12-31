@@ -6516,11 +6516,12 @@ function isPathStrictlyInside(container: string[], entry: string[]): boolean {
 }
 
 /**
- * Where a new record goes: `home` is the collection's address with its last slash, without which
- * the file name would take the place of the collection's own, and `url` the record's.
+ * Where a new record goes: `home` is the collection's address with a last slash on its path, without
+ * which the file name would take the place of the collection's own, and `url` the record's. Neither
+ * keeps a query or fragment of the collection's.
  */
 function newRecordAddress(collectionUrl: string, filename: string, base?: string): { home: string; url: string } {
-  const home = collectionUrl.trim().replace(/\/?$/, '/');
+  const home = collectionUrl.trim().replace(/[?#].*$/s, '').replace(/\/?$/, '/');
   return { home, url: new URL(filename, new URL(home, base)).href };
 }
 
