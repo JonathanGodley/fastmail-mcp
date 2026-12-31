@@ -9458,22 +9458,24 @@ const holdsInvitation = (isOwn: IsOwn) => (held: string, written: string, login:
   const texts = (block: string) => ['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(block, name));
   const ownPart = (block: string) => comparisonState([texts(block), [...answersOn(block, isOwn)].map(comparisonState).sort(), quietState(block, login)]);
   const state = (block: string) => comparisonState([timesState(block), ownPart(block), linesState(block, 'RRULE', ruleState(block)), [...new Set(exclusionLines(block).map(occurrenceNameKey))].sort()]);
-  /** Each block by its name and its place among those of that name: two edited ones can share a name, or have none but in an alarm. */
-  const keyed = (data: string) => {
-    const counts = new Map<string, number>();
-    return extractVEventBlocks(readOnSeriesClock(data)).map((block): [string, string] => {
+  const isSame = (is: string, block: string) => state(is) === state(block);
+  /** The edited blocks by name, in their order: two can share a name, or have none but in an alarm. */
+  const editedByName = (blocks: string[]) => {
+    const byName = new Map<string, string[]>();
+    for (const block of blocks.filter(hasRecurrenceId)) {
       const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0];
       const name = line === undefined ? '' : occurrenceNameKey(line);
-      const nth = counts.get(name) ?? 0;
-      counts.set(name, nth + 1);
-      return [`${nth} ${name}`, block];
-    });
+      byName.set(name, [...byName.get(name) ?? [], block]);
+    }
+    return byName;
   };
-  const byKey = new Map(keyed(held).filter(([, block]) => hasRecurrenceId(block)));
-  const series = extractVEventBlocks(held).find(block => !hasRecurrenceId(block));
-  return series !== undefined && keyed(written).every(([key, block]) => {
-    const is = hasRecurrenceId(block) ? byKey.get(key) : series;
-    return is !== undefined ? state(is) === state(block) : saysAsSeries(block, series, ownPart);
+  const [is, sent] = [held, written].map(data => extractVEventBlocks(readOnSeriesClock(data)));
+  const series = is.find(block => !hasRecurrenceId(block));
+  if (series === undefined || !sent.every(block => hasRecurrenceId(block) || isSame(series, block))) return false;
+  const kept = editedByName(is);
+  return [...editedByName(sent)].every(([name, blocks]) => {
+    const now = kept.get(name) ?? [];
+    return now.length <= blocks.length && blocks.every((block, at) => (at < now.length ? isSame(now[at], block) : saysAsSeries(block, series, ownPart)));
   });
 };
 
