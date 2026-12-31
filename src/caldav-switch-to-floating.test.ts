@@ -238,6 +238,27 @@ describe('a whole series put on floating time', () => {
     assert.match(await refusesAll([hours], { start: '2027-01-01T14:00:00', end: '2027-01-01T15:00:00' }), /its repeat rule sets times of day of its own/);
   });
 
+  it('is refused where its rule cannot be stepped and might give one the start an edited occurrence keeps', async () => {
+    const [monthly, name] = ['FREQ=MONTHLY;BYMONTHDAY=1,3,14', at('RECURRENCE-ID', '20270103T130000')];
+    const sydney = series(at('DTSTART', '20270101T130000'), monthly);
+    // On floating time the calendar server places the series' 13:00 on the 14th at 13:00 UTC, which is 22:00 in Tokyo.
+    for (const start of [utc('DTSTART', '20270114T130000'), tokyo('DTSTART', '20270114T220000'), plain('DTSTART', '20270114T130000')]) {
+      assert.match(await refusesAll([sydney, own(name, start)]), /its repeat rule is not one this server can step through, and the edited occurrence of 2027-01-03T13:00:00 has a start of its own, so whether the move would leave it and another occurrence on one start cannot be checked\. Pass recurrenceRule too/, start);
+    }
+    const hours = (rule: string, start: string) => [series(at('DTSTART', '20270101T130000'), rule), own(name, start)];
+    for (const [rule, start] of [['FREQ=DAILY;BYHOUR=13,16', utc('DTSTART', '20270114T160000')], ['FREQ=HOURLY;INTERVAL=5', utc('DTSTART', '20270114T080000')]]) {
+      assert.match(await refusesAll(hours(rule, start)), /cannot be checked/, rule);
+    }
+    // At another time of day, or before the series, no occurrence of it can start with this one.
+    for (const [rule, start] of [[monthly, utc('DTSTART', '20270114T020000')], [monthly, utc('DTSTART', '20261214T130000')], ['FREQ=DAILY;BYHOUR=13,16', utc('DTSTART', '20270114T140000')], ['FREQ=HOURLY;INTERVAL=5', utc('DTSTART', '20270114T083000')]]) {
+      assert.equal((await all(hours(rule, start))).times[1][1], start);
+    }
+    // One in the series' own zone goes on floating time with it, so nothing passes it.
+    assert.equal((await all(hours(monthly, at('DTSTART', '20270120T130000')))).times[1][1], 'DTSTART:20270120T130000');
+    // From UTC to floating the server places the series where it was.
+    assert.equal((await all([series(utc('DTSTART', '20270101T130000'), monthly), own(utc('RECURRENCE-ID', '20270103T130000'), tokyo('DTSTART', '20270114T220000'))])).times.length, 2);
+  });
+
   it('leaves an all-day occurrence as stored under a name that follows (M37, M44)', async () => {
     const stored = [series(at('DTSTART', '20270107T130000'), 'FREQ=WEEKLY'), own(at('RECURRENCE-ID', '20270121T130000'), 'DTSTART;VALUE=DATE:20270121', 'DURATION:P1D')];
     for (const [fields, clock] of [[{}, 'T130000'], [{ start: '2027-01-07T15:00:00', end: '2027-01-07T16:00:00' }, 'T150000']] as const) {

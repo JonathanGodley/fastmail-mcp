@@ -2541,6 +2541,22 @@ function momentsShownAt(clock: number, zone: string): number[] {
 }
 
 /**
+ * Whether a rule this server cannot step might give an occurrence of `master`, a series on floating time, at `ms`:
+ * not before its start, nor at a time of day that is neither the start's nor one the rule sets.
+ */
+function mayStartAt(master: string, ms: number): boolean {
+  const own = expandedStart(master, true);
+  if (own === undefined || ms < expandedMs(own)) return own === undefined;
+  const rule = parseICalValue(master, 'RRULE') ?? '';
+  const part = (name: string) => new RegExp(`(?:^|;) *${name}=([^;]*)`, 'i').exec(rule)?.[1].trim().toUpperCase();
+  const repeated = ['HOURLY', 'MINUTELY', 'SECONDLY'].indexOf(part('FREQ') ?? '');
+  const timeOf = (at: number) => new Date(at).toISOString().slice(11, 19).split(':').map(Number);
+  const [asked, given] = [ms, expandedMs(own)].map(timeOf);
+  return ['BYHOUR', 'BYMINUTE', 'BYSECOND'].every((name, unit) => (
+    part(name)?.split(',').map(Number).includes(asked[unit]) ?? (unit <= repeated || asked[unit] === given[unit])));
+}
+
+/**
  * How many starts have more than one occurrence, as a listing shows them. Where one of two is on
  * floating time and the other is not, they start together where their clocks do (`sharesClock`);
  * any other two do at one moment. An occurrence the rule is too far on to be stepped to is not counted.
@@ -2583,8 +2599,13 @@ function countSharedStarts(before: string[], after: string[], by: 'move' | 'rule
   const nameOf = (block: string) => { const key = placedKey(parseAllICalProperties(block, 'RECURRENCE-ID')[0]); return key && expandedMs(key); };
   const names = after.map(block => (hasRecurrenceId(block) ? nameOf(block) : undefined));
   const isCopied = ({ at }: HiddenStart) => names.indexOf(names[at]) !== names.lastIndexOf(names[at]);
-  // One the rule cannot be stepped to stays unchecked, and is not refused where nothing moves.
-  const isUnstepped = ({ start, why }: HiddenStart) => movesNone && why === 'unchecked' && start !== undefined;
+  const [wasMaster, master] = [before, after].map(blocks => blocks.find(block => !hasRecurrenceId(block))!);
+  // The calendar server places a clock with no zone as if it were UTC, so a series that leaves a named zone passes the starts kept as stored.
+  const leavesZone = isInNamedZone(wasMaster);
+  const isKept = (at: number) => startLineOf(before[at]) === startLineOf(after[at]);
+  // One the rule cannot be stepped to stays unchecked, and is not refused where nothing moves that could meet it.
+  const isUnstepped = ({ at, start, why }: HiddenStart) => movesNone && why === 'unchecked' && start !== undefined
+    && !(leavesZone && isKept(at) && mayStartAt(master, start));
   const hidden = all.find(entry => (entry.why === 'unchecked' && !isUnstepped(entry)) || isCopied(entry));
   const startsWhere = (at: number) => {
     const [was, is] = [before[at], after[at]].map(block => shownStart(withItsDates(block), configuredZone));

@@ -510,7 +510,7 @@ A write that raises the number stamps every block with its own time (`DTSTAMP` a
 
 The change is refused where that cannot be worked out:
 
-- The rule is one create could not make and an edited occurrence has a start of its own, unless the call passes a `recurrenceRule` too. A series that only [loses its time zone](#taking-a-series-off-its-time-zone) is changed all the same, and the response then says nothing of shared starts.
+- The rule is one create could not make and an edited occurrence has a start of its own, unless the call passes a `recurrenceRule` too. A series that only [loses its time zone](#taking-a-series-off-its-time-zone) is refused only where such an occurrence keeps a start at which, once the series is on floating time, the rule might give another: not before the series starts, and at the series' clock time or one the rule sets, read in UTC. Otherwise it is changed, and the response says nothing of shared starts.
 - That start is in a time zone this server cannot resolve, or is too far on for the rule to be stepped to it. The error says to give that occurrence another start in Fastmail first.
 - The record holds two edited copies of one occurrence and the calendar server would not show both.
 - Two edited occurrences would have taken each other's starts, so that the calendar server would not list both.
