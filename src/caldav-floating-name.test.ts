@@ -18,13 +18,16 @@ const SERIES = vevent(at('DTSTART', '20130204T130000'), at('DTEND', '20130204T14
 const EDITED = vevent('RECURRENCE-ID:20130206T130000', at('DTSTART', '20130206T150000'), at('DTEND', '20130206T160000'), 'SUMMARY:Offsite', 'SEQUENCE:0');
 const NAMED = '2013-02-06T13:00:00';
 
+/** What the server lists of `data` from one moment to another. */
+type Shows = (data: string, from: number, to: number) => string[][];
+const on = (days: string[]): Shows => (data, from, to) => expand(data, days, from, to);
 /** A server over one record, read through the calendar library; a write lands in it as `stores` gives it. */
-function serve(blocks: string[][] = [SERIES, EDITED], status = 204, stores = (data: string) => data, days = DAYS) {
+function serve(blocks: string[][] = [SERIES, EDITED], status = 204, stores = (data: string) => data, shows = on(DAYS)) {
   const held = { href: EVENT_URL, data: record(blocks), etag: '"v0"' };
   const objects = [held];
   const server = makeFakeCalDAVServer({ [CAL_URL]: objects }, ({ expand: isExpanded, range }) => {
     if (!isExpanded) return undefined;
-    const shown = objects.length === 0 ? [] : expand(held.data, days, ...range!);
+    const shown = objects.length === 0 ? [] : shows(held.data, ...range!);
     const data = ['BEGIN:VCALENDAR', 'VERSION:2.0', ...shown.flat(), 'END:VCALENDAR'].join('\r\n');
     return { body: multistatus(shown.length === 0 ? '' : resp(new URL(EVENT_URL).pathname, etagProp(held.etag) + dataProp(data))) };
   });
@@ -218,7 +221,7 @@ describe('a change of an occurrence that starts at midnight', () => {
   const edited = vevent(`RECURRENCE-ID:${days[1]}`, at('DTSTART', days[1]), 'DURATION:PT1H', 'SUMMARY:Offsite', 'SEQUENCE:0');
 
   it('is confirmed where the server stores its name with no time zone', async () => {
-    const { client, writes } = serve([nightly, edited], 204, withoutNameZones, days);
+    const { client, writes } = serve([nightly, edited], 204, withoutNameZones, on(days));
     const result = await client.updateCalendarEvent(UID, { occurrence: '2013-10-25T00:00:00', title: 'New' });
     assert.deepEqual([writes.length, result.unconfirmed], [1, undefined]);
   });
@@ -262,4 +265,74 @@ describe('an occurrence named with no time zone, in a record with a name or a st
     const fault = SERIES.map(line => line.replace(/^DTSTART;/, 'DTSTART;X-NOTE=a"b";'));
     await assert.doesNotReject(listed(serve([fault, EDITED]), '2013-02-06'));
   });
+});
+
+describe('a name that is not one with no time zone at the series\' clock', () => {
+  const named = (line: string) => EDITED.map(own => (own.startsWith('RECURRENCE-ID') ? line : own));
+  const retitle = update({ occurrence: '2013-02-11T13:00:00', title: 'New' });
+
+  it('is not read by its digits where it has another zone', async () => {
+    assert.equal((await listed(serve([SERIES, named('RECURRENCE-ID;TZID=Asia/Tokyo:20130206T130000')]), '2013-02-06')).length, 2);
+  });
+
+  it('is refused with a parameter that cannot be read, which could hide a zone', async () => {
+    const { client, writes } = serve([SERIES, named('RECURRENCE-ID;X-NOTE=a"b":20130206T130000')]);
+    await assert.rejects(retitle(client), /which occurrence an edited occurrence.* replaces cannot be read/);
+    assert.equal(writes.length, 0);
+  });
+
+  it('is refused where it is for every later occurrence too', async () => {
+    const { client, writes } = serve([SERIES, named('RECURRENCE-ID;RANGE=THISANDFUTURE:20130206T130000')]);
+    await assert.rejects(retitle(client), /an edited occurrence applies to a range of occurrences/);
+    assert.equal(writes.length, 0);
+  });
+});
+
+describe('an occurrence named with no time zone, where the series\' clock is that of UTC', () => {
+  const inZone = (zone: string, ...blocks: string[][]) => blocks.map(block => block.map(line => line.replace(`TZID=${SYDNEY}`, `TZID=${zone}`)));
+  const under = async <T>(zone: string, call: () => Promise<T>) => {
+    setDefaultTimezone(zone);
+    try { return await call(); } finally { setDefaultTimezone(SYDNEY); }
+  };
+
+  it('is not read in a series stored in UTC', async () => {
+    await under('UTC', async () => {
+      const { client, writes } = serve(inZone('UTC', SERIES, EDITED));
+      await assert.rejects(client.getCalendarEventById(UID, NAMED), /which occurrence an edited occurrence "20130206T130000" replaces cannot be read/);
+      assert.equal(writes.length, 0);
+    });
+  });
+
+  it('is read in London in winter, also where another starts at the moment it names', async () => {
+    const early = vevent(at('RECURRENCE-ID', '20130209T130000'), at('DTSTART', '20130206T130000'), 'DURATION:PT1H', 'SUMMARY:Other', 'SEQUENCE:0');
+    await under('Europe/London', async () => {
+      const [stored, twin] = await Promise.all([EDITED, TWIN].map(async (block) => {
+        const server = serve(inZone('Europe/London', SERIES, block, early));
+        const { event } = await server.client.getCalendarEventById(UID, NAMED);
+        return [event.title, event.start, await listed(server, '2013-02-01', '2013-02-20')];
+      }));
+      assert.equal(stored[0], 'Offsite');
+      assert.deepEqual(stored, twin);
+    });
+  });
+
+  it('has the rows of one named in the zone, also where the series\' own is listed beside it', async () => {
+    const own = vevent('RECURRENCE-ID:20130206T130000Z', 'DTSTART:20130206T130000Z', 'DTEND:20130206T140000Z', 'SUMMARY:Planning');
+    const both: Shows = (...asked) => [own, ...on(DAYS)(...asked)];
+    await under('Europe/London', async () => {
+      const [stored, twin] = await Promise.all([EDITED, TWIN].map(block => listed(serve(inZone('Europe/London', SERIES, block), 204, undefined, both), '2013-02-06')));
+      assert.equal(stored.length, 2);
+      assert.deepEqual(stored, twin);
+    });
+  });
+});
+
+it('a record with no such name is listed where an event in it has no dates', async () => {
+  const undated = vevent('SUMMARY:Undated');
+  assert.deepEqual(await listed(serve([undated], 204, undefined, () => [undated]), '2013-02-06'), [[undefined, undefined, 'Undated', undefined]]);
+});
+
+it('a delete from one occurrence on that is confirmed says nothing of a failure', async () => {
+  const { from } = await serve().client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: NAMED });
+  assert.deepEqual([from !== undefined, 'failure' in from!], [true, false]);
 });
