@@ -296,9 +296,9 @@ Two questions are asked of an address, and they are answered differently:
   the read by url. `isAnswerFor` allows another spelling: it compares segment by segment after
   decoding. A segment that does not decode equals only itself as written. A
   query or user name the answer carries, and the address asked for did not, makes another address,
-  since a write would send it; a query the caller passed may be answered without it. In the
-  event tools an answer at the address as asked, whole or not, is the only one that can be it; where
-  none is, and the answers are at several other spellings, none of them is it.
+  since a write would send it; a query the caller passed may be answered without it. An
+  answer at the address as asked, whole or not, is the only one that can be it; where none is, and
+  the answers are at several other spellings, none of them is it, and the task tools refuse the call.
 - **Are these two answers one record?** Only where their addresses are equal as the server wrote them
   (`writtenAddress`), whether one read or two gave them. A server can hold a record at each of two
   spellings, and treating them as one would write to whichever was met first. So a read by id takes

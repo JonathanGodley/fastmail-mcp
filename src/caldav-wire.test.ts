@@ -1116,18 +1116,133 @@ describe('the task calls on the wire (#197)', () => {
   /** A task in the form these tools write, which they can therefore change. */
   const editableTask = (uid: string) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO', `UID:${uid}`, 'SUMMARY:Task', 'STATUS:NEEDS-ACTION', 'END:VTODO', 'END:VCALENDAR'].join('\r\n');
 
-  for (const [what, write] of [
-    ['delete', (client: CalDAVCalendarClient) => deleteTaskTool({ taskId: 'a1' }, client)],
-    ['complete', (client: CalDAVCalendarClient) => completeTaskTool({ taskId: 'a1' }, client)],
-    ['update', (client: CalDAVCalendarClient) => updateTaskTool({ taskId: 'a1', title: 'New' }, client)],
-  ] as const) {
+  const taskWrites = [
+    ['delete', 'delete', (client: CalDAVCalendarClient, taskId: string) => deleteTaskTool({ taskId }, client)],
+    ['complete', 'put', (client: CalDAVCalendarClient, taskId: string) => completeTaskTool({ taskId }, client)],
+    ['update', 'put', (client: CalDAVCalendarClient, taskId: string) => updateTaskTool({ taskId, title: 'New' }, client)],
+  ] as const;
+
+  const stored = (href: string, data = editableTask('a1')): FakeResource => ({ href, data, etag: '"t1"' });
+  const answerOf = (...records: FakeResource[]) => ({ body: multistatus(records.map(({ href, data, etag }) =>
+    resp(new URL(href).pathname, (etag === undefined ? '' : etagProp(etag)) + dataProp(data))).join('')) });
+  const [plain, encoded] = [stored(`${REMINDERS}t@fm`, editableTask('p1')), stored(`${REMINDERS}t%40fm`, editableTask('n1'))];
+
+  /** A server that holds `held` in Reminders and answers every read by url with `answered`, in that order. */
+  function answeringUrlWith(answered: FakeResource[], held = answered) {
+    const setup = taskSetup(r => (r.kind === 'multiget' ? answerOf(...answered) : undefined));
+    setup.store[REMINDERS] = [...held];
+    return setup;
+  }
+
+  const SUB = `${REMINDERS}sub/`;
+  /** Task lists one inside the other, the inner holding `held`; `answers` is what each answers a read by url with. */
+  function nestedSetup(listed: string[], held: FakeResource[], answers: Record<string, FakeOverride>) {
+    const setup = taskSetup(r => (r.kind === 'multiget' ? answers[r.url] : undefined));
+    setup.home.collections = listed.map(href => ({ href, displayName: href === SUB ? 'Sub' : 'Reminders', components: ['VTODO'] }));
+    // A write goes to the store of the innermost folder.
+    setup.store[SUB] = [...held];
+    return setup;
+  }
+  const NESTED_ORDERS = [[REMINDERS, SUB], [SUB, REMINDERS]];
+
+  for (const [what, verb, write] of taskWrites) {
+    it(`${what} by url reaches the task at the url as passed, where the server answers with one at another spelling too`, async () => {
+      const outcomes: unknown[] = [];
+      const wanted: unknown[] = [];
+      for (const [asked, other] of [[plain, encoded], [encoded, plain]]) {
+        for (const answered of [[other, asked], [asked, other]]) {
+          const { client, server, store } = answeringUrlWith(answered);
+          const { message } = await outcomeOf(write(client, asked.href));
+          const cell = { asked: asked.href, answeredFirst: answered[0].href };
+          outcomes.push({ ...cell, message, sent: sent(server.requests), other: store[REMINDERS].find(o => o.href === other.href) });
+          wanted.push({ ...cell, message: undefined, sent: [`${verb} ${asked.href}`], other });
+        }
+      }
+      assert.deepEqual(outcomes, wanted);
+    });
+
+    it(`${what} by url is refused where the server answers at several other spellings, and the url is not looked up as an id`, async () => {
+      // One of the two addresses is answered twice.
+      const { client, server } = answeringUrlWith([plain, encoded, encoded], [plain, encoded]);
+      const { message } = await outcomeOf(write(client, `${REMINDERS}%74@fm`));
+      assert.deepEqual(sent(server.requests), []);
+      assert.equal(server.requests.at(-1)!.kind, 'multiget', 'no query after the read');
+      assert.equal(message, 'Error: The server answered the read of the url passed as taskId with tasks or other records at 2 addresses, none of them the address as it was passed, '
+        + 'so nothing was changed. Try the call again with the task\'s url spelled as list_tasks gives it; a failure that persists is the server, not this request.');
+    });
+
+    it(`${what} by the url of an event writes nothing to a task answered at another spelling`, async () => {
+      const event = stored(encoded.href, ical('e@fm'));
+      for (const answered of [[plain, event], [event, plain]]) {
+        const { client, server } = answeringUrlWith(answered);
+        const { message } = await outcomeOf(write(client, encoded.href));
+        assert.deepEqual(sent(server.requests), []);
+        assert.match(`${message}`, /^InvalidInputError: Task not found/);
+      }
+    });
+
+    it(`${what} by a url inside nested lists reaches the task at the url as passed, whichever list answers with it`, async () => {
+      const [asked, other] = [stored(`${SUB}t%40fm`), stored(`${SUB}t@fm`)];
+      for (const listed of NESTED_ORDERS) {
+        const { client, server } = nestedSetup(listed, [asked, other], { [listed[0]]: answerOf(other), [listed[1]]: answerOf(asked) });
+        const { message } = await outcomeOf(write(client, asked.href));
+        assert.deepEqual([message, sent(server.requests)], [undefined, [`${verb} ${asked.href}`]]);
+      }
+    });
+
+    it(`${what} by the url of an event inside nested lists writes nothing to a task the other list answers with`, async () => {
+      const [event, other] = [stored(`${SUB}t%40fm`, ical('e@fm')), stored(`${SUB}t@fm`)];
+      for (const listed of NESTED_ORDERS) {
+        const { client, server } = nestedSetup(listed, [event, other], { [REMINDERS]: answerOf(event), [SUB]: answerOf(other) });
+        const { message } = await outcomeOf(write(client, event.href));
+        assert.deepEqual(sent(server.requests), []);
+        assert.match(`${message}`, /^InvalidInputError: Task not found/);
+      }
+    });
+
+    it(`${what} is refused where the task at the url as passed came without its version, though one at another spelling is whole`, async () => {
+      const { client, server } = answeringUrlWith([plain, { ...encoded, etag: undefined }]);
+      const { message } = await outcomeOf(write(client, encoded.href));
+      assert.deepEqual(sent(server.requests), []);
+      assert.ok(message?.startsWith(`Error: The task at "${encoded.href}" was read without the version`), message);
+    });
+  }
+
+  it('a url inside nested lists fails where the read of either does, though the other has the task', async () => {
+    const asked = stored(`${SUB}t@fm`);
+    for (const [first, second] of NESTED_ORDERS) {
+      const { client, server } = nestedSetup([first, second], [asked], { [first]: answerOf(asked), [second]: { status: 503, body: 'down' } });
+      await assert.rejects(deleteTaskTool({ taskId: asked.href }, client), /503/);
+      assert.deepEqual(sent(server.requests), []);
+    }
+  });
+
+  it('a url passed with a fragment is the address without it', async () => {
+    const { client, server } = answeringUrlWith([plain, encoded]);
+    const { message } = await outcomeOf(deleteTaskTool({ taskId: `${encoded.href}#x` }, client));
+    assert.deepEqual([message, sent(server.requests)], [undefined, [`delete ${encoded.href}`]]);
+  });
+
+  it('an event the server names in answer to a query for tasks is not listed', async () => {
+    const named = ['t.ics', 'e.ics'].map(name => resp(new URL(`${REMINDERS}${name}`).pathname, etagProp('"1"'))).join('');
+    const { client } = taskSetup(r => (r.kind === 'query' ? { body: multistatus(named) } : undefined));
+    assert.deepEqual((await client.readTasks()).tasks.map(({ url }) => url), [`${REMINDERS}t.ics`]);
+  });
+
+  it('a task is found at an address the server answers for twice, with an event first', async () => {
+    const { client } = answeringUrlWith([stored(plain.href, ical('e@fm')), plain]);
+    const { value, message } = await outcomeOf(client.findTask(plain.href));
+    assert.deepEqual([message, value?.task.data], [undefined, plain.data]);
+  });
+
+  for (const [what, , write] of taskWrites) {
     it(`a task read by id and answered at another spelling of the address its query named fails the read, and ${what} writes nothing`, async () => {
       const [own, victim] = [['t@fm', 'a1'], ['t%40fm', 'v1']].map(([name, uid]) =>
         ({ href: `${REMINDERS}${name}`, data: editableTask(uid), etag: '"t1"' }));
       const { client, server, store } = taskSetup(r => (r.kind === 'multiget'
         ? { body: multistatus(resp(new URL(victim.href).pathname, etagProp('"t1"') + dataProp(own.data))) } : undefined));
       store[REMINDERS] = [own, victim];
-      const { message } = await outcomeOf(write(client));
+      const { message } = await outcomeOf(write(client, 'a1'));
       assert.deepEqual(sent(server.requests), [], `${message}`);
       assert.match(`${message}`, /with an address it was not asked for, so nothing was changed/);
       assert.deepEqual(store[REMINDERS], [own, victim]);

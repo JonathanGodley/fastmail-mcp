@@ -8162,9 +8162,9 @@ function taskReadError(err: unknown, list: DAVCalendar): unknown {
 }
 
 /**
- * EVERY read of stored tasks: those one list answers with. A write goes to the address a record
- * came under, so a record from any address but those asked for, or outside the list, fails the
- * read. A url with nothing at it gives none, and a record that holds an event and no task is left out.
+ * EVERY read of stored tasks: the records one list answers with, those that `isTaskRecord` leaves
+ * out included. A write goes to the address a record came under, so a record from any address but
+ * those asked for, or outside the list, fails the read. A url with nothing at it gives none.
  */
 async function readTaskRecords(client: DAVClient, list: DAVCalendar, options: { objectUrls: string[] } | { filters: CalendarQueryFilters }): Promise<TaskRecord[]> {
   let read: AskedRead;
@@ -8181,8 +8181,11 @@ async function readTaskRecords(client: DAVClient, list: DAVCalendar, options: { 
       + 'so nothing was changed. Try the call again, with any task\'s url spelled as list_tasks gives it.',
     );
   }
-  return objects.map(obj => asTaskRecord(list, obj)).filter(({ data }) => countBlocks(data, 'VTODO') > 0 || countBlocks(data, 'VEVENT') === 0);
+  return objects.map(obj => asTaskRecord(list, obj));
 }
+
+/** False only for a record that holds an event and no task. */
+const isTaskRecord = ({ data }: TaskRecord) => countBlocks(data, 'VTODO') > 0 || countBlocks(data, 'VEVENT') === 0;
 
 const quotedTask = ({ url }: TaskRecord) => `The task at "${echoCallerText(url, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}"`;
 
@@ -10833,14 +10836,14 @@ export class CalDAVCalendarClient {
   }
 
   private async queryTasks(client: DAVClient, lists: DAVCalendar[], filters: CalendarQueryFilters): Promise<TaskRecord[]> {
-    return (await Promise.all(lists.map(list => readTaskRecords(client, list, { filters })))).flat();
+    return (await Promise.all(lists.map(list => readTaskRecords(client, list, { filters })))).flat().filter(isTaskRecord);
   }
 
   /**
    * The one task `taskId` is the url or the id of, looked for in every task list. A url is tried
    * first and beats an id spelled like it. Throws an `InvalidInputError` for none, and for an id
-   * that several tasks have. One that came without its data or version is still given, and the
-   * writes refuse it.
+   * that several tasks have, and as `taskAtUrl` does. One that came without its data or version
+   * is still given, and the writes refuse it.
    */
   async findTask(taskId: unknown): Promise<{ task: TaskRecord; brokenCollections?: BrokenCollections }> {
     const hint = 'pass a task\'s id or url from list_tasks';
@@ -10869,13 +10872,25 @@ export class CalDAVCalendarClient {
     return { task: found[0], ...broken };
   }
 
-  /** The task a url inside a task list addresses; undefined for any other text and where no task is there. */
+  /**
+   * The task a url inside a task list addresses; undefined for any other text and where no task is
+   * there. The address is chosen over the answers of every list the url is inside, events included:
+   * the only one answered, else the url as passed. Throws where several are answered and none is that.
+   */
   private async taskAtUrl(client: DAVClient, text: string, lists: DAVCalendar[]): Promise<TaskRecord | undefined> {
-    for (const { calendar: list, objectUrl } of resolveEventUrlTargets(text, lists)) {
-      const [task] = await readTaskRecords(client, list, { objectUrls: [objectUrl] });
-      if (task) return task;
+    const targets = resolveEventUrlTargets(text, lists);
+    if (targets.length === 0) return undefined;
+    const answers = (await Promise.all(targets.map(({ calendar, objectUrl }) => readTaskRecords(client, calendar, { objectUrls: [objectUrl] })))).flat();
+    const addresses = new Set(answers.map(({ url }) => writtenAddress(url)));
+    // Every target has the same url.
+    const passed = writtenAddress(targets[0].objectUrl);
+    if (addresses.size > 1 && !addresses.has(passed)) {
+      throw new Error(
+        `The server answered the read of the url passed as taskId with tasks or other records at ${addresses.size} addresses, none of them the address as it was passed, `
+        + 'so nothing was changed. Try the call again with the task\'s url spelled as list_tasks gives it; a failure that persists is the server, not this request.',
+      );
     }
-    return undefined;
+    return answers.find(answer => (addresses.size === 1 || writtenAddress(answer.url) === passed) && isTaskRecord(answer));
   }
 
   /** `uid` is the id in `data`. */

@@ -382,6 +382,7 @@ describe('what the task calls say (#197)', () => {
       clientOver([], [], { account: { ...ACCOUNT, homeUrl: undefined } }).client.createTaskList('Garden'),
       client.findTask(''), client.findTask(5), client.findTask('a\u0001'), client.findTask('nope'),
       clientOver([REMINDERS, twin], [stored(REMINDERS, 'a'), stored(twin, 'a')]).client.findTask('a'),
+      clientOver([REMINDERS], [], { fetchCalendarObjects: async () => [stored(REMINDERS, 't~1'), stored(REMINDERS, 't%7E1')] }).client.findTask(`${REMINDERS.url}%74~1.ics`),
       client.replaceTask({ ...TASK, version: undefined }, ''), client.deleteTask({ ...TASK, data: undefined }),
     ];
     const texts = await Promise.all(refusals.map(said));
