@@ -9857,17 +9857,16 @@ export interface RespondToCalendarEventResult {
 
 const asList = (value: unknown): any[] => (Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]);
 
-/** An href as compared with the collection's url: resolved against it, decoded, trailing slash dropped. */
+/**
+ * An href as compared with the collection's url: resolved against it, each path segment decoded on
+ * its own, for the reasons at `collectionPathSegments`, and trailing slashes dropped. An empty
+ * segment inside the path counts.
+ */
 function collectionHrefKey(href: string, collectionUrl: string): string {
   const base = resolveCollectionUrl(collectionUrl, CALDAV_URL_MATCH_BASE)?.href ?? CALDAV_URL_MATCH_BASE;
   const url = resolveCollectionUrl(href, base);
   if (url === undefined) return href;
-  let path = url.pathname;
-  try {
-    path = decodeURIComponent(path);
-  } catch {
-    // compared as written
-  }
+  const path = url.pathname.split('/').map(segment => collectionPathSegments(segment)[0] ?? '').join('/');
   return `${url.origin}${path.replace(/\/+$/, '')}`;
 }
 

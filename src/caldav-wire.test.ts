@@ -1864,3 +1864,39 @@ describe('a new event goes inside its calendar (#347)', () => {
     assert.deepEqual(store[NOSLASH], [series()]);
   });
 });
+
+describe('a calendar\'s own address set is read from the answer at its own address (#359)', () => {
+  const addressSetAt = (path: string, address: string) =>
+    resp(`${new URL(HOME).pathname}${path}`, `<c:calendar-user-address-set><d:href>mailto:${address}</d:href></c:calendar-user-address-set>`);
+  /** The one calendar, at `path`; every read of its properties, discovery's included, is answered with `answers`. */
+  const calendarAt = (path: string, answers: string[], records: FakeResource[] = []) =>
+    homeSetup({ [`${HOME}${path}`]: records }, [[`${HOME}${path}`, 'Own']], ({ kind, url }) =>
+      (kind === 'propfind' && url !== HOME ? { body: multistatus(answers.join('')) } : undefined));
+
+  it('an event with a guest is deleted from a calendar at c%FF/me%40x/ answered as c%FF/me@x/', async () => {
+    const event: FakeResource = { href: `${HOME}c%FF/me%40x/e.ics`, etag: '"e1"', data: ical('e@fm', 'Lunch',
+      ['ORGANIZER:mailto:me@example.com', 'ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:guest@example.com']) };
+    const { client, server } = calendarAt('c%FF/me%40x/', [addressSetAt('c%FF/me@x/', 'me@example.com')], [event]);
+    const { message } = await outcomeOf(client.deleteCalendarEvent('e@fm'));
+    assert.deepEqual({ message, sent: sentBy(server.requests) }, { message: undefined, sent: [`delete ${event.href}`] });
+  });
+
+  const [me, other, guest] = ['me@example.com', 'other@example.com', 'guest@example.com'].map(email => ({ email }));
+  const lookAlikes = [['c%FF/', 'c%25FF/'], ['c%2Fd/', 'c/d/'], ['c%2F/', 'c/'], ['c//d/', 'c/d/']];
+  for (const [own, lookAlike] of lookAlikes.flatMap(([a, b]) => [[a, b], [b, a]])) {
+    // The guests a create would write leave out the addresses it reads as this account's.
+    const guestsOf = (answers: string[]) => outcomeOf(calendarAt(own, answers).client.planCalendarCreate('Own', [me, other, guest]));
+
+    it(`a set answered only at ${lookAlike} is not that of the calendar at ${own}`, async () => {
+      assert.deepEqual(await guestsOf([addressSetAt(lookAlike, other.email)]), {
+        value: undefined,
+        message: 'Error: Cannot create: this server could not read this account\'s calendar addresses, '
+          + 'so it cannot tell whether the CalDAV login is one of them. Nothing was changed. Retry the call.',
+      });
+    });
+
+    it(`the calendar at ${own} keeps its own set beside one answered at ${lookAlike}`, async () => {
+      assert.deepEqual(await guestsOf([addressSetAt(lookAlike, other.email), addressSetAt(own, me.email)]), { value: [other, guest], message: undefined });
+    });
+  }
+});
