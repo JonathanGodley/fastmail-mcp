@@ -10000,6 +10000,21 @@ describe('VTIMEZONE embedding (#166)', () => {
       assert.ok(block.includes('TZUNTIL:20261003T140000Z'), block);
     });
 
+    it('covers the date an edited occurrence replaces where that block has neither a start nor an end', () => {
+      const data = [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT',
+        'UID:no-start@fm', 'DTSTAMP:20260301T000000Z',
+        'DTSTART;TZID=Australia/Sydney:20261001T090000', 'DTEND;TZID=Australia/Sydney:20261001T100000',
+        'END:VEVENT', 'BEGIN:VEVENT',
+        'UID:no-start@fm', 'DTSTAMP:20260301T000000Z',
+        'RECURRENCE-ID;TZID=Australia/Sydney:20261008T090000', 'SUMMARY:No start',
+        'END:VEVENT', 'END:VCALENDAR',
+      ].join('\r\n');
+      let result = '';
+      assert.doesNotThrow(() => { result = regenerateVTimezones(data, '\r\n'); });
+      assert.ok(result.includes('TZUNTIL:20261007T220000Z'), result);
+    });
+
     it('takes the span end from DTEND when a VEVENT stores both DTEND and DURATION', () => {
       const data = [
         'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT',

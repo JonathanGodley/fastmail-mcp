@@ -6366,7 +6366,7 @@ function veventZoneInstants(vevent: string, startLabel: string): number[] {
   if (recurrenceIdLine) labeled.push({ label: 'the date an edited occurrence replaces', frame: describeDateProperty(recurrenceIdLine) });
   const instants = collectZoneInstants(labeled);
 
-  if (!endLine && startFrame && startFrame.frame === 'zoned' && startFrame.tzid && isUsableTimezone(startFrame.tzid)) {
+  if (!endLine && startFrame?.frame === 'zoned' && startFrame.tzid && isUsableTimezone(startFrame.tzid)) {
     const durationLine = parseAllICalProperties(vevent, 'DURATION')[0];
     if (durationLine) {
       const colonIdx = findValueBoundary(durationLine);
@@ -6783,6 +6783,17 @@ export function unshownReason(value: string, limit?: number) {
   const clean = echoCallerText(value, Infinity);
   if (echoCallerText(value, limit) !== clean) return 'is longer than an error message shows';
   return clean === value ? undefined : 'holds a character an error message does not show';
+}
+
+/**
+ * An event's id or url quoted in a result, with a note after it where `describeUntrustedAt` does not
+ * show the value whole (#368). `read` names where to get it.
+ */
+function quotedHandle(what: 'id' | 'url', value: string, limit: number, read = ''): string {
+  const shown = describeUntrustedAt(value, limit);
+  if (shown === value) return `"${shown}"`;
+  const reason = shown === describeUntrustedAt(value, Infinity) ? 'holds a character a result does not show' : 'is longer than a result shows';
+  return `"${shown}" (not whole: the ${what} ${reason}${read})`;
 }
 
 /** What a message that lists values to choose from adds where one of `listed` is not shown whole; '' where all are. */
@@ -10251,7 +10262,7 @@ export function updateCalendarEventContent(
   result: UpdateCalendarEventResult,
   brokenNote: string,
 ): Array<{ type: 'text'; text: string }> {
-  const text = `${result.unconfirmed?.failure ?? (result.unchanged ? `Nothing was written: ${describeNoChange(result.unchanged)}.` : 'Calendar event updated.')} Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}"${describeUpdateCalendarEventResult(result)}${brokenNote}`;
+  const text = `${result.unconfirmed?.failure ?? (result.unchanged ? `Nothing was written: ${describeNoChange(result.unchanged)}.` : 'Calendar event updated.')} Event ID: ${quotedHandle('id', result.eventId, CALENDAR_UID_ECHO_LIMIT, '; get_calendar_event with the eventId passed here returns it as `id`')}${describeUpdateCalendarEventResult(result)}${brokenNote}`;
   const removed = result.reminders?.removed ?? [];
   const before = result.unconfirmed ?? result.stoppedRepeating;
   const extra = {
@@ -10273,7 +10284,7 @@ export function deleteCalendarEventContent(
   result: DeleteCalendarEventResult,
   brokenNote: string,
 ): Array<{ type: 'text'; text: string }> {
-  const ids = `Event ID: "${describeUntrustedAt(result.eventId, CALENDAR_UID_ECHO_LIMIT)}", resource url: "${describeUntrustedAt(result.url, CALENDAR_URL_ECHO_LIMIT)}"`;
+  const ids = `Event ID: ${quotedHandle('id', result.eventId, CALENDAR_UID_ECHO_LIMIT)}, resource url: ${quotedHandle('url', result.url, CALENDAR_URL_ECHO_LIMIT)}`;
   const scheduling = describeScheduling(result.scheduling);
   const mail = scheduling && ` ${scheduling}`;
   if (result.series) {

@@ -107,6 +107,15 @@ const CALLS: Array<[string, Call]> = [
   ['a delete from the one after it on', client => client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: NEXT })],
 ];
 
+/** `settledBody`, with the stamp a reply writes on its attendee line settled too: two calls can fall either side of a second (#369). */
+const settled = (body: string) => settledBody(body).map(line => line.replace(/;X-DTSTAMP=\d{8}T\d{6}Z/g, ';X-DTSTAMP=now'));
+
+it('two bodies whose reply stamps are a second apart compare equal', () => {
+  const [sent, secondLater] = ['20261231T170706Z', '20261231T170707Z'].map(stamp =>
+    settled(record([inserted(SERIES, `ATTENDEE;PARTSTAT=DECLINED;X-DTSTAMP=${stamp}:mailto:${LOGIN}`)])));
+  assert.deepEqual(sent, secondLater);
+});
+
 describe('a call on a series with an occurrence named with no time zone', () => {
   const GUESTS = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com'];
   const INVITED = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
@@ -116,7 +125,7 @@ describe('a call on a series with an occurrence named with no time zone', () => 
     const before = record(blocks);
     // The record handed back is the one the server held.
     const told = JSON.stringify(result, (key, value) => (key === 'previousICalendar' ? value.trimEnd() === before || value : value)).replace(/\d{10,}-[a-z0-9]+@fastmail-mcp/g, 'NEW');
-    return { told, written: server.writes.map(settledBody), listed: await listed(server, '2013-02-01', '2013-02-20') };
+    return { told, written: server.writes.map(settled), listed: await listed(server, '2013-02-01', '2013-02-20') };
   };
 
   for (const [who, people] of [['with no guests', []], ['with guests', GUESTS], ['someone else organises', INVITED]] as Array<[string, string[]]>) {
