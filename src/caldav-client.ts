@@ -8524,7 +8524,7 @@ function withClocksKept(fields: UpdateEventFields, block: string, utcZone = 'UTC
   const endLine = parseAllICalProperties(block, 'DTEND')[0];
   const kept = { start: clockOf(startLineOf(block), 'start'), ...(endLine === undefined ? {} : { end: clockOf(endLine, 'end') }) };
   // One stored with no length keeps having none.
-  if (kept.end !== undefined && (kept.end < kept.start || (kept.end === kept.start && (blockTimes(block)?.lengthMs ?? 0) !== 0))) {
+  if (kept.end !== undefined && (kept.end < kept.start || (kept.end === kept.start && blockTimes(block)?.lengthMs !== 0))) {
     throw refuse(`the clock times it would keep, ${kept.start} to ${kept.end}, end at or before they start`);
   }
   return { ...fields, ...kept };

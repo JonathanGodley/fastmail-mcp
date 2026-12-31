@@ -227,6 +227,8 @@ describe('a switch to floating time refused for its cause', () => {
     // Sydney's clocks go back from 3:00 to 2:00 at 16:00 in UTC on 3 April 2027.
     assert.equal(await refusal([once('DTSTART:20270403T153000Z', 'DTEND:20270403T161500Z')]), why('2027-04-04T02:30:00', '2027-04-04T02:15:00'));
     assert.equal(await refusal([once('DTSTART:20270403T153000Z', 'DTEND:20270403T163000Z')]), why('2027-04-04T02:30:00', '2027-04-04T02:30:00'));
+    // No length can be worked out from a zone this server cannot resolve.
+    assert.equal(await refusal([once('DTSTART;TZID=Probe/Unlisted:20270107T130000', at('DTEND', '20270107T130000'))]), why('2027-01-07T13:00:00', '2027-01-07T13:00:00'));
   });
 
   it('names the zone that cannot be resolved where a new date would move the days of the rule', async () => {
