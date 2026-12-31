@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { approvalPreview, type PreviewSources } from './approval-preview.js';
 import { updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
-import { eventBlocks, property } from './testing/caldav-expansion.js';
-import { LOGIN, SYDNEY, UID, at, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
+import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
+import { EVENT_URL, LOGIN, SYDNEY, UID, at, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
 
 let zoneBefore: string | undefined;
 before(() => { zoneBefore = getDefaultTimezone(); setDefaultTimezone(SYDNEY); });
@@ -18,9 +18,22 @@ const inZone = (zone: string) => (name: string, clock: string) => `${name};TZID=
 const [tokyo, newYork] = ['Asia/Tokyo', 'America/New_York'].map(inZone);
 const GUESTS = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.com'];
 
+/** Has the server place the zone `Probe/Unlisted`, which only the record defines, as it does `zone`: the stand-in's own expansion cannot. */
+function placeUnlistedAs(zone: string, client: object, held: () => { data: string; etag: string }, starts: string[]) {
+  const dav = (client as any).client;
+  const plain = dav.fetchCalendarObjects;
+  dav.fetchCalendarObjects = async (p: any) => {
+    if (!p.expand) return plain(p);
+    const { data, etag } = held();
+    const blocks = expand(data.replaceAll('Probe/Unlisted', zone), starts, Date.parse(p.timeRange.start), Date.parse(p.timeRange.end));
+    return [{ url: EVENT_URL, etag, data: ['BEGIN:VCALENDAR', ...blocks.flat(), 'END:VCALENDAR'].join('\r\n') }];
+  };
+}
+
 /** Makes a change that must be accepted: what the prompt said first, then the blocks sent, if any, and the result in words. */
-async function change(blocks: string[][], fields: UpdateEventFields, starts: string[] = []) {
-  const { client, writes } = makeSeriesServer(record(blocks), { starts });
+async function change(blocks: string[][], fields: UpdateEventFields, starts: string[] = [], unlistedAs?: string) {
+  const { client, writes, held } = makeSeriesServer(record(blocks), { starts });
+  if (unlistedAs !== undefined) placeUnlistedAs(unlistedAs, client, () => held.get(EVENT_URL)!, starts);
   const given = { timeZone: 'floating', ...fields };
   const sources = { mail: assert.fail, contacts: assert.fail, tasks: assert.fail, calendar: () => client } as unknown as PreviewSources;
   const [item] = await approvalPreview({ tool: 'update_calendar_event', input: JSON.stringify({ eventId: UID, ...given }) }, sources);
@@ -103,6 +116,16 @@ describe('part of a series with a zone on one of its start and end only, put on 
       const { sent, prompt } = await change([series], { occurrence: second }, starts);
       assert.deepEqual([property(sent[1], 'DTSTART'), property(sent[1], 'DURATION'), property(sent[1], 'DTEND')], ['DTSTART:20270114T130000', HOUR, undefined]);
       assert.match(prompt['3_times'], /^2027-01-14T13:00:00 to 2027-01-14T14:00:00 on floating time/);
+    });
+  }
+
+  for (const [times, end, length] of [[{}, '14', HOUR], [{ start: '2027-01-14T13:00:00', end: '2027-01-14T15:00:00' }, '15', 'DURATION:PT2H']] as const) {
+    it(`says the zone is taken off one occurrence where it is one this server cannot resolve, on the end, with ${end === '14' ? 'no times' : 'times'} passed`, async () => {
+      const series = weekly('DTSTART:20270107T130000', inZone('Probe/Unlisted')('DTEND', '20270107T140000'));
+      const { sent, prompt, text } = await change([series], { occurrence: '2027-01-14T13:00:00', ...times }, starts, 'Asia/Karachi');
+      assert.deepEqual([property(sent[1], 'DTSTART'), property(sent[1], 'DURATION')], ['DTSTART:20270114T130000', length]);
+      assert.equal(prompt['3_times'], `2027-01-14T13:00:00 to 2027-01-14T${end}:00:00 on floating time: the time zone is taken off`);
+      assert.ok(text.includes('The time zone was taken off, and the start was 2027-01-14T13:00:00.'), text);
     });
   }
 });

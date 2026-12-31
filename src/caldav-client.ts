@@ -12129,7 +12129,9 @@ export class CalDAVCalendarClient {
 
     const proven = await this.proveOccurrence(client, match, given.occurrence, 'update', eventId, configuredZone, given.end !== undefined);
     const { resolved, editedAt, currentStart } = proven;
-    const fields = withClocksKept(given, withItsDates(editedAt === undefined ? endingByClocks(proven.block, proven.master) : proven.block));
+    // One not edited yet can have a length for its end, which no longer shows the zone the series' end has.
+    const zoned = withItsDates(editedAt === undefined ? endingByClocks(proven.block, proven.master) : proven.block);
+    const fields = withClocksKept(given, zoned);
     if (fields.start !== undefined || fields.end !== undefined) refuseUncovering('update', title, extractVEventBlocks(previousICalendar), proven, configuredZone);
     const isFloating = proven.series.frame === 'floating';
     if (!isFloating && asksFloating(fields.timeZone) && !hasNoZone(withItsDates(proven.block))) refuseFloatingBesideUnread(title, extractVEventBlocks(previousICalendar), configuredZone);
@@ -12181,7 +12183,7 @@ export class CalDAVCalendarClient {
     const sequence = raisedSequence(stored)! - (raises ? 0 : 1);
     const numbered = (b: string) => numberedBlock(b, sequence, now, lineEnding);
     const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
-    const floating = putOnFloating(fields.timeZone, withItsDates(proven.block), withItsDates(block), configuredZone);
+    const floating = putOnFloating(fields.timeZone, zoned, withItsDates(block), configuredZone);
     const sentenceText = () => `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)}`;
     let data = editVEvents(previousICalendar, (b, at) => {
       if (at === editedAt) return numbered(block);
