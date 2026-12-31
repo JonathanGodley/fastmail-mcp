@@ -229,7 +229,7 @@ two events, and a `calendarId` naming two calendars — and the levels differ on
 
 A CalDAV `UID` is unique within one **collection**, not across an account, so two calendars can
 hold the same event id, and `findCalendarObjectByUID` queries every selectable calendar and
-keeps every match rather than stopping at the first. What the three tools then do with a
+keeps every match rather than stopping at the first. What the four tools then do with a
 two-copy result differs by tool, and the split is the whole convention:
 
 - **`update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` refuse.** `ambiguousEventIdError`
