@@ -1436,12 +1436,33 @@ describe('the event tools use only a record that was asked for and is inside its
     });
   }
 
-  it('a record met by its id and by its url under two spellings of its address is one record', async () => {
+  it('a record met by its id and by its url at one address, though not as the url passed spells it, is one record', async () => {
     const id = `${PERSONAL}t@fm`;
-    const [byItsId, byItsUrl] = [record(`${PERSONAL}t%40fm`, id, 'Spelled'), record(id, id, 'Spelled')];
-    const result = await eachTool(id, () => eventSetup({ [PERSONAL]: [byItsId] }, (_r, read) => (read === 'url' ? answering(byItsUrl) : undefined)));
-    assert.equal(result.get.value?.otherCopies, undefined);
-    assert.deepEqual(result.sent, { delete: [`delete ${byItsId.href}`], update: [`put ${byItsId.href}`], respond: [`put ${byItsId.href}`] });
+    const held = record(`${PERSONAL}t%40fm`, id, 'Spelled');
+    const result = await eachTool(id, () => eventSetup({ [PERSONAL]: [held] }, (_r, read) => (read === 'url' ? answering(held) : undefined)));
+    assert.deepEqual([result.get.value?.otherCopies, result.get.value?.addressedByUrl], [undefined, true]);
+    assert.deepEqual(result.sent, { delete: [`delete ${held.href}`], update: [`put ${held.href}`], respond: [`put ${held.href}`] });
+  });
+
+  // A server that holds both records, and one that answers its two reads with two spellings.
+  for (const [what, records, byItsUrl] of [
+    ['a calendar that holds a record at each', [record(`${PERSONAL}t@fm`, 'passed@fm', 'Passed'), record(`${PERSONAL}t%40fm`, `${PERSONAL}t@fm`, 'Other')], undefined],
+    ['two reads that answer with one each', [record(`${PERSONAL}t%40fm`, `${PERSONAL}t@fm`, 'Other')], record(`${PERSONAL}t@fm`, `${PERSONAL}t@fm`, 'Passed')],
+  ] as Array<[string, FakeResource[], FakeResource | undefined]>) {
+    it(`two spellings of an address are two records, and the writes refuse: ${what}`, async () => {
+      const result = await eachTool(`${PERSONAL}t@fm`, () => eventSetup({ [PERSONAL]: records }, (_r, read) => (read === 'url' && byItsUrl ? answering(byItsUrl) : undefined)));
+      assert.deepEqual(result.sent, NOTHING);
+      for (const { message } of Object.values(result.writes)) assert.match(message!, /is the url of one record and the id of another/);
+      assert.deepEqual([result.get.value?.event.title, result.get.value?.otherCopies], ['Passed', [{ calendar: 'Personal', url: `${PERSONAL}t%40fm` }]]);
+    });
+  }
+
+  it('where a url is answered with records at two other spellings of it, neither is the one addressed and the writes refuse', async () => {
+    const [first, second] = [record(`${PERSONAL}t@fm`, 'first@fm', 'First'), record(`${PERSONAL}t%40fm`, 'second@fm', 'Second')];
+    const result = await eachTool(`${PERSONAL}%74@fm`, () => eventSetup({ [PERSONAL]: [] }, (_r, read) => (read === 'url' ? answering(first, second) : undefined)));
+    assert.deepEqual(result.sent, NOTHING);
+    for (const { message } of Object.values(result.writes)) assert.match(message!, /names 2 records/);
+    assert.deepEqual([result.get.value?.addressedByUrl, result.get.value?.otherCopies], [false, [{ calendar: 'Personal', url: second.href }]]);
   });
 
   for (const [asked, answered] of [['a%2Fb.ics', 'a/b.ics'], ['a/b.ics', 'a%2Fb.ics'], ['t.ics', 't.ics/']]) {
@@ -1470,12 +1491,20 @@ describe('the event tools use only a record that was asked for and is inside its
     assert.equal(result.unconfirmed, undefined);
   });
 
-  it('a record without its entity tag is not listed where another spelling of its address was read whole', async () => {
+  it('a record without its entity tag is listed, and the writes refuse, though another spelling of its address was read whole', async () => {
     const whole = record(`${PERSONAL}t@fm`, 't@fm', 'Whole');
     const result = await eachTool('t@fm', () => eventSetup({ [PERSONAL]: [whole] },
       ({ kind }) => (kind === 'multiget' ? answering(whole, { ...whole, href: `${PERSONAL}t%40fm`, etag: undefined }) : undefined)));
-    assert.equal(result.get.value?.unreadableCopies, undefined);
-    assert.deepEqual(result.sent, { delete: [`delete ${whole.href}`], update: [`put ${whole.href}`], respond: [`put ${whole.href}`] });
+    assert.deepEqual(result.sent, NOTHING);
+    for (const { message } of Object.values(result.writes)) assert.ok(message?.includes(`or its entity tag: "Personal" ("${PERSONAL}t%40fm").`), message);
+    assert.deepEqual([result.get.value?.event.title, result.get.value?.unreadableCopies], ['Whole', [{ calendar: 'Personal', url: `${PERSONAL}t%40fm` }]]);
+  });
+
+  it('two misdirected records at two spellings of an address are two', async () => {
+    const answers = [`${PERSONAL}o@fm`, `${PERSONAL}o%40fm`].map(href => record(href, 'other@fm', 'Other'));
+    const result = await eachTool(ASKED, () => eventSetup({ [PERSONAL]: [] }, (_r, read) => (read === 'url' ? answering(...answers) : undefined)));
+    assert.deepEqual(result.sent, NOTHING);
+    for (const { message } of Object.values(result.writes)) assert.ok(message?.includes(`2 records, each ${MISDIRECTED} the calendar read: "Personal" ("${answers[0].href}"), "Personal" ("${answers[1].href}").`), message);
   });
 
   // The first name does not decode, and the second decodes to the text of the first.
@@ -1518,6 +1547,15 @@ describe('the event tools use only a record that was asked for and is inside its
       assert.equal(result.get.value, undefined);
     });
   }
+
+  it('an expansion that lists two other spellings of the series\' address and not its own is neither, and nothing is written', async () => {
+    const series: FakeResource = { href: `${PERSONAL}s@fm`, data: daily('s@fm'), etag: '"e1"' };
+    const { client, server } = homeSetup({ [PERSONAL]: [series] }, [[PERSONAL, 'Personal']], ({ range }) => (range
+      ? { body: answering(...['s%40fm', '%73@fm'].map(name => ({ ...series, href: `${PERSONAL}${name}`, data: expandedDaily(series.data, range) }))) } : undefined));
+    const { message } = await outcomeOf(client.deleteCalendarEvent('s@fm', '2036-04-02T10:00:00Z'));
+    assert.deepEqual(sentBy(server.requests), [], message);
+    assert.ok(message);
+  });
 
   it('an expansion answered with a query added is not this record\'s, and nothing is written', async () => {
     const series: FakeResource = { href: `${PERSONAL}a.ics`, data: daily('s@fm'), etag: '"e1"' };

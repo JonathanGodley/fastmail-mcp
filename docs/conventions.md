@@ -276,7 +276,7 @@ calendar's. A record that would be a match and fails either test is **misdirecte
 
 - It counts even where another read returned the same address whole, because an answer that names a
   wrong address cannot be trusted about what that calendar holds. Nor does it count as a whole
-  read of that address. It is one entry for each calendar and address.
+  read of that address. It is one entry for each calendar and address as written.
 - `get_calendar_event` names every one, with `misdirected: true`: none of the exceptions above
   applies to it.
 - Met on the read of the caller's url, it holds back the offer of a copy's url: that copy matched the
@@ -286,23 +286,29 @@ calendar's. A record that would be a match and fails either test is **misdirecte
 - It lacks nothing, so each message gives it a sentence and retry advice of its own.
 - The refusal, too, gives its url only where that is inside the calendar read.
 
-Addresses are compared by `addressComparisonKey`, segment by segment after decoding, here and where
-a record is read again or a series expanded; the task tools use the same key. A segment that does
-not decode equals only itself as written. `isAnswerFor` adds that a query or user name the answer
-carries, and the address asked for did not, makes another address, since a write would send it; a
-query the caller passed may be answered without it. The key says whether an answer is the record asked for,
-and whether two reads met one record; whole records at two spellings in one answer are two, while a
-hit that is not whole is dropped where the other spelling was read whole. A server that
-answers under an alias or a redirected address makes that record unusable, which has not been seen
-from Fastmail. The writes have no address check of their own: each takes its address from a match, or
+Two questions are asked of an address, and they are answered differently:
+
+- **Is this answer the record asked for?** `isAnswerFor` allows another spelling: it compares segment
+  by segment after decoding, in the lookup, where a record is read again, where a series is
+  expanded, and in the task tools. A segment that does not decode equals only itself as written. A
+  query or user name the answer carries, and the address asked for did not, makes another address,
+  since a write would send it; a query the caller passed may be answered without it. In the
+  event tools, where the answers are at several other spellings and none is as asked, none of them
+  is the one.
+- **Are these two answers one record?** Only where their addresses are equal as the server wrote them
+  (`writtenAddress`), whether one read or two gave them. A server can hold a record at each of two
+  spellings, and treating them as one would write to whichever was met first.
+
+A server that answers under an alias or a redirected address makes that record unusable, which has
+not been seen from Fastmail. The writes have no address check of their own: each takes its address from a match, or
 from the address this server built for a record it has just created.
 
 **Addressing a record is not naming it.** Both forms of `eventId` are always tried, so a
 record whose UID literally spells another record's resource `url` puts two records in one
 result. The disambiguation is made on the RESULT rather than on the look of the string: where a
 match's own `url` is one the lookup resolved from the caller's text, the caller **addressed**
-that record. At most one match can be, since a resource url resolves to a single href. That
-match leads the order, and the writes act on it, with one exception.
+that record. At most one match can be: the one at the url as passed, else the only one at another
+spelling of it. That match leads the order, and the writes act on it, with one exception.
 
 **But the writes refuse an address that is also another record's UID.** Where any other
 match's UID is the caller's string, `list_calendar_events` shows that record's id as this very
