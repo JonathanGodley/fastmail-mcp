@@ -8414,7 +8414,7 @@ export function addressCollisionError(
     `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}" is the url of one record and the id of `
     + `another, and this server will not ${actionVerb(action)} either without being told which. `
     + `The record at that url is ${describeEventCopies([addressed])}; ${reach}. `
-    + `Other records it names: ${describeEventCopies(others)}; pass the url of the one you mean as eventId.`
+    + `Other records it names: ${describeEventCopies(others)}; pass the url of the one you mean as eventId, unless another record's id is that same url.`
     + describeBrokenCollections(broken),
   );
 }

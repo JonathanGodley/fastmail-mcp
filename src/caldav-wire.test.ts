@@ -1620,6 +1620,22 @@ describe('the event tools use only a record that was asked for and is inside its
     assert.deepEqual((await lookup(second.href)).sent, { delete: [`delete ${second.href}`], update: [`put ${second.href}`], respond: [`put ${second.href}`] });
   });
 
+  it('where a url is another record\'s id, and that record\'s own url is a third\'s id, the refusal says which url would be refused, and it is', async () => {
+    const [first, second] = [record(`${PERSONAL}first.ics`, 'first@fm', 'First'), record(`${WORK}second.ics`, `${PERSONAL}first.ics`, 'Second')];
+    const stored = { [PERSONAL]: [first], [WORK]: [second, record(`${WORK}third.ics`, second.href, 'Third')] };
+    const lookup = (id: string) => eachTool(id, () => eventSetup(stored, () => undefined));
+
+    const bySecond = await lookup(second.href);
+    assert.deepEqual(bySecond.sent, NOTHING);
+    for (const { message } of Object.values(bySecond.writes)) assert.match(message!, /is the url of one record and the id of another/);
+
+    const byFirst = await lookup(first.href);
+    assert.deepEqual(byFirst.sent, NOTHING);
+    for (const { message } of Object.values(byFirst.writes)) {
+      assert.ok(message?.endsWith(`Other records it names: "Work" ("${second.href}"); pass the url of the one you mean as eventId, unless another record's id is that same url.`), message);
+    }
+  });
+
   const ACTS_IF_WHOLE = 'respond_to_calendar_event act on that same record when given this id, provided every record the server answered with came back whole, '
     + 'its own id included, and at an address that was asked for, inside the calendar read; otherwise they refuse. To reach one of the others, pass its own `url`.';
 
