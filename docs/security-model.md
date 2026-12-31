@@ -600,8 +600,8 @@ default with a hidden-count note. The accepted residuals:
   cannot tell "wrong id" from "server broke" retries a call that can never succeed.
 - **The calendar writes' refusal of a hit this server could not use (#239, #347) is on another
   footing.** It names the calendar and url of each record matched to the id that did not come back
-  whole, and the calendar of each record answered at an address that was not asked for or is not
-  inside the calendar read, with its url only where that is inside. `get_calendar_event` names
+  whole, and the calendar of each record it would have used but for its address, which was not asked
+  for or is not inside the calendar read, with its url only where that is inside. `get_calendar_event` names
   most of these records, not all, and never as the event, so the footing above does not hold. It is
   `InvalidParams` only where it offers a handle, and a plain error otherwise. Accepted because
   each record it names came in the answer of a calendar the same login discovered and can query, so
