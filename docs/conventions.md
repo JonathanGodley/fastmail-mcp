@@ -302,6 +302,9 @@ Two questions are asked of an address, and they are answered differently:
   in its expansion (`isSameRecord`), are looked for only at the address the server gave for them: an
   expansion leaves out a record with nothing in its window, so the only one listed can be the other.
 
+On one live account on 2026-12-31, lookups of 40 events by id, by url and by that url with `@`
+written as `%40` each returned the url exactly as the listing wrote it
+(`answered-address.probe.mjs`, whose row in `scripts/probes/README.md` says what was not measured).
 A server that answers under an alias or a redirected address makes that record unusable, which has
 not been seen from Fastmail.
 
