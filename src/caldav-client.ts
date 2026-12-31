@@ -1088,21 +1088,18 @@ function expandedOccurrenceKey(block: string): OccurrenceKey | undefined {
   return line === undefined ? undefined : readOccurrenceKey(line);
 }
 
-/** An edited occurrence whose name has no time zone, in a series that has one: the name the server's expansion gives it, the start it gives beside that, and the occurrence it is. */
+/** Of a name `onSeriesClock` reads: the moment the server's expansion gives it as, the start beside it, and the moment of the occurrence it is. */
 interface ClockName { given: number; start: number; is: number }
 
-/** A record with each such name written in the series' zone, and those the server's expansion gives as another moment. */
+/** A record with those names written in the series' zone, and the ones the server's expansion gives as another moment. */
 interface ClockReading { data: string; names: ClockName[] }
 
 /**
  * Read an edited occurrence's name that has no time zone, in a series that has one, as the web app does: on
  * the series' clock (measured, docs/fastmail-action-availability.md, "An occurrence named with no time zone").
  * The server's expansion gives that name as its digits in UTC, and the series' own occurrence beside it.
- *
- * Only what was measured is read so. Any other such name stays as stored: in a series in UTC or in another zone than
- * the configured one, for an occurrence that itself starts on floating time or on a date, with digits the rule gives no
- * occurrence at or one this server cannot step to, and where another edited occurrence has either
- * moment, since the expansion then does not say which of the two is which.
+ * Any other such name stays as stored, not having been measured, and so does one where another edited
+ * occurrence has either moment, since the expansion then does not say which of the two is which.
  */
 function onSeriesClock(record: string, configuredZone: string): ClockReading {
   const asStored: ClockReading = { data: record, names: [] };
@@ -1175,7 +1172,7 @@ const isStartIn = (ms: number, range: { start: string; end: string }) => ms >= D
  * The blocks in an answer of the server's expansion that are the series' own, at the original
  * moment of an occurrence stored on floating time in a series that is not, or in a time zone in a
  * series on floating time (docs/fastmail-action-availability.md, "One occurrence on floating time"), or
- * of one of `names`, by which `answer` and `record` are read already.
+ * of one of `names`.
  * None is a block that still carries its rule or extra dates, which stands for more than one date. Nor,
  * in a series on floating time, is one with no other beside it where no edited copy's start can be read,
  * or one starts in the `range` asked for and the record has none in its place: it may be the edited one.
