@@ -1742,6 +1742,19 @@ describe('CalDAVCalendarClient event lookup', () => {
     });
   });
 
+  // The library always gives a calendar an absolute url, so only a stubbed client can show these.
+  for (const [what, url] of [['blank', ''], ['only spaces', '  ']]) {
+    it(`takes nothing as inside a calendar whose url is ${what}: a record at a relative url is not the event, and is not deleted`, async () => {
+      const { client, mockDAVClient } = makeLookupClient([{ displayName: 'Nowhere', url }], {
+        [url]: [{ data: eventIcal('relative@fm', 'Relative'), url: 'a/b.ics', etag: '"e"' }],
+      });
+      const read = await client.getCalendarEventById('relative@fm').then(({ event }) => event.title, (error: Error) => error.message);
+      const deleted = await client.deleteCalendarEvent('relative@fm').then(() => 'deleted', (error: Error) => error.message);
+      const refusal = 'at an address that was not asked for or is not inside that calendar: "Nowhere" (at an address not inside that calendar).';
+      assert.deepEqual([read.includes(refusal), deleted.includes(refusal), mockDAVClient.deleteCalendarObject.mock.callCount()], [true, true, 0], `${read} / ${deleted}`);
+    });
+  }
+
   it('names an array eventId as an array, and still calls a null one empty', async () => {
     const { client } = makeLookupClient([{ displayName: 'Personal', url: PERSONAL_URL }], onePersonalEvent());
     await assert.rejects(

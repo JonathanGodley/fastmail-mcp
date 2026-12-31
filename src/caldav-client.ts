@@ -7562,9 +7562,12 @@ interface UnreadableHit extends CalendarEventCopy {
   insideCalendar: boolean;
 }
 
-/** Whether a non-blank `url` lies strictly under the collection `calendarUrl`. */
+/**
+ * Whether a non-blank `url` lies strictly under the collection `calendarUrl`. Nothing is under a blank
+ * one: the library never gives one, but where a write goes does not rest on that.
+ */
 function isInsideCalendar(url: string, calendarUrl: unknown): boolean {
-  if (typeof calendarUrl !== 'string') return false;
+  if (typeof calendarUrl !== 'string' || calendarUrl.trim() === '') return false;
   const collection = resolveCollectionUrl(calendarUrl.trim(), CALDAV_URL_MATCH_BASE);
   if (collection === undefined) return false;
   const entry = resolveCollectionUrl(url, collection.href);
