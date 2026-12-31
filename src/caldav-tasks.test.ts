@@ -91,8 +91,25 @@ describe('the task lists (#197)', () => {
   it('are refused by a name two share, naming each url', async () => {
     const twin = { ...REMINDERS, url: `${HOME}twin/` };
     const message = await said(clientOver([REMINDERS, twin]).client.resolveTaskList('Reminders'));
-    assert.match(message, /names 2 task lists/);
-    for (const { url } of [REMINDERS, twin]) assert.ok(message.includes(`"${url}"`), message);
+    assert.equal(message, 'The listId "Reminders" names 2 task lists, and this server will not guess which one you mean: '
+      + `"Reminders" ("${REMINDERS.url}"), "Reminders" ("${twin.url}"). Pass the url of the one you mean as listId.`);
+  });
+
+  it('are offered by url where one has no name, and not at all where it has neither', async () => {
+    const nameless = [undefined, '  ', ` ${HOME}nameless/ `].map(url => ({ url, components: ['VTODO'] })) as Collection[];
+    assert.match(await said(clientOver([...nameless, REMINDERS]).client.resolveTaskList('nope')), new RegExp(` The task lists are: "${HOME}nameless/", "Reminders"\\.$`));
+  });
+
+  it('are offered twenty at a time, saying how many more there are', async () => {
+    const lists = (count: number, name = (i: number) => `L${i}`) => Array.from({ length: count }, (_, i) => ({ displayName: name(i), url: `${HOME}l${i}/`, components: ['VTODO'] }));
+    const offered = lists(20).map(l => `"${l.displayName}"`).join(', ');
+    const refused = async (collections: Collection[], id: string) => said(clientOver(collections).client.resolveTaskList(id));
+    assert.ok((await refused(lists(20), 'nope')).endsWith(` The task lists are: ${offered}.`));
+    assert.ok((await refused(lists(22), 'nope')).endsWith(` The task lists are: ${offered}, …and 2 more.`));
+
+    const twins = lists(20, () => 'Twin').map(l => `"Twin" ("${l.url}")`).join(', ');
+    assert.ok((await refused(lists(20, () => 'Twin'), 'Twin')).includes(` which one you mean: ${twins}. Pass the url`));
+    assert.ok((await refused(lists(22, () => 'Twin'), 'Twin')).includes(` which one you mean: ${twins}, …and 2 more. Pass the url`));
   });
 });
 
@@ -108,6 +125,16 @@ describe('making a task list (#197)', () => {
     assert.equal(sent.props.displayname, 'Garden');
     assert.ok(sent.url.startsWith(HOME) && sent.url.endsWith('/'));
     assert.deepEqual(list, { name: 'Garden (2)', url: sent.url });
+    assert.deepEqual((dav as any).propfind.mock.calls.map((c: any) => [c.arguments[0].url, c.arguments[0].depth]), [[sent.url, '0']], 'it alone is read back');
+  });
+
+  it('gives the url the server answers with, else the one sent, and the url as the name where it has none', async () => {
+    const answered = `${HOME}elsewhere/`;
+    assert.deepEqual((await making(async () => [status(201)], async () => made(answered)).client.createTaskList('Garden')).list, { name: 'Garden', url: answered });
+    const { client, dav } = making(async () => [status(201)], async () => [{ ...status(207), props: {} }]);
+    const { list } = await client.createTaskList('Garden');
+    const { url } = (dav as any).makeCalendar.mock.calls[0].arguments[0];
+    assert.deepEqual(list, { name: url, url });
   });
 
   it('refuses a name already taken by any calendar or task list, and sends nothing', async () => {
@@ -123,7 +150,9 @@ describe('making a task list (#197)', () => {
 
   it('refuses a name that is not text a list can have, before asking anything', async () => {
     const { client, dav } = making(async () => [status(201)]);
-    for (const [name, why] of [['', /name/], ['  ', /name/], [5, /name/], ['a\nb', /control or invisible/], ['a\tb', /control or invisible/], ['a\u0007b', /control or invisible/], ['x'.repeat(64 * 1024 + 1), /too large: 65537 bytes/]] as const) {
+    for (const [name, why] of [
+      ['', /^name cannot be empty; pass a name for the task list$/], ['  ', /^name cannot be empty; pass a name for the task list$/], ['\u202e', /^name cannot be empty; pass a name for the task list$/],
+      [5, /^name must be a string/], ['a\u202eb', /control or invisible/], ['a\nb', /control or invisible/], ['a\tb', /control or invisible/], ['a\u0007b', /control or invisible/], ['x'.repeat(64 * 1024 + 1), /too large: 65537 bytes/]] as const) {
       assert.match((await thrown(client.createTaskList(name))).message, why);
     }
     assert.equal(dav.fetchCalendars.mock.callCount(), 0);
@@ -132,12 +161,16 @@ describe('making a task list (#197)', () => {
   });
 
   it('says whether one may have been made', async () => {
-    assert.match(await said(making(async () => [status(403, 'Forbidden')]).client.createTaskList('Garden')), /server returned 403 "Forbidden"\. No task list was made\.$/);
+    assert.match(await said(making(async () => [status(403, 'Forbidden')]).client.createTaskList('Garden')), /^Failed to make the task list "Garden": server returned 403 "Forbidden"\. No task list was made\.$/);
+    for (const account of [undefined, { ...ACCOUNT, homeUrl: undefined }]) {
+      assert.equal(await said(clientOver([], [], { account }).client.createTaskList('Garden')), 'The task list was not made: the account names no place to make one.');
+    }
     const unread = making(async () => [status(201)], async () => [{ ...status(404), props: {} }]);
     assert.match(await said(unread.client.createTaskList('Garden')), /read the new task list back: server returned 404\. The task list may have been made/);
     const unsure = /may have been made all the same: call list_task_lists/;
     for (const { client } of [
       making(async () => [status(503)]),
+      making(async () => [status(201), status(207)]),
       making(async () => { throw new Error('socket hang up'); }),
       making(async () => [status(201)], async () => { throw new Error('socket hang up'); }),
       making(async () => [status(201)], async () => [status(207)]),
@@ -149,6 +182,7 @@ describe('reading tasks (#197)', () => {
   it('reads every list, or the one named', async () => {
     const { client } = clientOver([PERSONAL, REMINDERS, ERRANDS], [stored(REMINDERS, 'a'), stored(ERRANDS, 'b')]);
     assert.deepEqual((await client.readTasks()).tasks, [TASK, { list: { name: 'Errands', url: ERRANDS.url }, url: `${ERRANDS.url}b.ics`, version: '"v1"', data: vtodo('b') }]);
+    assert.equal((await client.readTasks(null)).tasks.length, 2);
     const one = await client.readTasks('Errands');
     assert.deepEqual([one.lists.map(l => l.name), one.tasks.map(t => t.url)], [['Errands'], [`${ERRANDS.url}b.ics`]]);
   });
@@ -158,7 +192,7 @@ describe('reading tasks (#197)', () => {
   });
 
   it('keeps a task that came without its data or its version', async () => {
-    const { client } = clientOver([REMINDERS], [stored(REMINDERS, 'a', {}), stored(REMINDERS, 'b', undefined, ''), { url: `${REMINDERS.url}c.ics` }]);
+    const { client } = clientOver([REMINDERS], [stored(REMINDERS, 'a', {}), stored(REMINDERS, 'b', undefined, ' '), { url: `${REMINDERS.url}c.ics` }]);
     assert.deepEqual((await client.readTasks()).tasks, [
       { list: REMINDERS_LIST, url: `${REMINDERS.url}a.ics`, version: '"v1"' },
       { list: REMINDERS_LIST, url: `${REMINDERS.url}b.ics`, data: vtodo('b') },
@@ -171,6 +205,8 @@ describe('reading tasks (#197)', () => {
       fetchCalendarObjects: async (p: { calendar: { url: string } }) => { if (p.calendar.url === ERRANDS.url) throw new Error('Collection query failed: 503 x'); return []; },
     });
     assert.match(await said(client.readTasks()), /503/);
+    const gone = clientOver([REMINDERS], [], { fetchCalendarObjects: async () => { throw new Error(NOT_THERE); } });
+    assert.match(await said(gone.client.readTasks()), /404/, 'a list that is not there is not an empty one');
   });
 });
 
@@ -197,15 +233,38 @@ describe('finding one task (#197)', () => {
   it('refuses an id several tasks have, naming each url, one that came without its data included', async () => {
     const { client } = clientOver([REMINDERS, ERRANDS], [stored(REMINDERS, 'a'), stored(ERRANDS, 'other', vtodo('a')), { url: `${ERRANDS.url}blank.ics` }]);
     const message = await said(client.findTask('a'));
-    assert.match(message, /names 3 tasks/);
-    for (const url of [TASK.url, `${ERRANDS.url}other.ics`, `${ERRANDS.url}blank.ics`]) assert.ok(message.includes(`"${url}"`), message);
+    assert.equal(message, 'The taskId "a" names 3 tasks, and this server will not guess which one you mean: '
+      + `"Reminders" ("${TASK.url}"), "Errands" ("${ERRANDS.url}other.ics"), "Errands" ("${ERRANDS.url}blank.ics"). Pass the url of the one you mean as taskId.`);
+  });
+
+  it('finds one by its url in a list that lies inside another', async () => {
+    const inner: Collection = { displayName: 'Inner', url: `${REMINDERS.url}inner/`, components: ['VTODO'] };
+    const { client } = clientOver([REMINDERS, inner], [], {
+      fetchCalendarObjects: async (p: { calendar: { url: string }; objectUrls?: string[] }) => {
+        if (p.calendar.url === inner.url && p.objectUrls) return [stored(inner, 'a')];
+        if (p.objectUrls) throw new Error(NOT_THERE);
+        return [];
+      },
+    });
+    const { task } = await client.findTask(`${inner.url}a.ics`);
+    assert.deepEqual([task.url, task.list.name], [`${inner.url}a.ics`, 'Inner']);
   });
 
   it('refuses a taskId that is no text, and fails where the read of its url does', async () => {
     const { client, dav } = clientOver([REMINDERS]);
-    for (const taskId of [undefined, '', ' ', 5, 'a\u0001']) assert.ok(await thrown(client.findTask(taskId)) instanceof InvalidInputError);
+    const from = 'pass a task\'s id or url from list_tasks';
+    const blank = `taskId cannot be empty; ${from}`;
+    for (const [taskId, message] of [
+      [undefined, blank], ['', blank], [' ', blank], [5, 'taskId must be a string; received number.'], ['a\u0001', `taskId holds a character that no task's id or url has; ${from}.`],
+    ]) {
+      const error = await thrown(client.findTask(taskId));
+      assert.ok(error instanceof InvalidInputError);
+      assert.equal(error.message, message);
+    }
     assert.equal(dav.fetchCalendars.mock.callCount(), 0);
-    const failing = clientOver([REMINDERS], [], { fetchCalendarObjects: async () => { throw new Error('Collection query failed: 503 x'); } });
+    const failing = clientOver([REMINDERS], [], {
+      fetchCalendarObjects: async (p: { objectUrls?: string[] }) => { if (p.objectUrls) throw new Error('Collection query failed: 503 x'); return []; },
+    });
     assert.match(await said(failing.client.findTask(TASK.url)), /503/);
   });
 });
@@ -248,10 +307,21 @@ describe('writing a task (#197)', () => {
   });
 
   it('says what became of a replace or a delete that failed', async () => {
+    const named = `The task at "${TASK.url}"`;
+    for (const [code, replaced, deleted] of [
+      [412, `${named} has changed since it was read, so nothing was changed. Read it again with list_tasks, then repeat the call.`,
+        `${named} has changed since it was read, so it was not deleted. Read it again with list_tasks, then repeat the call.`],
+      ...[404, 410].map((gone): [number, string, string] => [gone,
+        `${named} is no longer there, so nothing was changed. List the tasks again.`, `${named} is no longer there, so it was not deleted. List the tasks again.`]),
+      [403, 'Failed to change the task: server returned 403. Nothing was changed.', 'Failed to delete the task: server returned 403. It was not deleted.'],
+      [300, 'Failed to change the task: server returned 300. Nothing was changed.', 'Failed to delete the task: server returned 300. It was not deleted.'],
+    ] as Array<[number, string, string]>) {
+      const { client } = writing(() => status(code));
+      assert.deepEqual([await said(client.replaceTask(TASK, 'x')), await said(client.deleteTask(TASK))], [replaced, deleted]);
+    }
     for (const [answer, message] of [
-      [() => status(412), /has changed since it was read.*Read it again with list_tasks/],
-      [() => status(404), /no longer there/], [() => status(410), /no longer there/],
-      [() => status(403), /returned 403\. (Nothing was changed|It was not deleted)\.$/],
+      [() => ({ ...status(200), ok: false }), /rejected the request\. The task may have been (changed|deleted) all the same/],
+      [() => status(412), /has changed since it was read/],
       [() => status(503), /may have been (changed|deleted) all the same/], [drop, /may have been (changed|deleted) all the same/],
     ] as const) {
       assert.match(await said(writing(answer).client.replaceTask(TASK, 'x')), message);

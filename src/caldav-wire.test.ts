@@ -947,9 +947,18 @@ describe('the task calls on the wire (#197)', () => {
       [{ status: 200, body: '<html>Sign in</html>' }, /could not be listed/],
       [{ body: multistatus(listed).replace(/<\/d:multistatus>\s*$/, '') }, /not with a whole answer/],
       [own(failedEntry('')), /could not list them/],
+      [{ status: 300, ...own(listed) }, /could not be listed: the server returned 300\.$/],
+      [{ contentType: 'text/plain', ...own(listed) }, /not with a whole answer/],
     ] as Array<[FakeOverride, RegExp]>) {
       const { client } = taskSetup(r => (r.url === HOME ? answer : undefined));
       await assert.rejects(client.listTaskLists(), message);
+    }
+    const { client: bare, home } = taskSetup();
+    home.collections = [];
+    assert.deepEqual((await bare.listTaskLists()).lists, [], 'a home with nothing in it is an answer');
+    for (const answer of [{ status: 200, ...own(listed) }, own(failedEntry('') + listed)]) {
+      const { client: whole } = taskSetup(r => (r.url === HOME ? answer : undefined));
+      assert.deepEqual(await whole.listTaskLists(), { lists: [{ name: 'Reminders', url: REMINDERS }], brokenCollections: undefined });
     }
     const { client } = taskSetup(r => (r.url === HOME ? own(listed + failedEntry('lost/')) : undefined));
     assert.deepEqual(await client.listTaskLists(), { lists: [{ name: 'Reminders', url: REMINDERS }], brokenCollections: [`${HOME}lost/`] });
@@ -1018,6 +1027,12 @@ describe('the task calls on the wire (#197)', () => {
     const { client, server } = taskSetup(r => (r.kind === 'propfind' ? undefined : { body }));
     await assert.rejects(client.findTask('t@fm'), /with an address it was not asked for/);
     assert.deepEqual(server.requests.at(-1)!.hrefs, [outside]);
+  });
+
+  it('a query that names a record by an address that cannot be read fails, saying so', async () => {
+    const body = multistatus(resp('http://[bad', etagProp('"t1"')));
+    const { client } = taskSetup(r => (r.kind === 'query' ? { body } : undefined));
+    for (const call of [client.readTasks(), client.findTask('t@fm')]) await assert.rejects(call, /^Error: CalDAV request failed: "Invalid URL"$/);
   });
 
   it('a task answered under another spelling of the address asked for is found, and written where it was answered', async () => {

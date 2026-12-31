@@ -76,6 +76,11 @@ describe('the event tools beside a tasks-only collection (#197)', () => {
     const said = await refusal(client.getCalendarEvents('Nowhere'));
     assert.match(said, /^Calendar not found: "Nowhere".* Available calendars: "Personal"\.$/);
   });
+
+  it('the not-found message lists nothing where no calendar has a name or a url', async () => {
+    const { client } = clientOver({ displayName: '', url: ' ', components: ['VEVENT'] });
+    assert.match(await refusal(client.getCalendarEvents('Nowhere')), /^Calendar not found: "Nowhere".* list_calendars reports the trimmed name\.$/);
+  });
 });
 
 describe('a calendar home with nothing the event tools offer (#197)', () => {
