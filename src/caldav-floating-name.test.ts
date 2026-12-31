@@ -361,6 +361,15 @@ it('a record with no such name is listed where an event in it has no dates', asy
   assert.deepEqual(await listed(serve([undated], 204, undefined, () => [undated]), '2013-02-06'), [[undefined, undefined, 'Undated', undefined]]);
 });
 
+/** A series with an extra date its rule gives, and an END line folded into another name. */
+const MISFOLDED = inserted(SERIES, at('RDATE', '20130207T130000'), 'END:VALARM', ' folded');
+
+it('a series stored in a malformed form, with an extra date and no such name, is refused as malformed', async () => {
+  const { client, writes } = serve([MISFOLDED]);
+  await assert.rejects(client.deleteCalendarEvent(UID, undefined, undefined, { series: true }), { message: '"Planning" is stored in a malformed form, so this server will not delete it.' });
+  assert.equal(writes.length, 0);
+});
+
 it('a delete from one occurrence on that is confirmed says nothing of a failure', async () => {
   const { from } = await serve().client.deleteCalendarEvent(UID, undefined, undefined, { fromOccurrence: NAMED });
   assert.deepEqual([from !== undefined, 'failure' in from!], [true, false]);
