@@ -541,6 +541,25 @@ digits alone. So the series' own block stays exactly where the digits are the sa
 first occurrence's has no `RECURRENCE-ID`, and an occurrence of a floating series stored in UTC with the
 series' digits leaves none, being at the series' own moment.
 
+### An occurrence named with no time zone
+
+Measured on 2026-12-31, one run each, on an invented record of a kind the web app does not write
+([#343](https://github.com/JonathanGodley/fastmail-mcp/issues/343)): a daily series from 13:00 to 14:00 in
+`Australia/Sydney`, the account's own zone, with one edited occurrence stored with
+`RECURRENCE-ID:20130206T130000` and `DTSTART;TZID=Australia/Sydney:20130206T150000`.
+
+- **The server's expansion** for that day held two blocks: the series' own, with `DTSTART:20130206T020000Z` and
+  `RECURRENCE-ID:20130206T020000Z`, and the edited one, with `DTSTART:20130206T040000Z` and
+  `RECURRENCE-ID:20130206T130000Z`, its name's digits as UTC.
+- **The web app** showed one event that day, at 15:00, as the series' 13:00 occurrence.
+- **"This event only"**, its start changed there from 15:00 to 17:00, stored it from 17:00 to 18:00 in Sydney
+  under `RECURRENCE-ID;TZID=Australia/Sydney:20130206T130000`, and raised `SEQUENCE` from 0 to 1 on both
+  blocks. The expansion then held ten blocks, one for each day.
+
+Not measured: a delete of that occurrence, or a change to another one, to the whole series or from one
+occurrence on; a name whose digits are not the series' clock; a series in UTC, or in another zone than the
+account's; an occurrence named so that itself starts in another zone, on floating time or on a date.
+
 ### The stored time zone definition
 
 Measured on 2026-12-25: a weekly event with no end, starting at 9:00 on 11 January 2027, was made in

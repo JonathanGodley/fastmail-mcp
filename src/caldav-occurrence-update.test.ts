@@ -1516,7 +1516,9 @@ describe('two occurrences at one start', () => {
       ];
       for (const blocks of records) {
         const listed = await rows(record(blocks), THURSDAYS, undefined, undefined, plain).catch((err: Error) => err.message);
-        assert.ok(Array.isArray(listed) && listed.length >= 6, `${listed}\n${blocks.flat().join('\n')}`);
+        // One named on the series' clock takes the place of the series' own, wherever it starts itself.
+        const least = blocks.some(block => block.some(line => /^RECURRENCE-ID(;TZID=)?:20270128T090000$/.test(line))) ? 5 : 6;
+        assert.ok(Array.isArray(listed) && listed.length >= least, `${listed}\n${blocks.flat().join('\n')}`);
       }
     }
   });

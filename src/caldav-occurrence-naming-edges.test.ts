@@ -94,8 +94,10 @@ describe('an occurrence argument that is refused', () => {
 describe('which occurrence an edited one stands for', () => {
   const unread = (value: string) => `"Planning" is a repeating event, but one occurrence of it cannot be read here: which occurrence an edited occurrence "${value}" replaces cannot be read.`;
 
-  it('is not guessed from a clock with no zone in a series that has one', async () => {
-    await refused(serve([SERIES, edited('RECURRENCE-ID:20270211T090000', at('DTSTART', '20270211T093000'))]), c => c.getCalendarEventById(UID, FOURTH), unread('20270211T090000'));
+  it('is not guessed from a clock with no zone that is not the series\' own, in a series that has one', async () => {
+    for (const clock of ['20270211T100000', '20270212T090000']) {
+      await refused(serve([SERIES, edited(`RECURRENCE-ID:${clock}`, at('DTSTART', '20270211T093000'))]), c => c.getCalendarEventById(UID, FOURTH), unread(clock));
+    }
   });
 
   it('is not guessed from a malformed name in a series with no zone', async () => {
