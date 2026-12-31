@@ -156,13 +156,19 @@ function homeListing(home: FakeHome): string {
   return resp(xmlEscape(new URL(home.href).pathname), '<d:resourcetype><d:collection/></d:resourcetype>') + home.collections.map(collectionEntry).join('');
 }
 
+/** The key `store` holds the calendar at `url` under, whichever of the two is spelled with a last slash. */
+function storeKey(store: Record<string, FakeResource[]>, url: string): string {
+  const bare = url.replace(/\/$/, '');
+  return [url, bare, `${bare}/`].find(key => key in store) ?? url;
+}
+
 function applyWrite({ kind, url, body = '', ifMatch, ifNoneMatch }: FakeRequest, store: Record<string, FakeResource[]>, home: FakeHome, etag: string): number {
   if (kind === 'mkcalendar') {
     const displayName = xmlUnescape(/<d:displayname>([\s\S]*?)<\/d:displayname>/.exec(body)?.[1] ?? '');
     home.collections.push({ href: url, displayName, components: [...body.matchAll(/<c:comp name="(\w+)"/g)].map(m => m[1]) });
     return 201;
   }
-  const objects = (store[new URL('.', url).href] ??= []);
+  const objects = (store[storeKey(store, new URL('.', url).href)] ??= []);
   const at = objects.findIndex(o => o.href === url);
   const held = objects[at];
   if (held ? (ifNoneMatch === '*' || (ifMatch && ifMatch !== held.etag)) : ifMatch) return 412;
@@ -193,8 +199,8 @@ function isMatch({ data }: FakeResource, { component = '', uid }: FakeRequest): 
 const WRITES: Record<string,'mkcalendar' | 'put' | 'delete'> = { MKCALENDAR: 'mkcalendar', PUT: 'put', DELETE: 'delete' };
 
 /**
- * A fake server over `store`, keyed by calendar url. A query answers only resources that hold the
- * component it filters on. A UID query answers each such resource where the
+ * A fake server over `store`, keyed by calendar url, with or without its last slash. A query
+ * answers only resources that hold the component it filters on. A UID query answers each such resource where the
  * UID of one of those components matches case-insensitively, as Fastmail does; a query without a UID answers every
  * one in the calendar whatever its time range, with data when it asked for expand. A
  * multiget answers each href asked for, or a 404 response for an unknown one. With `home`, a
@@ -217,7 +223,7 @@ export function makeFakeCalDAVServer(
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input instanceof Request ? input.url : input);
     const body = String(init?.body ?? '');
-    const objects = store[url] ?? [];
+    const objects = store[storeKey(store, url)] ?? [];
     const out: string[] = [];
     let request: FakeRequest;
     let wrote: number | undefined;

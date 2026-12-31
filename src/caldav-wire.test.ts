@@ -1195,3 +1195,87 @@ describe('the record a write hands back (#146)', () => {
     assert.equal(deleted.series?.failure, undefined, 'the library\'s own not-found shows the record gone');
   });
 });
+
+const HOME = `${ORIGIN}/dav/calendars/user/probe/`;
+const sentBy = (requests: FakeRequest[]) => requests.filter(r => r.kind === 'put' || r.kind === 'delete').map(r => `${r.kind} ${r.url}`);
+const outcomeOf = <T>(call: Promise<T>) => call.then(value => ({ value, message: undefined }), (error: Error) => ({ value: undefined, message: `${error.name}: ${error.message}` }));
+
+/** A server with a calendar home, which does the writes it is sent. */
+function homeSetup(store: Record<string, FakeResource[]>, collections: Array<[url: string, displayName: string]>, override?: (request: FakeRequest, n: number) => FakeOverride | undefined) {
+  const home = { href: HOME, collections: collections.map(([href, displayName]) => ({ href, displayName, components: ['VEVENT'] })) };
+  const server = makeFakeCalDAVServer(store, override, home);
+  const client = new CalDAVCalendarClient({ username: 'test', password: 'test' });
+  (client as any).client = makeFakeServerDAVClient([], server, {});
+  return { client, server, store };
+}
+
+/** Three daily occurrences, from 1 April 2036 at 10:00 UTC. */
+const daily = (uid: string) => ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', `UID:${uid}`, 'DTSTART:20360401T100000Z', 'DTEND:20360401T110000Z',
+  'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:Daily', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+
+/** A `daily` record expanded over `range`: the occurrences its exception dates leave. */
+function expandedDaily(data: string, [from, to]: [number, number]): string {
+  const uid = /^UID:(.*)$/m.exec(data)![1].trim();
+  const blocks = [1, 2, 3].flatMap((day) => {
+    const start = Date.UTC(2036, 3, day, 10);
+    const [at, end] = [`2036040${day}T100000Z`, `2036040${day}T110000Z`];
+    if (start >= to || start + 3_600_000 <= from || new RegExp(`^EXDATE.*${at}`, 'm').test(data)) return [];
+    return ['BEGIN:VEVENT', `UID:${uid}`, `RECURRENCE-ID:${at}`, `DTSTART:${at}`, `DTEND:${end}`, 'SUMMARY:Daily', 'END:VEVENT'];
+  });
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', ...blocks, 'END:VCALENDAR'].join('\r\n');
+}
+
+/** The expansion of the one stored record, answered as `href`. */
+const expandedAs = (href: string, record: FakeResource, { range }: FakeRequest): FakeOverride =>
+  ({ body: multistatus(resp(new URL(href).pathname, etagProp(record.etag!) + dataProp(expandedDaily(record.data, range!)))) });
+
+describe('a new event goes inside its calendar (#347)', () => {
+  const NOSLASH = `${HOME}noslash`;
+  const noSlashSetup = (resources: FakeResource[], override?: (request: FakeRequest) => FakeOverride | undefined) =>
+    homeSetup({ [NOSLASH]: resources }, [[NOSLASH, 'No slash']], override);
+  const create = (client: CalDAVCalendarClient) =>
+    client.createCalendarEvent({ calendarId: 'No slash', title: 'New', start: '2036-01-01T10:00:00', end: '2036-01-01T11:00:00' });
+
+  it('a new event is stored inside a calendar whose address has no last slash', async () => {
+    const { client, server, store } = noSlashSetup([]);
+    const { eventId } = await create(client);
+    assert.deepEqual(sentBy(server.requests), [`put ${NOSLASH}/${eventId}.ics`]);
+    assert.deepEqual(store[NOSLASH].map(r => r.href), [`${NOSLASH}/${eventId}.ics`]);
+  });
+
+  it('a new event whose write gave an error is read back at the address it was sent to', async () => {
+    const { client, server } = noSlashSetup([], ({ kind }) => (kind === 'put' ? { status: 500 } : undefined));
+    const { value, message } = await outcomeOf(create(client));
+    const made = server.requests.find(r => r.kind === 'put')!.url;
+    assert.equal(new URL('.', made).href, `${NOSLASH}/`);
+    assert.deepEqual(server.requests.filter(r => r.kind === 'multiget').map(r => r.hrefs), [[new URL(made).pathname]]);
+    assert.equal(made, `${NOSLASH}/${value?.eventId}.ics`, `${message}`);
+  });
+
+  const series = (): FakeResource => ({ href: `${NOSLASH}/s.ics`, data: daily('s@fm'), etag: '"e1"' });
+  const split = (client: CalDAVCalendarClient) => client.updateCalendarEvent('s@fm', { fromOccurrence: '2036-04-02T10:00:00Z', title: 'Later' });
+
+  it('a series split in a calendar whose address has no last slash puts the new series inside it, and reads it there', async () => {
+    const { client, server, store } = noSlashSetup([series()], r => (r.range ? expandedAs(`${NOSLASH}/s.ics`, store[NOSLASH][0], r) : undefined));
+    const { value, message } = await outcomeOf(split(client));
+    const made = server.requests.find(r => r.kind === 'put')?.url;
+    assert.equal(made && new URL('.', made).href, `${NOSLASH}/`, `${message}`);
+    assert.equal(made, `${NOSLASH}/${value?.split?.newEventId}.ics`, `${message}`);
+    assert.deepEqual(sentBy(server.requests), [`put ${made}`, `put ${NOSLASH}/s.ics`]);
+    assert.ok(server.requests.some(r => r.kind === 'multiget' && r.hrefs[0] === new URL(made!).pathname));
+  });
+
+  it('a split that cannot end the original removes the new series from where it was stored', async () => {
+    const { client, server, store } = noSlashSetup([series()], (r) => {
+      if (r.range) return expandedAs(`${NOSLASH}/s.ics`, store[NOSLASH][0], r);
+      if (r.kind !== 'put' || !r.ifMatch) return undefined;
+      store[NOSLASH][0] = series();
+      return { status: 412 };
+    });
+    const { message } = await outcomeOf(split(client));
+    const made = server.requests.find(r => r.kind === 'put')?.url;
+    assert.equal(made && new URL('.', made).href, `${NOSLASH}/`, `${message}`);
+    assert.deepEqual(sentBy(server.requests), [`put ${made}`, `put ${NOSLASH}/s.ics`, `delete ${made}`]);
+    assert.deepEqual(store[NOSLASH], [series()]);
+  });
+});

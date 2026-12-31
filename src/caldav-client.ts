@@ -6514,6 +6514,15 @@ function isPathStrictlyInside(container: string[], entry: string[]): boolean {
 }
 
 /**
+ * Where a new record goes: `home` is the collection's address with its last slash, without which
+ * the file name would take the place of the collection's own, and `url` the record's.
+ */
+function newRecordAddress(collectionUrl: string, filename: string, base?: string): { home: string; url: string } {
+  const home = collectionUrl.trim().replace(/\/?$/, '/');
+  return { home, url: new URL(filename, new URL(home, base)).href };
+}
+
+/**
  * The base a relative CalDAV url is resolved against for the confinement test below. NEVER a
  * request target: it puts both sides on one origin, and makes a bare `meeting.ics` resolve
  * outside every calendar. `.invalid` is RFC 2606 reserved.
@@ -10294,8 +10303,7 @@ export class CalDAVCalendarClient {
   async createTask(list: TaskList, uid: string, data: string): Promise<{ url: string }> {
     const client = await this.getClient();
     const filename = `${uid}.ics`;
-    // Without the last slash, the file name would take the place of the list's own.
-    const home = list.url.replace(/\/?$/, '/');
+    const { home, url } = newRecordAddress(list.url, filename);
     const unsure = `The task may be stored all the same: look for the id "${echoCallerText(uid, CALENDAR_UID_ECHO_LIMIT)}" with list_tasks before trying again, or there may be two.`;
     const failure = await taskWriteFailure('store the task', () => client.createCalendarObject({
       calendar: { url: home }, filename, iCalString: data,
@@ -10305,7 +10313,7 @@ export class CalDAVCalendarClient {
       refusals: { 412: `The server says something is already stored where the task was to go. ${unsure}` },
     });
     if (failure !== undefined) throw new Error(failure);
-    return { url: new URL(filename, home).href };
+    return { url };
   }
 
   async replaceTask(task: TaskRecord, data: string): Promise<void> {
@@ -10897,13 +10905,14 @@ export class CalDAVCalendarClient {
     const ical = icalLines.join('\r\n') + '\r\n';
 
     const filename = `${uid}.ics`;
+    const { home, url } = newRecordAddress(targetCal.url, filename, this.serverUrl());
     const send = () => client.createCalendarObject({
-      calendar: targetCal,
+      calendar: { ...targetCal, url: home },
       filename,
       iCalString: ical,
       ...(hasGuests && !notify ? { headers: { ...SUPPRESS_SCHEDULING } } : {}),
     });
-    const created = { calendar: targetCal, object: { url: new URL(filename, new URL(targetCal.url, this.serverUrl())).href, data: ical } };
+    const created = { calendar: targetCal, object: { url, data: ical } };
     const lookFirst = `look for event ID "${uid}" with get_calendar_event first.`;
     await this.sendEventWrite(client, created, undefined, ical, send, hasGuests && notify
       ? `Its guests may already have been mailed about it, and another try would make a second event and mail them again: ${lookFirst}`
@@ -11459,7 +11468,8 @@ export class CalDAVCalendarClient {
 
     const data = asNewSeries(change.data, previousICalendar, newEventId, configuredZone);
     const filename = `${newEventId}.ics`;
-    const created = { calendar: match.calendar, object: { url: new URL(filename, match.calendar.url).href, data } };
+    const { home, url } = newRecordAddress(match.calendar.url, filename);
+    const created = { calendar: match.calendar, object: { url, data } };
     const title = echoCallerText(calendarObjectTitle(previousICalendar, eventId));
     const newSeries = `the new series for the occurrence of ${from.at} and every later one of "${title}"`;
     const scheduling = mail.outcome && { scheduling: mail.outcome };
@@ -11473,7 +11483,7 @@ export class CalDAVCalendarClient {
       if (recordText(held.data) !== recordText(previousICalendar)) throw nothingChanged(`"${title}" was changed by someone else while this call was made, so nothing was sent. Make the call again.`);
     }
     const made = await this.judgeWrite(client, created, undefined, data, () => client.createCalendarObject({
-      calendar: match.calendar, filename, iCalString: data, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS },
+      calendar: { ...match.calendar, url: home }, filename, iCalString: data, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS },
     }), { readsRefusal: true });
     if (made.state === 'refused') throw nothingChanged(`${newSeries} could not be stored. ${made.message}.`);
     if (made.state !== 'done') {
