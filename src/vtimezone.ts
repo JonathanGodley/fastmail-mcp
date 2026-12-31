@@ -280,7 +280,7 @@ const RULE_WEEKDAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
 /** The yearly RRULE of `change`, with the day spelled as the web app's definitions spell it. */
 function yearlyRuleLine({ month, weekday, firstDay }: YearlyChange): string {
   const day = RULE_WEEKDAY_CODES[weekday];
-  const which = firstDay % 7 === 1 && firstDay < 29 ? `BYDAY=${(firstDay + 6) / 7}${day}`
+  const which = firstDay % 7 === 1 ? `BYDAY=${(firstDay + 6) / 7}${day}`
     : firstDay === lastWeekStart(month) ? `BYDAY=-1${day}`
       : `BYMONTHDAY=${[0, 1, 2, 3, 4, 5, 6].map(n => firstDay + n).join(',')};BYDAY=${day}`;
   return `RRULE:FREQ=YEARLY;BYMONTH=${month};${which}`;
