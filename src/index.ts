@@ -373,7 +373,7 @@ const TASK_BROKEN_DESC =
   'A trailing "Note:" line names any collection the server failed to list, which was not looked in and may be a task list. ';
 
 const TASK_ID_DESC =
-  'The task\'s `id` or `url` from a list_tasks row. An id that several tasks have is refused, naming each one\'s url; a url is never ambiguous.';
+  'The task\'s `id` or `url` from a list_tasks row. An id that several tasks have is refused, naming each one\'s url. Where the server answers a url with records at several spellings of the address, the url means the one spelled as passed, and the call is refused where none is.';
 
 const TASK_LIST_ID_DESC =
   'The task list\'s `url` or `name` from list_task_lists. A name is matched case-sensitively, and one that several lists have is refused, naming their urls.';
