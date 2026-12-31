@@ -8215,6 +8215,7 @@ export interface UpdateCalendarEventResult {
   series?: SeriesShift;
   /** Set where one occurrence was moved to a start another one has. */
   sharesStart?: true;
+  putOnFloating?: PutOnFloating;
   /** Collections that failed to list, so were not searched for another copy (#136). */
   brokenCollections?: BrokenCollections;
 }
@@ -8861,10 +8862,25 @@ export interface WritePlan {
     from?: FromOccurrence & { now?: string };
   } & SeriesShift;
   unchanged?: NoChange;
+  putOnFloating?: PutOnFloating;
   /** The repeat rule the call sets, a time in `until` on the event's own clock, in `untilZone`. */
   repeats?: { rule: CalendarRecurrenceRule; untilZone?: string };
   /** The call sets a start, or the rule that repeats it, whose clock daylight saving skips on its day (#146). */
   skippedStart?: SkippedStart;
+}
+
+/** An event, or one occurrence, that goes on floating time (#328): its times as they will be stored, and the start it had as a read shows it. */
+export interface PutOnFloating { start: string; end?: string; was: string; /** It had a time zone, not dates alone. */ losesZone?: true }
+
+/** `PutOnFloating` for a block a call makes `after` of; undefined where that asks for nothing of the kind. */
+function putOnFloating(timeZone: unknown, before: string, after: string, configuredZone: string): PutOnFloating | undefined {
+  if (!asksFloating(timeZone) || hasNoZone(before)) return undefined;
+  const start = shownStart(after, configuredZone);
+  const lengthMs = blockTimes(after)?.lengthMs;
+  return {
+    start, ...(lengthMs ? { end: formatWallClockIso(Date.parse(`${start}Z`) + lengthMs) } : {}),
+    was: shownStart(before, configuredZone), ...(startsOnADate(before) ? {} : { losesZone: true as const }),
+  };
 }
 
 /** A skipped start: when it really falls, as a read shows it, and the clock stored, in its zone. */
@@ -9673,7 +9689,9 @@ export function describeCreateCalendarEventResult(result: CreateCalendarEventRes
 
 // As above, for the sides the update wrote.
 export function describeUpdateCalendarEventResult(result: UpdateCalendarEventResult): string {
-  const text = [describeStoppedRepeating(result.stoppedRepeating), describeSeriesShift(result.series, result.stoppedRepeating !== undefined), describeWrittenTimes([['start', result.start], ['end', result.end]]), result.sharesStart && 'Another occurrence of the series starts at that time too.', result.lengthNote, result.split ? '' : describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
+  const { putOnFloating: floating } = result;
+  const was = floating && `${floating.losesZone ? 'The time zone was taken off, and the' : 'The'} start was ${floating.was}.`;
+  const text = [describeStoppedRepeating(result.stoppedRepeating), describeSeriesShift(result.series, result.stoppedRepeating !== undefined), was, describeWrittenTimes([['start', result.start], ['end', result.end]]), result.sharesStart && 'Another occurrence of the series starts at that time too.', result.lengthNote, result.split ? '' : describeScheduling(result.scheduling), describeReminderOutcome(result.reminders)]
     .filter(Boolean).join(' ');
   if (result.split) return `. ${[describeSplit(result.split), text && `In the new series: ${text}`, describeScheduling(result.scheduling)].filter(Boolean).join(' ')}`;
   return text === '' ? '' : `. ${text}`;
@@ -11400,6 +11418,7 @@ export class CalDAVCalendarClient {
       answersReset = reset.answered.size;
     }
     const told = outcome && { ...outcome, ...(answersReset ? { answersReset } : {}) };
+    const floating = putOnFloating(fields.timeZone, originalVevent, extractVEvent(data)!, configuredZone);
 
     let reminderOutcome: ReminderOutcome | undefined;
     let reminderChanges: ReminderChanges | undefined;
@@ -11459,6 +11478,7 @@ export class CalDAVCalendarClient {
             isSelf: key => storedFacts.isSelf(key) || key === writtenOrganizerKey(data),
           }),
           ...(reminderChanges ? { reminders: reminderChanges } : {}),
+          ...(floating ? { putOnFloating: floating } : {}),
           ...(repeats ? { repeats, ...toldSkippedStart(seriesStartLine, configuredZone) } : {}),
         },
       };
@@ -11483,6 +11503,7 @@ export class CalDAVCalendarClient {
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone)
         : seriesStartLine !== undefined && skippedClock(seriesStartLine) ? classifyWrittenLine(seriesStartLine, configuredZone) : undefined,
       end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
+      ...(floating ? { putOnFloating: floating } : {}),
       ...(lengthNote ? { lengthNote } : {}),
       ...(told ? { scheduling: { ...told, ...(silentGuests ? { silentGuests } : {}), ...(unsilenced ? { unsilenced } : {}) } } : {}),
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
@@ -12099,6 +12120,7 @@ export class CalDAVCalendarClient {
     const sequence = raisedSequence(stored)! - (raises ? 0 : 1);
     const numbered = (b: string) => numberedBlock(b, sequence, now, lineEnding);
     const occurrenceText = `occurrence "${echoCallerText(proven.named)}" of "${echoCallerText(title)}"`;
+    const floating = putOnFloating(fields.timeZone, withItsDates(proven.block), withItsDates(block), configuredZone);
     const sentenceText = () => `${occurrenceText[0].toUpperCase()}${occurrenceText.slice(1)}`;
     let data = editVEvents(previousICalendar, (b, at) => {
       if (at === editedAt) return numbered(block);
@@ -12152,7 +12174,7 @@ export class CalDAVCalendarClient {
       }
       for (const [key, shown] of there.shown) before.set(key, shown);
     }
-    if (dryRun) return { eventId: eventUid, plan: { ...planned, occurrence: { ...planned.occurrence, ...(sharesStart ? { sharesStart: true as const } : {}) }, ...toldSkippedStart(startSide?.formatted.line, configuredZone), ...(reminderChanges ? { reminders: reminderChanges } : {}) } };
+    if (dryRun) return { eventId: eventUid, plan: { ...planned, occurrence: { ...planned.occurrence, ...(sharesStart ? { sharesStart: true as const } : {}) }, ...toldSkippedStart(startSide?.formatted.line, configuredZone), ...(floating ? { putOnFloating: floating } : {}), ...(reminderChanges ? { reminders: reminderChanges } : {}) } };
 
     // Times this call did not write are expected where the server itself showed them.
     const contentOf = (shown: string) => occurrenceContent(shown, configuredZone, username, isFloating);
@@ -12207,6 +12229,7 @@ export class CalDAVCalendarClient {
       eventId: eventUid,
       start: startSide ? classifyWrittenLine(startSide.formatted.line, configuredZone) : undefined,
       ...(sharesStart ? { sharesStart: true as const } : {}),
+      ...(floating ? { putOnFloating: floating } : {}),
       end: endSide ? classifyWrittenSide(endSide, configuredZone) : undefined,
       ...(reminderOutcome ? { reminders: reminderOutcome } : {}),
       ...scheduling,

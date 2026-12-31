@@ -111,3 +111,38 @@ describe('an all-day series made timed on floating time', () => {
     assert.equal(prompt['3_free_busy'], 'busy, for every occurrence');
   });
 });
+
+describe('an event or one occurrence put on floating time with no times passed', () => {
+  it('is shown first as it will be stored, and told with the start it had', async () => {
+    const forms: Array<[string[], string, string]> = [
+      [once(newYork('DTSTART', '20270107T150000'), newYork('DTEND', '20270107T160000')), '2027-01-07T15:00:00 to 2027-01-07T16:00:00', '2027-01-08T07:00:00'],
+      // 19:00 in Tokyo is 21:00 in Sydney in January.
+      [once(at('DTSTART', '20270107T130000'), tokyo('DTEND', '20270107T190000')), '2027-01-07T13:00:00 to 2027-01-07T19:00:00', '2027-01-07T13:00:00'],
+      [once(newYork('DTSTART', '20270107T150000'), 'DURATION:PT90M'), '2027-01-07T15:00:00 to 2027-01-07T16:30:00', '2027-01-08T07:00:00'],
+      [once(newYork('DTSTART', '20270107T150000')), '2027-01-07T15:00:00', '2027-01-08T07:00:00'],
+    ];
+    for (const [stored, times, was] of forms) {
+      const { prompt, text, sent } = await change([stored], {});
+      assert.equal(prompt['3_times'], `${times} on floating time: the time zone is taken off`);
+      assert.ok(times.startsWith(property(sent[0], 'DTSTART')!.replace(/^DTSTART:(\d{4})(\d\d)(\d\dT\d\d)(\d\d)/, '$1-$2-$3:$4:')), property(sent[0], 'DTSTART'));
+      assert.ok(text.includes(`The time zone was taken off, and the start was ${was}. Start `), text);
+    }
+  });
+
+  it('is shown so for one occurrence too', async () => {
+    const fridays = vevent(newYork('DTSTART', '20270101T150000'), HOUR, 'RRULE:FREQ=WEEKLY', ...GUESTS, 'SUMMARY:Planning', 'SEQUENCE:3');
+    const starts = ['01', '08', '15'].map(day => `202701${day}T150000`);
+    const { prompt, text, sent } = await change([fridays], { occurrence: '2027-01-09T07:00:00' }, starts);
+    assert.equal(property(sent[1], 'DTSTART'), 'DTSTART:20270108T150000');
+    assert.equal(prompt['3_times'], '2027-01-08T15:00:00 to 2027-01-08T16:00:00 on floating time: the time zone is taken off');
+    assert.ok(text.includes('The time zone was taken off, and the start was 2027-01-09T07:00:00.'), text);
+  });
+
+  it('says nothing of a zone where the event had none', async () => {
+    const { prompt, text } = await change([once('DTSTART;VALUE=DATE:20270107', 'DTEND;VALUE=DATE:20270108')], { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00' });
+    assert.equal(prompt['3_times'], '2027-01-07T09:00:00 to 2027-01-07T10:00:00 on floating time');
+    assert.match(text, /The start was 2027-01-07\. /);
+    const named = await change([once(newYork('DTSTART', '20270107T150000'), HOUR)], { start: '2027-01-07T09:00:00', end: '2027-01-07T10:00:00', timeZone: SYDNEY });
+    assert.deepEqual([named.prompt['3_times'], /The start was|taken off/.test(named.text)], [undefined, false]);
+  });
+});
