@@ -2333,6 +2333,14 @@ function refuseUncovering(action: 'update' | 'delete', title: string, blocks: st
     + `${shownName(unread, configuredZone)} has a start that cannot be read. Give that one a start in Fastmail first`);
 }
 
+/** Refuses to put an occurrence on floating time where `refuseUncovering` would then refuse to move or delete it. */
+function refuseFloatingBesideUnread(title: string, blocks: string[], configuredZone: string): void {
+  const unread = unreadStart(blocks);
+  if (unread === undefined) return;
+  throw occurrenceSeriesRefusal('update', title, `it was not put on floating time, because the edited occurrence of ${shownName(unread, configuredZone)} has a start that cannot be read, `
+    + 'and beside that one these tools could not move or delete it afterwards');
+}
+
 /** The clock of a start as it is shown: a date's is midnight, and one in the second pass of a repeated hour is shown with its offset. */
 const clockOf = (shown: string) => (shown.length === 10 ? `${shown}T00:00:00` : shown.slice(0, 19));
 
@@ -11957,7 +11965,7 @@ export class CalDAVCalendarClient {
    * after, and `settleOccurrenceWrite` judges the write by the two.
    */
   private async updateOneOccurrence(
-    client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields,
+    client: DAVClient, match: CalendarObjectMatch, eventId: string, given: UpdateEventFields,
     parsed: Pick<AskedOfSeries, 'reminders' | 'rule' | 'endsRepeat' | 'notify'> & { replaceReminders: boolean | undefined },
     dryRun: boolean, brokenCollections: BrokenCollections,
   ): Promise<UpdateCalendarEventResult> {
@@ -11967,22 +11975,23 @@ export class CalDAVCalendarClient {
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
     const gate = await this.seriesPeopleGate(client, match.calendar.url, previousICalendar, 'occurrence');
     if ('reason' in gate) throw occurrenceSeriesRefusal('update', title, gate.reason);
-    if (gate.isReceived) return this.updateReceivedOccurrence(client, match, eventId, fields, parsed, gate.own!, dryRun, brokenCollections);
+    if (gate.isReceived) return this.updateReceivedOccurrence(client, match, eventId, given, parsed, gate.own!, dryRun, brokenCollections);
     if (parsed.rule || parsed.endsRepeat) {
       throw new InvalidInputError('recurrenceRule cannot be passed with occurrence: a repeat rule belongs to the whole series, not to one occurrence. Nothing was changed.');
     }
     const { reminders } = parsed;
-    const people = await this.seriesPeopleRequest(client, match, eventId, gate.own, parsed.notify, fields.participants);
-    const changes = [fields.title, fields.description, fields.location, fields.start, fields.end, fields.timeZone, fields.transparency, fields.participants, reminders];
-    if (changes.every(value => value === undefined) && !fields.clearFields?.length && !invitesSilent(people, extractVEventBlocks(previousICalendar))) {
+    const people = await this.seriesPeopleRequest(client, match, eventId, gate.own, parsed.notify, given.participants);
+    const changes = [given.title, given.description, given.location, given.start, given.end, given.timeZone, given.transparency, given.participants, reminders];
+    if (changes.every(value => value === undefined) && !given.clearFields?.length && !invitesSilent(people, extractVEventBlocks(previousICalendar))) {
       throw new InvalidInputError(`Nothing to change on that occurrence: pass title, description, location, start, end, participants, transparency, reminders or clearFields. ${NOTIFY_ALONE}`);
     }
 
-    const proven = await this.proveOccurrence(client, match, fields.occurrence, 'update', eventId, configuredZone, fields.end !== undefined);
+    const proven = await this.proveOccurrence(client, match, given.occurrence, 'update', eventId, configuredZone, given.end !== undefined);
     const { resolved, editedAt, currentStart } = proven;
-    refuseSeriesSwitch(fields, withItsDates(proven.block));
+    const fields = withClocksKept(given, withItsDates(proven.block));
     if (fields.start !== undefined || fields.end !== undefined) refuseUncovering('update', title, extractVEventBlocks(previousICalendar), proven, configuredZone);
     const isFloating = proven.series.frame === 'floating';
+    if (!isFloating && asksFloating(fields.timeZone) && !hasNoZone(withItsDates(proven.block))) refuseFloatingBesideUnread(title, extractVEventBlocks(previousICalendar), configuredZone);
     if (isFloating) refuseZoneOnFloating(proven.block, fields);
     // The block of one not edited yet has the end the listing gave it.
     if (fields.start !== undefined && fields.end === undefined) refuseUnreadableLength(editedAt === undefined ? proven.master : proven.block, 'end');
