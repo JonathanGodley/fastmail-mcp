@@ -1099,7 +1099,8 @@ interface ClockReading { data: string; names: ClockName[] }
  * the series' clock (measured, docs/fastmail-action-availability.md, "An occurrence named with no time zone").
  * The server's expansion gives that name as its digits in UTC, and the series' own occurrence beside it.
  * Any other such name stays as stored, not having been measured, and so does one where another edited
- * occurrence has either moment, since the expansion then does not say which of the two is which.
+ * occurrence has either moment: the expansion then does not say which of the two is which, and one that
+ * starts at the occurrence's own moment would leave the expansion once the name is written in the zone.
  */
 function onSeriesClock(record: string, configuredZone: string): ClockReading {
   const asStored: ClockReading = { data: record, names: [] };
@@ -1109,8 +1110,11 @@ function onSeriesClock(record: string, configuredZone: string): ClockReading {
     const lines = parseAllICalProperties(block, 'RECURRENCE-ID');
     return lines.length === 1 && describeDateProperty(lines[0]).frame === 'floating' ? lineValue(lines[0]) : undefined;
   };
-  if (blocks.every(block => floatingName(block) === undefined) || 'reason' in wholeSeries(record)) return asStored;
-  const master = blocks.find(block => !hasRecurrenceId(block))!;
+  if (blocks.every(block => floatingName(block) === undefined)) return asStored;
+  const repeated = withoutRepeatedDates(record, configuredZone);
+  const dated = repeated?.isKnown ? repeated.data : record;
+  if ('reason' in wholeSeries(dated)) return asStored;
+  const master = extractVEventBlocks(dated).find(block => !hasRecurrenceId(block))!;
   const steppable = steppableSeries([master], configuredZone);
   const zone = steppable?.at.zone;
   if (!steppable || zone === undefined || zoneNamesEqual(zone, 'UTC') || !zoneNamesEqual(zone, configuredZone)) return asStored;
@@ -1125,7 +1129,7 @@ function onSeriesClock(record: string, configuredZone: string): ClockReading {
     const own = describeDateProperty(parseAllICalProperties(blocks[at], 'DTSTART')[0]);
     if (own.frame !== 'zoned' || !zoneNamesEqual(own.tzid!, zone)) return [];
     const is = resolveCalendarInstantMs(wallClockIso(digits), zone);
-    const isTaken = entries.some(other => other.at !== at && (other.name === is || other.name === given || (given !== is && other.start === given)));
+    const isTaken = entries.some(other => other.at !== at && (other.name === is || other.name === given || (given !== is && (other.start === given || other.start === is))));
     return isTaken || digits.slice(9) !== lineValue(seriesLine).slice(9) ? [] : [{ at, digits, given, start, is }];
   });
   const givenAt = occurrencesAt(steppable.rule, steppable.at, read.map(({ is }) => is));
@@ -1157,9 +1161,12 @@ function withClockNames(answer: string[], names: ClockName[]): string[] {
 function matchOnSeriesClock(match: CalendarObjectMatch): CalendarObjectMatch {
   const { data } = match.object;
   if (typeof data !== 'string') return match;
-  const read = onSeriesClock(data, resolveUsableTimezone(getDefaultTimezone()));
-  return read.data === data ? match : { ...match, object: { ...match.object, data: read.data }, asHeld: data };
+  const read = readOnSeriesClock(data);
+  return read === data ? match : { ...match, object: { ...match.object, data: read }, asHeld: data };
 }
+
+/** A record as `onSeriesClock` reads it. One read back after a write is judged so too: the server may store a name as it was before. */
+const readOnSeriesClock = (record: string): string => onSeriesClock(record, resolveUsableTimezone(getDefaultTimezone())).data;
 
 /** The record a match was read as, before `matchOnSeriesClock`. */
 const recordAsHeld = ({ object, asHeld }: CalendarObjectMatch): string => asHeld ?? object.data ?? '';
@@ -3646,7 +3653,7 @@ const peopleState = (block: string) => ['ORGANIZER', 'ATTENDEE'].flatMap(name =>
  * occurrences there are and who is on the event, beside the fields a change can set.
  */
 function storesSeriesAs(held: string, written: string, login: string): boolean {
-  const state = (data: string) => comparisonState(extractVEventBlocks(data).map(block => comparisonState([
+  const state = (data: string) => comparisonState(extractVEventBlocks(readOnSeriesClock(data)).map(block => comparisonState([
     linesState(block, 'RECURRENCE-ID', occurrenceNameKey),
     appliesToRange(block),
     mainState(block),
@@ -9447,9 +9454,9 @@ const holdsInvitation = (isOwn: IsOwn) => (held: string, written: string, login:
   const ownPart = (block: string) => comparisonState([texts(block), [...answersOn(block, isOwn)].map(comparisonState).sort(), quietState(block, login)]);
   const state = (block: string) => comparisonState([timesState(block), ownPart(block), linesState(block, 'RRULE', ruleState(block)), [...new Set(exclusionLines(block).map(occurrenceNameKey))].sort()]);
   const nameOf = (block: string) => { const line = parseAllICalProperties(block, 'RECURRENCE-ID')[0]; return line === undefined ? undefined : occurrenceNameKey(line); };
-  const byName = new Map(extractVEventBlocks(held).map(block => [nameOf(block), block]));
+  const byName = new Map(extractVEventBlocks(readOnSeriesClock(held)).map(block => [nameOf(block), block]));
   const series = byName.get(undefined);
-  return series !== undefined && extractVEventBlocks(written).every((block) => {
+  return series !== undefined && extractVEventBlocks(readOnSeriesClock(written)).every((block) => {
     const is = byName.get(nameOf(block));
     return is !== undefined ? state(is) === state(block) : saysAsSeries(block, series, ownPart);
   });
@@ -10407,7 +10414,7 @@ type OccurrenceCheck = { mismatch?: string; isUnchanged?: boolean } | { unusable
  */
 function heldAsEdited(record: string, target: OccurrenceKey, block: string, login: string, seen: { mismatch?: string; isUnchanged: boolean }): OccurrenceCheck {
   const content = (of: string) => comparisonState([['SUMMARY', 'DESCRIPTION', 'LOCATION'].map(name => fieldValue(of, name)), peopleState(of), quietState(of, login)]);
-  const held = extractVEventBlocks(record);
+  const held = extractVEventBlocks(readOnSeriesClock(record));
   const series = held.find(of => !hasRecurrenceId(of));
   const isHeld = held.some(of => hasRecurrenceId(of) && isNamed(of, expandedMs(target))) || (series !== undefined && saysAsSeries(block, series, content));
   return seen.mismatch !== undefined || isHeld ? seen : { unusable: 'the record read back does not hold that occurrence as an edited one' };
@@ -13285,7 +13292,7 @@ export class CalDAVCalendarClient {
       if ('unusable' in after) return after;
       const { record } = after;
       // An occurrence `expandWindows` adds from `record` is not in the server's answer, so the record must say this one is gone.
-      const held = assessOccurrenceSeries(record);
+      const held = assessOccurrenceSeries(readOnSeriesClock(record));
       const holds = (keys: OccurrenceKey[]) => keys.some(key => sameOccurrence(key, resolved.target));
       const isHeldDeleted = 'series' in held && holds(held.series.exclusions) && !holds(held.series.overrides);
       return {

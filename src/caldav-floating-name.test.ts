@@ -18,13 +18,13 @@ const SERIES = vevent(at('DTSTART', '20130204T130000'), at('DTEND', '20130204T14
 const EDITED = vevent('RECURRENCE-ID:20130206T130000', at('DTSTART', '20130206T150000'), at('DTEND', '20130206T160000'), 'SUMMARY:Offsite', 'SEQUENCE:0');
 const NAMED = '2013-02-06T13:00:00';
 
-/** A server over one record, read through the calendar library, which writes land in. */
-function serve(blocks: string[][] = [SERIES, EDITED], status = 204) {
+/** A server over one record of a series that occurs on `days`, read through the calendar library, which writes land in as `stores` has them. */
+function serve(blocks: string[][] = [SERIES, EDITED], status = 204, stores = (data: string) => data, days = DAYS) {
   const held = { href: EVENT_URL, data: record(blocks), etag: '"v0"' };
   const objects = [held];
   const server = makeFakeCalDAVServer({ [CAL_URL]: objects }, ({ expand: isExpanded, range }) => {
     if (!isExpanded) return undefined;
-    const shown = objects.length === 0 ? [] : expand(held.data, DAYS, ...range!);
+    const shown = objects.length === 0 ? [] : expand(held.data, days, ...range!);
     const data = ['BEGIN:VCALENDAR', 'VERSION:2.0', ...shown.flat(), 'END:VCALENDAR'].join('\r\n');
     return { body: multistatus(shown.length === 0 ? '' : resp(new URL(EVENT_URL).pathname, etagProp(held.etag) + dataProp(data))) };
   });
@@ -35,13 +35,13 @@ function serve(blocks: string[][] = [SERIES, EDITED], status = 204) {
     updateCalendarObject: async ({ calendarObject: { data } }: { calendarObject: { data: string } }) => {
       writes.push(data);
       if (status !== 204) return { ok: false, status, statusText: 'No', headers: new Headers() };
-      Object.assign(held, { data, etag: `"v${writes.length}"` });
+      Object.assign(held, { data: stores(data), etag: `"v${writes.length}"` });
       return { ok: true, status, headers: new Headers({ etag: held.etag }) };
     },
     deleteCalendarObject: async () => { writes.push('deleted'); objects.length = 0; return { ok: true, status: 204, headers: new Headers() }; },
     createCalendarObject: async ({ filename, iCalString }: { filename: string; iCalString: string }) => {
       writes.push(iCalString);
-      objects.push({ href: `${CAL_URL}${filename}`, data: iCalString, etag: '"n0"' });
+      objects.push({ href: `${CAL_URL}${filename}`, data: stores(iCalString), etag: '"n0"' });
       return { ok: true, status: 201, headers: new Headers() };
     },
   });
@@ -80,6 +80,8 @@ describe('an edited occurrence named with no time zone, in a series that has one
 const TWIN = EDITED.map(line => line.replace('RECURRENCE-ID:', `RECURRENCE-ID;TZID=${SYDNEY}:`));
 const NEXT = '2013-02-07T13:00:00';
 const HOUR_LATER = { start: '2013-02-06T17:00:00', end: '2013-02-06T18:00:00' };
+/** What a server stores that keeps no time zone on a name. */
+const withoutNameZones = (data: string) => data.replace(/^RECURRENCE-ID;TZID=[^:]+:/gm, 'RECURRENCE-ID:');
 type Call = (client: Server['client']) => Promise<object>;
 const update = (fields: UpdateEventFields, dryRun = false): Call => client => client.updateCalendarEvent(UID, fields, { dryRun });
 const CALLS: Array<[string, Call]> = [
@@ -105,8 +107,8 @@ const CALLS: Array<[string, Call]> = [
 describe('a call on a series with an occurrence named with no time zone', () => {
   const GUESTS = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com'];
   const INVITED = ['ORGANIZER:mailto:boss@example.com', `ATTENDEE;PARTSTAT=ACCEPTED:mailto:${LOGIN}`];
-  const outcome = async (call: Call, blocks: string[][]) => {
-    const server = serve(blocks);
+  const outcome = async (call: Call, blocks: string[][], stores?: (data: string) => string) => {
+    const server = serve(blocks, 204, stores);
     const result = await call(server.client).catch((err: Error) => ({ error: err.message }));
     const before = record(blocks);
     // The record handed back is the one the server held.
@@ -120,8 +122,38 @@ describe('a call on a series with an occurrence named with no time zone', () => 
         const [stored, twin] = await Promise.all([EDITED, TWIN].map(block => outcome(call, [SERIES, block].map(b => inserted(b, ...people)))));
         assert.deepEqual(stored, twin);
       });
+
+      // Neither can be read after such a write: an occurrence not edited before, and a name beside a start on floating time.
+      const isNotDone = who !== 'someone else organises' && ['a new title for the one after it', 'floating time'].includes(what);
+      it(`${isNotDone ? 'does not call done' : 'tells the same of'} ${what} where the server stores each name with no time zone, ${who}`, async () => {
+        const blocks = [SERIES, EDITED].map(b => inserted(b, ...people));
+        const [asSent, unzoned] = await Promise.all([undefined, withoutNameZones].map(stores => outcome(call, blocks, stores)));
+        if (isNotDone) assert.match(unzoned.told, who === 'with guests' ? /Not as asked: .* was written, but after the write/ : /Nothing was changed: .*The series was put back as it was/);
+        else assert.deepEqual(unzoned, asSent);
+      });
     }
   }
+
+  it('does what it does for the zoned name where an invitation has an extra date that only repeats the rule\'s', async () => {
+    const repeated = inserted(SERIES, at('RDATE', '20130207T130000'), ...INVITED);
+    for (const [what, call] of [['a read', client => client.getCalendarEventById(UID, NAMED)], ...CALLS] as typeof CALLS) {
+      const [stored, twin] = await Promise.all([EDITED, TWIN].map(block => outcome(call, [repeated, inserted(block, ...INVITED)])));
+      assert.deepEqual(stored, twin, what);
+    }
+    const { event } = await serve([repeated, inserted(EDITED, ...INVITED)]).client.getCalendarEventById(UID, NAMED);
+    assert.equal(event.title, 'Offsite');
+  });
+
+  it('confirms an answer to all of an invitation, which keeps the name as it is stored', async () => {
+    const { client, writes } = serve([SERIES, EDITED].map(b => inserted(b, ...INVITED)));
+    const result = await client.respondToCalendarEvent(UID, 'declined', { series: true });
+    assert.deepEqual([property(eventBlocks(writes[0])[1], 'RECURRENCE-ID'), result.unconfirmed], ['RECURRENCE-ID:20130206T130000', undefined]);
+  });
+
+  it('is not read where an extra date is one the rule does not give', async () => {
+    const extra = inserted(SERIES, at('RDATE', '20130207T170000'), ...INVITED);
+    assert.equal((await listed(serve([extra, inserted(EDITED, ...INVITED)]), '2013-02-06')).length, 2);
+  });
 
   it('writes the name in the series\' zone, and then lists one row for each day', async () => {
     const server = serve();
@@ -170,6 +202,27 @@ describe('an occurrence named with no time zone beside another edited one at eit
       }
       assert.equal(writes.length, 0);
     }
+  });
+
+  it('is not read where another starts at the moment it names, since the name written in the zone would hide that one', async () => {
+    const early = other('20130209T130000', '20130206T130000');
+    for (const blocks of [[SERIES, early, EDITED], [SERIES, EDITED, early]]) {
+      const { client, writes } = serve(blocks);
+      await assert.rejects(client.updateCalendarEvent(UID, { occurrence: '2013-02-11T13:00:00', title: 'New' }), /which occurrence an edited occurrence "20130206T130000" replaces cannot be read/);
+      assert.equal(writes.length, 0);
+    }
+  });
+});
+
+describe('a change of an occurrence that starts at midnight', () => {
+  const days = Array.from({ length: 6 }, (_, i) => `201310${24 + i}T000000`);
+  const nightly = vevent(at('DTSTART', days[0]), 'DURATION:PT1H', 'RRULE:FREQ=DAILY;COUNT=6', 'SUMMARY:Planning', 'SEQUENCE:0');
+  const edited = vevent(`RECURRENCE-ID:${days[1]}`, at('DTSTART', days[1]), 'DURATION:PT1H', 'SUMMARY:Offsite', 'SEQUENCE:0');
+
+  it('is confirmed where the server stores its name with no time zone', async () => {
+    const { client, writes } = serve([nightly, edited], 204, withoutNameZones, days);
+    const result = await client.updateCalendarEvent(UID, { occurrence: '2013-10-25T00:00:00', title: 'New' });
+    assert.deepEqual([writes.length, result.unconfirmed], [1, undefined]);
   });
 });
 
