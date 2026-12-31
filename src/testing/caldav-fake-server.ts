@@ -218,7 +218,7 @@ export function makeFakeCalDAVServer(
   const requests: FakeRequest[] = [];
   // Resources the last UID query matched, so the multiget it starts answers in `query` mode.
   const viaQuery = new Set<FakeResource>();
-  const path = (href: string) => new URL(href).pathname;
+  const path = (href: string) => new URL(href).pathname + new URL(href).search;
 
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input instanceof Request ? input.url : input);

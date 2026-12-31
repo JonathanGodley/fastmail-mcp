@@ -1100,8 +1100,8 @@ describe('the task calls on the wire (#197)', () => {
     }
   });
 
-  it('an encoded slash or a last slash makes another address, and nothing is written', async () => {
-    for (const [asked, answered] of [['a%2Fb', 'a/b'], ['a/b', 'a%2Fb'], ['t.ics', 't.ics/'], ['t.ics', '']]) {
+  it('an encoded slash, a last slash or an escape that does not decode makes another address, and nothing is written', async () => {
+    for (const [asked, answered] of [['a%2Fb', 'a/b'], ['a/b', 'a%2Fb'], ['t.ics', 't.ics/'], ['t.ics', ''], ['t%FF.ics', 't%25FF.ics'], ['t%25FF.ics', 't%FF.ics']]) {
       const { client, server } = taskSetup(r => (r.kind === 'multiget'
         ? { body: multistatus(resp(new URL(`${REMINDERS}${answered}`).pathname, etagProp('"t1"') + dataProp(task('t1')))) } : undefined));
       await assert.rejects(deleteTaskTool({ taskId: `${REMINDERS}${asked}` }, client), /with an address it was not asked for, so nothing was changed/, `${asked} answered as ${answered}`);
@@ -1463,6 +1463,81 @@ describe('the event tools use only a record that was asked for and is inside its
     assert.equal(result.get.value?.unreadableCopies, undefined);
     assert.deepEqual(result.sent, { delete: [`delete ${whole.href}`], update: [`put ${whole.href}`], respond: [`put ${whole.href}`] });
   });
+
+  // The first name does not decode, and the second decodes to the text of the first.
+  for (const [name, twin] of [['x%FF.ics', 'x%25FF.ics'], ['x%zz.ics', 'x%25zz.ics']]) {
+    const [url, twinUrl] = [`${PERSONAL}${name}`, `${PERSONAL}${twin}`];
+
+    it(`where the url of ${name} is also the id of ${twin}, they are two records and the writes refuse`, async () => {
+      const result = await eachTool(url, () => eventSetup({ [PERSONAL]: [record(url, 'asked@fm', 'Asked'), record(twinUrl, url, 'Twin')] }, () => undefined));
+      assert.deepEqual(result.sent, NOTHING);
+      for (const { message } of Object.values(result.writes)) assert.match(message!, /is the url of one record and the id of another/);
+      assert.equal(result.get.value?.event.title, 'Asked');
+    });
+
+    it(`one id at ${name} and ${twin} names two records`, async () => {
+      const result = await eachTool('asked@fm', () => eventSetup({ [PERSONAL]: [record(url, 'asked@fm', 'Asked'), record(twinUrl, 'asked@fm', 'Twin')] }, () => undefined));
+      assert.deepEqual(result.sent, NOTHING);
+      for (const { message } of Object.values(result.writes)) assert.match(message!, /names 2 records/);
+      assert.deepEqual(result.get.value?.otherCopies, [{ calendar: 'Personal', url: twinUrl }]);
+    });
+
+    it(`an event asked for as ${name} and answered as ${twin} is at another address, and nothing is written`, async () => {
+      const result = await eachTool(url, () => eventSetup({ [PERSONAL]: [] }, (_r, read) => (read === 'url' ? answering(record(twinUrl, 'asked@fm', 'Twin')) : undefined)));
+      assertRefused(result, `"Personal" ("${twinUrl}")`);
+    });
+  }
+
+  it('a record in a calendar named c%25FF is not inside one named c%FF', async () => {
+    const [read, other] = [`${HOME}c%FF/`, `${HOME}c%25FF/a.ics`];
+    const result = await eachTool('asked@fm', () => eventSetup({ [read]: [record(other, 'asked@fm', 'Other')] }, () => undefined, [[read, 'Read']]));
+    assertRefused(result, `"Read" ${NOT_NAMED}`);
+  });
+
+  for (const [first, second] of [['t@fm', 't%40fm'], ['x.ics?id=1', 'x.ics?id=2']]) {
+    const [a, b] = [record(`${WORK}${first}`, 'asked@fm', 'First'), record(`${WORK}${second}`, 'asked@fm', 'Second')];
+
+    it(`${first} and ${second} in the answer to one read are two records`, async () => {
+      const result = await eachTool('asked@fm', () => eventSetup({ [WORK]: [a, b] }, () => undefined));
+      assert.deepEqual(result.sent, NOTHING);
+      for (const { message } of Object.values(result.writes)) assert.match(message!, /names 2 records/);
+      assert.equal(result.get.value?.event.title, 'First');
+      assert.deepEqual(result.get.value.otherCopies, [{ calendar: 'Work', url: b.href }]);
+    });
+
+    it(`an id that both ${first} and ${second} hold is not reported as reaching the first alone`, async () => {
+      const { client } = eventSetup({ [WORK]: [a, b], [PERSONAL]: [record(`${PERSONAL}decoy.ics`, a.href, 'Decoy')] }, () => undefined);
+      const { event, addressCollision } = await client.getCalendarEventById(a.href);
+      assert.deepEqual([event.title, addressCollision], ['First', { addressedUid: undefined }]);
+    });
+  }
+
+  it('of two spellings of the url passed, the record at the one passed is the one addressed', async () => {
+    const [url, respelled] = [`${PERSONAL}t@fm`, `${PERSONAL}t%40fm`];
+    const { client } = eventSetup({ [PERSONAL]: [record(respelled, url, 'Respelled'), record(url, url, 'Passed')] }, () => undefined);
+    const { event, otherCopies } = await client.getCalendarEventById(url);
+    assert.deepEqual([event.title, otherCopies], ['Passed', [{ calendar: 'Personal', url: respelled }]]);
+  });
+
+  it('a record met by its id is not merged with another spelling that the read by url lists beside it', async () => {
+    const [url, respelled] = [`${PERSONAL}t@fm`, `${PERSONAL}t%40fm`];
+    const [passed, met] = [record(url, 'passed@fm', 'Passed'), record(respelled, url, 'Met')];
+    const result = await eachTool(url, () => eventSetup({ [PERSONAL]: [met] }, (_r, read) => (read === 'url' ? answering(passed, met) : undefined)));
+    assert.deepEqual(result.sent, NOTHING);
+    assert.deepEqual([result.get.value?.event.title, result.get.value?.otherCopies], ['Passed', [{ calendar: 'Personal', url: respelled }]]);
+  });
+
+  for (const [name, twin] of [['x%FF.ics', 'x%25FF.ics'], ['s@fm', 's%40fm']]) {
+    it(`one occurrence of the series at ${name} is deleted by its own expansion where ${twin} is listed first`, async () => {
+      const series: FakeResource = { href: `${PERSONAL}${name}`, data: daily('s@fm'), etag: '"e1"' };
+      const other: FakeResource = { href: `${PERSONAL}${twin}`, data: daily('twin@fm'), etag: '"e1"' };
+      const { client, server, store } = homeSetup({ [PERSONAL]: [other, series] }, [[PERSONAL, 'Personal']], ({ range }) => (range
+        ? { body: answering(...store[PERSONAL].map(held => ({ ...held, data: expandedDaily(held.data, range) }))) } : undefined));
+      const { value, message } = await outcomeOf(client.deleteCalendarEvent('s@fm', '2036-04-02T10:00:00Z'));
+      assert.deepEqual(sentBy(server.requests), [`put ${series.href}`], message);
+      assert.equal((value as any)?.occurrence?.failure, undefined);
+    });
+  }
 });
 
 describe('a new event goes inside its calendar (#347)', () => {

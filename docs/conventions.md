@@ -285,7 +285,9 @@ calendar's. A record that would be a match and fails either test is **misdirecte
 - The refusal, too, gives its url only where that is inside the calendar read.
 
 Addresses are compared by `addressComparisonKey`, segment by segment after decoding, here and where
-a record is read again or a series expanded; the task tools use the same key. A server that answers
+a record is read again or a series expanded; the task tools use the same key. A segment that does
+not decode equals only itself as written. The key says whether an answer is the record asked for,
+and whether two reads met one record; two spellings listed in one answer are two records. A server that answers
 under an alias or a redirected address makes that record unusable, which has not been seen from
 Fastmail. The writes have no address check of their own: each takes its address from a match, or
 from the address this server built for a record it has just created.
