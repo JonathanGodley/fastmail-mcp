@@ -419,6 +419,80 @@ of them:
 - Two edited occurrences that shared the start `20120306T140000` still did. The server's expansion listed
   such a one with `DTSTART:20120306T140000Z` and `DURATION:PT86400S`.
 
+### Taking the time zone off an event
+
+Measured from 2026-12-28 to 2026-12-31 on invented events, one run each, on an account in Sydney
+([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)). "Floating time" was picked and the
+clock left as the form showed it, except where a row says otherwise.
+
+**A single event** took a start and an end with no zone:
+
+| Stored before | After |
+| --- | --- |
+| One zone | the same clocks; `SEQUENCE` up by one, with guests and without |
+| All-day, "All day" unticked in the same save | 9:00 for one hour, which the form filled in |
+| A start and an end in two zones, both set to floating | each at its own clock, so the length is the gap between the two clocks |
+| The same, the start alone set to floating | the app said it saved, and nothing was stored (twice) |
+| UTC | the clock the form showed, which is the account's |
+| One zone, 19:00 to 11:00 the next day, made to repeat in the same save | the same clocks and a weekly rule; picking floating for the start set the end too |
+| A series, its repeat switched off in the same save | one event at the same clock |
+
+**A whole series** ("All occurrences") had `SEQUENCE` go up by one on every block. Its start, its deleted
+dates and the `RECURRENCE-ID` of every edited occurrence became clocks with no zone, moved with the
+series. The form showed a series stored in UTC on UTC's clock, and that is the clock it kept. An edited
+occurrence's own start:
+
+| Series, and the change with it | Edited occurrence before | After |
+| --- | --- | --- |
+| Brisbane, nothing else | at a clock of its own in Brisbane | the same clock, no zone |
+| The same | in Tokyo, at another clock | unchanged |
+| 13:00 Sydney, nothing else | 11:00 Tokyo | unchanged |
+| The same | 13:00, no zone | unchanged |
+| The same | UTC, at the series' own moment, its digits or another time | unchanged |
+| The same | all-day | unchanged |
+| 11:30 Sydney, clock to 13:00 | 14:00 Sydney | 14:00, no zone |
+| The same | 11:30 Tokyo | 13:00 Tokyo |
+| 11:30 Sydney, to the next date | 14:00 Sydney | 14:00 on its own date, no zone |
+| The same | 11:30 Tokyo | 11:30 Tokyo on the next date |
+| 13:00 Sydney, clock to 15:00 | 13:00, no zone | 15:00, no zone |
+| The same | 12:00 Tokyo, the series' own moment | unchanged |
+| Stored in UTC, nothing else | `T040000Z` | 4:00, no zone |
+| The same | no zone | unchanged |
+| 13:00 in a zone only the record defines, at +05:00 | at a clock of its own there | the same clock, no zone |
+| All-day, to 9:00 for one hour | all-day on its own date | 9:00 that date, one hour |
+| The same | all-day, moved to another date | midnight on that date, one hour |
+| The same | edited earlier to have a clock | its date and clock, one hour |
+| The same | 10:00 to 11:00 Sydney | unchanged |
+
+A rule the form cannot show (`BYMONTHDAY=1,3`) and one that sets hours (`BYHOUR=13,16`) were kept as
+stored. With the clock moved too, the second listed other occurrences than before. An occurrence that starts
+in the series' zone and ends in Tokyo stopped the switch: the app said it saved, and stored nothing. In
+one of the two all-day runs an edited occurrence that differed from the series in nothing was no longer
+stored afterwards.
+
+The end of the rule:
+
+| Change | `UNTIL` |
+| --- | --- |
+| Clock and date as they were | its clock in the series' old zone, written with a `Z`: `T125959Z` on a Sydney series became `T235959Z`, and the end of a New York series that ended on a date became `T235959Z` too |
+| Clock or date moved | the last second of its own date, with a `Z` |
+| All-day made timed | `T235959Z` on its date |
+
+**"This and all future occurrences"** stored a new record with no zone and the rule, and ended the
+original as [any cut](#this-and-all-future-occurrences) does. Guests were kept on both. In a 13:00 Sydney series
+with an end, the later occurrence at 15:00 Sydney became 15:00 with no zone, the one at 13:00 Tokyo was
+unchanged, and the end kept its clock as above. The new record had `SEQUENCE` 0, and the original's went up by one.
+
+**"This event only"** stored that occurrence's start at the clock it had with no zone, and left its
+`RECURRENCE-ID` and the series as they were: in a Sydney series, for 12:00 in New York in a floating
+series at 15:00, and in a series stored in UTC, whose form showed UTC's clock. Saved beside another
+occurrence in a zone only the record defines, at +05:00, it rewrote that one's zone to `Etc/GMT-5` at the
+same clock. "All day" is disabled for one occurrence, of a timed series and of an all-day one.
+
+Not measured: a rule with a count under a new date; an occurrence that starts in another zone than the
+series and ends in a third; an all-day series that holds an occurrence with a time in a zone, made timed in a
+named zone.
+
 ### One occurrence on floating time
 
 Measured on 2026-12-29, on weekly series at 13:00 in Sydney, one occurrence of each given "Floating
@@ -1201,10 +1275,8 @@ Another time zone or another clock is a change of start there even at the same m
 a single event and on a series. It did not raise `SEQUENCE` beyond what was sent.
 
 `update_calendar_event` resets and keeps the answers in the same cases
-([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)), with two differences from the first
-table: it refuses the switch to floating time
-([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)), and it does not raise `SEQUENCE` when
-only the title of a single event changes.
+([#329](https://github.com/JonathanGodley/fastmail-mcp/issues/329)), with one difference from the first
+table: it does not raise `SEQUENCE` when only the title of a single event changes.
 
 | Change | What was stored | `SEQUENCE` | What was mailed |
 | --- | --- | --- | --- |
@@ -1252,7 +1324,6 @@ minutes later.
   the rule does not give.
 - A whole-series length change where an edited occurrence has a length of its own.
 - A whole-series zone change where an edited occurrence has only its own title.
-- A series with a deleted occurrence switched to "Floating time".
 - A floating series with a deleted occurrence turned all-day.
 - Turning all day on where an edited occurrence is in another zone than the series.
 - A reminder chosen in the same save that turns all day on or off.

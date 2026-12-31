@@ -279,13 +279,24 @@ A repeating event is stored as a start and a length (`DURATION`), never an end, 
 
 **`timeZone` is rejected outright** (never silently ignored) in these cases, each naming the argument to drop:
 
-- `null`, an empty string, or a whitespace-only string. A read marks a floating event `floating: true` rather than naming a zone. A new one is made with `timeZone: "floating"` (below); on `update_calendar_event`, pass no `timeZone` to leave a floating event floating.
-- On `update_calendar_event`, `"floating"` on an event stored in a zone or in UTC, or all-day: this server does not take the time zone off an event. On an event already floating it changes nothing.
-- On `update_calendar_event`, `timeZone` with **neither** `start` nor `end` supplied — it has nothing to qualify. To re-zone an event, pass both `start` and `end` alongside `timeZone`, as clock times in that zone: a read shows times on the configured zone's clock, so re-sending them unchanged would move the event wherever the two zones differ.
+- `null`, an empty string, or a whitespace-only string. A read marks a floating event `floating: true` rather than naming a zone. A new one is made with `timeZone: "floating"` (below); on `update_calendar_event` it [takes the zone off](#taking-the-time-zone-off-an-event).
+- On `update_calendar_event`, a zone name with **neither** `start` nor `end` supplied — it has nothing to qualify. To re-zone an event, pass both `start` and `end` alongside `timeZone`, as clock times in that zone: a read shows times on the configured zone's clock, so re-sending them unchanged would move the event wherever the two zones differ.
 
 **`create_calendar_event` with `timeZone: "floating"`** writes a plain `start` and `end` with no zone, for an event that does not repeat and for a series alike ([#146](https://github.com/JonathanGodley/fastmail-mcp/issues/146)). Such an event is at that clock time wherever it is read. The word is matched in any case, and is refused beside a date-only value or one with `Z`/an offset, like any other `timeZone`.
 
 **The response gives what was actually written**: for each side written, its time as `get_calendar_event` would show it, on the configured zone's clock, followed by where it was written: a zone name (and the clock written there, where that zone is not the configured one), `UTC`, floating, or all-day. For example, ` Start 2027-03-17T09:00:00 (written in zone "Australia/Sydney"); end 2027-03-17T10:00:00 (written in zone "Pacific/Auckland" as 2027-03-17T12:00:00).`
+
+#### Taking the time zone off an event
+
+`update_calendar_event` with `timeZone: "floating"` takes the zone off an event, a whole series, one occurrence, or one and every later one, as picking "Floating time" in the Fastmail web app does ([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328); [measured](../fastmail-action-availability.md#taking-the-time-zone-off-an-event)).
+
+- With both `start` and `end`, each a plain clock time, those are the clocks stored, whatever the event was stored in: a zone, two, UTC or all-day.
+- With neither, the event keeps the clocks it is stored at. One stored in UTC that does not repeat keeps the clock a read shows, on the configured zone; a series stored in UTC keeps UTC's. An all-day event has no clock to keep, so this is refused.
+- With one of the two it is refused, and so is a `Z`, an offset or a date beside it.
+- On an event with no zone on either side it changes nothing, and one time may be passed. An event that starts with no zone and ends in one has a zone to take off.
+- The event's `SEQUENCE` goes up and its guests' answers are reset, as for any new start.
+
+What it does to the rest of a series is in [Taking a series off its time zone](#taking-a-series-off-its-time-zone).
 
 ## Busy and free: an all-day event is free, a timed event busy
 
@@ -400,7 +411,7 @@ Refused, with nothing written:
 
 An edited occurrence can be stored at a time that does not exist, such as 30 February at 9:00 or 25:00. Where that time is in a named time zone this server can resolve, other than `UTC`, `Etc/UTC` and `GMT`, the calendar server [lists it at the time that counts on to](../fastmail-action-availability.md#stored-times-that-do-not-exist), 2 March at 9:00 or 1:00 the next day, and every call here takes it to start then: an `end` alone that is not after that time is refused. `get_calendar_event` still gives its `start` as stored, and a change that passes no times leaves it stored so.
 
-An occurrence can be stored on floating time in a series that is not, as the web app stores one given "Floating time" by itself ([#337](https://github.com/JonathanGodley/fastmail-mcp/issues/337)). Its row has `floating: true` and its own clock beside the `recurrenceId` the series gave it, and every call here takes it like any other edited occurrence, a preview giving its own clock. A time passed for it with no `timeZone` stays floating; `start`, `end` and `timeZone` together give it a zone again. Where its clock is the one the series gave it, the calendar server lists the series' own occurrence [beside it](../fastmail-action-availability.md#one-occurrence-on-floating-time), and this server leaves that one out. A start stored with an empty time zone (`TZID=`) is taken to be on floating time; how Fastmail stores or lists one has not been measured.
+An occurrence can be stored on floating time in a series that is not, as the web app stores one given "Floating time" by itself ([#337](https://github.com/JonathanGodley/fastmail-mcp/issues/337)). Its row has `floating: true` and its own clock beside the `recurrenceId` the series gave it, and every call here takes it like any other edited occurrence, a preview giving its own clock. `timeZone: "floating"` [stores one so](#taking-the-time-zone-off-an-event), and is refused before anything is written where the series is not on floating time and holds an edited occurrence whose start cannot be read, since beside that one these tools could not then move or delete it. A time passed for it with no `timeZone` stays floating; `start`, `end` and `timeZone` together give it a zone again. Where its clock is the one the series gave it, the calendar server lists the series' own occurrence [beside it](../fastmail-action-availability.md#one-occurrence-on-floating-time), and this server leaves that one out. A start stored with an empty time zone (`TZID=`) is taken to be on floating time; how Fastmail stores or lists one has not been measured.
 
 An occurrence can also be stored in a time zone in a series on floating time ([#343](https://github.com/JonathanGodley/fastmail-mcp/issues/343)). Its row is at its real moment, on the configured zone's clock, beside the `recurrenceId` the series gave it, and it is read, changed and deleted like any other edited occurrence. Where its own clock is the one the series gave it, the calendar server lists the series' own occurrence [beside it, or alone](../fastmail-action-availability.md#one-occurrence-on-floating-time) where the range it is asked for holds the series' clock and not the real moment. This server leaves that one out.
 
@@ -499,7 +510,7 @@ A write that raises the number stamps every block with its own time (`DTSTAMP` a
 
 The change is refused where that cannot be worked out:
 
-- The rule is one create could not make and an edited occurrence has a start of its own, unless the call passes a `recurrenceRule` too.
+- The rule is one create could not make and an edited occurrence has a start of its own, unless the call passes a `recurrenceRule` too. A series that only [loses its time zone](#taking-a-series-off-its-time-zone) is changed all the same, and the response then says nothing of shared starts.
 - That start is in a time zone this server cannot resolve, or is too far on for the rule to be stepped to it. The error says to give that occurrence another start in Fastmail first.
 - The record holds two edited copies of one occurrence and the calendar server would not show both.
 - Two edited occurrences would have taken each other's starts, so that the calendar server would not list both.
@@ -534,9 +545,22 @@ The response and the approval prompt give the first start and the rule before an
 - An edited occurrence with a time of its own in the old zone keeps that clock time in the new one. One with a time of its own in a third zone, or in UTC, keeps its start and its zone. One still at the series' own moment goes with the series, whatever zone its start is stored in, but where the same call also changes the clock time or the date, [its clock time decides instead](#changing-or-deleting-a-whole-series), and one that goes with the series then keeps its own zone.
 - The day `until` is on stays, and it becomes the last second of that day in the new zone.
 - The start is on another date, and needs `moveSeriesTo`, only where its clock in the new zone is on another date than its clock in the old one.
-- The response and the approval prompt give the old and the new zone, the first start before and after, a changed `until`, each edited occurrence that starts at another time than it did, with its new start on the configured clock, and how many keep a start in a third zone.
+- The response and the approval prompt give the old and the new zone, the first start before and after, a changed `until`, each edited occurrence that starts at another time than it did, with its new start on the configured clock, and each one that keeps a start in a third zone.
 
-Refused: a series stored in UTC, and a timed series with an all-day edited occurrence, neither of which the web app can make; a rule that sets its own times of day; and a change after which [shared starts cannot be worked out](#changing-or-deleting-a-whole-series). An update cannot take the zone off a series.
+Refused: a series stored in UTC, and a timed series with an all-day edited occurrence, neither of which the web app can make; a rule that sets its own times of day; and a change after which [shared starts cannot be worked out](#changing-or-deleting-a-whole-series).
+
+#### Taking a series off its time zone
+
+`timeZone: "floating"` with `series: true` puts every occurrence on floating time ([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328)), with [both times or neither](#taking-the-time-zone-off-an-event), and with `fromOccurrence` the later ones.
+
+- The times are on the series' own clock, the clock of the zone it is stored in, or UTC's. For a series kept in another zone than the configured one, that is not the clock a read shows, and passing the shown one moves the series: the response and the approval prompt then give its old and new clock. Pass neither time to switch it where it is.
+- Every exclusion and original start becomes a clock on floating time.
+- An edited occurrence in the series' own zone (in UTC, for a series stored in UTC) keeps its clock on floating time. One in another zone, in UTC, already on floating time or all-day is left as stored. Where the call also changes the clock time or the date, one at the series' clock digits [moves with it](#changing-or-deleting-a-whole-series), keeping its own zone.
+- `until` keeps its clock in the zone the series had, or, where the call changes the clock time or the date, becomes the last second of its day.
+- An all-day series is [made timed](#making-a-series-all-day-or-timed) at the times passed. An edited occurrence of it that has a time in a zone is left as stored, its reminders and free/busy included.
+- A series in a zone this server cannot resolve is switched by the clocks as they are stored. It is refused where its rule has an `until`, or a deleted or edited occurrence is named in another form than that zone's, because those would have to be converted.
+
+An edited occurrence that starts in the series' zone and ends in another is refused: put its end in its start's zone first. So is a new clock time or date for a series whose rule sets its own times of day; the switch alone is made there.
 
 #### Making a series all-day or timed
 

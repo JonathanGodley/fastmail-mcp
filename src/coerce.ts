@@ -899,6 +899,7 @@ export function validateCallerTimezone(value: unknown): string {
     throw new InvalidInputError(
       'timeZone cannot be null, empty, or whitespace-only. Omit timeZone instead: on create that writes the ' +
       "account's configured zone, and on update it leaves whatever the event already has unchanged. " +
+      'On update, timeZone: "floating" takes the zone off. ' +
       'A new event whose times have no zone at all is made with timeZone: "floating".'
     );
   }

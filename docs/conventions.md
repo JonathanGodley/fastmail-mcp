@@ -2143,8 +2143,8 @@ the start's stored frame except where the stored `DTEND` names its own zone besi
 is not floating. A resource whose stored record does not answer fails the listing, as the
 `isRecurring` settle always has; a resource with no url cannot be asked about and keeps what
 the expansion said. `create_calendar_event` writes a floating value only for
-`timeZone: "floating"` (#146), and `update_calendar_event` only on an event whose stored
-`DTSTART` is already floating (#157).
+`timeZone: "floating"` (#146), and `update_calendar_event` for the same (#328) or on an event whose
+stored `DTSTART` is already floating (#157).
 
 **A second row is lost before this filter ever sees it, and it is not the recurrence carrier.** For a
 resource whose recurrence is stated only as `RDATE` — no `RRULE` — Fastmail's `time-range`
@@ -2290,7 +2290,8 @@ at beside it where the two differ, since the frame named after it is the stored 
 **Rejections (fail-closed on a narrowing argument — the [same posture](#lenient-input-coercion)
 `coerceStringArrayStrict` applies elsewhere, applied to this argument specifically):**
 
-- **`timeZone` combined with a `Z`/offset-designated `start` or `end`** (`rejectTimezoneConflict`)
+- **`timeZone` combined with a `Z`/offset-designated `start` or `end`** (`rejectTimezoneConflict`, and
+  `checkedCallerZone` for `"floating"` on an update, whose escape is another)
   — the value already names an instant; a second zone claim on top of it is a caller error, not
   something to silently prefer one of.
 - **`timeZone` combined with a date-only `start` or `end`** (same function) — an all-day value
@@ -2298,11 +2299,11 @@ at beside it where the two differ, since the frame named after it is the stored 
 - **`timeZone` that is `null`, empty, or whitespace-only** (`validateCallerTimezone`, `src/coerce.ts`)
   — a caller who sends `null` meaning "make it floating" gets a rejection naming the word that
   does, `"floating"`, instead of a silent write that looks identical to the omitted-argument case.
-- **`timeZone: "floating"` on an update of an event that is not floating**
-  (`changedEventCallerZone`, #146) — what the web app stores for that change is
-  measured, [on a series](fastmail-action-availability.md#floating-time) and
-  [on an event with guests that does not repeat](fastmail-action-availability.md#a-series-with-guests). On a
-  floating event it says what the event already is, so it reads as omitted.
+- **`timeZone: "floating"` with one of `start` and `end`, on an update of an event with a zone on either
+  side** (`withClocksKept`, #328) — the zone comes off both sides or neither: the web app, given the
+  start alone, [stored nothing](fastmail-action-availability.md#taking-the-time-zone-off-an-event). With
+  neither time it keeps the clocks the web app's form shows. On an event with no zone it says what the
+  event already is, so it reads as omitted.
 - **Any other `timeZone`, or a `Z`/offset time, for one occurrence of a floating series**
   (`refuseZoneOnFloating`, #146) — the series' times name no instant for it to be converted to. A
   zone is given to the whole series.
