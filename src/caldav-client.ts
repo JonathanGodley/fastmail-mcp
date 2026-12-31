@@ -11536,13 +11536,16 @@ export class CalDAVCalendarClient {
       const onOneClock = sharesClock(block, shownNewStart, proven.series, stored, configuredZone);
       const told = [...others, ...atClock].filter(([key, shown]) => onOneClock(key, shown) ?? sharing.includes(key)).map(([key]) => key);
       sharesStart = told.length > 0;
-      if ([...sharing, ...seriesOwnAt(newStart, there.leftovers, stored), targetKey].filter(key => !recovered.has(key)).length > 1) {
+      const seriesOwn = seriesOwnAt(newStart, there.leftovers, stored);
+      // Where only the series' own is listed, it is the row a listing has for that one.
+      const shownThen = new Set([...told, ...seriesOwn.filter(key => !there.leftovers.get(key))]);
+      if ([...sharing, ...seriesOwn, targetKey].filter(key => !recovered.has(key)).length > 1) {
         const unread = unreadStart(extractVEventBlocks(data));
         const cause = unread === undefined ? 'the repeat rule is not one this server can work the other out from'
           : `the other cannot be worked out beside the edited occurrence of ${shownName(unread, configuredZone)}, whose start cannot be read`;
         throw new InvalidInputError(
           `${sentenceText()} cannot be moved to start at "${shownNewStart}": `
-          + `${sharing.some(key => told.includes(key)) ? 'another occurrence of the series starts then, the calendar server'
+          + `${[...sharing, ...seriesOwn].some(key => shownThen.has(key)) ? 'another occurrence of the series starts then, the calendar server'
             : 'the calendar server would put it and another occurrence of the series at one moment, though they start at different times, and'} would show only one of them, and ${cause}. Nothing was changed.`,
         );
       }

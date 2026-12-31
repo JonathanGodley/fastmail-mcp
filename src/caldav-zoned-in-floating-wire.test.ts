@@ -222,19 +222,26 @@ describe('a move to the start the series gave a zoned occurrence, where the seri
   const UNREAD = named('20270216T090000', 'DTSTART:20270230T090000', 'Unread');
   const twiceADay = vevent('DTSTART:20270107T090000', HOUR, 'RRULE:FREQ=DAILY;BYHOUR=9,22', 'SUMMARY:Planning', 'SEQUENCE:3');
   const [newYork, sydney] = ['America/New_York', SYDNEY].map(zone => on(28, `DTSTART;TZID=${zone}:20270128T090000`));
-  const cases: Array<[string, string, string[][]]> = [
+  const startsThen = 'another occurrence of the series starts then, the calendar server would show only one of them, and the other';
+  const startsApart = 'the calendar server would put it and another occurrence of the series at one moment, though they start at different times, and would show only one of them, and the other';
+  const refusal = (occurrence: string, why: string) => `Occurrence "${occurrence}" of "Planning" cannot be moved to start at "${TARGET}": ${why} cannot be worked out beside the edited occurrence of `
+    + '2027-02-16T09:00:00, whose start cannot be read. Nothing was changed.';
+  const cases: Array<[string, string, string[][], string?]> = [
     ['one that alone hides it', '2027-01-30T09:00:00', [DAILY, newYork, on(30, 'DTSTART:20270128T140000', 'Mover'), UNREAD]],
-    ['one that hides it with another in UTC', '2027-01-27T09:00:00', [DAILY, sydney, on(29, 'DTSTART:20270127T220000Z', 'Third'), on(27, 'DTSTART:20270127T220000', 'Mover'), UNREAD]],
-    ['one that hides it with another', '2027-01-30T09:00:00', [DAILY, newYork, named('20270203T090000', 'DTSTART:20270128T140000', 'Third'), on(30, 'DTSTART:20270128T140000', 'Mover'), UNREAD]],
-    ['one with no edit', '2027-01-26T09:00:00', [twiceADay, UNREAD, sydney, named('20270203T090000', 'DTSTART:20270127T220000', 'Third'), named('20270127T220000', 'DTSTART:20270127T190000', 'Moved')]],
+    ['one that hides it with another in UTC', '2027-01-27T09:00:00', [DAILY, sydney, on(29, 'DTSTART:20270127T220000Z', 'Third'), on(27, 'DTSTART:20270127T220000', 'Mover'), UNREAD], startsThen],
+    ['one that hides it with another', '2027-01-30T09:00:00', [DAILY, newYork, named('20270203T090000', 'DTSTART:20270128T140000', 'Third'), on(30, 'DTSTART:20270128T140000', 'Mover'), UNREAD], startsThen],
+    ['one with no edit', '2027-01-26T09:00:00', [twiceADay, UNREAD, sydney, named('20270203T090000', 'DTSTART:20270127T220000', 'Third'), named('20270127T220000', 'DTSTART:20270127T190000', 'Moved')], startsThen],
+    ['one with no edit, where the zoned one is listed at the same clock', '2027-01-26T09:00:00', [DAILY, sydney, UNREAD], startsThen],
+    ['one with no edit, where the zoned one is listed at another clock', '2027-01-26T09:00:00', [DAILY, newYork, UNREAD], startsApart],
   ];
-  for (const [what, occurrence, blocks] of cases) {
+  for (const [what, occurrence, blocks, why] of cases) {
     it(`is refused before it is written, for ${what}`, async () => {
       const starts = blocks[0] === twiceADay ? DAYS.flatMap(day => [day, day.replace('T09', 'T22')]) : DAYS;
       for (const [people, dryRun] of [[[], false], [GUESTS, false], [[], true]] as Array<[string[], boolean]>) {
         const { client, writes } = serve(blocks.map(block => inserted(block, ...people)), (data, from, to) => expand(data, starts, from, to));
-        assert.match(await told(client.updateCalendarEvent(UID, { occurrence, start: TARGET }, { dryRun })),
-          /cannot be worked out.* the edited occurrence of 2027-02-16T09:00:00.* cannot be read.*Nothing was changed\./, `${people.length} ${dryRun}`);
+        const message = await told(client.updateCalendarEvent(UID, { occurrence, start: TARGET }, { dryRun }));
+        if (why === undefined) assert.match(message, /whether that occurrence hides another one of the series cannot be worked out/);
+        else assert.equal(message, refusal(occurrence, why), `${people.length} ${dryRun}`);
         assert.equal(writes.length, 0);
       }
     });
