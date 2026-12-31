@@ -436,3 +436,44 @@ const why = '"Planning" is a repeating event, but one occurrence of it cannot be
     assert.equal((await switchOne([floating, zoned, unread('RECURRENCE-ID:20270211T130000')], {})).times[1][1], 'DTSTART:20270128T120000');
   });
 });
+
+describe('one occurrence and every later one put on floating time', () => {
+  const HOUR = 'DURATION:PT1H';
+  const starts = Array.from({ length: 12 }, (_, i) => `${new Date(Date.UTC(2027, 0, 7 + 7 * i)).toISOString().slice(0, 10).replace(/-/g, '')}T130000`);
+  const own = (name: string, start: string) => vevent(name, start, HOUR, 'SUMMARY:Offsite', 'SEQUENCE:3');
+  const series = (rule: string, ...lines: string[]) => vevent(at('DTSTART', '20270107T130000'), HOUR, `RRULE:${rule}`, ...lines, 'SUMMARY:Planning', 'SEQUENCE:3');
+  async function split(blocks: string[][], fields: UpdateEventFields = {}) {
+    const { client, writes } = makeSeriesServer(record(blocks), { starts });
+    const result = await accepted(client.updateCalendarEvent(UID, { fromOccurrence: '2027-01-28T13:00:00', timeZone: 'floating', ...fields }));
+    assert.equal(result.unconfirmed, undefined);
+    assert.deepEqual(writes.map(({ method }) => method), ['create', 'update']);
+    const [later, original] = writes.map(({ body }) => eventBlocks(body!.join('\r\n')));
+    return { result, later, original: original.map(timesOf), text: updateCalendarEventContent(result, '')[0].text };
+  }
+
+  it('is a new series with no zone and the same rule, the original ending as any cut one does, and guests kept on both (M8)', async () => {
+    const guests = ['ORGANIZER:mailto:owner@example.com', 'ATTENDEE:mailto:guest@example.com'];
+    const { later, original, result } = await split([series('FREQ=WEEKLY', ...guests)], { notify: false });
+    assert.deepEqual(later.map(timesOf), [['DTSTART:20270128T130000', HOUR, 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3']]);
+    assert.deepEqual(later[0].filter(line => /^(ORGANIZER|ATTENDEE)/.test(line)).length, 2);
+    // The last occurrence but the ones moved is on 21 January, and the original ends the day before the cut, in UTC.
+    assert.deepEqual(original, [[at('DTSTART', '20270107T130000'), HOUR, 'RRULE:FREQ=WEEKLY;UNTIL=20270127T020000Z', 'SEQUENCE:4']]);
+    assert.deepEqual(result.start, { kind: 'floating', time: '2027-01-28T13:00:00' });
+  });
+
+  it('takes the later edited occurrences and the end as a whole series does (M39)', async () => {
+    const { later } = await split([
+      series('FREQ=WEEKLY;UNTIL=20270318T125959Z', at('EXDATE', '20270304T130000')),
+      own(at('RECURRENCE-ID', '20270204T130000'), at('DTSTART', '20270204T150000')), own(at('RECURRENCE-ID', '20270211T130000'), tokyo('DTSTART', '20270211T130000')),
+    ]);
+    assert.deepEqual(later.map(timesOf), [
+      ['DTSTART:20270128T130000', HOUR, 'RRULE:FREQ=WEEKLY;UNTIL=20270318T235959Z', 'EXDATE:20270304T130000', 'SEQUENCE:3'],
+      ['RECURRENCE-ID:20270204T130000', 'DTSTART:20270204T150000', HOUR, 'SEQUENCE:3'], ['RECURRENCE-ID:20270211T130000', tokyo('DTSTART', '20270211T130000'), HOUR, 'SEQUENCE:3'],
+    ]);
+  });
+
+  it('starts at the clock given, on another date too', async () => {
+    const { later } = await split([series('FREQ=WEEKLY')], { start: '2027-01-29T15:00:00', end: '2027-01-29T17:00:00' });
+    assert.deepEqual(later.map(timesOf), [['DTSTART:20270129T150000', 'DURATION:PT2H', 'RRULE:FREQ=WEEKLY', 'SEQUENCE:3']]);
+  });
+});

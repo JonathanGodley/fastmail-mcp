@@ -8406,13 +8406,6 @@ function changedEventCallerZone(timeZone: unknown, vevent: string): string | und
   return hasNoZone(vevent) ? undefined : FLOATING;
 }
 
-/** Refuses to take the zone off a part of a repeating event, `block` being what the call changes. */
-function refuseSeriesSwitch(fields: UpdateEventFields, block: string): void {
-  if (!asksFloating(fields.timeZone) || hasNoZone(block)) return;
-  throw new InvalidInputError('timeZone "floating" is taken only by create_calendar_event, for an event that does not repeat, or for one whose times have no time zone already. '
-    + 'This server does not take the time zone off a repeating event. Nothing was changed.');
-}
-
 /**
  * The fields of a call whose `timeZone` takes the zone off `block`, with the times to write: the
  * ones given, or the clocks `block` has, as the web app keeps them (measured,
@@ -11565,14 +11558,14 @@ export class CalDAVCalendarClient {
    * after a lost answer, is in docs/conventions.md ("A change from one occurrence on").
    */
   private async updateFromOccurrence(
-    client: DAVClient, match: CalendarObjectMatch, eventId: string, fields: UpdateEventFields, asked: AskedOfSeries,
+    client: DAVClient, match: CalendarObjectMatch, eventId: string, given: UpdateEventFields, asked: AskedOfSeries,
     dryRun: boolean, brokenCollections: BrokenCollections,
   ): Promise<UpdateCalendarEventResult> {
     if (asked.endsRepeat) {
       throw new InvalidInputError('recurrenceRule cannot be cleared with fromOccurrence. To end the series before that occurrence, call delete_calendar_event with the same fromOccurrence. Nothing was changed.');
     }
-    const changes = [fields.title, fields.description, fields.location, fields.start, fields.end, fields.timeZone, fields.transparency, fields.participants, asked.reminders, asked.rule];
-    if (changes.every(value => value === undefined) && !fields.clearFields?.length) {
+    const changes = [given.title, given.description, given.location, given.start, given.end, given.timeZone, given.transparency, given.participants, asked.reminders, asked.rule];
+    if (changes.every(value => value === undefined) && !given.clearFields?.length) {
       throw new InvalidInputError('Nothing to change from that occurrence on: pass title, description, location, start, end, participants, transparency, reminders, recurrenceRule or clearFields. '
         + 'notify by itself changes nothing here.');
     }
@@ -11580,7 +11573,7 @@ export class CalDAVCalendarClient {
     const obj = match.object;
     const previousICalendar = obj.data!;
     const configuredZone = resolveUsableTimezone(getDefaultTimezone());
-    const { cut, series, refuse, own, told: whole, now } = await this.cutAtOccurrence(client, match, eventId, fields.fromOccurrence, 'update-from', configuredZone);
+    const { cut, series, refuse, own, told: whole, now } = await this.cutAtOccurrence(client, match, eventId, given.fromOccurrence, 'update-from', configuredZone);
     const ids = { eventId: ownUid(obj) || eventId };
     const broken = { brokenCollections: asBrokenCollectionsField(brokenCollections) };
 
@@ -11593,13 +11586,13 @@ export class CalDAVCalendarClient {
     let earlier = cut.earlierWith(newEventId);
     const request: WholeSeriesRequest = {
       ...asked, rule, moveSeriesTo: true, login: this.config.username, nowMs: this.nowMs(), fromOccurrence: { stored: previousICalendar, earlier },
-      people: await this.seriesPeopleRequest(client, match, eventId, own, asked.notify, fields.participants),
+      people: await this.seriesPeopleRequest(client, match, eventId, own, asked.notify, given.participants),
     };
-    if (fields.end === undefined && !switchesKind(series.master, fields.start) && unreadableSide(series.master) === 'end') refuseUnreadableLength(series.master, fields.start === undefined ? 'start and end' : 'end');
     const tail = cut.later();
     const later = wholeSeries(tail);
     if ('reason' in later) throw refuse(later.reason);
-    refuseSeriesSwitch(fields, later.master);
+    const fields = withClocksKept(given, later.master);
+    if (fields.end === undefined && !switchesKind(series.master, fields.start) && unreadableSide(series.master) === 'end') refuseUnreadableLength(series.master, fields.start === undefined ? 'start and end' : 'end');
     const change = planWholeSeries(tail, later, fields, request, configuredZone, refuse);
     const { reminderChanges, firstStart, mail } = change;
     earlier = organisedBlocks(earlier, mail);
