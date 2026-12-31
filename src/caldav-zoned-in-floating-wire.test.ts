@@ -77,10 +77,36 @@ describe('one block alone for an occurrence, in an answer whose range holds the 
     assert.equal(event.title, 'Offsite');
   });
 
+  it('is the edited one where either of two edited copies is stored at a moment the range holds', async () => {
+    const elsewhere = on(28, 'DTSTART;TZID=America/New_York:20270120T090000', 'Copy');
+    const { client, writes } = serve([DAILY, NEW_YORK, elsewhere], data => alone('Offsite')(record(eventBlocks(data).slice(0, 2)), Date.UTC(2027, 0, 28, 5), Date.UTC(2027, 0, 28, 23)));
+    assert.deepEqual((await listed({ client, writes }, '2027-01-28')).filter(([name]) => name === TARGET), [[TARGET, '2027-01-28T20:00:00', 'Offsite', undefined]]);
+  });
+
   it('has one row, at the time the server gives', async () => {
     for (const title of ['Offsite', 'Planning']) {
       assert.deepEqual(await listed(serve([DAILY, NEW_YORK], alone(title)), '2027-01-28'), [[TARGET, '2027-01-28T20:00:00', title, undefined]]);
     }
+  });
+});
+
+describe('an occurrence in a time zone beside an edited one stored with no start', () => {
+  it('is listed at its real moment', async () => {
+    const none = on(29, 'LOCATION:Hall', 'None');
+    const server = serve([DAILY, none, on(28, `DTSTART;TZID=${SYDNEY}:20270128T090000`)], (data, from, to) => {
+      const [series, , zoned] = eventBlocks(data);
+      return expand(record([series, zoned]), DAYS, from, to);
+    });
+    assert.deepEqual((await listed(server, '2027-01-28')).filter(([name]) => name === TARGET), [[TARGET, TARGET, 'Offsite', undefined]]);
+  });
+});
+
+describe('an occurrence in a time zone stored for, and at, a day that does not exist', () => {
+  it('is what a change of the rule is refused for, and is not said to be in two copies', async () => {
+    const line = `;TZID=${SYDNEY}:20270230T090000`;
+    const { client, writes } = serve([DAILY, vevent(`RECURRENCE-ID${line}`, `DTSTART${line}`, HOUR, 'SUMMARY:Offsite', 'SEQUENCE:3')]);
+    assert.match(await told(client.updateCalendarEvent(UID, { series: true, recurrenceRule: { frequency: 'daily', count: 90 } })), /cannot be placed among the series' occurrences, so whether the new rule would leave it and another occurrence on one start cannot be checked\./);
+    assert.equal(writes.length, 0);
   });
 });
 
@@ -186,6 +212,20 @@ describe('a change of times beside a start that cannot be read, in a series on f
     assert.equal(writes.length, 1);
   });
 
+  it('is refused where the hidden one has a second edited copy in a zone that cannot be resolved', async () => {
+    const copy = on(28, 'DTSTART;TZID=Mars/Olympus:20270128T090000', 'Copy');
+    const blocks = [DAILY, pair, copy, on(30, 'DTSTART:20270128T140000', 'Over')];
+    const { client, writes } = serve(blocks, (data, from, to) => expand(record(eventBlocks(data).filter(block => !block.includes('SUMMARY:Copy'))), DAYS, from, to));
+    assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-30T09:00:00', start: '2027-01-28T12:00:00' })), REFUSED.replace('2027-01-31', '2027-01-28'));
+    assert.equal(writes.length, 0);
+  });
+
+  it('is written and put back where the one it hides is at another clock than the series gave it (#341)', async () => {
+    const { client, writes } = serve([DAILY, on(28, 'DTSTART;TZID=Asia/Tokyo:20270128T070000'), on(30, 'DTSTART:20270127T220000', 'Over'), UNREAD]);
+    assert.match(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-30T09:00:00', start: '2027-01-28T12:00:00' })), /shows another occurrence of the series changed too\. The series was put back as it was\.$/);
+    assert.equal(writes.length, 2);
+  });
+
   it('leaves another occurrence to be deleted, and one with no edit to be moved', async () => {
     const blocks = [DAILY, pair, on(29, 'DTSTART:20270128T170000', 'Moved'), UNREAD];
     const calls: Array<[string, (client: Server['client']) => Promise<any>]> = [
@@ -247,6 +287,19 @@ describe('a move to the start the series gave a zoned occurrence, where the seri
     });
   }
 
+  it('says that another starts then where the server lists two at that moment and one is shown at the new start', async () => {
+    // Fastmail lists one at any moment; this answer holds both.
+    const [same, other] = [on(30, 'DTSTART:20270128T150000', 'Same'), on(29, `DTSTART;TZID=${SYDNEY}:20270129T020000`, 'Other')];
+    const { client, writes } = serve([DAILY, same, other, UNREAD], (data, from, to) => {
+      const [series, one, two] = eventBlocks(data);
+      return [...expand(record([series, one]), DAYS, from, to), ...expand(record([series, two]), DAYS, from, to).filter(block => block.includes('SUMMARY:Other'))]
+        .filter(block => property(block, 'RECURRENCE-ID') !== 'RECURRENCE-ID:20270129T090000Z' || block.includes('SUMMARY:Other'));
+    });
+    const start = '2027-01-28T15:00:00';
+    assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-26T09:00:00', start })), refusal('2027-01-26T09:00:00', startsThen).replace(TARGET, start));
+    assert.equal(writes.length, 0);
+  });
+
   it('is made where every start can be read, and in a series that is not on floating time', async () => {
     const zone = `;TZID=${SYDNEY}`;
     const zoned = [daily(`DTSTART${zone}:20270107T090000`), on(28, 'DTSTART:20270128T090000', 'Offsite', zone), on(31, 'DTSTART:20270230T090000', 'Unread', zone)];
@@ -275,6 +328,34 @@ describe('a move to the clock of an occurrence whose moment is 14 hours later (#
       } finally { setDefaultTimezone(SYDNEY); }
     });
   }
+
+  it('says so for one the server leaves out behind another there', async () => {
+    setDefaultTimezone(EAST);
+    try {
+      const server = serve([DAILY, on(28, 'DTSTART;TZID=Asia/Tokyo:20270128T070000'), on(30, 'DTSTART:20270129T090000Z', 'Over')]);
+      const start = '2027-01-29T09:00:00';
+      const { sharesStart, unconfirmed } = await server.client.updateCalendarEvent(UID, { occurrence: TARGET, start });
+      assert.equal(unconfirmed, undefined);
+      assert.equal((await listed(server, '2027-01-29')).filter(row => row[1] === start).length, 2);
+      assert.equal(sharesStart, true);
+    } finally { setDefaultTimezone(SYDNEY); }
+  });
+
+  it('is refused where the answer at that clock, or the one around the new start, cannot be used', async () => {
+    const nameless = [vevent('DTSTART:20270129T093000Z', HOUR, 'SUMMARY:Planning')];
+    const twice = [vevent('DTSTART:20270128T060000Z', 'RECURRENCE-ID:20270128T090000Z', HOUR), vevent('DTSTART:20270128T070000Z', 'RECURRENCE-ID:20270128T090000Z', HOUR)];
+    setDefaultTimezone(EAST);
+    try {
+      for (const [isAroundUsable, why] of [[true, /does not say which occurrence one of its entries is/], [false, /holds one occurrence more than once/]] as Array<[boolean, RegExp]>) {
+        const { client, writes } = serve([DAILY, on(28, 'DTSTART;TZID=Asia/Tokyo:20270128T070000')], (data, from, to) => {
+          if (to - from === 1000) return nameless;
+          return !isAroundUsable && from === Date.UTC(2027, 0, 28, 5) ? twice : expand(data, DAYS, from, to);
+        });
+        assert.match(await told(client.updateCalendarEvent(UID, { occurrence: TARGET, start: '2027-01-29T09:00:00' })), why);
+        assert.equal(writes.length, 0);
+      }
+    } finally { setDefaultTimezone(SYDNEY); }
+  });
 
   it('is not refused for what the server has at that clock alone', async () => {
     setDefaultTimezone(EAST);
