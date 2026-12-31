@@ -244,6 +244,13 @@ describe('a task\'s approval (#197)', () => {
     assert.equal((await shown(storedTask([...dated, 'RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20360301T000000Z'])))['4_repeats'], 'every 2 days, until 2036-03-01');
   });
 
+  it('puts a repeat of each frequency into words, with its days and count', async () => {
+    for (const [rule, words] of [
+      ['FREQ=DAILY', 'daily, with no end'], ['FREQ=WEEKLY;BYDAY=MO,TH;COUNT=4', 'weekly on Monday and Thursday, 4 times'],
+      ['FREQ=MONTHLY;BYDAY=3MO', 'monthly on the 3rd Monday, with no end'], ['FREQ=YEARLY', 'yearly, with no end'],
+    ]) assert.equal((await shown(storedTask([...dated, `RRULE:${rule}`])))['4_repeats'], words);
+  });
+
   it('does not put a repeat it cannot say whole into words, nor an unreadable due down as none', async () => {
     for (const rule of ['FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=21', 'FREQ=HOURLY', 'FREQ=NEVER']) {
       assert.equal((await shown(storedTask([...dated, `RRULE:${rule}`])))['4_repeats'], 'on a rule these tools cannot put in words', rule);

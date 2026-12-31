@@ -5,10 +5,11 @@ import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { CalDAVCalendarClient, SeriesWriteError, seriesWriteErrorResult } from './caldav-client.js';
 import type { TaskList, TaskRecord } from './caldav-client.js';
-import { InvalidInputError } from './coerce.js';
+import { InvalidInputError, resolveUsableTimezone } from './coerce.js';
 import type { ToolContent } from './contacts-handler.js';
+import { getDefaultTimezone } from './email-formatter.js';
 import { readTask } from './task-record.js';
-import type { TaskClock } from './task-record.js';
+import type { TaskClock, TaskRow } from './task-record.js';
 import {
   completeTaskTool, createTaskListTool, createTaskTool, deleteTaskTool, listTaskListsTool, listTasksTool, updateTaskTool,
 } from './task-tools.js';
@@ -53,11 +54,12 @@ function stub({ lists = [LIST], tasks = [], brokenCollections, replace = async (
 type StubClient = ReturnType<typeof stub>;
 
 function parsed(content: ToolContent): { value: any; notes: string } {
-  assert.equal(content.length, 1);
+  assert.deepEqual(content.map(({ type }) => type), ['text']);
   const [json, ...notes] = content[0].text.split('\n\n');
   return { value: JSON.parse(json), notes: notes.join('\n\n') };
 }
 function listed(content: ToolContent): { summary: string; rows: any[]; notes: string } {
+  assert.deepEqual(content.map(({ type }) => type), ['text']);
   const [summary, ...rest] = content[0].text.split('\n');
   const [json, ...notes] = rest.join('\n').split('\n\n');
   return { summary, rows: JSON.parse(json), notes: notes.join('\n\n') };
@@ -77,7 +79,7 @@ describe('list_task_lists and create_task_list (#197)', () => {
   it('gives a new list as the server shows it, and refuses a missing name', async () => {
     const client = stub();
     assert.deepEqual(parsed(await createTaskListTool({ name: 'Garden' }, client)).value, { name: 'Garden', url: `${LIST.url}new/` });
-    for (const args of [undefined, {}, { name: null }]) await assert.rejects(createTaskListTool(args, client), InvalidInputError);
+    for (const args of [undefined, {}, { name: null }]) await assert.rejects(createTaskListTool(args, client), /^InvalidInputError: name is required; pass a name for the task list\.$/);
     assert.equal(client.createTaskList.mock.callCount(), 1);
   });
 });
@@ -167,6 +169,7 @@ describe('create_task (#197)', () => {
     for (const args of [undefined, { title: 'Milk' }, { listId: null, title: 'Milk' }, { listId: 'Reminders' }, { listId: 'Reminders', title: 'Milk', recurrenceRule: { frequency: 'daily' } }]) {
       await assert.rejects(createTaskTool(args, client, CLOCK), InvalidInputError);
     }
+    await assert.rejects(createTaskTool({ title: 'Milk' }, client, CLOCK), /: listId is required; pass a task list's url or name from list_task_lists\.$/);
     assert.equal(client.resolveTaskList.mock.callCount(), 0);
   });
 });
@@ -248,7 +251,7 @@ describe('complete_task (#197)', () => {
 
   it('refuses a completed that is neither true nor false, before asking the server', async () => {
     const client = stub({ tasks: [at('milk', MILK)] });
-    await assert.rejects(completeTaskTool({ taskId: 'milk', completed: 'maybe' }, client, CLOCK), InvalidInputError);
+    await assert.rejects(completeTaskTool({ taskId: 'milk', completed: 'maybe' }, client, CLOCK), /^InvalidInputError: completed must be true or false/);
     assert.equal(client.findTask.mock.callCount(), 0);
   });
 
@@ -298,9 +301,27 @@ describe('every task tool (#197)', () => {
     ...ON_ONE_TASK.map(([name, run]) => [name, (client: StubClient) => run({ taskId: 'x' }, client)] as [string, (client: StubClient) => Promise<ToolContent>]),
   ];
 
+  const [READ, CREATE, WRITE] = ['Any task in it is missing from this answer.', 'its name was not compared with the name given here.', 'checked for another copy of this task.'];
+  const LEFT_UNDONE: Record<string, string> = {
+    list_task_lists: READ, create_task_list: CREATE, list_tasks: READ, create_task: CREATE, update_task: WRITE, complete_task: WRITE, delete_task: WRITE,
+  };
+
+  it('reads the clock and the configured zone for itself', async () => {
+    const zone = resolveUsableTimezone(getDefaultTimezone());
+    const client = stub({ tasks: [at('milk', MILK)] });
+    await createTaskTool({ listId: 'Reminders', title: 'New', due: '2036-02-05T09:00:00' }, client);
+    assert.equal((rowOf(client.createTask.mock.calls[0].arguments[2]) as TaskRow).timeZone, zone);
+    const before = Math.floor(Date.now() / 1000) * 1000;
+    const { value } = parsed(await completeTaskTool({ taskId: 'milk' }, client));
+    const completedAt = Date.parse(value.task.completedAt);
+    assert.ok(completedAt >= before && completedAt <= Date.now(), value.task.completedAt);
+  });
+
   for (const [name, run] of ALL) {
-    it(`${name} names a collection that failed to list, and only then`, async () => {
-      assert.match((await run(stub({ tasks: [at('milk', MILK)], brokenCollections: BROKEN })))[0].text, BROKEN_NOTE);
+    it(`${name} names a collection that failed to list, and what that leaves undone, and only then`, async () => {
+      const [{ text }] = await run(stub({ tasks: [at('milk', MILK)], brokenCollections: BROKEN }));
+      assert.match(text, BROKEN_NOTE);
+      assert.ok(text.includes(LEFT_UNDONE[name]), text);
       assert.doesNotMatch((await run(stub({ tasks: [at('milk', MILK)] })))[0].text, /Note:/);
     });
   }
