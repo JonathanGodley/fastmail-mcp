@@ -485,16 +485,18 @@ unchanged, and the end kept its clock as above. The new record had `SEQUENCE` 0,
 
 **"This event only"** stored that occurrence's start at the clock it had with no zone, and left its
 `RECURRENCE-ID` and the series as they were: in a Sydney series, for 12:00 in New York in a floating
-series at 15:00, and in a series stored in UTC, whose form showed UTC's clock. Saved beside another
+series at 15:00, and in a series stored in UTC, whose form showed UTC's clock. An occurrence stored at
+`T030000Z` in a 15:00 Sydney series, whose form showed 3:00 in UTC, became 3:00 to 4:00 with no zone; that
+record already held edited occurrences, and `SEQUENCE` went up by one on every block. Saved beside another
 occurrence in a zone only the record defines, at +05:00, it rewrote that one's zone to `Etc/GMT-5` at the
 same clock. "All day" is disabled for one occurrence, of a timed series and of an all-day one.
 
 **Guests' answers** were reset on a single event and on a whole series, and on that block alone for "This
 event only".
 
-Not measured: a rule with a count under a new date; an occurrence that starts in another zone than the
-series and ends in a third; an all-day series that holds an occurrence with a time in a zone, made timed in a
-named zone.
+Not measured: an event whose clocks, kept as they are, end at or before they start; an occurrence that
+starts in another zone than the series and ends in a third; an all-day series that holds an occurrence with
+a time in a zone, made timed in a named zone.
 
 ### One occurrence on floating time
 

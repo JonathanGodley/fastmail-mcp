@@ -291,10 +291,11 @@ A repeating event is stored as a start and a length (`DURATION`), never an end, 
 `update_calendar_event` with `timeZone: "floating"` takes the zone off an event, a whole series, one occurrence, or one and every later one, as picking "Floating time" in the Fastmail web app does ([#328](https://github.com/JonathanGodley/fastmail-mcp/issues/328); [measured](../fastmail-action-availability.md#taking-the-time-zone-off-an-event)).
 
 - With both `start` and `end`, each a plain clock time, those are the clocks stored, whatever the event was stored in: a zone, two, UTC or all-day.
-- With neither, the event keeps the clocks it is stored at. One stored in UTC that does not repeat keeps the clock a read shows, on the configured zone; a series stored in UTC keeps UTC's. An all-day event has no clock to keep, so this is refused.
+- With neither, the event keeps the clocks it is stored at, so one stored in another zone than the configured one goes on another clock than a read shows. One stored in UTC that does not repeat keeps the clock a read shows, on the configured zone; a series or one occurrence stored in UTC keeps UTC's. This is refused where there are no such clocks: for an all-day event, and for one whose clocks end at or before they start, as from 13:00 in Sydney to 12:30 in Tokyo.
 - With one of the two it is refused, and so is a `Z`, an offset or a date beside it.
-- On an event with no zone on either side it changes nothing, and one time may be passed. An event that starts with no zone and ends in one has a zone to take off.
-- The event's `SEQUENCE` goes up and its guests' answers are reset, as for any new start.
+- On an event with no zone on either side it changes nothing, and by itself writes nothing; one time may be passed. An event that starts with no zone and ends in one has a zone to take off.
+- For an event that does not repeat and for one occurrence, the approval prompt gives the start and end as they will be stored, and the response the start there was.
+- `SEQUENCE` goes up and the guests' answers are reset, as for any new start. With `fromOccurrence` the new series keeps the number and the answers; with `occurrence` only that one's answers are reset, and the number goes by [what was edited before](#the-number-and-the-stamps).
 
 What it does to the rest of a series is in [Taking a series off its time zone](#taking-a-series-off-its-time-zone).
 
@@ -558,7 +559,7 @@ Refused: a series stored in UTC, and a timed series with an all-day edited occur
 - An edited occurrence in the series' own zone (in UTC, for a series stored in UTC) keeps its clock on floating time. One in another zone, in UTC, already on floating time or all-day is left as stored. Where the call also changes the clock time or the date, one at the series' clock digits [moves with it](#changing-or-deleting-a-whole-series), keeping its own zone.
 - `until` keeps its clock in the zone the series had, or, where the call changes the clock time or the date, becomes the last second of its day.
 - An all-day series is [made timed](#making-a-series-all-day-or-timed) at the times passed. An edited occurrence of it that has a time in a zone keeps its start and end as stored, and its reminders and free/busy unless the call passes them. The response says how many there are.
-- A series in a zone this server cannot resolve is switched by the clocks as they are stored. It is refused where its rule has an `until`, or a deleted or edited occurrence is named in another form than that zone's, because those would have to be converted.
+- A series in a zone this server cannot resolve is switched by the clocks as they are stored. It is refused where its rule has an `until`, or a deleted or edited occurrence is named in another form than that zone's, because those would have to be converted. Another date is refused unless `recurrenceRule` is passed too.
 
 An edited occurrence that starts in the series' zone and ends in another is refused: put its end in its start's zone first. So is a new clock time or date for a series whose rule sets its own times of day; the switch alone is made there.
 
@@ -591,7 +592,7 @@ These are refused without a `recurrenceRule`: a monthly or yearly rule that name
 
 The response also gives the first start and the length before and after, the free/busy where the call did not say it, the edited occurrences that now start at midnight, on the series' new clock, and those that are now on another date than `list_calendar_events` showed. The approval prompt says first that every occurrence becomes all-day or timed, and gives each edited occurrence's new start.
 
-Refused: a series with an edited occurrence already of the kind asked for, which the web app cannot make; a deleted occurrence stored at another time of day than the series'; and a change after which [shared starts cannot be worked out](#changing-or-deleting-a-whole-series).
+Refused: a series with an edited occurrence already of the kind asked for, which the web app cannot make (one made timed [on floating time](#taking-a-series-off-its-time-zone) may have a timed one); a deleted occurrence stored at another time of day than the series'; and a change after which [shared starts cannot be worked out](#changing-or-deleting-a-whole-series).
 
 **`recurrenceRule`** replaces the whole repeat rule, and takes what [create takes](#making-a-repeating-event), checked against the start the series is left with. Deleted and edited occurrences stay as stored, so an edited one on a date the new rule leaves out still shows; one moved to a start the new rule gives [shares it](#two-occurrences-at-one-start). The rule a read shows, passed back in a call that does not also move the times or change the time zone, is no change, even where this server would store it differently; beside such a change it is taken as a new rule. A series whose stored rule create could not make can still be changed in every field except its times where the rule sets times of day of its own.
 
@@ -599,7 +600,7 @@ Refused: a series with an edited occurrence already of the kind asked for, which
 
 Everything else in the same call applies to that one event, by the rules of an event that does not repeat: `start` may be on another date with no `moveSeriesTo`, `timeZone` with both times puts it in another zone, and it can change between all-day and timed (not together with `reminders`). Its stored start and end stay as they are where the call passes no times. What the web app does with such changes in one save is not measured.
 
-**`recurrenceRule` on an event that does not repeat**, with neither `series` nor `occurrence`, makes it repeat, under create's rules for a repeating event's times. An event stored in UTC needs a new `start` or `end` in the same call, which gives both a time zone. One stored at a start daylight saving skips, with an end not after the time it really falls, needs a new `end`, as does one whose stored end or length [cannot be read](#how-a-repeating-events-length-is-stored). Its end becomes [a length](#how-a-repeating-events-length-is-stored). An event that carries an exclusion rule (`EXRULE`) is refused. `participants` in the same call gives it guests.
+**`recurrenceRule` on an event that does not repeat**, with neither `series` nor `occurrence`, makes it repeat, under create's rules for a repeating event's times. An event stored in UTC needs a new `start` or `end` in the same call, which gives both a time zone, or `timeZone: "floating"`. One stored at a start daylight saving skips, with an end not after the time it really falls, needs a new `end`, as does one whose stored end or length [cannot be read](#how-a-repeating-events-length-is-stored). Its end becomes [a length](#how-a-repeating-events-length-is-stored). An event that carries an exclusion rule (`EXRULE`) is refused. `participants` in the same call gives it guests.
 
 **Deleting** with `series: true` removes the record. The response returns it whole, raw, as `previousICalendar`. `create_calendar_event` can make a series again from its start, end, title, description, location and repeat rule, without the deleted and edited occurrences and anything else it has no parameter for; where create would refuse the rule or the times (no end, for one), the approval prompt and the response say so.
 
