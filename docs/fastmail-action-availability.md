@@ -561,7 +561,8 @@ Measured on 2026-12-31 and 2027-01-01, one run each, on invented records of a ki
   end unchanged. `SEQUENCE` stayed 0 on every block.
 
 Four more records of that shape, each ten days from 13:00 to 14:00 with the third day's occurrence at 15:00
-under a name with no zone, every block titled alike and at `SEQUENCE:0`, were each changed once on 2027-01-01:
+under a name with no zone, every block titled alike and at `SEQUENCE:0`, were each changed on 2027-01-01. This is what
+the first change to each left; two were [split later that day](#this-and-all-future-occurrences):
 
 - **Delete, "This event only"**, on the occurrence so named, 8 May 2013, left one block: the series, with
   `EXDATE;TZID=Australia/Sydney:20130508T130000` and `SEQUENCE:1`. The expansion then held nine blocks.
@@ -1178,7 +1179,8 @@ above, which had none deleted.
 **A counted series can keep a count or get an end date.** The two weekly ones in the table kept a count, and so
 did two fresh daily ones of eight, below; none is recorded as having had an edited or deleted occurrence. Three
 daily ones of ten, 13:00 in Sydney, each with one, got an `UNTIL` on both records. Each was split once on
-2027-01-01, with only the title changed:
+2027-01-01, with only the title changed. The 3 June and 6 May ones are the records of "All occurrences" and of the
+delete [described above](#an-occurrence-named-with-no-time-zone), split after that first change:
 
 | The series | Split from | The original's end | The new series' end |
 | --- | --- | --- | --- |
