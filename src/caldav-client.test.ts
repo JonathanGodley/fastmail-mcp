@@ -47,6 +47,7 @@ import {
   LOGIN_FAILURE_ECHO_LIMIT,
   DAV_REJECTION_ECHO_LIMIT,
   CALENDAR_UID_ECHO_LIMIT,
+  unshownReason,
   CALENDAR_MAX_OCCURRENCES_PER_SERIES,
   WRITTEN_ZONE_ECHO_LIMIT,
   deleteCalendarEventContent,
@@ -4235,6 +4236,13 @@ describe('CalDAVCalendarClient.updateCalendarEvent (patch-based)', () => {
     const result = await client.updateCalendarEvent('padded-uid', { title: 'New Title' });
 
     assert.equal(result.eventId, 'padded-uid');
+  });
+
+  it('gives why an echoed value is not the value: too long first, then altered', () => {
+    const [long, altered] = ['is longer than an error message shows', 'holds a character an error message does not show'];
+    const reasons = ['a@fm', '\u{1F600}'.repeat(10), 'x'.repeat(11), 'a"b', ' a', `a"${'x'.repeat(9)}`].map(value => unshownReason(value, 10));
+    assert.deepEqual(reasons, [undefined, undefined, long, altered, altered, long]);
+    assert.deepEqual([unshownReason('x'.repeat(60)), unshownReason('x'.repeat(61))], [undefined, long]);
   });
 
   it('echoes a UID longer than 64 code points whole at CALENDAR_UID_ECHO_LIMIT', () => {

@@ -6736,14 +6736,14 @@ const MAX_UTC_OFFSET_MS = 14 * 60 * 60 * 1000;
 // capped the way every other echoed list in this server is.
 export const CALENDAR_NAME_LIST_CAP = 20;
 
-// A calendar URL in the not-found error is offered as a `calendarId` to paste back, so it must
-// survive intact: Fastmail's prefix alone is 47 characters before the address. Names keep the
-// 60-char default, since they are read, not pasted.
+// A calendar URL in the not-found error is offered as a `calendarId` to paste back, so the bound
+// leaves room for a real one: Fastmail's prefix alone is 47 characters before the address. A longer
+// one is cut, and the message says so (`cutOrAltered`). Names keep the 60-char default.
 export const CALENDAR_URL_ECHO_LIMIT = 200;
 
 /**
  * The bound on ONE broken collection's path wherever it is echoed (#136). Not a share of
- * CALENDAR_URL_ECHO_LIMIT: that is a handle that must survive, this is a path the caller can
+ * CALENDAR_URL_ECHO_LIMIT: that is a handle to pass back, this is a path the caller can
  * only recognise, not act on.
  */
 export const BROKEN_COLLECTION_PATH_ECHO_LIMIT = 160;
@@ -6763,7 +6763,7 @@ export const AMBIGUOUS_COPY_LIST_CAP = 12;
 /**
  * The bound on ONE copy's calendar and resource URL in the ambiguity report (#101). A resource
  * url is a collection url plus a UID-derived name (120 characters allowed here), and it is the
- * handle the caller must pass back, unrecoverable elsewhere if truncated.
+ * handle the caller must pass back; one that is cut is read whole elsewhere (`cutOrAltered`).
  */
 export const AMBIGUOUS_COPY_URL_ECHO_LIMIT = 320;
 
@@ -6773,6 +6773,23 @@ export const AMBIGUOUS_COPY_URL_ECHO_LIMIT = 320;
  * a hostile one still cannot fill the reply.
  */
 export const CALENDAR_UID_ECHO_LIMIT = 320;
+
+/**
+ * Why `echoCallerText(value, limit)` is not `value` itself, or undefined where it is. A message
+ * offers a value to pass back only where it is, since the caller pastes what it is shown; otherwise
+ * it names the read that gives the value whole (#357).
+ */
+export function unshownReason(value: string, limit?: number) {
+  const clean = echoCallerText(value, Infinity);
+  if (echoCallerText(value, limit) !== clean) return 'is longer than an error message shows';
+  return clean === value ? undefined : 'holds a character an error message does not show';
+}
+
+/** What a message that lists values to choose from adds where one of `listed` is not shown whole; '' where all are. */
+function cutOrAltered(listed: Array<{ text: string; limit?: number }>, what: string, instead: string): string {
+  return listed.some(({ text, limit }) => unshownReason(text, limit) !== undefined)
+    ? ` At least one ${what} listed here is cut or altered, so do not pass it as shown: ${instead}.` : '';
+}
 
 /**
  * The bound on tsdav's own text inside the login refusal (#182).
@@ -7965,10 +7982,12 @@ function taskLists(collections: DAVCalendar[]): DAVCalendar[] {
   return collections.filter(({ components }) => components?.includes('VTODO'));
 }
 
-/** Collections as a refusal offers them, quoted and capped; '' for none. */
-function namedCollections(collections: DAVCalendar[]): string {
-  // A nameless collection is listed by its URL, an id that works, at the URL bound so it survives
-  // being pasted back.
+const CALENDAR_ID_READ = 'call list_calendars and pass that calendar\'s `id` as calendarId';
+const TASK_LIST_URL_READ = 'call list_task_lists and pass that list\'s `url` as listId';
+
+/** Collections as a refusal offers them, quoted and capped, '' for none; `unshown` is what `cutOrAltered` adds. */
+function namedCollections(collections: DAVCalendar[], instead: string): { names: string; unshown: string } {
+  // A nameless collection is listed by its URL, an id that works, at the URL bound.
   const entries = collections
     .map(c => {
       const name = unwrapDisplayName(c.displayName);
@@ -7977,12 +7996,12 @@ function namedCollections(collections: DAVCalendar[]): string {
       return url.length > 0 ? { text: url, limit: CALENDAR_URL_ECHO_LIMIT } : undefined;
     })
     .filter((e): e is { text: string; limit: number | undefined } => e !== undefined);
-  const shown = entries
-    .slice(0, CALENDAR_NAME_LIST_CAP)
+  const listed = entries.slice(0, CALENDAR_NAME_LIST_CAP);
+  const shown = listed
     .map(e => `"${echoCallerText(e.text, e.limit)}"`)
     .join(', ');
   const more = entries.length > CALENDAR_NAME_LIST_CAP ? `, …and ${entries.length - CALENDAR_NAME_LIST_CAP} more` : '';
-  return `${shown}${more}`;
+  return { names: `${shown}${more}`, unshown: cutOrAltered(listed, 'name or url', instead) };
 }
 
 /**
@@ -8001,8 +8020,8 @@ function calendarNotFoundError(
   available: DAVCalendar[],
   broken?: BrokenCollections,
 ): InvalidInputError {
-  const names = namedCollections(selectableCalendars(available));
-  const listing = names === '' ? '' : ` Available calendars: ${names}.`;
+  const { names, unshown } = namedCollections(selectableCalendars(available), CALENDAR_ID_READ);
+  const listing = names === '' ? '' : ` Available calendars: ${names}.${unshown}`;
   // Quoted so an empty or blank value is visible; at the URL bound because the rejected value is
   // often a mistyped URL, which 60 characters would not distinguish.
   return new InvalidInputError(
@@ -8031,9 +8050,9 @@ function ambiguousCalendarNameError(
 ): InvalidInputError {
   // The same caps and bounds as `calendarNotFoundError`. Deliberately NOT
   // `AMBIGUOUS_COPY_URL_ECHO_LIMIT`: these are COLLECTION urls, which `list_calendars` always
-  // hands back whole.
-  const shown = matches
-    .slice(0, CALENDAR_NAME_LIST_CAP)
+  // hands back whole. A name is not checked by `cutOrAltered`: its url is offered beside it.
+  const listed = matches.slice(0, CALENDAR_NAME_LIST_CAP);
+  const shown = listed
     .map(c => `"${echoCallerText(unwrapDisplayName(c.displayName), undefined)}" ("${echoCallerText(c.url, CALENDAR_URL_ECHO_LIMIT)}")`)
     .join(', ');
   const more = matches.length > CALENDAR_NAME_LIST_CAP
@@ -8049,7 +8068,8 @@ function ambiguousCalendarNameError(
     `The calendars are: ${shown}${more}. ` +
     "Pass that calendar's URL (its `id` from list_calendars) as calendarId instead — a calendar URL " +
     'addresses exactly one collection, whatever else carries that display name, and this parameter ' +
-    `accepts a URL wherever it accepts a name.${describeBrokenCollections(broken)}`,
+    `accepts a URL wherever it accepts a name.${cutOrAltered(listed.map(c => ({ text: c.url, limit: CALENDAR_URL_ECHO_LIMIT })), 'url', CALENDAR_ID_READ)}`
+    + describeBrokenCollections(broken),
   );
 }
 
@@ -8141,15 +8161,16 @@ function resolveTaskListTarget(listId: unknown, lists: DAVCalendar[], broken: Br
   const asked = `"${echoCallerText(listId, CALENDAR_URL_ECHO_LIMIT)}"`;
   const brokenClause = describeBrokenCollections(broken, 'task list');
   if (matched.length > 1) {
+    const unshown = cutOrAltered(matched.slice(0, CALENDAR_NAME_LIST_CAP).map(c => ({ text: c.url, limit: CALENDAR_URL_ECHO_LIMIT })), 'url', TASK_LIST_URL_READ);
     throw new InvalidInputError(
       `The listId ${asked} names ${matched.length} task lists, and this server will not guess which one you mean: `
-      + `${capped(matched.map(asTaskList), CALENDAR_NAME_LIST_CAP, quotedList)}. Pass the url of the one you mean as listId.${brokenClause}`,
+      + `${capped(matched.map(asTaskList), CALENDAR_NAME_LIST_CAP, quotedList)}. Pass the url of the one you mean as listId.${unshown}${brokenClause}`,
     );
   }
-  const names = namedCollections(lists);
+  const { names, unshown } = namedCollections(lists, TASK_LIST_URL_READ);
   throw new InvalidInputError(
     `Task list not found: ${asked}. listId takes a task list's url or its name, both from list_task_lists, and a name is matched case-sensitively.`
-    + `${names === '' ? ' There are no task lists; create_task_list makes one.' : ` The task lists are: ${names}.`}${brokenClause}`,
+    + `${names === '' ? ' There are no task lists; create_task_list makes one.' : ` The task lists are: ${names}.${unshown}`}${brokenClause}`,
   );
 }
 
@@ -8290,6 +8311,19 @@ export function describeEventCopies(copies: CalendarEventCopy[]): string {
   return `${listed}${more}`;
 }
 
+/** What `cutOrAltered` adds for the copies `describeEventCopies` lists. */
+export function cutCopyUrls(copies: CalendarEventCopy[], instead: string): string {
+  return cutOrAltered(copies.slice(0, AMBIGUOUS_COPY_LIST_CAP).map(c => ({ text: c.url, limit: AMBIGUOUS_COPY_URL_ECHO_LIMIT })), 'url', instead);
+}
+
+// get_calendar_event answers every id these refusals are raised for: the addressed record first
+// where there is one, and every other match in `otherCopies`.
+const EVENT_READ = 'call get_calendar_event with this same eventId and pass';
+const COPY_URL_READ = `${EVENT_READ} the whole url from the event's \`url\` or from \`otherCopies\` as eventId`;
+// Where the url passed is the event's own, passing that again meets the same refusal.
+const OTHER_COPY_URL_READ = `${EVENT_READ} the whole url from \`otherCopies\` as eventId`;
+const OWN_ID_READ = `${EVENT_READ} the \`id\` it returns as eventId`;
+
 /**
  * The refusal the calendar write tools raise when an id names more than one record (#101),
  * written once so they read as a single rule.
@@ -8318,6 +8352,7 @@ export function ambiguousEventIdError(
     + 'Pass the `url` of the copy you mean as eventId instead — a resource url addresses exactly '
     + 'one record, and this tool accepts it wherever it accepts an id, unless another record\'s id is that same url. '
     + 'get_calendar_event still works on this id: it returns the first copy and lists the others.'
+    + cutCopyUrls(copies, COPY_URL_READ)
     // The count is account-wide; an unsearched collection may hold another copy (#136).
     + describeBrokenCollections(broken),
   );
@@ -8369,16 +8404,20 @@ function refuseUnreadableMatches(eventId: string, action: EventWriteAction, look
     + `"${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}". Nothing was changed. ${parts.join(' ')}`;
   const broken = describeBrokenCollections(brokenCollections);
   if (!isUrlAnswered && !addressed && matches.length > 0) {
+    const copies = matchesToCopies(matches);
     throw new InvalidInputError(
       `${lead} To act on a copy this server could read, pass its url as eventId, unless another record's id is that same url: `
-      + `${describeEventCopies(matchesToCopies(matches))}.${broken}`,
+      + `${describeEventCopies(copies)}.${cutCopyUrls(copies, COPY_URL_READ)}${broken}`,
     );
   }
   if (addressedUid !== undefined) {
+    const unshown = unshownReason(addressedUid, CALENDAR_UID_ECHO_LIMIT);
     throw new InvalidInputError(
       `${lead} To act on the record at that url, ${describeEventCopies(matchesToCopies(matches.slice(0, 1)))}, `
-      + `pass its own id "${echoCallerText(addressedUid, CALENDAR_UID_ECHO_LIMIT)}" as eventId; it reaches that `
-      + `record alone.${broken}`,
+      + (unshown === undefined
+        ? `pass its own id "${echoCallerText(addressedUid, CALENDAR_UID_ECHO_LIMIT)}" as eventId; it reaches that record alone.`
+        : `${OWN_ID_READ}; that id reaches that record alone but ${unshown}.`)
+      + broken,
     );
   }
   const answersRight = 'the server answers with no record at such an address';
@@ -8410,14 +8449,17 @@ export function addressCollisionError(
   broken?: BrokenCollections,
 ): InvalidInputError {
   const [addressed, ...others] = copies;
-  const reach = addressedUid
-    ? `pass its own id "${echoCallerText(addressedUid, CALENDAR_UID_ECHO_LIMIT)}" as eventId to act on it`
-    : 'no event id reaches that record alone through this server';
+  const unshown = addressedUid && unshownReason(addressedUid, CALENDAR_UID_ECHO_LIMIT);
+  const offer = unshown
+    ? `its own id reaches it alone but ${unshown}, so to act on it ${OWN_ID_READ}`
+    : `pass its own id "${echoCallerText(addressedUid, CALENDAR_UID_ECHO_LIMIT)}" as eventId to act on it`;
+  const reach = addressedUid ? offer : 'no event id reaches that record alone through this server';
   return new InvalidInputError(
     `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}" is the url of one record and the id of `
     + `another, and this server will not ${actionVerb(action)} either without being told which. `
     + `The record at that url is ${describeEventCopies([addressed])}; ${reach}. `
     + `Other records it names: ${describeEventCopies(others)}; pass the url of the one you mean as eventId, unless another record's id is that same url.`
+    + cutCopyUrls(others, OTHER_COPY_URL_READ)
     + describeBrokenCollections(broken),
   );
 }
@@ -10867,7 +10909,9 @@ export class CalDAVCalendarClient {
     if (found.length > 1) {
       const copies = capped(found, AMBIGUOUS_COPY_LIST_CAP, ({ list, url }) =>
         `"${echoCallerText(list.name, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}" ("${echoCallerText(url, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}")`);
-      throw new InvalidInputError(`The taskId ${asked} names ${found.length} tasks, and this server will not guess which one you mean: ${copies}. Pass the url of the one you mean as taskId.${clause}`);
+      const unshown = cutOrAltered(found.slice(0, AMBIGUOUS_COPY_LIST_CAP).map(({ url }) => ({ text: url, limit: AMBIGUOUS_COPY_URL_ECHO_LIMIT })), 'url',
+        'call list_tasks with status "all" and pass the `url` of that task\'s row as taskId');
+      throw new InvalidInputError(`The taskId ${asked} names ${found.length} tasks, and this server will not guess which one you mean: ${copies}. Pass the url of the one you mean as taskId.${unshown}${clause}`);
     }
     return { task: found[0], ...broken };
   }
@@ -11186,8 +11230,8 @@ export class CalDAVCalendarClient {
     const wanted = requireNonEmpty(eventId, 'eventId', 'pass an event id or url from list_calendar_events');
     if (XML_UNSENDABLE_CHARS.test(wanted)) {
       throw new InvalidInputError(
-        'eventId contains a character that no XML request can carry, which no calendar id or '
-        + 'url holds either. Pass an event id or url from list_calendar_events.',
+        'eventId contains a character that no XML request can carry. '
+        + 'Pass an event id or url from list_calendar_events.',
       );
     }
     const client = await this.getClient();
@@ -11302,13 +11346,14 @@ export class CalDAVCalendarClient {
     if (addressedIndex > 0) matches.unshift(...matches.splice(addressedIndex, 1));
     const addressed = addressedIndex !== -1;
 
-    // The addressed record's UID, only where it reaches that record alone: not absent, not another
-    // resource's url, read whole by its own query, held by no other record, read or unreadable, and
-    // answered with no misdirected one. A UID that is this same string meets again whatever caused the
-    // refusal, and one that spells this url another way can meet a record at that spelling.
+    // The addressed record's UID, only where it reaches that record alone: not absent, not one a
+    // lookup refuses to send, not another resource's url, read whole by its own query, held by no
+    // other record, read or unreadable, and answered with no misdirected one. A UID that is this same
+    // string meets again whatever caused the refusal, and one that spells this url another way can
+    // meet a record at that spelling.
     const uidReachingAddressed = async (): Promise<string | undefined> => {
       const uid = ownUid(matches[0].object);
-      if (uid === undefined || uid === '') return undefined;
+      if (uid === undefined || uid === '' || XML_UNSENDABLE_CHARS.test(uid)) return undefined;
       const address = writtenAddress(matches[0].object.url);
       const targets = resolveEventUrlTargets(uid, selectable);
       if (!targets.every(t => writtenAddress(t.objectUrl) === address)) return undefined;

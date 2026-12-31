@@ -2804,6 +2804,23 @@ describe('buildAmbiguousEventNote', () => {
     assert.ok(note.includes(WORK), note.slice(0, 300));
     assert.ok(note.includes('…'), note.slice(0, 300));
   });
+
+  const cases: Array<[what: string, addressedByUrl?: boolean, collision?: { addressedUid: string | undefined }]> = [
+    ['an id several records share'],
+    ['a url answered at another spelling', true],
+    ['a url that is another record\'s id', true, { addressedUid: 'real@fm' }],
+  ];
+  for (const [what, addressedByUrl, collision] of cases) {
+    it(`for ${what}, says where the whole url is when one it lists is cut, and only then`, () => {
+      const noteOn = (urls: string[]) => buildAmbiguousEventNote(urls.map(url => ({ calendar: 'Work', url })), addressedByUrl, collision);
+      const ofLength = (length: number) => `${WORK}?pad=`.padEnd(length, 'w');
+      const added = ' At least one url listed here is cut or altered, so do not pass it as shown: the whole url is in `otherCopies`.';
+      assert.ok(noteOn([WORK, ofLength(321)]).endsWith(`unless another record's id is that same url.${added}`), noteOn([WORK, ofLength(321)]));
+      const unlisted = noteOn([...Array(AMBIGUOUS_COPY_LIST_CAP).fill(ofLength(320)), ofLength(321)]);
+      assert.ok(unlisted.endsWith('unless another record\'s id is that same url.'), unlisted);
+    });
+  }
+
   it('separates the copies it lists, so two urls cannot run together', () => {
     const note = buildAmbiguousEventNote([
       { calendar: 'Work', url: WORK },

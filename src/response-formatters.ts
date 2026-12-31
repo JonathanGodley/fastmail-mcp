@@ -5,7 +5,7 @@ import type { RecipientField, RelativeDateResolution } from './coerce.js';
 import { nonDefaultContactKind, simplifyEntryMap } from './contact-card.js';
 import type { ArchiveEmailResult, ArchiveResult, QueryResult, SavedBodySizes } from './jmap-client.js';
 import type { EditDraftResult } from './edit-draft-handler.js';
-import { CALENDAR_OPEN_WINDOW_DAYS, buildEtcGmtZoneNote, buildMalformedStructureNote, buildUnreadableEventNote, describeEventCopies, describeMisdirected, describeUnusableCopies, summariseBrokenCollections } from './caldav-client.js';
+import { CALENDAR_OPEN_WINDOW_DAYS, buildEtcGmtZoneNote, buildMalformedStructureNote, buildUnreadableEventNote, cutCopyUrls, describeEventCopies, describeMisdirected, describeUnusableCopies, summariseBrokenCollections } from './caldav-client.js';
 import type { CalendarEvent, CalendarEventCopy, CalendarEventQueryResult, CalendarWindowClamp, UnusableCopy } from './caldav-client.js';
 import type { SendDraftResult } from './send-draft-handler.js';
 import type { BodyEditsReceipt } from './body-edits.js';
@@ -343,6 +343,7 @@ export function buildAmbiguousEventNote(
   const others = otherCopies.length === 1 ? 'one other record' : `${otherCopies.length} other records`;
   const isOne = otherCopies.length === 1;
   const listed = describeEventCopies(otherCopies);
+  const unshown = cutCopyUrls(otherCopies, 'the whole url is in `otherCopies`');
   if (addressedByUrl && addressCollision) {
     const reach = addressCollision.addressedUid
       ? 'Pass the event\'s own `id` to act on the event above, or'
@@ -354,7 +355,7 @@ export function buildAmbiguousEventNote(
       + `${listed}. The event above is the record at that url, not one `
       + 'picked from the set. Because the listing shows another record under this same id, '
       + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id. '
-      + `${reach} pass the \`url\` of one of the others to act on that one, unless another record's id is that same url.`
+      + `${reach} pass the \`url\` of one of the others to act on that one, unless another record's id is that same url.${unshown}`
     );
   }
   if (addressedByUrl) {
@@ -366,6 +367,7 @@ export function buildAmbiguousEventNote(
       + 'picked from the set, and update_calendar_event, delete_calendar_event and respond_to_calendar_event act on that '
       + 'same record when given this id, provided every record the server answered with came back whole, its own id included, '
       + 'and at an address that was asked for, inside the calendar read; otherwise they refuse. To reach one of the others, pass its own `url`, unless another record\'s id is that same url.'
+      + unshown
     );
   }
   return (
@@ -375,6 +377,7 @@ export function buildAmbiguousEventNote(
     + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse an id that names more than one '
     + 'record — pass the `url` of the copy you mean in place of the id, which addresses exactly '
     + 'one record and which they accept wherever they accept an id, unless another record\'s id is that same url.'
+    + unshown
   );
 }
 
