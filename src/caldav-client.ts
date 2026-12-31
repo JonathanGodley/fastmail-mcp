@@ -15,6 +15,7 @@ import { MAX_SPAN_END_MS, MAX_VTIMEZONE_SPAN_DAYS, generateVTimezone } from './v
 import { SeriesTooLongError, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt, walk } from './recurrence-step.js';
 import type { LastOccurrence, SeriesStart } from './recurrence-step.js';
 import { randomUUID } from 'node:crypto';
+import { inspect } from 'node:util';
 import { assertReminderForms, classifyAlarm, coerceReminders, describeReminder, formatDuration, movedOffset, newEventReminders, parseDuration, planReminders, REMINDER_COPY_PROPERTIES, reminderLines, specReminder } from './calendar-reminders.js';
 import type { CalendarReminder, StoredReminder, WritableReminderSpec } from './calendar-reminders.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
@@ -4654,7 +4655,8 @@ function displaySide(value: string, frame: DisplayFrame, configuredZone: string)
  * that UTC time, not a local one, and no `native` would carry it.
  */
 export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone: string): CalendarEvent {
-  const { timeZone, endTimeZone, startOnZone, endOnZone, recurrenceIdZone, recurrenceDateLines, ...row } = event;
+  // A bare end with no zone of its own shares start's; `null` is a zone of its own (see `endTimeZone`).
+  const { timeZone, endTimeZone = timeZone, startOnZone, endOnZone, recurrenceIdZone, recurrenceDateLines, ...row } = event;
   if (recurrenceDateLines !== undefined) row.recurrenceDates = presentRecurrenceDates(recurrenceDateLines, configuredZone);
   // Passed back as delete_calendar_event's `occurrence`, which reads a plain time the same way.
   if (row.recurrenceId !== undefined) {
@@ -4662,10 +4664,9 @@ export function presentCalendarEvent(event: ParsedCalendarEvent, configuredZone:
     row.recurrenceId = displaySide(row.recurrenceId, frame, configuredZone).shown;
   }
   const startFrame = row.start === undefined ? undefined : displayFrame(row.start, timeZone, configuredZone, !!startOnZone);
-  // A bare end with no zone of its own shares start's (see `endTimeZone`).
   const endFrame = row.end === undefined
     ? undefined
-    : displayFrame(row.end, endTimeZone === undefined ? timeZone : endTimeZone, configuredZone, !!endOnZone);
+    : displayFrame(row.end, endTimeZone, configuredZone, !!endOnZone);
   const utcMaster = (row.recurrenceRule !== undefined || row.recurrenceDates !== undefined)
     && startFrame?.kind === 'self' && !DATE_ONLY_EVENT_VALUE.test(row.start!.trim());
   const start = startFrame && !utcMaster ? displaySide(row.start!, startFrame, configuredZone) : undefined;
@@ -6815,7 +6816,9 @@ function resolveCollectionUrl(url: string, base: string): URL | undefined {
  * The comparable form of a collection path: its SEGMENTS, each decoded on its own. Decoded
  * because the two sides may spell the address's `@` differently (`%40`); per segment because a
  * decoded `%2F` would otherwise become a separator, making `/dav/.../probe%2Fwobbly/` read as a
- * child of `/dav/.../probe/`.
+ * child of `/dav/.../probe/`. The decoded text is encoded again, one way, so that a segment that
+ * does not decode, kept as written, never equals one whose decoded text is spelled like it:
+ * `x%FF.ics` and `x%25FF.ics` are two addresses.
  */
 function collectionPathSegments(pathname: string): string[] {
   return pathname
@@ -6823,9 +6826,9 @@ function collectionPathSegments(pathname: string): string[] {
     .filter(segment => segment.length > 0)
     .map(segment => {
       try {
-        return decodeURIComponent(segment);
+        return encodeURIComponent(decodeURIComponent(segment));
       } catch {
-        // A stray '%' is not an escape; compare the raw text rather than losing the entry.
+        // Compare the raw text rather than losing the entry.
         return segment;
       }
     });
@@ -6838,6 +6841,16 @@ function collectionPathSegments(pathname: string): string[] {
 function isPathStrictlyInside(container: string[], entry: string[]): boolean {
   if (entry.length <= container.length) return false;
   return container.every((segment, i) => entry[i] === segment);
+}
+
+/**
+ * Where a new record goes: `home` is the collection's address with a last slash on its path, without
+ * which the file name would take the place of the collection's own, and `url` the record's. Neither
+ * keeps a query or fragment of the collection's.
+ */
+function newRecordAddress(collectionUrl: string, filename: string, base?: string): { home: string; url: string } {
+  const home = collectionUrl.replace(/[?#].*/s, '').replace(/\/?$/, '/');
+  return { home, url: new URL(filename, new URL(home, base)).href };
 }
 
 /**
@@ -6878,16 +6891,46 @@ function resolveEventUrlTargets(
 }
 
 /**
- * An href as compared to decide whether a resource was ADDRESSED. The fragment and query are
- * dropped from both sides: tsdav never sends a fragment, and a server may answer a query with
- * the resource's own href, so either would stop the caller's spelling matching what came back.
+ * A record's place, however its address spells it: its origin, then each path segment decoded on
+ * its own, for the reasons at `collectionPathSegments`. An empty segment counts, so a last slash
+ * makes another place. The rest of the address is left to `isAnswerFor`.
  */
 function addressComparisonKey(url: string): string {
   const parsed = resolveCollectionUrl(url, CALDAV_URL_MATCH_BASE);
   if (parsed === undefined) return url;
+  return comparisonState([parsed.origin, ...parsed.pathname.split('/').map(segment => collectionPathSegments(segment)[0] ?? '')]);
+}
+
+/**
+ * Whether an answer at the address `answered` is the one asked for at `asked`, which is what a caller
+ * passed; two addresses the server gave are compared by `writtenAddress`. The spelling may differ,
+ * and a server may answer a query with the resource's own href; but a query or user name the answer
+ * adds makes another address, since a write would carry it. A fragment is never sent.
+ */
+function isAnswerFor(asked: string, answered: string): boolean {
+  if (addressComparisonKey(asked) !== addressComparisonKey(answered)) return false;
+  const [from, to] = [asked, answered].map(url => resolveCollectionUrl(url, CALDAV_URL_MATCH_BASE));
+  return (['search', 'username', 'password'] as const).every(part => !to?.[part] || to[part] === from?.[part]);
+}
+
+/**
+ * A record's address as the server wrote it, less the fragment, which is never sent. Two records are
+ * the same one only where these are equal: the server may hold one at each of two spellings.
+ */
+function writtenAddress(url: string): string {
+  const parsed = resolveCollectionUrl(url, CALDAV_URL_MATCH_BASE);
+  if (parsed === undefined) return url;
   parsed.hash = '';
-  parsed.search = '';
   return parsed.href;
+}
+
+/**
+ * Whether an answer under `href` is of the record at `url`, an address the server gave or this server
+ * made. Only as written (see `writtenAddress`): an expansion leaves out a record with nothing in its
+ * window, so a record at another spelling can be the only one listed.
+ */
+function isSameRecord(url: string, href: unknown, collectionUrl: string | undefined): boolean {
+  return typeof href === 'string' && writtenAddress(resolveResponseHref(href, collectionUrl)) === writtenAddress(resolveResponseHref(url, collectionUrl));
 }
 
 /**
@@ -6952,12 +6995,19 @@ interface CalendarObjectMatch {
   calendar: DAVCalendar;
 }
 
+/** One object a lookup's read answered with, and the calendar read. */
+interface LookupHit {
+  calendar: DAVCalendar;
+  obj: DAVCalendarObject;
+}
+
 /**
  * What a lookup hands back: every copy the id resolved to, whether the caller ADDRESSED one of
  * them, and what discovery could not search.
  *
- * `matches` IS ORDERED, and the order is contract: the ADDRESSED copy first, then UID matches,
- * then anything else the url form resolved. `get_calendar_event` returns `matches[0]`.
+ * `matches` IS ORDERED, and the order is contract: the ADDRESSED copy first, then UID matches.
+ * `get_calendar_event` returns `matches[0]`. Every match came under an address its read asked for,
+ * inside the calendar read; the writes go to that address with no check of their own.
  *
  * `addressed` means the caller's string was the resource url of `matches[0]`, not merely a UID.
  * It DECIDES AMBIGUITY: an invitation sender can mint a decoy whose UID is another event's url,
@@ -6968,8 +7018,9 @@ interface CalendarObjectMatch {
  * as this url, so the writes refuse rather than act on the addressed one. `addressedUid` is the
  * addressed record's UID only where that UID reaches it alone; otherwise no id does.
  *
- * `unreadable` (#239) is every hit for the id that `isReadableHit` rejects: the writes refuse on
- * any, and `getCalendarEventById` discloses those that may be copies. `addressedUid` is set beside it on the url path, by the same
+ * `unreadable` (#239) is every hit for the id that `isReadableHit` rejects, and every misdirected
+ * one (see `UnreadableHit`): the writes refuse on any, and `getCalendarEventById` discloses those
+ * that may be copies and every misdirected one. `addressedUid` is set beside it on the url path, by the same
  * reach rule as `collision`.
  */
 export interface CalendarObjectLookup {
@@ -6977,6 +7028,8 @@ export interface CalendarObjectLookup {
   addressed: boolean;
   collision?: { addressedUid: string | undefined };
   unreadable: UnreadableHit[];
+  /** The read of the url passed as the id gave a record of any kind, usable or not. */
+  isUrlAnswered?: boolean;
   addressedUid?: string;
   brokenCollections: BrokenCollections;
 }
@@ -7019,7 +7072,9 @@ function isAddressedResourceMissing(err: unknown): boolean {
 function renderDavRejection(err: unknown): unknown {
   if (err instanceof InvalidInputError || err instanceof PathAccessError || err instanceof McpError) return err;
   if (err instanceof UnreadableDavAnswerError) return err;
-  const text = err instanceof Error ? err.message : String(err);
+  const said = typeof err === 'string' ? err : (err as { message?: unknown } | null | undefined)?.message;
+  // Inspecting an Error would print its stack, with this machine's file paths.
+  const text = err instanceof Error || typeof said === 'string' ? said : inspect(err, { depth: 0 });
   return new Error(`CalDAV request failed: "${describeUntrustedAt(text, DAV_REJECTION_ECHO_LIMIT)}"`);
 }
 
@@ -7144,6 +7199,33 @@ export async function readCalendarObjects(
     const isPaired = kept.length === objects.length && resolveResponseHref(kept[i].href ?? '', calendar.url) === obj.url;
     return { ...obj, etag: isPaired ? readEtag((kept[i].props as { getetag?: unknown } | undefined)?.getetag, obj.etag) : undefined };
   });
+}
+
+interface AskedRead {
+  objects: DAVCalendarObject[];
+  wasAsked: (obj: DAVCalendarObject) => boolean;
+}
+
+/**
+ * `readCalendarObjects`, with whether each object is one asked for. `objectUrls` are what a caller
+ * passed, which the server may spell another way. A query asks for the addresses its own answer
+ * named, which the library then reads; those are the server's, so they match only as written (see
+ * `writtenAddress`). They are unknown only for a stubbed client that never calls the fetch, and then
+ * every object passes.
+ */
+async function readAskedObjects(
+  client: DAVClient, calendar: DAVCalendar, options: { objectUrls: string[] } | { filters: CalendarQueryFilters },
+): Promise<AskedRead> {
+  if ('objectUrls' in options) {
+    const objects = await readCalendarObjects(client, calendar, options);
+    return { objects, wasAsked: ({ url }) => options.objectUrls.some(passed => isAnswerFor(passed, url)) };
+  }
+  let named: Set<string> | undefined;
+  const objects = await readCalendarObjects(client, calendar, options, (entries) => {
+    // The first answer is the query's.
+    named ??= new Set(entries.map(({ href }) => writtenAddress(resolveResponseHref(href ?? '', calendar.url))));
+  });
+  return { objects, wasAsked: ({ url }) => named?.has(writtenAddress(url)) ?? true };
 }
 
 /**
@@ -7551,8 +7633,15 @@ function isReadableHit(obj: DAVCalendarObject): boolean {
   return uid !== undefined && uid !== '';
 }
 
-/** A hit a lookup could not read, as the refusal names it. */
+/** A hit a lookup could not use, as the refusal names it. */
 interface UnreadableHit extends CalendarEventCopy {
+  /**
+   * It would be a match, but came under an address that was not asked for or is not strictly inside
+   * the calendar read (#347): an answer that names a wrong address cannot be trusted about what the
+   * calendar holds, so it stands even where another read returned that address whole. It is not the
+   * record at the url the caller passed, so never `addressed`.
+   */
+  misdirected: boolean;
   /** The url the caller passed, fetched and not returned whole. */
   addressed: boolean;
   /** The hit sits at its calendar's own url, which names the collection, so it is not a record. */
@@ -7560,38 +7649,100 @@ interface UnreadableHit extends CalendarEventCopy {
   /** The UID its data holds, where that parses. */
   ownUid: string | undefined;
   /**
-   * Its url lies under the calendar it was read from. The server chooses a response's href and
-   * nothing checks it against the request (#239), so the read names no url outside it.
+   * Its url lies under the calendar it was read from. The server chooses a response's href, so the
+   * read names no url outside it, nor does the refusal of a misdirected record.
    */
   insideCalendar: boolean;
 }
 
-/** Whether a non-blank `url` lies strictly under the collection `calendarUrl`. */
+/**
+ * Whether a non-blank `url` lies strictly under the collection `calendarUrl`. Nothing is under a blank
+ * one: the library never gives one, but where a write goes does not rest on that.
+ */
 function isInsideCalendar(url: string, calendarUrl: unknown): boolean {
-  if (typeof calendarUrl !== 'string') return false;
+  if (typeof calendarUrl !== 'string' || calendarUrl.trim() === '') return false;
   const collection = resolveCollectionUrl(calendarUrl.trim(), CALDAV_URL_MATCH_BASE);
-  const entry = resolveCollectionUrl(url, collection?.href ?? CALDAV_URL_MATCH_BASE);
-  if (collection === undefined || entry === undefined || entry.origin !== collection.origin) return false;
-  return isPathStrictlyInside(collectionPathSegments(collection.pathname), collectionPathSegments(entry.pathname));
+  if (collection === undefined) return false;
+  const entry = resolveCollectionUrl(url, collection.href);
+  return entry?.origin === collection.origin
+    && isPathStrictlyInside(collectionPathSegments(collection.pathname), collectionPathSegments(entry.pathname));
 }
 
-/** A copy `get_calendar_event` discloses; `url` is absent where it lies outside its calendar. */
+/**
+ * See `UnreadableHit.misdirected`. Asked only of an object that would otherwise be a match, and of
+ * each answer by itself, before any is dropped as already read.
+ */
+function isMisdirected(calendar: DAVCalendar, { wasAsked }: AskedRead, obj: DAVCalendarObject): boolean {
+  return !wasAsked(obj) || !isInsideCalendar(obj.url, calendar.url);
+}
+
+function sortUidAnswers(answers: Array<{ calendar: DAVCalendar; read: AskedRead }>, uid: string) {
+  const holders: LookupHit[] = [];
+  // Matched by the server, but the exact check below cannot dismiss what it cannot read (#239).
+  const unreadableHolders: LookupHit[] = [];
+  const misdirectedHolders: LookupHit[] = [];
+  for (const { calendar, read } of answers) {
+    for (const obj of read.objects) {
+      if (!isReadableHit(obj)) unreadableHolders.push({ calendar, obj });
+      // LOAD-BEARING: the server matches case-insensitively; see `uidEqualsFilter`.
+      else if (ownUid(obj) === uid) (isMisdirected(calendar, read, obj) ? misdirectedHolders : holders).push({ calendar, obj });
+    }
+  }
+  return { holders, unreadableHolders, misdirectedHolders };
+}
+
+/** The misdirected records of a lookup's reads, one entry per calendar and address as written. */
+function misdirectedHits(found: LookupHit[]): UnreadableHit[] {
+  const hits = new Map<string, UnreadableHit>();
+  for (const { calendar, obj } of found) {
+    const entry = comparisonState([calendar.url, writtenAddress(obj.url)]);
+    if (hits.has(entry)) continue;
+    hits.set(entry, {
+      calendar: calendarLabel(calendar),
+      url: obj.url,
+      misdirected: true,
+      addressed: false,
+      // Neither is read of a misdirected record.
+      wholeAnswer: false,
+      ownUid: undefined,
+      insideCalendar: isInsideCalendar(obj.url, calendar.url),
+    });
+  }
+  return [...hits.values()];
+}
+
+/** A copy `get_calendar_event` discloses; `url` is absent where it is not inside its calendar. */
 export interface UnusableCopy {
   calendar: string;
   url?: string;
+  /** Present on a misdirected record alone (see `UnreadableHit`). */
+  misdirected?: true;
+}
+
+function toUnusableCopy({ calendar, url, insideCalendar, misdirected }: UnreadableHit): UnusableCopy {
+  return { calendar, ...(insideCalendar ? { url } : {}), ...(misdirected ? { misdirected } : {}) };
 }
 
 /** The disclosed copies as `describeEventCopies` writes them, at the same bounds. */
 export function describeUnusableCopies(copies: UnusableCopy[]): string {
+  const unnamed = (c: UnusableCopy) => `(at an address ${c.misdirected ? 'not inside' : 'outside'} that calendar)`;
   const listed = copies
     .slice(0, AMBIGUOUS_COPY_LIST_CAP)
     .map(c => `"${echoCallerText(c.calendar, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}" `
       + (c.url === undefined
-        ? '(at an address outside that calendar)'
+        ? unnamed(c)
         : `("${echoCallerText(c.url, AMBIGUOUS_COPY_URL_ECHO_LIMIT)}")`))
     .join(', ');
   const more = copies.length > AMBIGUOUS_COPY_LIST_CAP ? `, …and ${copies.length - AMBIGUOUS_COPY_LIST_CAP} more` : '';
   return `${listed}${more}`;
+}
+
+/** What is true of every misdirected record, after "the" and before a full stop. */
+export function describeMisdirected(copies: UnusableCopy[]): string {
+  const what = copies.length === 1
+    ? 'server answered the read of a calendar with a record at an address that was not asked for or is not inside that calendar'
+    : `server answered the reads of its calendars with ${copies.length} records, each at an address that was not asked for or is not inside the calendar read`;
+  return `${what}: ${describeUnusableCopies(copies)}`;
 }
 
 /**
@@ -7993,35 +8144,20 @@ function taskReadError(err: unknown, list: DAVCalendar): unknown {
 }
 
 /**
- * A task's address as compared with the one asked for: its origin, then each path segment decoded
- * on its own, for the reasons at `collectionPathSegments`. An empty segment counts, so a last slash
- * makes another address. Query and fragment are dropped, as in `addressComparisonKey`.
- */
-function taskAddressKey(url: string): string {
-  const parsed = resolveCollectionUrl(url, CALDAV_URL_MATCH_BASE);
-  if (parsed === undefined) return url;
-  return comparisonState([parsed.origin,...parsed.pathname.split('/').map(segment => collectionPathSegments(segment)[0] ?? '')]);
-}
-
-/**
  * EVERY read of stored tasks: those one list answers with. A write goes to the address a record
  * came under, so a record from any address but those asked for, or outside the list, fails the
  * read. A url with nothing at it gives none, and a record that holds an event and no task is left out.
  */
 async function readTaskRecords(client: DAVClient, list: DAVCalendar, options: { objectUrls: string[] } | { filters: CalendarQueryFilters }): Promise<TaskRecord[]> {
-  // A query is answered first with addresses alone, which the library then asks for. Undefined after it only for a stubbed client.
-  let asked = 'objectUrls' in options ? new Set(options.objectUrls.map(taskAddressKey)) : undefined;
-  let objects: DAVCalendarObject[];
+  let read: AskedRead;
   try {
-    objects = await readCalendarObjects(client, list, options, (entries) => {
-      asked ??= new Set(entries.map(({ href }) => taskAddressKey(resolveResponseHref(href ?? '', list.url))));
-    });
+    read = await readAskedObjects(client, list, options);
   } catch (err) {
     if ('objectUrls' in options && isAddressedResourceMissing(err)) return [];
     throw taskReadError(err, list);
   }
-  const isAskedFor = ({ url }: DAVCalendarObject) => (asked?.has(taskAddressKey(url)) ?? true) && resolveEventUrlTargets(url, [list]).length > 0;
-  if (!objects.every(isAskedFor)) {
+  const { objects, wasAsked } = read;
+  if (!objects.every(obj => wasAsked(obj) && resolveEventUrlTargets(obj.url, [list]).length > 0)) {
     throw new Error(
       `The server answered a read of the task list "${echoCallerText(calendarLabel(list), CALENDAR_URL_ECHO_LIMIT)}" with an address it was not asked for, `
       + 'so nothing was changed. Try the call again, with any task\'s url spelled as list_tasks gives it.',
@@ -8089,15 +8225,20 @@ function eventNotFoundError(eventId: string, broken?: BrokenCollections): Invali
 /**
  * `get_calendar_event`'s answer where the id matched only records it could not use (#239): a
  * record is there, so "not found" would be false. "Could not use as this event" because the hits
- * include records read whole but unusable, a task among them.
+ * include records read whole but unusable, a task among them. Misdirected records are told apart,
+ * since they lack nothing.
  */
 function unusableMatchError(eventId: string, hits: UnusableCopy[], broken?: BrokenCollections): Error {
-  return new Error(
-    `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}" matched `
-    + `${hits.length === 1 ? 'a record' : `${hits.length} records`} this server could not use as this event: `
-    + `${describeUnusableCopies(hits)}. A retry helps only if the server failed to send the record whole.`
-    + describeBrokenCollections(broken),
-  );
+  const lead = `The event id "${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}"`;
+  const misdirected = hits.filter(h => h.misdirected);
+  const unusable = hits.filter(h => !h.misdirected);
+  const elsewhere = misdirected.length > 0 && `${describeMisdirected(misdirected)}. A retry helps only if the server then answers otherwise.`;
+  const matched = unusable.length > 0 && `${lead} matched `
+    + `${unusable.length === 1 ? 'a record' : `${unusable.length} records`} this server could not use as this event: `
+    + `${describeUnusableCopies(unusable)}. A retry helps only if the server failed to send the record whole.`;
+  const alone = matched || `${lead} found no record this server could use as this event: the ${elsewhere}`;
+  const text = matched && elsewhere ? `${matched} Also, the ${elsewhere}` : alone;
+  return new Error(text + describeBrokenCollections(broken));
 }
 
 /**
@@ -8167,19 +8308,23 @@ export function ambiguousEventIdError(
  * checks and any failed request come first. An InvalidInputError where it offers a handle that
  * reaches a readable record; a plain Error, asking for a retry, otherwise.
  *
- * The handle is a readable copy's url only where nothing came back for the id's url form (a url
+ * The handle is a readable copy's url only where no record came back for the id's url form (a url
  * as eventId makes the UID query ask for that url, so the unreadable hit is not met again), and
  * the addressed record's own UID only where that record was read whole and the UID reaches it
  * alone. A record the caller's url addresses that did not come back whole gets no handle: no other
- * record is a way to it.
+ * record is a way to it. Any record at all from the url read holds back the copy's url, since a copy
+ * matched to a url by its id alone can be one whose id an inviter chose; a misdirected one does not
+ * hold back the addressed record's own UID.
  */
 function refuseUnreadableMatches(eventId: string, action: EventWriteAction, lookup: CalendarObjectLookup): void {
-  const { unreadable, matches, addressed, addressedUid, brokenCollections } = lookup;
+  const { unreadable, matches, addressed, isUrlAnswered, addressedUid, brokenCollections } = lookup;
   if (unreadable.length === 0) return;
   const records = (hits: UnreadableHit[]) => hits.filter(h => !h.wholeAnswer);
   const answers = (hits: UnreadableHit[]) => hits.filter(h => h.wholeAnswer);
-  const atUrl = unreadable.filter(h => h.addressed);
-  const byUid = unreadable.filter(h => !h.addressed);
+  const misdirected = unreadable.filter(h => h.misdirected);
+  const unusable = unreadable.filter(h => !h.misdirected);
+  const atUrl = unusable.filter(h => h.addressed);
+  const byUid = unusable.filter(h => !h.addressed);
   const parts: string[] = [];
   if (records(atUrl).length > 0) {
     parts.push('The record at that url came back missing its event data, an event with an id, '
@@ -8198,10 +8343,11 @@ function refuseUnreadableMatches(eventId: string, action: EventWriteAction, look
   if (answers(byUid).length > 0) {
     parts.push(`The answer from ${describeCalendars(answers(byUid))} to the search for it could not be read.`);
   }
+  if (misdirected.length > 0) parts.push(`The ${describeMisdirected(misdirected.map(toUnusableCopy))}.`);
   const lead = `This server will not ${actionVerb(action)} anything for the event id `
     + `"${echoCallerText(eventId, CALENDAR_URL_ECHO_LIMIT)}". Nothing was changed. ${parts.join(' ')}`;
   const broken = describeBrokenCollections(brokenCollections);
-  if (atUrl.length === 0 && !addressed && matches.length > 0) {
+  if (!isUrlAnswered && !addressed && matches.length > 0) {
     throw new InvalidInputError(
       `${lead} To act on a copy this server could read, pass its url as eventId: `
       + `${describeEventCopies(matchesToCopies(matches))}.${broken}`,
@@ -8214,8 +8360,12 @@ function refuseUnreadableMatches(eventId: string, action: EventWriteAction, look
       + `record alone.${broken}`,
     );
   }
-  throw new Error(`${lead} Retry the call: this refusal lifts if what was missing comes back. A record stored `
-    + `without it cannot be ${action === 'respond' ? 'answered' : 'updated or deleted'} through this server.${broken}`);
+  const answersRight = 'the server answers with no record at such an address';
+  if (unusable.length === 0) throw new Error(`${lead} Retry the call: this refusal lifts if ${answersRight}.${broken}`);
+  throw new Error(`${lead} Retry the call: this refusal lifts ${misdirected.length > 0
+    ? `only if what was missing comes back and ${answersRight}. A record stored without what was missing`
+    : 'if what was missing comes back. A record stored without it'} `
+    + `cannot be ${action === 'respond' ? 'answered' : 'updated or deleted'} through this server.${broken}`);
 }
 
 /** The calendars whose answer is described, each echoed as `describeEventCopies` echoes one. */
@@ -9073,7 +9223,7 @@ function planGuests(
     let fate: GuestFate;
     if (role !== 'organised') fate = 'not mailed';
     // Marking an invited attendee silent itself sends them a cancel (probe case O7).
-    else if (e && e.guest.silent) fate = invited ? mailed('cancelled') : 'silent';
+    else if (e?.guest.silent) fate = invited ? mailed('cancelled') : 'silent';
     else if (e) fate = mailed(invited ? 'told' : 'invited');
     else fate = invited ? mailed('cancelled') : 'not mailed';
     const { email, name } = (e ?? b)!.guest;
@@ -10715,8 +10865,7 @@ export class CalDAVCalendarClient {
   async createTask(list: TaskList, uid: string, data: string): Promise<{ url: string }> {
     const client = await this.getClient();
     const filename = `${uid}.ics`;
-    // Without the last slash, the file name would take the place of the list's own.
-    const home = list.url.replace(/\/?$/, '/');
+    const { home, url } = newRecordAddress(list.url, filename);
     const unsure = `The task may be stored all the same: look for the id "${echoCallerText(uid, CALENDAR_UID_ECHO_LIMIT)}" with list_tasks before trying again, or there may be two.`;
     const failure = await taskWriteFailure('store the task', () => client.createCalendarObject({
       calendar: { url: home }, filename, iCalString: data,
@@ -10726,7 +10875,7 @@ export class CalDAVCalendarClient {
       refusals: { 412: `The server says something is already stored where the task was to go. ${unsure}` },
     });
     if (failure !== undefined) throw new Error(failure);
-    return { url: new URL(filename, home).href };
+    return { url };
   }
 
   async replaceTask(task: TaskRecord, data: string): Promise<void> {
@@ -11017,50 +11166,40 @@ export class CalDAVCalendarClient {
     const selectable = selectableCalendars(calendars);
 
     const matches: CalendarObjectMatch[] = [];
-    const seenUrls = new Set<string>();
-    const collect = (calendar: DAVCalendar, obj: DAVCalendarObject) => {
-      if (!isResolvedCalendarObject(obj)) return;
-      // Deduped on resource url: an id can resolve the same resource by UID and by url.
-      const url = obj.url;
-      if (seenUrls.has(url)) return;
-      seenUrls.add(url);
+    const seen = new Set<string>();
+    const collect = ({ calendar, obj }: LookupHit) => {
+      // An id can resolve the same resource by UID and by url.
+      const written = writtenAddress(obj.url);
+      if (seen.has(written)) return;
+      seen.add(written);
       matches.push({ object: obj, calendarLabel: calendarLabel(calendar), calendar });
     };
 
     const urlTargets = resolveEventUrlTargets(wanted, selectable);
-    const addressedHrefs = new Set(urlTargets.map(t => addressComparisonKey(t.objectUrl)));
 
     // No early exit: a UID is unique per collection, not per account (#101).
     const uidHolders = async (uid: string) => {
-      const holders: Array<{ calendar: DAVCalendar; obj: DAVCalendarObject }> = [];
-      // Matched by the server, but the exact check below cannot dismiss what it cannot read (#239).
-      const unreadableHolders: Array<{ calendar: DAVCalendar; obj: DAVCalendarObject }> = [];
       // Asked at once, since each answer is a round trip or more (#316); read in calendar order.
       // Where several fail, the first to fail is reported, so a failing call need not wait for all.
       const answers = await Promise.all(selectable.map(async calendar => ({
         calendar,
-        objects: await davCall(() => readCalendarObjects(client, calendar, { filters: uidEqualsFilter(uid) })),
+        read: await davCall(() => readAskedObjects(client, calendar, { filters: uidEqualsFilter(uid) })),
       })));
-      for (const { calendar, objects } of answers) {
-        for (const obj of objects) {
-          if (!isReadableHit(obj)) unreadableHolders.push({ calendar, obj });
-          // LOAD-BEARING: the server matches case-insensitively; see `uidEqualsFilter`.
-          else if (ownUid(obj) === uid) holders.push({ calendar, obj });
-        }
-      }
-      return { holders, unreadableHolders };
+      return sortUidAnswers(answers, uid);
     };
 
-    const unreadable: Array<{ calendar: DAVCalendar; obj: DAVCalendarObject; fromUrlFetch: boolean }> = [];
+    const unreadable: Array<LookupHit & { fromUrlFetch: boolean }> = [];
+    const misdirectedAtUrl: LookupHit[] = [];
+    let isUrlAnswered = false;
     const byUid = await uidHolders(wanted);
-    for (const { calendar, obj } of byUid.holders) collect(calendar, obj);
+    byUid.holders.forEach(collect);
     for (const hit of byUid.unreadableHolders) unreadable.push({ ...hit, fromUrlFetch: false });
 
     // The URL form; see resolveEventUrlTargets.
     for (const { calendar, objectUrl } of urlTargets) {
-      let objects: DAVCalendarObject[];
+      let read: AskedRead;
       try {
-        objects = await readCalendarObjects(client, calendar, { objectUrls: [objectUrl] });
+        read = await readAskedObjects(client, calendar, { objectUrls: [objectUrl] });
       } catch (err) {
         // NOT-FOUND ONLY IS SWALLOWED. Any other failure is about the collection, and swallowing
         // it would drop a copy from the ambiguity count so a write that should be refused goes
@@ -11071,10 +11210,15 @@ export class CalDAVCalendarClient {
         if (!isAddressedResourceMissing(err)) throw renderDavRejection(err);
         continue;
       }
-      for (const obj of objects) {
+      if (read.objects.length > 0) isUrlAnswered = true;
+      for (const obj of read.objects) {
+        if (isResolvedCalendarObject(obj) && isMisdirected(calendar, read, obj)) {
+          misdirectedAtUrl.push({ calendar, obj });
+          continue;
+        }
         // Resolved is enough for the read. Every object goes to the writes' list too, where one
         // that is readable is dropped as already read.
-        collect(calendar, obj);
+        if (isResolvedCalendarObject(obj)) collect({ calendar, obj });
         unreadable.push({ calendar, obj, fromUrlFetch: true });
       }
     }
@@ -11082,13 +11226,13 @@ export class CalDAVCalendarClient {
     // One entry per resource, and one that a path read whole is not a second copy. A blank url
     // names no resource, so each such entry counts on its own.
     const byKey = new Map<string, UnreadableHit | null>(
-      matches.filter(m => isReadableHit(m.object)).map(m => [addressComparisonKey(m.object.url), null]),
+      matches.filter(m => isReadableHit(m.object)).map(m => [writtenAddress(m.object.url), null]),
     );
     const unreadableHits: UnreadableHit[] = [];
     for (const [index, { calendar, obj, fromUrlFetch }] of unreadable.entries()) {
       const url = typeof obj.url === 'string' ? obj.url : '';
       // NUL cannot occur in a url, so a blank one's key matches nothing else.
-      const key = url.trim() === '' ? `\u0000${index}` : addressComparisonKey(url);
+      const key = url.trim() === '' ? `\u0000${index}` : writtenAddress(url);
       if (byKey.has(key)) {
         const met = byKey.get(key);
         if (met && fromUrlFetch) met.addressed = true;
@@ -11098,36 +11242,48 @@ export class CalDAVCalendarClient {
         calendar: calendarLabel(calendar),
         url,
         addressed: fromUrlFetch,
-        wholeAnswer: key === addressComparisonKey(calendar.url),
+        wholeAnswer: addressComparisonKey(url) === addressComparisonKey(calendar.url),
         ownUid: typeof obj.data === 'string' ? ownUid(obj) : undefined,
+        misdirected: false,
         // A blank url names no address, inside or out, and is shown as the blank it is.
         insideCalendar: url.trim() === '' || isInsideCalendar(url, calendar.url),
       };
       byKey.set(key, hit);
       unreadableHits.push(hit);
     }
+    unreadableHits.push(...misdirectedHits([...byUid.misdirectedHolders, ...misdirectedAtUrl]));
 
     // The addressed copy LEADS (see CalendarObjectLookup); every other order is untouched.
-    const addressedIndex = matches.findIndex(m => addressedHrefs.has(addressComparisonKey(m.object.url)));
+    // An answer at the url as the caller wrote it is the one asked for, whole or not, and no other is;
+    // where there is none, the answer at another spelling is, if there is only one. Every target has
+    // the same url.
+    const passedUrl = urlTargets[0]?.objectUrl;
+    const answersUrl = new Set([...matches.map(m => m.object), ...unreadable.map(h => h.obj)]
+      .filter(obj => passedUrl !== undefined && isAnswerFor(passedUrl, obj.url))
+      .map(obj => writtenAddress(obj.url)));
+    const isTheOne = (address: string) => answersUrl.has(address) && (answersUrl.size === 1 || address === writtenAddress(passedUrl));
+    const addressedIndex = matches.findIndex(m => isTheOne(writtenAddress(m.object.url)));
     if (addressedIndex > 0) matches.unshift(...matches.splice(addressedIndex, 1));
     const addressed = addressedIndex !== -1;
 
     // The addressed record's UID, only where it reaches that record alone: not absent, not another
-    // resource's url, read whole by its own query, and held by no other record, read or
-    // unreadable. A UID that is this same string meets again whatever caused the refusal.
+    // resource's url, read whole by its own query, held by no other record, read or unreadable, and
+    // answered with no misdirected one. A UID that is this same string meets again whatever caused the
+    // refusal, and one that spells this url another way can meet a record at that spelling.
     const uidReachingAddressed = async (): Promise<string | undefined> => {
       const uid = ownUid(matches[0].object);
       if (uid === undefined || uid === '') return undefined;
-      const addressedKey = addressComparisonKey(matches[0].object.url);
-      if (!resolveEventUrlTargets(uid, selectable).every(t => addressComparisonKey(t.objectUrl) === addressedKey)) {
-        return undefined;
-      }
+      const address = writtenAddress(matches[0].object.url);
+      const targets = resolveEventUrlTargets(uid, selectable);
+      if (!targets.every(t => writtenAddress(t.objectUrl) === address)) return undefined;
+      if (targets.length > 0 && misdirectedAtUrl.length > 0) return undefined;
       // A missing url compares as the text "undefined", which is elsewhere.
-      const elsewhere = (obj: DAVCalendarObject) => addressComparisonKey(`${obj.url}`) !== addressedKey;
+      const elsewhere = (obj: DAVCalendarObject) => writtenAddress(`${obj.url}`) !== address;
       const others = await uidHolders(uid);
       const alone = others.holders.some(h => !elsewhere(h.obj))
         && !others.holders.some(h => elsewhere(h.obj))
-        && !others.unreadableHolders.some(h => elsewhere(h.obj));
+        && !others.unreadableHolders.some(h => elsewhere(h.obj))
+        && others.misdirectedHolders.length === 0;
       return alone ? uid : undefined;
     };
 
@@ -11143,6 +11299,7 @@ export class CalDAVCalendarClient {
       addressed,
       collision,
       unreadable: unreadableHits,
+      isUrlAnswered,
       addressedUid,
       brokenCollections,
     };
@@ -11155,13 +11312,13 @@ export class CalDAVCalendarClient {
   async getCalendarEventById(eventId: string, occurrence?: unknown, found?: CalendarObjectLookup): Promise<CalendarEventResult> {
     const { matches, addressed, collision, unreadable, brokenCollections } = found ?? await this.findCalendarObjectByUID(eventId);
     // A hit at a match's own url is that match failing the writes' stricter rule, not a copy.
-    const answered = new Set(matches.map(m => addressComparisonKey(m.object.url)));
+    const answered = new Set(matches.map(m => writtenAddress(m.object.url)));
     // A UID-query hit whose data holds another UID is not a copy (the server matches case-
     // insensitively); the writes still refuse on it, as they cannot tell what they did not write.
     const otherUid = (h: UnreadableHit) => !h.addressed && !!h.ownUid && h.ownUid !== eventId.trim();
     const unusable: UnusableCopy[] = unreadable
-      .filter(h => !h.wholeAnswer && !answered.has(addressComparisonKey(h.url)) && !otherUid(h))
-      .map(h => (h.insideCalendar ? { calendar: h.calendar, url: h.url } : { calendar: h.calendar }));
+      .filter(h => h.misdirected || (!h.wholeAnswer && !answered.has(writtenAddress(h.url)) && !otherUid(h)))
+      .map(toUnusableCopy);
     const obj = matches[0]?.object;
     if (!obj) {
       if (unusable.length > 0) throw unusableMatchError(eventId, unusable, brokenCollections);
@@ -11324,13 +11481,14 @@ export class CalDAVCalendarClient {
     const ical = icalLines.join('\r\n') + '\r\n';
 
     const filename = `${uid}.ics`;
+    const { home, url } = newRecordAddress(targetCal.url, filename, this.serverUrl());
     const send = () => client.createCalendarObject({
-      calendar: targetCal,
+      calendar: { ...targetCal, url: home },
       filename,
       iCalString: ical,
       ...(hasGuests && !notify ? { headers: { ...SUPPRESS_SCHEDULING } } : {}),
     });
-    const created = { calendar: targetCal, object: { url: new URL(filename, new URL(targetCal.url, this.serverUrl())).href, data: ical } };
+    const created = { calendar: targetCal, object: { url, data: ical } };
     const lookFirst = `look for event ID "${uid}" with get_calendar_event first.`;
     await this.sendEventWrite(client, created, undefined, ical, send, hasGuests && notify
       ? `Its guests may already have been mailed about it, and another try would make a second event and mail them again: ${lookFirst}`
@@ -11899,7 +12057,8 @@ export class CalDAVCalendarClient {
 
     const data = asNewSeries(change.data, previousICalendar, newEventId, configuredZone);
     const filename = `${newEventId}.ics`;
-    const created = { calendar: match.calendar, object: { url: new URL(filename, match.calendar.url).href, data } };
+    const { home, url } = newRecordAddress(match.calendar.url, filename);
+    const created = { calendar: match.calendar, object: { url, data } };
     const title = echoCallerText(calendarObjectTitle(previousICalendar, eventId));
     const newSeries = `the new series for the occurrence of ${from.at} and every later one of "${title}"`;
     const scheduling = mail.outcome && { scheduling: mail.outcome };
@@ -11913,7 +12072,7 @@ export class CalDAVCalendarClient {
       if (recordText(held.data) !== recordText(recordAsHeld(match))) throw nothingChanged(`"${title}" was changed by someone else while this call was made, so nothing was sent. Make the call again.`);
     }
     const made = await this.judgeWrite(client, created, undefined, data, () => client.createCalendarObject({
-      calendar: match.calendar, filename, iCalString: data, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS },
+      calendar: { ...match.calendar, url: home }, filename, iCalString: data, headers: { ...seriesHeaders(mail), ...KEEP_DEFAULT_REMINDERS },
     }), { readsRefusal: true });
     if (made.state === 'refused') throw nothingChanged(`${newSeries} could not be stored. ${made.message}.`);
     if (made.state !== 'done') {
@@ -12750,8 +12909,7 @@ export class CalDAVCalendarClient {
    * got a 404, so the answer is looked at again. Neither is set when the answer does not say.
    */
   private async readRecord(client: DAVClient, { calendar, object }: Pick<CalendarObjectMatch, 'calendar' | 'object'>): Promise<{ held?: DAVCalendarObject; gone?: true }> {
-    const wanted = addressComparisonKey(object.url);
-    const isWanted = (url: unknown) => typeof url === 'string' && addressComparisonKey(resolveResponseHref(url, calendar.url)) === wanted;
+    const isWanted = (url: unknown) => isSameRecord(object.url, url, calendar.url);
     let answer: DAVResponse[] | undefined;
     try {
       const objects = await readCalendarObjects(client, calendar, { objectUrls: [object.url] }, (entries) => { answer = entries; });
@@ -13099,7 +13257,7 @@ export class CalDAVCalendarClient {
   /**
    * The resource's own response to an expand query over `timeRange`. A calendar-query answers only
    * the resources with an instance in the window (RFC 4791 section 7.8), so `absent` is what an
-   * empty window looks like, but also what a server spelling the href differently looks like;
+   * empty window looks like, but also what a server answering under another address looks like;
    * callers tell the two apart. Fastmail also answers an empty window with the resource and
    * calendar data holding no event, so that is `absent` too. `unusable` says why the response
    * cannot be read. In `blocks`, every block names an occurrence `readOccurrenceKey` can place.
@@ -13108,8 +13266,7 @@ export class CalDAVCalendarClient {
     client: DAVClient, calendar: DAVCalendar, url: string, timeRange: { start: string; end: string },
   ): Promise<ExpandedSeries> {
     const objects = await davCall(() => readCalendarObjects(client, calendar, { timeRange, expand: true }));
-    const wanted = resolveResponseHref(url, calendar.url);
-    const own = objects.find(o => typeof o.url === 'string' && resolveResponseHref(o.url, calendar.url) === wanted);
+    const own = objects.find(o => isSameRecord(url, o.url, calendar.url));
     if (!own) return { absent: true };
     // tsdav gives text only for calendar-data that holds some; a missing, empty or failed
     // property arrives as no data or an object, and never shows the window empty.
@@ -13216,9 +13373,9 @@ export class CalDAVCalendarClient {
         calendarObject: obj,
         ...(effective ? {} : { headers: { ...SUPPRESS_SCHEDULING_DELETE } }),
       });
-      const told = !effective ? undefined
-        : facts.role === 'organised' && (facts.mailed.length > 0 || facts.hasOtherGuests) ? 'Its guests may already have been mailed a cancellation'
-          : facts.role === 'received' && !facts.organizerSilent ? 'Its organizer may already have been mailed a decline' : undefined;
+      let told: string | undefined;
+      if (effective && facts.role === 'organised' && (facts.mailed.length > 0 || facts.hasOtherGuests)) told = 'Its guests may already have been mailed a cancellation';
+      else if (effective && facts.role === 'received' && !facts.organizerSilent) told = 'Its organizer may already have been mailed a decline';
       if (told) await this.sendEventWrite(client, match, obj.data ?? '', undefined, send, `${told}: look for it with list_calendar_events before trying again.`);
       else assertDavOk(await davCall(send), 'delete calendar event');
       const uid = ownUid(obj) || eventId;
@@ -13328,12 +13485,13 @@ export class CalDAVCalendarClient {
     let failure: string | undefined;
     if (settled.state === 'not-undone') {
       const isStillListed = settled.mismatch === STILL_LISTED;
-      failure = settled.isMailed
-        ? (isStillListed ? `Not removed: the calendar server still lists ${text} after the write. ${LEFT_AS_WRITTEN} It may now carry ${exclusion}, which may have removed a different occurrence.`
-          : `Not confirmed: after the write that deletes ${text} the calendar server ${settled.mismatch}. ${LEFT_AS_WRITTEN}`) + mayHaveMailed(mail)
-        : isStillListed
+      const leftAsWritten = isStillListed
+        ? `Not removed: the calendar server still lists ${text} after the write. ${LEFT_AS_WRITTEN} It may now carry ${exclusion}, which may have removed a different occurrence.`
+        : `Not confirmed: after the write that deletes ${text} the calendar server ${settled.mismatch}. ${LEFT_AS_WRITTEN}`;
+      const notPutBack = isStillListed
         ? `Not removed: the calendar server still lists ${text} after the write, and the series was not shown to be put back as it was. It may now carry ${exclusion}, which may have removed a different occurrence; check the series with list_calendar_events.`
         : `Not confirmed: after the write that deletes ${text} the calendar server ${settled.mismatch}, and the series was not shown to be put back as it was; check it with list_calendar_events.`;
+      failure = settled.isMailed ? leftAsWritten + mayHaveMailed(mail) : notPutBack;
     } else if (settled.state === 'unknown') {
       failure = settled.putError !== undefined
         ? `Not confirmed: the write that deletes ${text} gave an error (${settled.putError}), and ${settled.why}, so what became of it is unknown; check the series with list_calendar_events.${mayHaveMailed(mail)}`

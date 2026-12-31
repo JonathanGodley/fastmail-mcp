@@ -5,7 +5,7 @@ import type { RecipientField, RelativeDateResolution } from './coerce.js';
 import { nonDefaultContactKind, simplifyEntryMap } from './contact-card.js';
 import type { ArchiveEmailResult, ArchiveResult, QueryResult, SavedBodySizes } from './jmap-client.js';
 import type { EditDraftResult } from './edit-draft-handler.js';
-import { CALENDAR_OPEN_WINDOW_DAYS, buildEtcGmtZoneNote, buildMalformedStructureNote, buildUnreadableEventNote, describeEventCopies, describeUnusableCopies, summariseBrokenCollections } from './caldav-client.js';
+import { CALENDAR_OPEN_WINDOW_DAYS, buildEtcGmtZoneNote, buildMalformedStructureNote, buildUnreadableEventNote, describeEventCopies, describeMisdirected, describeUnusableCopies, summariseBrokenCollections } from './caldav-client.js';
 import type { CalendarEvent, CalendarEventCopy, CalendarEventQueryResult, CalendarWindowClamp, UnusableCopy } from './caldav-client.js';
 import type { SendDraftResult } from './send-draft-handler.js';
 import type { BodyEditsReceipt } from './body-edits.js';
@@ -391,14 +391,22 @@ export function calendarEventBody(
   };
 }
 
-/** The trailing note beside `unreadableCopies` (#239); worded as `unusableMatchError` is. */
-export function buildUnusableCopiesNote(unreadableCopies?: UnusableCopy[]): string {
-  if (!unreadableCopies || unreadableCopies.length === 0) return '';
-  const one = unreadableCopies.length === 1;
-  return `\n\nNote: this event id also matched ${one ? 'a record' : `${unreadableCopies.length} records`} this server `
-    + `could not use as this event: ${describeUnusableCopies(unreadableCopies)}. The event above is a record it could use. `
-    + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id while '
-    + `${one ? 'that record cannot' : 'those records cannot'} be used.`;
+/** The trailing notes beside `unreadableCopies` (#239, #347); worded as `unusableMatchError` is. */
+export function buildUnusableCopiesNote(unreadableCopies: UnusableCopy[] = []): string {
+  const misdirected = unreadableCopies.filter(c => c.misdirected);
+  const unusable = unreadableCopies.filter(c => !c.misdirected);
+  const refuse = 'The event above is a record it could use. '
+    + 'update_calendar_event, delete_calendar_event and respond_to_calendar_event refuse this id while';
+  let note = '';
+  if (unusable.length > 0) {
+    const [records, those] = unusable.length === 1 ? ['a record', 'that record'] : [`${unusable.length} records`, 'those records'];
+    note += `\n\nNote: this event id also matched ${records} this server could not use as this event: `
+      + `${describeUnusableCopies(unusable)}. ${refuse} ${those} cannot be used.`;
+  }
+  if (misdirected.length > 0) {
+    note += `\n\nNote: asked about this event id, the ${describeMisdirected(misdirected)}. ${refuse} the server answers like that.`;
+  }
+  return note;
 }
 
 // Appended by the handler after the JSON, so the block stays parseable. Fail-loud signals

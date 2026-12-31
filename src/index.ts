@@ -454,13 +454,13 @@ const CALENDAR_EVENT_ID_DESC =
   ' Takes the event\'s `id` or the `url` from a list_calendar_events row, which addresses one record.';
 
 /**
- * How the three write tools refuse an id (#101, #239). get_calendar_event answers these cases
+ * How the three write tools refuse an id (#101, #239, #347). get_calendar_event answers these cases
  * instead, and says so in its own description.
  */
 const CALENDAR_WRITE_ID_DESC =
   ' An id two calendars share, a url that is also another record\'s id, or an id matched to a record that did not ' +
-  'come back whole is refused with nothing changed, naming each record and, where one exists, the id or url that ' +
-  'reaches one alone.';
+  'come back whole, or that came back at an address not asked for or not inside the calendar read, is refused with ' +
+  'nothing changed, naming each record and, where one exists, the id or url that reaches one alone.';
 
 function getTimezone(): string | undefined {
   return findEnvValue([
@@ -1630,11 +1630,11 @@ const TOOLS = [
         name: 'get_calendar_event',
         description:
           'Get one calendar event by id, with its `organizer` and `participants`, which list_calendar_events does not return: call it before changing or deleting an event to see who the server can mail. A participant shown `silent: true` is not mailed; the write tools\' `notify` decides when the rest are. `malformedStructure: true` means the event\'s data is not well formed and the details shown may be incomplete; a trailing "Note:" line says so. ' +
-          'A repeating event comes back as the series master, unexpanded: `isRecurring` is set and start/end are the series\' original dates, not the next occurrence; list_calendar_events with a window gives the occurrences. A record holding only edited occurrences returns one of them with a `recurrenceId`, so a `recurrenceId` here means this is not the master. ' + CALENDAR_RECURRENCE_RULE + ' Its id is the series id: update_calendar_event, delete_calendar_event and respond_to_calendar_event take one with `occurrence` or all with `series`, and the first two `fromOccurrence`. ' +
+          'A repeating event comes back as the series master, unexpanded: `isRecurring` is set and start/end are the series\' original dates, not the next occurrence; list_calendar_events with a window gives the occurrences. A record holding only edited occurrences returns one of them with a `recurrenceId`. ' + CALENDAR_RECURRENCE_RULE + ' Its id is the series id: update_calendar_event, delete_calendar_event and respond_to_calendar_event take one with `occurrence` or all with `series`, and the first two `fromOccurrence`. ' +
           `${CALENDAR_READ_TIMES} \`unresolvedTimeZone\` names a zone this server cannot resolve that \`start\` is in: \`start\`, and \`end\` unless stored otherwise, are on that zone's clock, unconverted (\`unresolvedEndTimeZone\` for an \`end\` in another zone). ` +
           '`transparency` is always present: "busy" or "free", or a nonstandard stored token verbatim; a record that says nothing is reported "busy" by default. ' +
           '`reminders` lists each reminder as update_calendar_event takes it, { amount, unit, when } timed and { daysBefore, at } all-day: `default: true` marks one the calendar\'s default reminders supply, `unsupported: true` one this server cannot write, shown with its stored `trigger`. `usesDefaultReminders` says the event follows its calendar\'s defaults, which may be none. ' +
-          'An id two calendars share returns the first copy (the one at the url, when a url is passed) and adds `otherCopies`, naming each other copy\'s calendar and `url`, with a trailing "Note:" line; the write tools refuse that id, so pass a copy\'s `url` to act on it alone. A record holding this id that this server could not use as the event is named in `unreadableCopies` beside the event it could use, with a "Note:" line, and the write tools refuse the id while one is there; with no usable event the call fails naming them. ' +
+          'An id two calendars share returns the first copy (the one at the url, when a url is passed) and adds `otherCopies`, each with its calendar and `url`, and a "Note:" line; the write tools refuse that id, so pass a copy\'s `url` to act on it alone. A record for the id that this server could not use as the event is named in `unreadableCopies` beside the event it could use, and the write tools refuse the id while one is there; `misdirected: true` marks one usable but for its address, not asked for or not inside that calendar. With no usable event the call fails naming them. ' +
           'A collection broken in the calendar listing was not searched: a trailing "Note:" line containing "' + BROKEN_COLLECTION_PHRASE + '" gives its path, and a "Calendar event not found" error carries it too, since the event may be there. An answer that cannot be parsed fails the call, never reads as not found.',
         inputSchema: {
           type: 'object',

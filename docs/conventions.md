@@ -266,15 +266,55 @@ UID) as a record it could not use as this event: in `unreadableCopies` beside an
 an error where there is none, since "not found" would deny a record that is there. The wording
 claims neither that the data was unreadable nor that the record is an event, because the hits
 include a record read whole without an etag and a task. A hit's url is given only where it lies
-under the calendar it was read from: the server chooses a response's href, and nothing compares
-it with the request.
+under the calendar it was read from, since the server chooses a response's href.
+
+**A match came under an address its read asked for, inside the calendar read** (#347). The writes
+go to the address the server's answer gave, so the lookup compares that address with the ones
+asked for (the caller's url, or the addresses that calendar's own id query named) and with the
+calendar's. A record that would be a match and fails either test is **misdirected**. It joins
+`CalendarObjectLookup.unreadable`, and differs there from a hit that is not whole:
+
+- It counts even where another read returned the same address whole, because an answer that names a
+  wrong address cannot be trusted about what that calendar holds. Nor does it count as a whole
+  read of that address. It is one entry for each calendar and address as written.
+- `get_calendar_event` names every one, with `misdirected: true`: none of the exceptions above
+  applies to it.
+- Met on the read of the caller's url, it holds back the offer of a copy's url, as any record from
+  that read does: the copy matched the url by its id alone, and an inviter chooses an event's id. It
+  does not by itself hold back the addressed record's own UID, which is offered only where a lookup
+  by it would meet no misdirected record.
+- It lacks nothing, so each message gives it a sentence and retry advice of its own.
+- The refusal, too, gives its url only where that is inside the calendar read.
+
+Two questions are asked of an address, and they are answered differently:
+
+- **Is this answer the one the caller's url asked for?** Asked by the lookup and the task tools, in
+  the read by url. `isAnswerFor` allows another spelling: it compares segment by segment after
+  decoding. A segment that does not decode equals only itself as written. A
+  query or user name the answer carries, and the address asked for did not, makes another address,
+  since a write would send it; a query the caller passed may be answered without it. In the
+  event tools an answer at the address as asked, whole or not, is the only one that can be it; where
+  none is, and the answers are at several other spellings, none of them is it.
+- **Are these two answers one record?** Only where their addresses are equal as the server wrote them
+  (`writtenAddress`), whether one read or two gave them. A server can hold a record at each of two
+  spellings, and treating them as one would write to whichever was met first. So a read by id takes
+  only answers at the addresses its query named, and a record read again after a write, and a series
+  in its expansion (`isSameRecord`), are looked for only at the address the server gave for them: an
+  expansion leaves out a record with nothing in its window, so the only one listed can be the other.
+
+On one live account on 2026-12-31, lookups of 40 events by id, by url and by that url with `@`
+written as `%40` each returned the url exactly as the listing wrote it
+(`answered-address.probe.mjs`, whose row in `scripts/probes/README.md` says what was not measured).
+A server that answers under an alias or a redirected address makes that record unusable, which has
+not been seen from Fastmail.
 
 **Addressing a record is not naming it.** Both forms of `eventId` are always tried, so a
 record whose UID literally spells another record's resource `url` puts two records in one
 result. The disambiguation is made on the RESULT rather than on the look of the string: where a
 match's own `url` is one the lookup resolved from the caller's text, the caller **addressed**
-that record. At most one match can be, since a resource url resolves to a single href. That
-match leads the order, and the writes act on it, with one exception.
+that record. At most one match can be: the one at the url as passed, or, where nothing whole or not
+was answered there, the only one at another spelling of it. That match leads the order, and the
+writes act on it, with one exception.
 
 **But the writes refuse an address that is also another record's UID.** Where any other
 match's UID is the caller's string, `list_calendar_events` shows that record's id as this very
@@ -283,8 +323,8 @@ or destroy an event never shown under that id. That holds even when the addresse
 UID is the same url: two rows then list one id. `addressCollisionError` refuses, names both
 records' urls, and quotes the addressed record's own UID where that UID reaches it alone; the
 other record's url reaches that one. Where it does not (the url itself, a UID that is another
-resource's url, a UID another record also holds, or a UID whose query hands back a hit that is
-not whole (#239), each of which a refusal would then refuse in turn), the refusal offers no id
+resource's url, a UID another record also holds, or a UID whose lookup hands back a hit that is
+not whole (#239) or misdirected (#347), each of which a refusal would then refuse in turn), the refusal offers no id
 rather than one that loops. An addressed record with no
 UID never reaches this refusal: it is not whole, so the writes refuse it first. The url is
 therefore not an escape hatch in this one case, and saying "pass the url" would send the
@@ -990,7 +1030,8 @@ calendar rejects raised in `src/caldav-client.ts` itself follow the same rule an
 format and control-character rejects, the participant-address rejects, a `calendarId` or
 `eventId` that resolves to nothing, and the repeating-event refusal that
 `update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` raise (see below). The refusal those three raise
-for a hit on the id that did not come back whole (#239) is split by the same rule:
+for a hit on the id that did not come back whole (#239), or for a misdirected record (#347), is
+split by the same rule:
 `InvalidInputError` when it offers a handle (a readable copy's url, or the addressed record's
 own UID), a plain `Error` that says to retry otherwise. `src/contacts-calendar.ts` follows it too — its
 input rejects (a contact with neither name nor address, an update naming no field, an
