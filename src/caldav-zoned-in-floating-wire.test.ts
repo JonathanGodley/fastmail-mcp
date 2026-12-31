@@ -100,9 +100,11 @@ describe('an occurrence in a time zone at a moment that one stored after it was 
   });
 
   it('is not brought into view by the order a move is stored in, beside a start that cannot be read', async () => {
-    const { client, writes } = make(moved, on(31, 'DTSTART:20270230T090000'));
-    assert.match(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-30T09:00:00', start: TARGET })), /cannot be worked out, because the edited occurrence of 2027-01-31T09:00:00 has a start that cannot be read/);
-    assert.equal(writes.length, 0);
+    for (const start of [TARGET, '2027-01-28T12:00:00']) {
+      const { client, writes } = make(moved, on(31, 'DTSTART:20270230T090000'));
+      assert.match(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-30T09:00:00', start })), /cannot be worked out, because the edited occurrence of 2027-01-31T09:00:00 has a start that cannot be read/, start);
+      assert.equal(writes.length, 0);
+    }
   });
 
   it('stops no move that is not near it, edited or not, beside a start that cannot be read', async () => {
@@ -210,6 +212,41 @@ describe('a change of times beside a start that cannot be read, in a series on f
       const blocks = [DAILY, sydney, on(30, over, 'Over'), UNREAD];
       const { event } = await serve(blocks).client.getCalendarEventById(UID, TARGET).catch((err: Error) => assert.fail(`refused: ${err.message}`));
       assert.deepEqual([event.title, event.start, event.end], ['Offsite', TARGET, '2027-01-28T10:00:00'], over);
+    }
+  });
+});
+
+describe('a move to the start the series gave a zoned occurrence, where the series\' own is listed, beside a start that cannot be read', () => {
+  const GUESTS = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com'];
+  const named = (name: string, start: string, title: string) => vevent(`RECURRENCE-ID:${name}`, start, HOUR, `SUMMARY:${title}`, 'SEQUENCE:3');
+  const UNREAD = named('20270216T090000', 'DTSTART:20270230T090000', 'Unread');
+  const twiceADay = vevent('DTSTART:20270107T090000', HOUR, 'RRULE:FREQ=DAILY;BYHOUR=9,22', 'SUMMARY:Planning', 'SEQUENCE:3');
+  const [newYork, sydney] = ['America/New_York', SYDNEY].map(zone => on(28, `DTSTART;TZID=${zone}:20270128T090000`));
+  const cases: Array<[string, string, string[][]]> = [
+    ['one that alone hides it', '2027-01-30T09:00:00', [DAILY, newYork, on(30, 'DTSTART:20270128T140000', 'Mover'), UNREAD]],
+    ['one that hides it with another in UTC', '2027-01-27T09:00:00', [DAILY, sydney, on(29, 'DTSTART:20270127T220000Z', 'Third'), on(27, 'DTSTART:20270127T220000', 'Mover'), UNREAD]],
+    ['one that hides it with another', '2027-01-30T09:00:00', [DAILY, newYork, named('20270203T090000', 'DTSTART:20270128T140000', 'Third'), on(30, 'DTSTART:20270128T140000', 'Mover'), UNREAD]],
+    ['one with no edit', '2027-01-26T09:00:00', [twiceADay, UNREAD, sydney, named('20270203T090000', 'DTSTART:20270127T220000', 'Third'), named('20270127T220000', 'DTSTART:20270127T190000', 'Moved')]],
+  ];
+  for (const [what, occurrence, blocks] of cases) {
+    it(`is refused before it is written, for ${what}`, async () => {
+      const starts = blocks[0] === twiceADay ? DAYS.flatMap(day => [day, day.replace('T09', 'T22')]) : DAYS;
+      for (const [people, dryRun] of [[[], false], [GUESTS, false], [[], true]] as Array<[string[], boolean]>) {
+        const { client, writes } = serve(blocks.map(block => inserted(block, ...people)), (data, from, to) => expand(data, starts, from, to));
+        assert.match(await told(client.updateCalendarEvent(UID, { occurrence, start: TARGET }, { dryRun })),
+          /cannot be worked out.* the edited occurrence of 2027-02-16T09:00:00.* cannot be read.*Nothing was changed\./, `${people.length} ${dryRun}`);
+        assert.equal(writes.length, 0);
+      }
+    });
+  }
+
+  it('is made where every start can be read, and in a series that is not on floating time', async () => {
+    const zone = `;TZID=${SYDNEY}`;
+    const zoned = [daily(`DTSTART${zone}:20270107T090000`), on(28, 'DTSTART:20270128T090000', 'Offsite', zone), on(31, 'DTSTART:20270230T090000', 'Unread', zone)];
+    for (const [what, blocks] of [['read', [DAILY, newYork]], ['zoned', zoned]] as Array<[string, string[][]]>) {
+      const { client, writes } = serve(blocks);
+      assert.equal(await told(client.updateCalendarEvent(UID, { occurrence: '2027-01-26T09:00:00', start: TARGET })), 'done', what);
+      assert.equal(writes.length, 1);
     }
   });
 });

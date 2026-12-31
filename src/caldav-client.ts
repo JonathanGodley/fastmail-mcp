@@ -2266,12 +2266,23 @@ function hiddenBesideOwn(blocks: string[]): Array<{ name?: number; start: number
 }
 
 /**
+ * The name of a zoned occurrence that, in a series on floating time, the server lists the series' own for at a
+ * new start, where the series holds a start that cannot be read. One moved there takes that block's place, and
+ * what is hidden or listed after that cannot be worked out, so for a refusal it counts as one that starts there.
+ */
+function seriesOwnAt(newStart: OccurrenceKey, leftovers: Map<string, boolean>, stored: string[]): string[] {
+  const name = occurrenceMapKey({ kind: 'instant', ms: expandedMs(newStart) });
+  const isFloating = stored.some(block => !hasRecurrenceId(block) && isOnFloatingTime(block));
+  return isFloating && leftovers.has(name) && unreadStart(stored) !== undefined ? [name] : [];
+}
+
+/**
  * Refuses to delete an occurrence on floating time in a series that is not, or to give it times, where the series
  * holds an edited start that cannot be read: one that came into view would read as another one changed. Times
  * that leave it at its moment can bring one into view too, since they put the edited blocks in another order (`inListedOrder`).
  * In a series on floating time, only one the server gave the series' own beside is refused, or, for an update,
- * any whose answer held such a pair, or one, edited or not, that would bring one into view in what it is to
- * write, where the read after that looks: `checked` (#341 is about the rest).
+ * any whose answer held such a pair, or one that gives a new start, edited or not, where what is to be `written`
+ * would bring one into view in the windows of the read after it, those of `checked` (#341 is about the rest).
  */
 function refuseUncovering(action: 'update' | 'delete', title: string, blocks: string[], { editedAt, series, resolved, leftovers }: ProvenOccurrence, configuredZone: string, written = blocks, checked: OccurrenceKey[] = []): void {
   const isBesidePair = editedAt !== undefined && (action === 'delete' ? leftovers.get(occurrenceMapKey(resolved.target)) : [...leftovers.values()].includes(true));
@@ -11525,7 +11536,7 @@ export class CalDAVCalendarClient {
       const onOneClock = sharesClock(block, shownNewStart, proven.series, stored, configuredZone);
       const told = [...others, ...atClock].filter(([key, shown]) => onOneClock(key, shown) ?? sharing.includes(key)).map(([key]) => key);
       sharesStart = told.length > 0;
-      if ([...sharing, targetKey].filter(key => !recovered.has(key)).length > 1) {
+      if ([...sharing, ...seriesOwnAt(newStart, there.leftovers, stored), targetKey].filter(key => !recovered.has(key)).length > 1) {
         const unread = unreadStart(extractVEventBlocks(data));
         const cause = unread === undefined ? 'the repeat rule is not one this server can work the other out from'
           : `the other cannot be worked out beside the edited occurrence of ${shownName(unread, configuredZone)}, whose start cannot be read`;
