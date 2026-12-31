@@ -2911,11 +2911,17 @@ function planWholeSeries(
       : refuse(`the edited occurrence of ${shownName(edited, configuredZone)} ends after the year 9999. Change that occurrence first, passing both start and end`);
   };
   const isOnSeriesClock = (edited: string) => onOneClock(describeDateProperty(startLineOf(edited) ?? 'DTSTART:'), frame);
-  /** Whether an edited occurrence's start and name are both written at the later clock of an hour the series' zone skips. */
+  /** The date and clock a line is written at, whatever zone it is in; undefined for a date alone in a timed series, or a time in an all-day one. */
+  const digitsOf = (line: string) => {
+    const own = describeDateProperty(line);
+    return (own.frame === 'date') === (frame.frame === 'date') ? seriesWallMs(line, own) : undefined;
+  };
+  /** Whether an edited occurrence's name is written at the later clock of an hour the series' zone skips, and its start at the same digits, in whatever zone. */
   const isNamedLate = (edited: string) => {
     const nameLine = parseAllICalProperties(edited, 'RECURRENCE-ID')[0];
-    return isOnSeriesClock(edited) && nameLine !== undefined && onOneClock(describeDateProperty(nameLine), frame)
-      && lineValue(nameLine) === lineValue(startLineOf(edited)!) && seriesWallMs(nameLine, describeDateProperty(nameLine)) !== wallOf(edited, 'RECURRENCE-ID');
+    if (nameLine === undefined || !onOneClock(describeDateProperty(nameLine), frame)) return false;
+    const digits = digitsOf(nameLine);
+    return digits !== undefined && digits !== wallOf(edited, 'RECURRENCE-ID') && digits === digitsOf(startLineOf(edited) ?? 'DTSTART:');
   };
   /** The start line of an edited occurrence that a change of the series' clock, date or zone writes again; undefined for one that keeps its start. */
   const startAfterMove = (edited: string): string | undefined => {
@@ -2925,9 +2931,9 @@ function planWholeSeries(
     // Once the clock or date moves, the web app takes a start along by its digits, not by its moment, and with
     // neither moved leaves one in another form as stored (measured, docs/fastmail-action-availability.md,
     // "Editing a whole series").
-    const digits = (own.frame === 'date') === (frame.frame === 'date') ? seriesWallMs(startLine, own) : undefined;
+    const digits = digitsOf(startLine);
     if (byMs !== 0 && digits !== undefined && digits === wallOf(edited, 'RECURRENCE-ID')) return isOnSeriesClock(edited) ? moved(startLine) : moved(startLine, byMs, own, true);
-    if (byMs !== 0 && isNamedLate(edited)) return moved(startLine, byMs, own);
+    if (byMs !== 0 && isNamedLate(edited)) return moved(startLine, byMs, own, !isOnSeriesClock(edited));
     return rezones && isOnSeriesClock(edited) ? moved(startLine, 0, own) : undefined;
   };
   /** Whether an edited occurrence has the form of a series that starts in no zone and ends in one, which the call takes off. */
