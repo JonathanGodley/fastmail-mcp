@@ -279,9 +279,9 @@ describe('what the occurrence a change starts at keeps, where it was edited by i
       return (await plan(record([series, edited]), { start, title }, { starts: clocks, from })).from!;
     };
 
-    it('is told of the first one of the new series, whichever clock of the skipped hour it is stored by', async () => {
-      for (const name of ['023000', '033000']) {
-        assert.deepEqual((await cut('023000', name, '2027-10-03T03:30:00', '2027-10-03T04:00:00')).keeps, { what: ['title'], under: '2027-10-03T04:00:00' }, name);
+    it('is told of the first one of the new series, its start kept too where it is stored at the later clock of the skipped hour', async () => {
+      for (const [name, what] of [['023000', ['title']], ['033000', ['title', 'start']]] as const) {
+        assert.deepEqual((await cut('023000', name, '2027-10-03T03:30:00', '2027-10-03T04:00:00')).keeps, { what, under: '2027-10-03T04:00:00' }, name);
       }
     });
 
