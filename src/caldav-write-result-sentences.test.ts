@@ -93,3 +93,38 @@ describe('update_calendar_event\'s answer', () => {
       `${lead}. ${from} 2 edited occurrences are now on another date than list_calendar_events showed: the one of 2027-01-14T09:00:00 at 2027-01-15, the one of 2027-01-21T09:00:00 at 2027-01-22.`);
   });
 });
+
+describe('an event id or url that an answer cannot show whole (#368)', () => {
+  const ELSEWHERE = 'get_calendar_event with the eventId passed here returns it as `id`';
+  const updated = (id: string) => updateCalendarEventContent({ eventId: id }, NOTE)[0].text;
+  const deleted = (given: { eventId?: string; url?: string }) => deleteCalendarEventContent({ eventId, url, ...given }, NOTE)[0].text;
+  const urlOf = (length: number) => 'https://caldav.example.invalid/'.padEnd(length, 'a');
+
+  it('is said beside an id cut in an update', () => {
+    assert.equal(updated('a'.repeat(321)), `Calendar event updated. Event ID: "${'a'.repeat(320)}…" (not whole: the id is longer than a result shows; ${ELSEWHERE})${NOTE}`);
+  });
+  it('is said beside an id altered in an update', () => {
+    assert.equal(updated('a"b@fm'), `Calendar event updated. Event ID: "a'b@fm" (not whole: the id holds a character a result does not show; ${ELSEWHERE})${NOTE}`);
+  });
+  it('is said beside an id cut in a delete', () => {
+    assert.equal(deleted({ eventId: 'a'.repeat(321) }), `Calendar event deleted. Event ID: "${'a'.repeat(320)}…" (not whole: the id is longer than a result shows), resource url: "${url}"${NOTE}`);
+  });
+  it('is said beside an id altered in a delete', () => {
+    assert.equal(deleted({ eventId: 'a"b@fm' }), `Calendar event deleted. Event ID: "a'b@fm" (not whole: the id holds a character a result does not show), resource url: "${url}"${NOTE}`);
+  });
+  it('is said beside a url cut in a delete', () => {
+    assert.equal(deleted({ url: urlOf(201) }), `Calendar event deleted. Event ID: "${eventId}", resource url: "${urlOf(200)}…" (not whole: the url is longer than a result shows)${NOTE}`);
+  });
+  it('is said beside a url altered in a delete', () => {
+    assert.equal(deleted({ url: 'https://caldav.example.invalid/a"b.ics' }), `Calendar event deleted. Event ID: "${eventId}", resource url: "https://caldav.example.invalid/a'b.ics" (not whole: the url holds a character a result does not show)${NOTE}`);
+  });
+  it('is not said in an update that shows the id whole', () => {
+    assert.equal(updated(eventId), `Calendar event updated. Event ID: "${eventId}"${NOTE}`);
+    assert.equal(updated('a'.repeat(320)), `Calendar event updated. Event ID: "${'a'.repeat(320)}"${NOTE}`);
+  });
+  it('is not said in a delete that shows both whole', () => {
+    assert.equal(deleted({}), `Calendar event deleted. ${IDS}${NOTE}`);
+    assert.equal(deleted({ eventId: 'a'.repeat(320) }), `Calendar event deleted. Event ID: "${'a'.repeat(320)}", resource url: "${url}"${NOTE}`);
+    assert.equal(deleted({ url: urlOf(200) }), `Calendar event deleted. Event ID: "${eventId}", resource url: "${urlOf(200)}"${NOTE}`);
+  });
+});

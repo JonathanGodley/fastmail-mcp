@@ -365,7 +365,8 @@ shown, and a value that was cut or had a character replaced finds nothing, or an
 refusal that offers an id, a url or a collection's name first asks `unshownReason` whether the echo
 equals the value. Where it does not, the refusal says so and names the read that returns the value
 whole: `get_calendar_event` with the same `eventId`, `list_tasks` with status "all", `list_calendars`
-or `list_task_lists`. Widening the bounds instead would let outside-authored text fill a reply.
+or `list_task_lists`. An update or delete result that shows an event's id or url not whole says so
+beside it (#368). Widening the bounds instead would let outside-authored text fill a reply.
 
 **The accepted consequence, recorded rather than mitigated.** Whoever sends this account an
 invitation chooses the `UID` it arrives under, so a stranger who knows an event's id can freeze
