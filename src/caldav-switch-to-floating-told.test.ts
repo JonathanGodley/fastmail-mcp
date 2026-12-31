@@ -75,6 +75,38 @@ describe('a series whose own start and end are in two zones', () => {
   });
 });
 
+describe('part of a series with a zone on one of its start and end only, put on floating time', () => {
+  // Where the server places the two, the end is before the start.
+  const forms = {
+    'on the end': [weekly('DTSTART:20270107T130000', at('DTEND', '20270107T140000')), own('RECURRENCE-ID:20270121T130000', 'DTSTART:20270121T130000', at('DTEND', '20270121T140000'))],
+    'on the start': [weekly(newYork('DTSTART', '20270107T130000'), 'DTEND:20270107T140000'), own(newYork('RECURRENCE-ID', '20270121T130000'), newYork('DTSTART', '20270121T130000'), HOUR)],
+  };
+  const starts = ['07', '14', '21', '28'].map(day => `202701${day}T130000`);
+  for (const [form, [series, edited]] of Object.entries(forms)) {
+    const second = form === 'on the end' ? '2027-01-14T13:00:00' : '2027-01-15T05:00:00';
+
+    it(`keeps the length between the clocks stored, ${form}, from one occurrence on`, async () => {
+      const { sent, result, prompt } = await change([series], { fromOccurrence: second }, starts);
+      assert.deepEqual([property(sent[0], 'DTSTART'), property(sent[0], 'DURATION'), property(sent[0], 'DTEND')], ['DTSTART:20270114T130000', HOUR, undefined]);
+      assert.equal(result.series?.length, undefined);
+      assert.equal(prompt['3_length'], undefined);
+    });
+
+    it(`gives a new length to an edited occurrence as long by those clocks, ${form}`, async () => {
+      const { sent, result, text } = await change([series, edited], { fromOccurrence: second, start: '2027-01-14T13:00:00', end: '2027-01-14T15:00:00' }, starts);
+      assert.deepEqual(sent.slice(0, 2).map(block => property(block, 'DURATION')), ['DURATION:PT2H', 'DURATION:PT2H']);
+      assert.deepEqual(result.series?.length, { before: '1 hour', after: '2 hours' });
+      assert.doesNotMatch(text, /keeps its own length/);
+    });
+
+    it(`keeps that length for one occurrence, ${form}`, async () => {
+      const { sent, prompt } = await change([series], { occurrence: second }, starts);
+      assert.deepEqual([property(sent[1], 'DTSTART'), property(sent[1], 'DURATION'), property(sent[1], 'DTEND')], ['DTSTART:20270114T130000', HOUR, undefined]);
+      assert.match(prompt['3_times'], /^2027-01-14T13:00:00 to 2027-01-14T14:00:00 on floating time/);
+    });
+  }
+});
+
 describe('the zone a change to floating time names', () => {
   it('is the one an end was stored in, where the start had none', async () => {
     for (const [line, zone] of [[at('DTEND', '20270107T140000'), '"Australia/Sydney"'], ['DTEND:20270107T140000Z', '"UTC"']]) {

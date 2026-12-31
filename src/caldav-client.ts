@@ -1334,6 +1334,18 @@ function occurrenceBlock(master: string, resolved: ResolvedOccurrence, expandedB
   return replaceICalProperty(block, 'DTEND', fold(end));
 }
 
+/**
+ * `block`, an occurrence of `master` that starts at the series' clock, for a call that takes its zone off: where the
+ * two sides of the series are not both moments, its end is as far on by the clock as the series' is.
+ */
+function endingByClocks(block: string, master: string): string {
+  if (!hasUnplacedSide(master)) return block;
+  const [from, to] = [master, block].map((b) => { const line = startLineOf(b)!; return seriesWallMs(line, describeDateProperty(line)); });
+  const endLine = parseAllICalProperties(master, 'DTEND')[0];
+  const moved = from === undefined || to === undefined ? undefined : shiftedLine(endLine, describeDateProperty(endLine), to - from);
+  return moved === undefined ? block : replaceICalProperty(removeAllICalProperties(block, 'DURATION'), 'DTEND', foldICalLine(moved, detectLineEnding(block)));
+}
+
 /** The end line of a timed event from `startMs` to `endMs`, in the form the stored `endLine` has. */
 function timedEndLine(endLine: string, startMs: number, endMs: number): string {
   const end = describeDateProperty(endLine);
@@ -1680,6 +1692,10 @@ const hasTwoZones = (block: string): boolean => {
   const [start, end] = ['DTSTART', 'DTEND'].map(name => parseAllICalProperties(block, name)[0]);
   return start !== undefined && end !== undefined && zoneState(start) !== zoneState(end) && !mixedForms(block);
 };
+
+/** Whether one of a block's start and end is a clock with no zone and the other a moment, between which no time passes. */
+const hasUnplacedSide = (block: string): boolean => hasTwoZones(block)
+  && ['DTSTART', 'DTEND'].some(name => describeDateProperty(parseAllICalProperties(block, name)[0]).frame === 'floating');
 
 /** Refuses to change one side of a block whose end is stored in another zone than its start, which a length cannot carry. */
 function refuseTwoZones(block: string, what: 'This event' | 'An edited occurrence of this event', advice = 'Make this change in Fastmail'): void {
@@ -2761,8 +2777,7 @@ function planWholeSeries(
   /** A block as its times can be read, where the zone taken off is one this server cannot resolve. */
   const readable = (b: string) => (isUnknownZone ? byDigitsOf(b, frame) : b);
   const endsElsewhere = givesTimes && !endsRepeat && asksFloating(fields.timeZone) && !startsOnADate(master) && hasTwoZones(master);
-  // No time passes between a clock with no zone and a moment.
-  const endsUnplaced = endsElsewhere && ['DTSTART', 'DTEND'].some(name => parseAllICalProperties(master, name).some(line => describeDateProperty(line).frame === 'floating'));
+  const endsUnplaced = endsElsewhere && hasUnplacedSide(master);
   const measured = endsUnplaced ? byClocksOf(master) : readable(master);
   // A new length goes to the occurrences that really ran as long as the series; where the call keeps its clocks, they are the length.
   const goesByClocks = endsUnplaced || (endsElsewhere && sameLength(byClocksOf(master), block));
@@ -3093,8 +3108,8 @@ type SeriesEnd = { count: number } | { until: string };
 interface SeriesCut {
   /** The record without that occurrence and the later ones, its number raised and its link to the later series written. */
   earlierWith: (nextUid: string) => string;
-  /** The record of a series that starts at that occurrence, with the later edited and deleted ones; nothing else of it is changed. */
-  later: () => string;
+  /** The record of a series that starts at that occurrence, with the later edited and deleted ones; nothing else of it is changed. `losesZone` where the call takes its zone off. */
+  later: (losesZone?: boolean) => string;
   ends: SeriesEnd;
   /** How many deleted and edited occurrences are among the later ones. */
   parts: DroppedParts;
@@ -3282,7 +3297,7 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, { resolve
     return removeOrphanedVTimezones(regenerateVTimezones(linked, lineEnding, 'as-forever', true));
   };
 
-  const later = () => {
+  const later = (losesZone = false) => {
     let block = replaceICalProperty(master, 'DTSTART', fold(`${startLine.slice(0, findValueBoundary(startLine))}:${resolved.value}`));
     const endLine = parseAllICalProperties(master, 'DTEND')[0];
     // One that cannot be read goes on as it is, for the call to replace.
@@ -3294,6 +3309,7 @@ function cutSeries(stored: string, { master, overrides }: RuledSeries, { resolve
       // Here an end would give the later ones another length, so it is a length, as a changed start of a series has.
       if (zoneState(startLine) === zoneState(endLine) && clockChangeIn(block) !== undefined) block = withLength(block, endsAt - targetMs);
     }
+    if (losesZone) block = endingByClocks(block, master);
     if (remaining !== undefined) block = mapICalProperties(block, 'RRULE', line => ruleLineEnding(line, `COUNT=${remaining}`));
     block = withExclusions(block, isLater);
     return partOf(block, b => hasRecurrenceId(b) && !isLaterBlock(b));
@@ -11720,7 +11736,7 @@ export class CalDAVCalendarClient {
       ...asked, rule, moveSeriesTo: true, login: this.config.username, nowMs: this.nowMs(), fromOccurrence: { stored: previousICalendar, earlier },
       people: await this.seriesPeopleRequest(client, match, eventId, own, asked.notify, given.participants),
     };
-    const tail = cut.later();
+    const tail = cut.later(asksFloating(given.timeZone));
     const later = wholeSeries(tail);
     if ('reason' in later) throw refuse(later.reason);
     const fields = withClocksKept(given, later.master);
@@ -12113,7 +12129,7 @@ export class CalDAVCalendarClient {
 
     const proven = await this.proveOccurrence(client, match, given.occurrence, 'update', eventId, configuredZone, given.end !== undefined);
     const { resolved, editedAt, currentStart } = proven;
-    const fields = withClocksKept(given, withItsDates(proven.block));
+    const fields = withClocksKept(given, withItsDates(editedAt === undefined ? endingByClocks(proven.block, proven.master) : proven.block));
     if (fields.start !== undefined || fields.end !== undefined) refuseUncovering('update', title, extractVEventBlocks(previousICalendar), proven, configuredZone);
     const isFloating = proven.series.frame === 'floating';
     if (!isFloating && asksFloating(fields.timeZone) && !hasNoZone(withItsDates(proven.block))) refuseFloatingBesideUnread(title, extractVEventBlocks(previousICalendar), configuredZone);
