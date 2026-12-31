@@ -7,7 +7,7 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, newSeriesRule, newTimesRefused, ruleInWords } from './caldav-client.js';
+import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEndsFreed, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, describeKind, describeLeft, describeWhatIsLeft, newSeriesRule, newTimesRefused, ruleInWords, zoneInWords } from './caldav-client.js';
 import type { CalDAVCalendarClient, CalendarEvent, CalendarObjectLookup, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, TaskRecord, WritePlan } from './caldav-client.js';
 import { countBlocks, namesPeople, readTask } from './task-record.js';
 import type { TaskRow } from './task-record.js';
@@ -288,22 +288,26 @@ const startWords = ({ falls, clock, zone }: SkippedStart, isOneOccurrence: boole
 
 /** What a write does to the repeat (#146): the rule it sets, and what it does away with. */
 function repeatFields(plan: WritePlan): Record<string, string | undefined> {
-  const { series, repeats, unchanged, skippedStart } = plan;
-  const { switched, length } = series ?? {};
-  const { otherDates, retimed, keepStart, undeleted, extra, fewer, more, pastEnd } = describeMoveEffects(series ?? {});
+  const { series, repeats, unchanged, skippedStart, putOnFloating: floating } = plan;
+  const { switched, length, zone, endZone } = series ?? {};
+  const { otherDates, retimed, tookAlong, keepStart, undeleted, extra, fewer, more, pastEnd } = describeMoveEffects(series ?? {});
   return {
-    '3_becomes': switched && `${series?.from ? 'that occurrence and every later one become' : 'every occurrence becomes'} ${switched.to}`,
+    '3_becomes': switched && `${series?.from ? 'that occurrence and every later one become' : 'every occurrence becomes'} ${describeKind(switched)}${describeLeft(switched)}`,
     '3_no_change': unchanged && `nothing will be written: ${shown(describeNoChange(unchanged), REFUSAL_MAX)}`,
     '3_repeats': series?.stopsRepeating ? `no longer: one event is left, on ${shown(series.firstStart.after)}` : repeats ? repeatWords(repeats.rule, repeats.untilZone) : becomes(series?.move?.rule ?? switched?.rule),
     '3_starts': skippedStart && startWords(skippedStart, plan.occurrence !== undefined),
-    '3_time_zone': becomes(series?.zone),
+    '3_times': floating && `${[floating.start, floating.end].filter(Boolean).join(' to ')} on floating time${floating.losesZone ? ': the time zone is taken off' : ''}`,
+    '3_time_zone': zone ? becomes({ before: zoneInWords(zone.before), after: zoneInWords(zone.after) })
+      : endZone && `the end is stored in ${zoneInWords(endZone.name)}, which is taken off${describeEndsFreed(endZone)}`,
+    '3_own_clock': zone?.clock && `on the series' own clock the first start moves from ${zone.clock.before} to ${zone.clock.after}`,
     '3_length': length && [length.before === length.after ? length.after : becomes(length), length.keepOwn && describeOwnLengths(length.keepOwn)].filter(Boolean).join('; '),
-    '3_free_busy': switched && `${switched.transparency}, for ${series?.from ? 'all of them' : 'every occurrence'}`,
+    '3_free_busy': switched && `${switched.transparency}, for ${series?.from ? 'all of them' : 'every occurrence'}${switched.left?.keepsFreeBusy ? ` but those ${describeWhatIsLeft(switched.left)}` : ''}`,
     '3_repeat_end': becomes(series?.ruleEnd),
     '4_after_the_end': pastEnd,
     '4_shared_starts': series?.sharedStarts ? describeSharedStarts(series.sharedStarts) : plan.occurrence?.sharesStart && 'another occurrence of the series starts at that time too',
     '4_edited_times': switched?.edited ? `edited occurrences then start: ${describeStarts(switched.edited)}` : retimed,
     '4_other_dates': otherDates,
+    '4_moved_with_it': tookAlong,
     '4_kept_starts': keepStart,
     '4_fewer': fewer,
     '4_more': more,

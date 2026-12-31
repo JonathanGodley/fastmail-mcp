@@ -887,11 +887,28 @@ describe('bulk and event details', () => {
     });
 
     it('states a new time zone and the edited occurrences it puts at another time', async () => {
-      const zone = { before: 'floating', after: 'America/New_York', from: '2026-01-15T12:00:00', retimed: [{ of: '2026-02-05T12:00:00', start: '2026-02-06T04:00:00' }], keepStart: 2 };
+      const zone = { before: null, after: 'America/New_York', from: '2026-01-15T12:00:00', retimed: [{ of: '2026-02-05T12:00:00', start: '2026-02-06T04:00:00' }],
+        keepStart: [{ of: '2026-02-12T12:00:00', start: '2026-02-12T15:00:00' }, { of: '2026-02-19T12:00:00', start: '2026-02-20' }] };
       const changed = await show('update', { series: true, timeZone: 'America/New_York' }, { series: { firstStart, zone } });
-      assert.equal(changed['3_time_zone'], 'floating, which becomes America/New_York');
+      assert.equal(changed['3_time_zone'], 'none (floating time), which becomes America/New_York');
       assert.equal(changed['4_edited_times'], '1 edited occurrence now starts at another time: the one of 2026-02-05T12:00:00 at 2026-02-06T04:00:00');
-      assert.equal(changed['4_kept_starts'], '2 edited occurrences keep their own starts, which are not in the series\' old time zone');
+      assert.equal(changed['4_kept_starts'], '2 edited occurrences keep their own starts, which are not in the series\' old time zone: '
+        + 'the one of 2026-02-12T12:00:00 at 2026-02-12T15:00:00, the one of 2026-02-19T12:00:00 at 2026-02-20');
+      assert.equal(changed['3_own_clock'], undefined);
+    });
+
+    it('states the edited occurrences in another zone that a move takes along', async () => {
+      const changed = await show('update', { series: true, start: '2026-01-15T13:00:00' }, { series: { firstStart, tookAlong: [{ of: '2026-02-05T12:00:00', start: '2026-02-05T15:00:00' }] } });
+      assert.equal(changed['4_moved_with_it'], '1 edited occurrence stored in another time zone than the series, in none, or at the later clock of an hour its zone skips, moved with it: the one of 2026-02-05T12:00:00 at 2026-02-05T15:00:00');
+    });
+
+    it('states floating time in words, a move on the series\' own clock with it', async () => {
+      const zone = { before: 'UTC', after: null, from: '2026-01-15T12:00:00', clock: { before: '2026-01-15T01:00:00', after: '2026-01-15T12:00:00' } };
+      const changed = await show('update', { series: true, timeZone: 'floating' }, { series: { firstStart, zone } });
+      assert.equal(changed['3_time_zone'], 'UTC, which becomes none (floating time)');
+      assert.equal(changed['3_own_clock'], 'on the series\' own clock the first start moves from 2026-01-15T01:00:00 to 2026-01-15T12:00:00');
+      const switched = { to: 'timed' as const, from: '2026-01-15', transparency: 'busy', zone: null };
+      assert.equal((await show('update', { series: true, timeZone: 'floating' }, { series: { firstStart, switched } }))['3_becomes'], 'every occurrence becomes timed, on floating time');
     });
 
     it('states first that every occurrence becomes all-day or timed, then what that changes', async () => {
