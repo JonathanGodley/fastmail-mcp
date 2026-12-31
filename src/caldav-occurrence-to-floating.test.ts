@@ -33,7 +33,9 @@ describe('one occurrence put on floating time', () => {
     const held = { href: EVENT_URL, data: record(blocks), etag: '"v0"' };
     const server = makeFakeCalDAVServer({ [CAL_URL]: [held] }, ({ expand: isExpanded, range }) => {
       if (!isExpanded) return undefined;
-      const shown = expand(held.data, DATES.map(date => `${date}${clock}`), ...range!);
+      // `expand` cannot place a time in a zone it does not know.
+      const known = record(eventBlocks(held.data).filter(block => !block.join().includes('Probe/Unlisted')));
+      const shown = expand(known, DATES.map(date => `${date}${clock}`), ...range!);
       const data = ['BEGIN:VCALENDAR', 'VERSION:2.0', ...shown.flat(), 'END:VCALENDAR'].join('\r\n');
       return { body: multistatus(shown.length === 0 ? '' : resp(new URL(EVENT_URL).pathname, etagProp(held.etag) + dataProp(data))) };
     });
@@ -99,6 +101,25 @@ describe('one occurrence put on floating time', () => {
     assert.deepEqual(rows, [[FOURTH, '2027-01-28T02:00:00', true]]);
   });
 
+  it('keeps its UTC clock where it is stored in UTC in a series in a zone (M53)', async () => {
+    const stored = [
+      weekly(at('DTSTART', '20270107T150000')), own(at('RECURRENCE-ID', '20270114T150000'), at('DTSTART', '20270114T160000')),
+      own(at('RECURRENCE-ID', '20270128T150000'), 'DTSTART:20270128T030000Z'),
+    ];
+    const { times, rows } = await switchOne(stored, { occurrence: '2027-01-28T15:00:00' }, 'T150000');
+    assert.deepEqual(times.map(lines => lines.at(-1)), ['SEQUENCE:4', 'SEQUENCE:4', 'SEQUENCE:4']);
+    assert.deepEqual(times[2], [at('RECURRENCE-ID', '20270128T150000'), 'DTSTART:20270128T030000', HOUR, 'SEQUENCE:4']);
+    assert.deepEqual(rows, [['2027-01-28T15:00:00', '2027-01-28T03:00:00', true]]);
+  });
+
+  it('has its own guests\' answers reset, and no other occurrence\'s (M7)', async () => {
+    const guests = [`ORGANIZER:mailto:${LOGIN}`, 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.com'];
+    const stored = [weekly(at('DTSTART', '20270107T130000'), ...guests), own(at('RECURRENCE-ID', '20270114T130000'), at('DTSTART', '20270114T150000'), ...guests)];
+    const { sent, result } = await switchOne(stored, { notify: false });
+    assert.deepEqual(sent.map(block => /PARTSTAT=([A-Z-]+)/.exec(property(block, 'ATTENDEE')!)?.[1]), ['ACCEPTED', 'ACCEPTED', 'NEEDS-ACTION']);
+    assert.equal(result.scheduling?.answersReset, 1);
+  });
+
   it('is refused with one time, or with none where it is all-day', async () => {
     assert.match(await refuses([SERIES], { start: FOURTH }), /start was passed without end/);
     const days = vevent('DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
@@ -117,9 +138,11 @@ describe('one occurrence put on floating time', () => {
   it('is refused beside an occurrence whose start cannot be read, in a series not on floating time', async () => {
     const unread = (name: string) => own(name, 'DTSTART:20270230T130000');
     const days = vevent('DTSTART;VALUE=DATE:20270107', 'DURATION:P1D', 'RRULE:FREQ=WEEKLY', 'SUMMARY:Planning', 'SEQUENCE:3');
-const why = '"Planning" is a repeating event, but one occurrence of it cannot be changed here: it was not put on floating time, because the edited occurrence of 2027-02-11T13:00:00 has a start that cannot be read, '
+    const why = '"Planning" is a repeating event, but one occurrence of it cannot be changed here: it was not put on floating time, because the edited occurrence of 2027-02-11T13:00:00 has a start that cannot be read, '
       + 'and beside that one these tools could not move or delete it afterwards. Nothing was changed.';
     assert.equal(await refuses([SERIES, unread(at('RECURRENCE-ID', '20270211T130000'))], {}), why);
+    const unlisted = own(at('RECURRENCE-ID', '20270211T130000'), 'DTSTART;TZID=Probe/Unlisted:20270211T130000');
+    assert.equal(await refuses([SERIES, unlisted], {}), why);
     assert.equal(await refuses([weekly('DTSTART:20270107T020000Z'), unread('RECURRENCE-ID:20270211T020000Z')], {}, 'T020000Z'), why);
     assert.match(await refuses([days, unread('RECURRENCE-ID;VALUE=DATE:20270211')], { occurrence: '2027-01-28', start: '2027-01-28T09:00:00', end: '2027-01-28T10:00:00' }, ''), /these tools could not move or delete it afterwards/);
     const floating = weekly('DTSTART:20270107T130000');

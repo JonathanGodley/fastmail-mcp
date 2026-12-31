@@ -2,9 +2,10 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
+import { updateCalendarEventContent, type CalendarRecurrenceRule, type UpdateEventFields } from './caldav-client.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, property } from './testing/caldav-expansion.js';
+import { lastOccurrence } from './recurrence-step.js';
 import { SYDNEY, UID, at, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
 
 let zoneBefore: string | undefined;
@@ -144,6 +145,18 @@ describe('a whole series put on floating time', () => {
     }
   });
 
+  it('has the guests\' answers reset on every block, one left as stored included (M6, M10, M22)', async () => {
+    const guests = ['ORGANIZER:mailto:owner@example.com', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:guest@example.com'];
+    const stored = [
+      series(at('DTSTART', '20270107T130000'), 'FREQ=WEEKLY', ...guests), own(at('RECURRENCE-ID', '20270121T130000'), at('DTSTART', '20270121T150000'), HOUR, ...guests),
+      own(at('RECURRENCE-ID', '20270128T130000'), tokyo('DTSTART', '20270128T150000'), HOUR, ...guests),
+    ];
+    for (const fields of [{}, { start: '2027-01-07T14:00:00', end: '2027-01-07T15:00:00' }]) {
+      const { sent } = await all(stored, { ...fields, notify: false });
+      assert.deepEqual(sent.map(block => /PARTSTAT=([A-Z-]+)/.exec(property(block, 'ATTENDEE')!)?.[1]), ['NEEDS-ACTION', 'NEEDS-ACTION', 'NEEDS-ACTION']);
+    }
+  });
+
   it('takes along, with a new clock or date, an occurrence at its digits in any zone (M22, M23)', async () => {
     const stored = [
       series(at('DTSTART', '20270107T113000'), 'FREQ=WEEKLY', at('EXDATE', '20270114T113000')),
@@ -216,7 +229,12 @@ describe('a whole series put on floating time', () => {
         ['RECURRENCE-ID:20270128T130000', 'DTSTART:20270128T130000', 'DURATION:PT30M', 'SEQUENCE:4'],
       ]);
       assert.deepEqual(result.series?.length, { before: '1 hour', after: '30 minutes', keepOwn: 1 });
-      assert.equal((await all([master()])).result.series?.length, undefined);
+      const plainly = await all([master(probe('EXDATE', '20270114T130000')), ended(name('20270121T130000'), probe('DTSTART', '20270121T150000'), probe('DTEND', '20270121T173000'))]);
+      assert.deepEqual(plainly.times, [
+        ['DTSTART:20270107T130000', 'DURATION:PT1H', 'RRULE:FREQ=WEEKLY;COUNT=9', 'EXDATE:20270114T130000', 'SEQUENCE:4'],
+        ['RECURRENCE-ID:20270121T130000', 'DTSTART:20270121T150000', 'DURATION:PT2H30M', 'SEQUENCE:4'],
+      ]);
+      assert.equal(plainly.result.series?.length, undefined);
     });
 
     it('is refused where an end or a name would have to be converted', async () => {
@@ -265,6 +283,9 @@ describe('a whole series put on floating time', () => {
       const { times } = await all(stored, fields);
       assert.deepEqual(times, [[`DTSTART:20270107${clock}`, HOUR, 'RRULE:FREQ=WEEKLY', 'SEQUENCE:4'], [`RECURRENCE-ID:20270121${clock}`, 'DTSTART;VALUE=DATE:20270121', 'DURATION:P1D', 'SEQUENCE:4']]);
     }
+    const floating = [series('DTSTART:20270107T130000', 'FREQ=WEEKLY'), own('RECURRENCE-ID:20270121T130000', 'DTSTART;VALUE=DATE:20270121', 'DURATION:P1D')];
+    const moved = await all(floating, { start: '2027-01-07T15:00:00', timeZone: undefined });
+    assert.deepEqual(moved.times.map(lines => lines.slice(0, 2)), [['DTSTART:20270107T150000', HOUR], ['RECURRENCE-ID:20270121T150000', 'DTSTART;VALUE=DATE:20270121']]);
   });
 
   describe('from all-day', () => {
@@ -308,6 +329,13 @@ describe('a whole series put on floating time', () => {
       const { event } = await client.getCalendarEventById(UID);
       return [until(times[0]), (event.recurrenceRule as { until?: string }).until];
     };
+    /** The end as stored, then the last occurrence that a read then steps to and how many there are. */
+    const endsAfter = async (stored: string[], fields: UpdateEventFields) => {
+      const { times, body } = await all([stored], fields);
+      const { event } = await makeSeriesServer(body, { starts: [] }).client.getCalendarEventById(UID);
+      const last = lastOccurrence(event.recurrenceRule as CalendarRecurrenceRule, { start: event.start! });
+      return [until(times[0]), ...(last.kind === 'last' ? [last.start, last.position] : [last.kind])];
+    };
 
     it('keeps the end\'s clock in the zone it had, where nothing moves (M13, M28)', async () => {
       const sydney = (end: string) => series(at('DTSTART', '20270107T130000'), `FREQ=WEEKLY;UNTIL=${end}`);
@@ -319,10 +347,11 @@ describe('a whole series put on floating time', () => {
       assert.deepEqual(await lastListed(series(utc('DTSTART', '20270107T020000'), 'FREQ=WEEKLY;UNTIL=20270304T020000Z')), ['20270304T020000Z', '2027-03-04T02:00:00']);
     });
 
-    it('ends with the last second of its date where the clock or the date moves (M17, M18)', async () => {
+    it('ends with the last second of its date where the clock or the date moves (M17, M18, M22, M23)', async () => {
       const sydney = series(at('DTSTART', '20270107T130000'), 'FREQ=WEEKLY;UNTIL=20270304T020000Z');
-      assert.equal((await lastListed(sydney, { start: '2027-01-07T15:00:00', end: '2027-01-07T16:00:00' }))[0], '20270304T235959Z');
-      assert.equal((await lastListed(sydney, { start: '2027-01-08T13:00:00', end: '2027-01-08T14:00:00', moveSeriesTo: true }))[0], '20270304T235959Z');
+      // Nine Thursdays, the last on 4 March; from the Friday after the first there are eight.
+      assert.deepEqual(await endsAfter(sydney, { start: '2027-01-07T15:00:00', end: '2027-01-07T16:00:00' }), ['20270304T235959Z', '2027-03-04T15:00:00', 9]);
+      assert.deepEqual(await endsAfter(sydney, { start: '2027-01-08T13:00:00', end: '2027-01-08T14:00:00', moveSeriesTo: true }), ['20270304T235959Z', '2027-02-26T13:00:00', 8]);
       // 23:59:59 in UTC is 10:59:59 the next day in Sydney.
       assert.equal((await lastListed(series(at('DTSTART', '20270107T130000'), 'FREQ=WEEKLY;UNTIL=20270303T235959Z'), { start: '2027-01-07T15:00:00', end: '2027-01-07T16:00:00' }))[0], '20270304T235959Z');
     });
