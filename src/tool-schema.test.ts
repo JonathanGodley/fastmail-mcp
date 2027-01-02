@@ -869,7 +869,7 @@ describe('no source file outside coerce.ts calls the lenient string-array coerce
 // wrote that UID, so it is quoted through describeUntrustedAt.
 describe('update_calendar_event echoes the resolved event id', () => {
   // The sentence lives in updateCalendarEventContent, whose echo of result.eventId is pinned in
-  // caldav-reminders.test.ts; this pins that the case hands it the client's result.
+  // caldav-reminders-update.test.ts; this pins that the case hands it the client's result.
   it('reports its result through updateCalendarEventContent', () => {
     const body = collectCaseBodies().get('update_calendar_event');
     assert.ok(body, 'could not find the update_calendar_event case in src/index.ts');
@@ -897,7 +897,7 @@ describe('update_calendar_event echoes the resolved event id', () => {
   });
 
   // The sentences live in deleteCalendarEventContent, whose echo of deleted.eventId and the url
-  // is pinned in caldav-client.test.ts; this pins that the case hands it the client's result.
+  // is pinned in caldav-client-delete-occurrence-told.test.ts; this pins that the case hands it the client's result.
   it('and delete_calendar_event reports its result through deleteCalendarEventContent', () => {
     const body = collectCaseBodies().get('delete_calendar_event');
     assert.ok(body, 'could not find the delete_calendar_event case in src/index.ts');

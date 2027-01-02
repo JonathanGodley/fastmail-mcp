@@ -1,5 +1,5 @@
 // One occurrence stored in a time zone in a series on floating time, as the Fastmail web app stores it
-// (#343). The opposite shape is in caldav-floating-occurrence.test.ts.
+// (#343). The opposite shape is in the caldav-floating-occurrence-*.test.ts files.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';

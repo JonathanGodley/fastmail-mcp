@@ -2,7 +2,7 @@
 // other occurrence a delete of one needs is looked for, how the server's listing and the read after a
 // write are taken, and what a plan, a refusal or a failure says. Also a change from one occurrence on
 // whose new series is read back without its event. What a delete of one occurrence stores is tested in
-// caldav-occurrence-delete.test.ts.
+// caldav-occurrence-delete-stored.test.ts.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';

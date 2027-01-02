@@ -78,7 +78,7 @@ function memoAccount(
 }
 
 // The default event's facts and write plan: organised, Sam mailed, ended 2026-01-15T13:00Z. What
-// the plan holds is computed by the write itself; caldav-notify.test.ts drives a real client.
+// the plan holds is computed by the write itself; caldav-notify-preview.test.ts drives a real client.
 const ENDED_WITH_SAM: SchedulingFacts = { role: 'organised', mailed: [SAM], silent: [], endMs: Date.UTC(2026, 0, 15, 13), ended: true };
 const NO_GUESTS: SchedulingFacts = { role: 'none', mailed: [], silent: [], ended: false };
 const endedPlan = (change: 'kept' | 'removed'): WritePlan => ({

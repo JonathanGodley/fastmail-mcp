@@ -32,7 +32,7 @@
 // WHAT IT DOES NOT COVER: a non-UTC zone, unless one is supplied. With no FASTMAIL_TIMEZONE
 // the server reads dates in the host zone, so on a UTC host the "date-only window is the
 // caller's LOCAL day" assertion holds trivially. The real zone coverage is src/coerce.test.ts
-// and src/caldav-client.test.ts; export FASTMAIL_TIMEZONE=Australia/Sydney (or set it in the
+// and src/caldav-client-list-several-calendars.test.ts; export FASTMAIL_TIMEZONE=Australia/Sydney (or set it in the
 // MCP client config, which wins over the shell) to exercise a non-zero offset live.
 //
 // Run: python scripts/probes/run-probe.py calendar-window.probe.mjs [startDate endDate [singleDay]]

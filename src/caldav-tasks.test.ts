@@ -1,5 +1,5 @@
 // The calendar client's task calls, over stubbed library output (#197). What they put on the wire
-// is in caldav-wire.test.ts.
+// is in caldav-wire-tasks.test.ts.
 
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
@@ -335,7 +335,7 @@ describe('writing a task (#197)', () => {
 });
 
 describe('what the task calls say (#197)', () => {
-  // task-record.test.ts's pattern, and the event tools' own parameter and tool names.
+  // task-record-change.test.ts's pattern, and the event tools' own parameter and tool names.
   const NOT_FOR_TASKS = /\bevents?\b|\bseries\b|\bstart(s|ing)?\b|\bend(s|ing)?\b|\battendee|calendarId|eventId|list_calendar|\b(DTSTART|DUE|RRULE|VTODO|UNTIL|COUNT|TZID|SEQUENCE|SUMMARY|DESCRIPTION|UID|ETag|If-Match)\b|RFC/;
 
   /** Each way a write can fail, for every write; a list's read-back failing two ways besides. */

@@ -1,7 +1,8 @@
-// The per-series occurrence cap (#142), apart from caldav-client.test.ts because of its cost.
-// Each case parses a payload of 5,000 or more occurrences, which under Stryker's instrumentation
-// took about three quarters of that file's run. Stryker's tap runner runs a whole test file per
-// mutant, so here they run only for the fifth or so of the calendar code they reach.
+// The per-series occurrence cap (#142), apart from the caldav-client-*.test.ts files because of its
+// cost. Each case parses a payload of 5,000 or more occurrences, which under Stryker's
+// instrumentation took about three quarters of the run of the one file those tests were then in.
+// Stryker's tap runner runs a whole test file per mutant, so here they run only for the fifth or so
+// of the calendar code they reach.
 
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
