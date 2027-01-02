@@ -14,6 +14,7 @@ export function workerCount(from: { concurrency?: number; ci: string | undefined
   { concurrency?: number; source: string };
 export function partition(files: [path: string, bytes: number][], n: number): string[][];
 export function isMutable(file: string): boolean;
+export function excludedBy(entry: string, file: string): boolean;
 export function testFiles(srcNames: string[]): string[];
 export function diffToRanges(diff: string): string[];
 export function pruneIncremental<T extends object>(report: T, keep: string[]): Omit<T, 'files'> & { files: Record<string, any> };

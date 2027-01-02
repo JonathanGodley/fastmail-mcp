@@ -188,7 +188,7 @@ function renderContactPage(result: QueryResult, raw: boolean, verbose: boolean):
 }
 
 // The two listing tools take `limit` already clamped: the clamp stays in the index-contact-calls.ts case,
-// where tool-schema.test.ts checks it against the default and cap the schema advertises.
+// where tool-schema-list-params.test.ts checks it against the default and cap the schema advertises.
 export async function listContactsTool(args: any, limit: number, client: ContactsReadClient): Promise<ToolContent> {
   const raw = coerceBool(args?.raw, 'raw') ?? false;
   const verbose = coerceBool(args?.verbose, 'verbose') ?? false;

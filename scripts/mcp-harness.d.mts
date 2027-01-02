@@ -3,14 +3,14 @@
 // The harness is plain JavaScript on purpose: it spawns the BUILT server
 // (dist/index.js) and is run directly by node, both from the on-demand live probes
 // under scripts/probes/ and from the CLI. A declaration file next to it, rather
-// than a declaration scoped inside the one test that imports it, is what makes the
+// than a declaration scoped inside the tests that import it, is what makes the
 // contract visible to every consumer — the probes are not typechecked, so this is
 // also the only written statement of the harness's surface they can be read
 // against.
 //
 // It is hand-written, so it can drift: keep it in step with the exports of
 // mcp-harness.mjs. The typecheck over the test corpus is what catches drift on the
-// side that matters, since built-server.test.ts is compiled against it.
+// side that matters, since the built-server-*.test.ts files are compiled against it.
 
 /** Options for spawning the built server. */
 export interface HarnessOptions {

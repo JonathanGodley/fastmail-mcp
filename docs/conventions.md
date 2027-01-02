@@ -444,7 +444,7 @@ live next to each other:
   caller that asked for the simplified shape, and on `get_email` make
   `assertStripQuotedNotRaw` reject a legitimate `stripQuoted` read.
 
-`src/tool-schema.test.ts` enforces both halves against the source: it fails on any tool
+`src/tool-schema-lenient-input.test.ts` enforces both halves against the source: it fails on any tool
 parameter declared `type: 'boolean'`, and on any bare `!!` read of a boolean parameter in a
 handler file.
 
@@ -1403,7 +1403,7 @@ five default tool results against a committed baseline.
 **Neither takes an indent argument**, so the seams cannot pretty-print even by accident, and
 TypeScript rejects a second argument to either. The way back to indented output is a handler
 reaching past them for its own `JSON.stringify`, so the drift guard in
-`src/tool-schema.test.ts` makes two separate assertions about every shipped file under `src/`
+`src/tool-schema-compact-payloads.test.ts` makes two separate assertions about every shipped file under `src/`
 (recursing, with `src/testing/` excluded by name):
 
 - **No three-argument call.** It counts arguments by walking brackets, after blanking comments
