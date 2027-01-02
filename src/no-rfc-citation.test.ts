@@ -184,7 +184,7 @@ describe('no caller-visible text cites an RFC or names an iCalendar property', (
 
   it('reads a description for every tool', () => {
     let tools = 0;
-    for (const file of ['index.ts', 'snooze.ts']) {
+    for (const file of readdirSync(SRC_DIR).filter(f => /^(index(-[\w-]+)?|snooze)\.ts$/.test(f))) {
       const text = readFileSync(join(SRC_DIR, file), 'utf8');
       // A tool entry: its name, then everything up to its inputSchema.
       for (const m of text.matchAll(/^\s*name: '([a-z_]+)',\n([\s\S]*?)^\s*inputSchema:/gm)) {

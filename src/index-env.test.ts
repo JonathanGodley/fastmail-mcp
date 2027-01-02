@@ -1,6 +1,6 @@
 // Drift guard for the env-resolution convention.
 //
-// Every env-derived setting is resolved through findEnvValue() in src/index.ts, which
+// Every env-derived setting is resolved through findEnvValue() in src/index-env.ts, which
 // tries a list of names in order so that a DXT extension's user_config key reaches the
 // server, and which rejects an unsubstituted "${...}" placeholder rather than passing the
 // literal through. A module that reads process.env directly gets none of that: it sees one
@@ -27,7 +27,7 @@ const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 // loose pattern would re-admit the whole class of bypasses this guard exists to catch.
 const ALLOWED_READS: Array<{ file: string; expression: string; reason: string }> = [
   {
-    file: 'index.ts',
+    file: 'index-env.ts',
     expression: 'process.env[key]',
     reason:
       'The single lookup inside findEnvValue that every setting goes through. Only ' +
@@ -41,6 +41,8 @@ const ALLOWED_READS: Array<{ file: string; expression: string; reason: string }>
       'silence tsdav request logging before any configuration is resolved.',
   },
 ];
+
+const INDEX_FILES = readdirSync(SRC_DIR).filter((f) => /^index(-[\w-]+)?\.ts$/.test(f));
 
 function sourceFiles(): string[] {
   return readdirSync(SRC_DIR)
@@ -81,14 +83,14 @@ function collectEnvReads(): EnvRead[] {
   return reads;
 }
 
-// The inclusive line range of findEnvValue's body in index.ts, located by its declaration
+// The inclusive line range of findEnvValue's body in index-env.ts, located by its declaration
 // and the first closing brace at column 0 after it.
 function findEnvValueRange(): { start: number; end: number } {
-  const lines = readFileSync(join(SRC_DIR, 'index.ts'), 'utf8').split('\n');
-  const start = lines.findIndex((l) => l.startsWith('function findEnvValue('));
-  assert.notEqual(start, -1, 'findEnvValue() was not found in src/index.ts');
+  const lines = readFileSync(join(SRC_DIR, 'index-env.ts'), 'utf8').split('\n');
+  const start = lines.findIndex((l) => l.startsWith('export function findEnvValue('));
+  assert.notEqual(start, -1, 'findEnvValue() was not found in src/index-env.ts');
   const end = lines.findIndex((l, i) => i > start && l.startsWith('}'));
-  assert.notEqual(end, -1, 'the end of findEnvValue() was not found in src/index.ts');
+  assert.notEqual(end, -1, 'the end of findEnvValue() was not found in src/index-env.ts');
   return { start: start + 1, end: end + 1 };
 }
 
@@ -109,7 +111,7 @@ describe('env-resolution convention', () => {
       [],
       'Direct process.env reads outside findEnvValue: ' +
         unexpected.map((r) => `${r.expression} (src/${r.file}:${r.line})`).join(', ') +
-        '. Resolve the setting in index.ts through findEnvValue with the full name list ' +
+        '. Resolve the setting through findEnvValue in index-env.ts with the full name list ' +
         "(FASTMAIL_X, USER_CONFIG_FASTMAIL_X, USER_CONFIG_fastmail_x, fastmail_x) and pass " +
         'the value into the module, or add an entry to ALLOWED_READS stating why it is exempt.',
     );
@@ -130,8 +132,8 @@ describe('env-resolution convention', () => {
     assert.ok(bracketReads.length > 0, 'the computed process.env lookup was not found');
     for (const read of bracketReads) {
       assert.ok(
-        read.file === 'index.ts' && read.line >= start && read.line <= end,
-        `computed process.env lookup at src/${read.file}:${read.line} is outside findEnvValue (src/index.ts:${start}-${end})`,
+        read.file === 'index-env.ts' && read.line >= start && read.line <= end,
+        `computed process.env lookup at src/${read.file}:${read.line} is outside findEnvValue (src/index-env.ts:${start}-${end})`,
       );
     }
   });
@@ -141,7 +143,7 @@ describe('env-resolution convention', () => {
     // every declared manifest key needs all four. Missing one, a DXT install's answer never
     // arrives; for CalDAV, the calendar tools then report themselves unavailable with
     // nothing to say why.
-    const source = readFileSync(join(SRC_DIR, 'index.ts'), 'utf8');
+    const source = INDEX_FILES.map((f) => readFileSync(join(SRC_DIR, f), 'utf8')).join('\n');
     // The base-URL kill switch is deliberately NOT in this list: it resolves one name on
     // purpose and is not in the manifest; see getAuthConfig.
     for (const setting of ['caldav_username', 'caldav_password', 'caldav_display_name', 'allow_blob_attach']) {
@@ -152,16 +154,17 @@ describe('env-resolution convention', () => {
         `'USER_CONFIG_fastmail_${setting}'`,
         `'fastmail_${setting}'`,
       ]) {
-        assert.ok(source.includes(name), `src/index.ts does not resolve ${name}`);
+        assert.ok(source.includes(name), `src/index*.ts does not resolve ${name}`);
       }
     }
   });
 });
 
-// Drift guards over the broken-collection disclosure's two halves in src/index.ts (#136).
+// Drift guards over the broken-collection disclosure's two halves, in src/index-calendar-calls.ts and
+// src/index-calendar-tools.ts (#136).
 //
-// Read as TEXT because index.ts runs `server.connect()` at load, so a unit test cannot
-// import it, and the CallTool switch has no harness: these facts are checkable nowhere else.
+// Read as TEXT because the calendar cases have no test harness, and an imported description
+// does not show whether its phrase came from the constant.
 describe('broken-collection disclosure in the tool surface', () => {
   // Which consequence sentence each calendar handler's note must carry. The three differ in
   // what they claim was checked, and a swap is invisible: the note still prints and names
@@ -178,17 +181,18 @@ describe('broken-collection disclosure in the tool surface', () => {
   };
 
   it('passes each calendar handler the consequence its own call actually supports', () => {
-    const lines = readFileSync(join(SRC_DIR, 'index.ts'), 'utf8').split('\n');
     const found = new Map<string, string>();
-    let currentTool: string | undefined;
-    for (const line of lines) {
-      const label = /^\s*case '([a-z_]+)':/.exec(line);
-      if (label) currentTool = label[1];
-      const call = /buildBrokenCollectionNote\([^,)]+,\s*'([a-z]+)'\)/.exec(line);
-      if (!call) continue;
-      assert.ok(currentTool !== undefined, `buildBrokenCollectionNote outside any case: ${line.trim()}`);
-      assert.ok(!found.has(currentTool!), `${currentTool} calls buildBrokenCollectionNote twice`);
-      found.set(currentTool!, call[1]);
+    for (const file of INDEX_FILES) {
+      let currentTool: string | undefined;
+      for (const line of readFileSync(join(SRC_DIR, file), 'utf8').split('\n')) {
+        const label = /^\s*case '([a-z_]+)':/.exec(line);
+        if (label) currentTool = label[1];
+        const call = /buildBrokenCollectionNote\([^,)]+,\s*'([a-z]+)'\)/.exec(line);
+        if (!call) continue;
+        assert.ok(currentTool !== undefined, `buildBrokenCollectionNote outside any case: ${line.trim()}`);
+        assert.ok(!found.has(currentTool!), `${currentTool} calls buildBrokenCollectionNote twice`);
+        found.set(currentTool!, call[1]);
+      }
     }
 
     // ENUMERATED, not sampled: the claim is about every calendar tool, so every one of them
@@ -211,13 +215,14 @@ describe('broken-collection disclosure in the tool surface', () => {
     // model hunting for it concludes there is no note, the one conclusion this disclosure
     // exists to prevent. Interpolating the constant makes the quoted text follow the emitted
     // text by construction.
-    const source = readFileSync(join(SRC_DIR, 'index.ts'), 'utf8');
+    const sources = INDEX_FILES.map((f) => readFileSync(join(SRC_DIR, f), 'utf8'));
     // ENUMERATED per tool, not counted across the file: the claim is that each of the seven
     // calendar descriptions quotes it, and a total would stay green while one description
     // dropped the phrase and another gained a second mention of it.
     for (const tool of Object.keys(CONTEXT_BY_TOOL)) {
+      const source = sources.find((s) => s.includes(`name: '${tool}',`));
+      assert.ok(source !== undefined, `src/index*.ts declares no tool named ${tool}`);
       const start = source.indexOf(`name: '${tool}',`);
-      assert.ok(start !== -1, `src/index.ts declares no tool named ${tool}`);
       const next = source.indexOf("\n        name: '", start + 1);
       const block = source.slice(start, next === -1 ? undefined : next);
       assert.ok(
@@ -226,7 +231,7 @@ describe('broken-collection disclosure in the tool surface', () => {
       );
     }
     assert.ok(
-      !source.includes('a collection in the calendar list failed to list'),
+      !sources.some((s) => s.includes('a collection in the calendar list failed to list')),
       'a tool description hard-codes the SINGULAR broken-collection sentence, which does not print when more than one collection fails',
     );
   });

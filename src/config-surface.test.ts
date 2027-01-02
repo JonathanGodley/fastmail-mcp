@@ -17,7 +17,6 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 const SRC_URL = new URL('./', import.meta.url);
 const MANIFEST_URL = new URL('../manifest.json', import.meta.url);
-const INDEX_URL = new URL('./index.ts', import.meta.url);
 
 interface Manifest {
   server: { mcp_config: { env: Record<string, string> } };
@@ -28,10 +27,11 @@ function readManifest(): Manifest {
   return JSON.parse(readFileSync(MANIFEST_URL, 'utf8')) as Manifest;
 }
 
-// The string literals inside every findEnvValue([...]) call in index.ts. The array
+// The string literals inside every findEnvValue([...]) call in index.ts and index-*.ts. The array
 // contents are matched as one blob so a multi-line call is picked up whole.
 function collectFindEnvValueNames(): string[] {
-  const source = readFileSync(INDEX_URL, 'utf8');
+  const source = readdirSync(SRC_URL).filter((f) => /^index(-[\w-]+)?\.ts$/.test(f))
+    .map((f) => readFileSync(new URL(f, SRC_URL), 'utf8')).join('\n');
   const names: string[] = [];
   for (const call of source.matchAll(/findEnvValue\(\s*\[([^\]]*)\]/g)) {
     for (const literal of call[1].matchAll(/['"]([^'"]+)['"]/g)) {

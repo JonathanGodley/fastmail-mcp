@@ -52,7 +52,7 @@ function readStatus(value: unknown): string {
   throw new InvalidInputError(`status must be "open", "completed" or "all"; received "${describeUntrusted(value)}".`);
 }
 
-// `limit` arrives clamped: tool-schema.test.ts checks the clamp in the CallTool case.
+// `limit` arrives clamped: tool-schema.test.ts checks the clamp in the index-task-calls.ts case.
 export async function listTasksTool(args: any, limit: number, client: TaskToolsClient, clock = taskClock()): Promise<ToolContent> {
   const status = readStatus(args?.status);
   const position = coercePosition(args?.position) ?? 0;

@@ -463,8 +463,8 @@ describe('edit_draft advertises the clearFields enum on its array elements', () 
 // `oneOf` or `anyOf` branch, or anything two levels down, and no test enforces that bound.
 
 // The accepted string-form sentences, matched by substring. LENIENT_LIST_DESC and
-// LENIENT_OBJECT_LIST_DESC (src/index.ts) are copied verbatim because index.ts has no
-// exported seam for them, and copying pins the exact prose a widening must not drop.
+// LENIENT_OBJECT_LIST_DESC (src/index-shared-descriptions.ts) are copied verbatim, which pins the
+// exact prose a widening must not drop.
 const ARRAY_STRING_FORM_SENTENCES = [
   'Accepts an array, or a single value, comma-separated string or JSON-encoded array as one string.',
   'Accepts an array, or a JSON-encoded array as one string; a comma-joined string is not accepted.',
@@ -472,14 +472,14 @@ const ARRAY_STRING_FORM_SENTENCES = [
 ];
 
 // Every array-admitting parameter the walk reaches, named against the coercer that reads its string
-// form, derived by reading each call site in index.ts and the handler modules.
+// form, derived by reading each call site in the index-*-calls.ts and handler modules.
 const ARRAY_PARAM_COERCERS: Record<string, string> = {
-  'list_emails.fields': 'index.ts parseEmailFields() -> coerceStringArrayStrict',
-  'get_email.fields': 'index.ts parseEmailFields() -> coerceStringArrayStrict',
+  'list_emails.fields': 'email-list-handler.ts parseEmailFields() -> coerceStringArrayStrict',
+  'get_email.fields': 'email-get-handler.ts parseEmailFields() -> coerceStringArrayStrict',
   'get_thread.fields': 'thread-handler.ts parseEmailFields() -> coerceStringArrayStrict',
-  'search_emails.fields': 'index.ts parseEmailFields() -> coerceStringArrayStrict',
-  'search_emails.requiredMailboxes': 'index.ts coerceStringArrayStrict',
-  'search_emails.excludeMailboxes': 'index.ts coerceStringArrayStrict',
+  'search_emails.fields': 'email-list-handler.ts parseEmailFields() -> coerceStringArrayStrict',
+  'search_emails.requiredMailboxes': 'email-list-handler.ts coerceStringArrayStrict',
+  'search_emails.excludeMailboxes': 'email-list-handler.ts coerceStringArrayStrict',
   'draft_email.to': 'draft-email-handler.ts coerceRecipients() -> coerceStringArrayStrict',
   'draft_email.cc': 'draft-email-handler.ts coerceRecipients() -> coerceStringArrayStrict',
   'draft_email.bcc': 'draft-email-handler.ts coerceRecipients() -> coerceStringArrayStrict',
@@ -502,27 +502,27 @@ const ARRAY_PARAM_COERCERS: Record<string, string> = {
   'update_contact.phones': 'contacts-handler.ts coerceContactPhones',
   'update_contact.addresses': 'contacts-handler.ts coerceContactAddresses',
   'update_contact.clearFields': 'contacts-handler.ts coerceStringArrayStrict',
-  'create_calendar_event.participants': 'index.ts coerceParticipants',
-  'update_calendar_event.participants': 'index.ts coerceParticipants',
+  'create_calendar_event.participants': 'index-calendar-calls.ts coerceParticipants',
+  'update_calendar_event.participants': 'index-calendar-calls.ts coerceParticipants',
   'create_calendar_event.reminders': 'caldav-event-create.ts createCalendarEvent() -> coerceReminders',
   'create_calendar_event.recurrenceRule.byDay': 'ical-recurrence-rule.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
   'update_calendar_event.reminders': 'caldav-event-update.ts updateCalendarEvent() -> coerceReminders',
   'update_calendar_event.recurrenceRule.byDay': 'ical-recurrence-rule.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
-  'update_calendar_event.clearFields': 'index.ts coerceStringArrayStrict',
+  'update_calendar_event.clearFields': 'index-calendar-calls.ts coerceStringArrayStrict',
   'create_task.recurrenceRule.byDay': 'ical-recurrence-rule.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
   'update_task.recurrenceRule.byDay': 'ical-recurrence-rule.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
   'update_task.clearFields': 'task-record.ts coerceStringArrayStrict',
-  'archive_email.emailIds': 'index.ts coerceStringArrayStrict',
-  'add_labels.mailboxes': 'index.ts coerceStringArrayStrict',
-  'remove_labels.mailboxes': 'index.ts coerceStringArrayStrict',
-  'bulk_mark_read.emailIds': 'index.ts coerceStringArrayStrict',
-  'bulk_pin.emailIds': 'index.ts coerceStringArrayStrict',
-  'bulk_move.emailIds': 'index.ts coerceStringArrayStrict',
-  'bulk_delete.emailIds': 'index.ts coerceStringArrayStrict',
-  'bulk_add_labels.emailIds': 'index.ts coerceStringArrayStrict',
-  'bulk_add_labels.mailboxes': 'index.ts coerceStringArrayStrict',
-  'bulk_remove_labels.emailIds': 'index.ts coerceStringArrayStrict',
-  'bulk_remove_labels.mailboxes': 'index.ts coerceStringArrayStrict',
+  'archive_email.emailIds': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'add_labels.mailboxes': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'remove_labels.mailboxes': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'bulk_mark_read.emailIds': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'bulk_pin.emailIds': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'bulk_move.emailIds': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'bulk_delete.emailIds': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'bulk_add_labels.emailIds': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'bulk_add_labels.mailboxes': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'bulk_remove_labels.emailIds': 'index-email-change-calls.ts coerceStringArrayStrict',
+  'bulk_remove_labels.mailboxes': 'index-email-change-calls.ts coerceStringArrayStrict',
 };
 
 describe('array-side schema drift guard (#98)', () => {
@@ -639,7 +639,7 @@ describe('array-side schema drift guard (#98)', () => {
       [],
       'these parameters admit array with no string alternative, so a validating client rejects ' +
         'the stringified form before any coercer runs. Cure, both halves: widen the type to ' +
-        "admit 'string' too (LENIENT_LIST_DESC / LENIENT_OBJECT_LIST_DESC in src/index.ts are " +
+        "admit 'string' too (LENIENT_LIST_DESC / LENIENT_OBJECT_LIST_DESC in src/index-shared-descriptions.ts are " +
         'the usual route, not a requirement — participants deliberately writes its own ' +
         'sentence) AND wire a coercer that actually reads the string form, or the widening ' +
         `ships with nothing behind it: ${offenders.join(', ')}`,
@@ -693,7 +693,7 @@ describe('array-side schema drift guard (#98)', () => {
       offenders,
       [],
       'a widening can drop items (degrading a named rejection into a generic one, per ' +
-        "index.ts's clearFields comment) or the string-form sentence (leaving the type union " +
+        "index-draft-tools.ts's clearFields comment) or the string-form sentence (leaving the type union " +
         'with no clue which strings actually work) without tripping the previous two ' +
         `assertions: ${offenders.join(', ')}`,
     );
@@ -1160,7 +1160,7 @@ describe('a tools/call with no arguments object', () => {
 // 5. update_calendar_event refuses a clearFields it cannot read as a list
 // ---------------------------------------------------------------------------
 //
-// The read sits in index.ts's CallTool switch, which has no in-process seam. The refusal
+// The read sits in index-calendar-calls.ts, whose handler makes its own client. The refusal
 // comes before the CalDAV configuration check, so an unconfigured server is enough.
 
 describe('update_calendar_event clearFields', () => {
@@ -1205,7 +1205,7 @@ describe('update_calendar_event clearFields', () => {
 // 5b. The label and bulk tools refuse an id list they cannot read as strings
 // ---------------------------------------------------------------------------
 //
-// The reads sit in index.ts's CallTool switch, which has no in-process seam and is never
+// The reads sit in index-email-change-calls.ts, whose handler makes its own client and is never
 // mutated, so this table is the only guard on them. The base URL is one that cannot resolve,
 // so a read that lets a bad value through fails on the network rather than writing anything;
 // a plain-HTTP URL cannot stand in, because its refusal comes before the handler runs.

@@ -7,8 +7,8 @@
 Any change to a tool's behaviour, parameters or response format, and any added
 or removed feature, updates two places in the same change, not as a follow-up:
 
-1. the tool's `description` and `inputSchema` in `src/index.ts`, which is what
-   MCP clients see;
+1. the tool's `description` and `inputSchema` in its `src/index-*-tools.ts`
+   module, which is what MCP clients see;
 2. the reference under `docs/reference/`: the tool's entry in `tools.md` and any
    other section there the change touches. Adding or removing a tool also
    changes the tool list in `README.md`.
@@ -161,8 +161,8 @@ priority, so they keep it. The whole run can also reach the ten-minute limit
 without being stuck (one took 520 seconds on a busy machine); `TEST_RUN_LIMIT_MS`
 raises the limit.
 
-Handler logic must be unit-testable. The `CallTool` switch in `src/index.ts`
-has no test harness, so a handler that does more than destructure and delegate
+Handler logic must be unit-testable. The `case` bodies in
+`src/index-*-calls.ts` have no test harness, so a handler that does more than destructure and delegate
 belongs in a function that takes an injected client, tested with a mock. The
 model is `composeDraftEmail(args, client, attachDir)` in
 `src/draft-email-handler.ts`: it takes a `DraftEmailClient` interface, which
@@ -213,7 +213,7 @@ the file and on what else the machine is doing: the 140-mutant run above, at
 six workers beside other work, opened with 3 minutes 52 seconds of suite and
 then took about 3.6 s a mutant. Stryker
 gives up on that opening run after 30 minutes, and then no mutant is tested.
-`src/index.ts` is never mutated. Each test process's heap is
+`src/index.ts` and `src/index-*.ts` are never mutated. Each test process's heap is
 capped at 1 GB, so a mutant that grows the heap without bound fails as a
 RuntimeError instead of exhausting the machine.
 

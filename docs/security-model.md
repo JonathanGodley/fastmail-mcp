@@ -741,8 +741,8 @@ Four things about that line are load-bearing, each established by running it:
 - **Deleting `process.env.DEBUG` at startup cannot work.** The `debug` package reads the
   environment once, during its own module initialisation, and every logger created after
   that is enabled or not from the snapshot. Under ESM the whole import graph is evaluated
-  before any importing module's body runs, so the chain `index.ts` -> `caldav-client.ts`
-  -> `caldav-connection.ts` -> `tsdav` -> `debug` has already initialised,
+  before any importing module's body runs, so the chain `index.ts` -> `index-clients.ts`
+  -> `caldav-client.ts` -> `caldav-connection.ts` -> `tsdav` -> `debug` has already initialised,
   and tsdav's loggers already exist, by the time the first statement in `index.ts` executes.
   There is no point early enough to win that race by editing the environment. `enable()` works because each logger's `enabled`
   getter recomputes from `createDebug.namespaces`, which `enable()` rewrites in place, so

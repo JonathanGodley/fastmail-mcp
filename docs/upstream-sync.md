@@ -55,7 +55,7 @@ re-run the gate, and integrate from there.
    and every parameter on a shared tool resolves to exactly one of: adopted,
    adopted as a different shape, declined with the reason recorded where the next
    reader hits it, or deferred to a named open issue. Derive both surfaces from
-   the code (`git show upstream/main:src/index.ts` against `src/index.ts`), not
+   the code (`git show upstream/main:src/index.ts` against `src/index-*-tools.ts`), not
    from memory — the count alone will not tell you that a parameter was renamed
    or that a tool was folded into another. Post the diff as the ledger issue's
    closing comment; it is the record that nothing arrived and quietly vanished.
@@ -64,7 +64,7 @@ re-run the gate, and integrate from there.
 
 | File | Policy | Why |
 |---|---|---|
-| `src/index.ts` | `--ours` + port | Tool surface is fork-shaped (draft-first, consolidated search); upstream's security edits ported in |
+| `src/index.ts` | `--ours` + port | Tool surface is fork-shaped (draft-first, consolidated search); upstream's security edits ported in. The fork's file holds only the server, the joined tool list and the dispatch; the code an upstream change would touch (tool schemas, handler cases, settings and clients) is in the `src/index-*.ts` modules |
 | `src/jmap-client.ts` | `--ours` + port | The fork's file holds only the class; the code an upstream change would touch (simplification, path confinement, the fork's own query helpers) is in the `src/jmap-*.ts` modules |
 | `src/coerce.ts` | `--ours` + splice | Fork-dominant; upstream's credential shape patterns are declined, since the fork redacts exact registered values only (#246) |
 | `src/caldav-client.ts` | `--ours` + port | The fork's file holds only the class; the code an upstream change would touch is in the `src/caldav-*.ts` and `src/ical-*.ts` modules |
@@ -211,9 +211,9 @@ springs quietly:
 - No new caller-fixable rejection throws a plain `Error` at the boundary.
 - `assertICalTextLimits` is still called in BOTH the `create_calendar_event` and
   `update_calendar_event` handlers. `src/ical-limits.ts` is fork-only so it
-  survives any resolution untouched, but its two call sites live in `index.ts`
-  and a `--theirs` resolution there drops them silently: the tools keep working,
-  and calendar writes go back to accepting text of any size
+  survives any resolution untouched, but its two call sites live in
+  `index-calendar-calls.ts`, and a `--theirs` resolution of `index.ts` bypasses
+  them silently: the tools keep working, and calendar writes go back to accepting text of any size
   (see `docs/conventions.md`, "Bounding calendar text").
 - No fork issue was closed by an arriving upstream commit: a bare `Closes #NN`
   there uses upstream's numbering (#158). List the issues closed since the merge

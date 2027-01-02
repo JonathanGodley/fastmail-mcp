@@ -1,7 +1,7 @@
 // Three drift guards over what this server's tools present to a caller: the lenient-boolean
 // convention (#54), the rule that a tool emitting a recovery note has to expose every
 // parameter that note prescribes, and the rule that every JSON result payload goes out
-// compact (#40). The first two read the schemas and handlers in src/index.ts; the third
+// compact (#40). The first two read the schemas and handlers in src/index*.ts; the third
 // scans every non-test source file, since any of them can serialise a payload.
 //
 // Lenient booleans (#54).
@@ -15,12 +15,12 @@
 //   2. The handler reads the value through coerceBool, not `!!`. Under `!!`, the string
 //      "false" is truthy — the parameter silently inverts.
 //
-// This asserts against src/index.ts and the handler modules as TEXT: that needs no server
+// This asserts against src/index*.ts and the handler modules as TEXT: that needs no server
 // spawn and no build, and tsc does not rewrite string literals, so the source and the
 // shipped schema cannot disagree on these. The array-side guard (#98, in
 // src/built-server.test.ts) reads tools/list instead; for an on-demand check against a built
 // server, `node scripts/mcp-harness.mjs --list`. The snooze tools are declared in
-// src/snooze.ts, which the index.ts scan does not read: src/snooze.test.ts pins their
+// src/snooze.ts, which the src/index*.ts scan does not read: src/snooze.test.ts pins their
 // schemas, and the snooze block below pins the coerceBool reads in their handler.
 //
 // Recovery notes name only parameters the emitting tool has.
@@ -57,9 +57,9 @@
 // that has to keep finding every call site forever.
 //
 // Where redaction does run: redactedJson is the only serialiser that redacts, and it has one
-// call site (the archive_email result in index.ts). Success payloads on every other path
-// are not redacted. Every error reply is redacted centrally in index.ts's CallTool catch, so
-// a registered credential in a server error description is caught there, not here.
+// call site (the archive_email result in index-email-change-calls.ts). Success payloads on every
+// other path are not redacted. Every error reply is redacted centrally in index.ts's CallTool
+// catch, so a registered credential in a server error description is caught there, not here.
 //
 // It is not a small cost. Indentation is bytes the reader pays for that nothing parses, and
 // it scales with the number of JSON tokens rather than with the content, so it varies with a
@@ -79,13 +79,16 @@ import { buildExclusionNote } from './response-formatters.js';
 import { SNOOZE_TOOLS } from './snooze.js';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
-const SCHEMA_FILE = join(SRC_DIR, 'index.ts');
+
+// index.ts and the modules carved out of it: the tool arrays are in index-*-tools.ts, the
+// handlers' cases in index-*-calls.ts.
+const INDEX_FILES = readdirSync(SRC_DIR).filter((f) => /^index(-[\w-]+)?\.ts$/.test(f));
 
 // The files that read tool arguments. The formatters and the JMAP client take already-
 // coerced values, and email-formatter.ts uses `raw` as the name of a JMAP object, so
 // scanning them would only generate false positives.
 const HANDLER_FILES = [
-  'index.ts',
+  ...INDEX_FILES,
   'thread-handler.ts',
   'draft-email-handler.ts',
   'edit-draft-handler.ts',
@@ -102,12 +105,87 @@ function readLines(file: string): string[] {
   return readFileSync(join(SRC_DIR, file), 'utf8').split('\n').map((l) => l.replace(/\r$/, ''));
 }
 
-// Collect the boolean parameters by scanning every line of src/index.ts as text (not by
-// parsing the TOOLS literal), matching the declaration line exactly (leading whitespace,
+// Every line of INDEX_FILES in one list, with the file and line number each came from.
+function readIndexLines(): { lines: string[]; site: (i: number) => string } {
+  const all = INDEX_FILES.flatMap((file) => readLines(file).map((text, i) => ({ text, site: `src/${file}:${i + 1}` })));
+  return { lines: all.map((l) => l.text), site: (i) => all[i].site };
+}
+
+// The groups TOOL_GROUPS in src/index.ts joins into TOOLS, in that order: the function paired with
+// each tool array, and the lines inside the array.
+function readToolGroups(): { call: string; lines: string[] }[] {
+  const { lines } = readIndexLines();
+  const literal = (opening: string): string[] => {
+    const start = lines.findIndex((l) => l.trim() === opening);
+    assert.notEqual(start, -1, `could not find the \`${opening}\` literal in src/index*.ts`);
+    const end = lines.findIndex((l, i) => i > start && l.trim() === '];');
+    assert.notEqual(end, -1, `could not find the end of the \`${opening}\` literal in src/index*.ts`);
+    return lines.slice(start + 1, end);
+  };
+  return literal('const TOOL_GROUPS = [').map((entry) => {
+    const group = /^\s*\{ tools: ([A-Z_]+), call: (\w+) \},$/.exec(entry);
+    assert.ok(group, `cannot read the tool array named in TOOL_GROUPS at: ${entry.trim()}`);
+    return { call: group[2], lines: literal(`export const ${group[1]} = [`) };
+  });
+}
+
+function readToolLines(): string[] {
+  return readToolGroups().flatMap((group) => group.lines);
+}
+
+// Every handler function has the same type, so the compiler accepts any pairing in TOOL_GROUPS; a
+// tool paired with a function that has no case for it is listed, and answers "Unknown tool".
+describe('every listed tool is answered by the function its group names', () => {
+  const caseNames = (lines: string[]) => lines.flatMap((l) => /^\s*case '([^']+)':/.exec(l)?.[1] ?? []);
+
+  it('has a case for each tool in the function paired with its array, and no case for any other tool', () => {
+    const toolsByModule = new Map<string, string[]>();
+    const missing: string[] = [];
+    for (const { call, lines } of readToolGroups()) {
+      const importLine = new RegExp(`^import \\{ ${call} \\} from '\\./([\\w-]+)\\.js';$`);
+      const module = readLines('index.ts').flatMap((l) => importLine.exec(l)?.[1] ?? [])[0];
+      assert.ok(module, `could not find the import of ${call} in src/index.ts`);
+      const file = `${module}.ts`;
+      const source = readLines(file);
+      const start = source.findIndex((l) => l.startsWith(`export async function ${call}(`));
+      assert.notEqual(start, -1, `could not find ${call} in src/${file}`);
+      const cases = caseNames(source.slice(start, source.indexOf('}', start)));
+      const tools = lines.flatMap((l) => /^ {8}name: '([a-z][a-z0-9_]*)',$/.exec(l)?.[1] ?? []);
+      missing.push(...tools.filter((tool) => !cases.includes(tool)).map((tool) => `${tool} (${call})`));
+      toolsByModule.set(file, [...(toolsByModule.get(file) ?? []), ...tools]);
+    }
+    assert.deepEqual(missing, [], 'these tools are listed, but the function their group names has no case for them');
+
+    const callsModules = INDEX_FILES.filter((f) => /-calls\.ts$/.test(f));
+    assert.deepEqual(
+      callsModules.sort(),
+      [...toolsByModule.keys()].sort(),
+      'the index-*-calls.ts modules scanned are not the modules TOOL_GROUPS takes its functions from',
+    );
+    const extra = callsModules.flatMap((file) => caseNames(readLines(file))
+      .filter((tool) => !toolsByModule.get(file)!.includes(tool)).map((tool) => `${tool} (src/${file})`));
+    assert.deepEqual(extra, [], 'these cases are for tools that no group paired with their module lists');
+  });
+
+  it('has a case in index.ts for each snooze tool, and for no other', () => {
+    assert.deepEqual(caseNames(readLines('index.ts')).sort(), SNOOZE_TOOLS.map((t) => t.name).sort());
+  });
+
+  // The checks in this file read the tools through TOOL_GROUPS, so one added past it goes unchecked.
+  it('joins the groups into TOOLS and adds nothing to them', () => {
+    assert.deepEqual(
+      readLines('index.ts').filter((l) => l.startsWith('const TOOLS =')),
+      ['const TOOLS = TOOL_GROUPS.flatMap(group => group.tools);'],
+    );
+  });
+});
+
+// Collect the boolean parameters by scanning every line of src/index*.ts as text (not by
+// parsing the tool arrays), matching the declaration line exactly (leading whitespace,
 // trailing comma) so the prose in nearby comments — which quotes both forms — is not picked
 // up.
 function collectBooleanParams(): { unionNames: string[]; narrow: string[] } {
-  const lines = readLines('index.ts');
+  const { lines, site } = readIndexLines();
   const unionNames = new Set<string>();
   const narrow: string[] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -122,9 +200,9 @@ function collectBooleanParams(): { unionNames: string[]; narrow: string[] } {
     while (open >= 0 && !(lines[open].trim() && lines[open].search(/\S/) < indent)) open--;
     const name = (lines[open] ?? '').trim().replace(/:\s*\{$/, '');
     // A block opened by anything but `key: {` (a helper's `return {`) has no name here.
-    assert.match(name, /^[A-Za-z_$][\w$]*$/, `no property name for the boolean at src/index.ts:${i + 1}`);
+    assert.match(name, /^[A-Za-z_$][\w$]*$/, `no property name for the boolean at ${site(i)}`);
     if (isUnion) unionNames.add(name);
-    else narrow.push(`${name} (src/index.ts:${i + 1})`);
+    else narrow.push(`${name} (${site(i)})`);
   }
   return { unionNames: [...unionNames], narrow };
 }
@@ -133,7 +211,7 @@ describe('lenient-boolean convention', () => {
   it('declares every boolean tool parameter as type: [boolean, string]', () => {
     const { unionNames, narrow } = collectBooleanParams();
     // A sanity floor: if the scan ever matches nothing (the schema literal is reformatted,
-    // TOOLS moves out of this file) the assertion below would pass vacuously.
+    // the tool arrays move to files this does not read) the assertion below would pass vacuously.
     assert.ok(
       unionNames.length >= 15,
       `found only ${unionNames.length} boolean parameters; the schema scan has probably stopped matching`,
@@ -215,7 +293,7 @@ describe('lenient-boolean convention', () => {
 // edit_draft.
 const RECIPIENT_POINTER = /accepted forms (and an empty value )?as `to`\./;
 function collectRecipientParamDescriptions(): { withStrict: string[]; missing: string[]; siblings: string[] } {
-  const lines = readLines('index.ts');
+  const { lines, site: siteOf } = readIndexLines();
   const withStrict: string[] = [];
   const missing: string[] = [];
   const siblings: string[] = [];
@@ -236,7 +314,7 @@ function collectRecipientParamDescriptions(): { withStrict: string[]; missing: s
     // address to match against, not a recipient list — so they are a different parameter
     // that happens to share a name, and none of this applies to them.
     if (!description || !isList) continue;
-    const site = `${name} (src/index.ts:${i + 1})`;
+    const site = `${name} (${siteOf(i)})`;
     if (name === 'to') {
       if (description.includes('RECIPIENT_LIST_STRICT_DESC')) withStrict.push(site);
       else missing.push(site);
@@ -278,7 +356,7 @@ describe('the recipient lists document their fail-closed reading', () => {
     // Read line by line rather than with a multiline regex over the file: in a CRLF
     // checkout a pattern spelling its line breaks as `\n` matches nothing, and the guard
     // passes vacuously.
-    const lines = readLines('index.ts');
+    const { lines } = readIndexLines();
     const start = lines.findIndex((l) => l.startsWith('const RECIPIENT_LIST_STRICT_DESC ='));
     let declaration = '';
     for (let i = start + 1; start !== -1 && i < lines.length; i++) {
@@ -302,7 +380,7 @@ describe('the recipient lists document their fail-closed reading', () => {
 // to be reached: narrowed to `type: 'string'`, a validating client rejects `timeZone: null`
 // with a generic type-mismatch error first, the lenient-boolean failure one union over.
 function collectTimeZoneNullableParams(): { nullable: string[]; narrow: string[] } {
-  const lines = readLines('index.ts');
+  const { lines, site } = readIndexLines();
   const nullable: string[] = [];
   const narrow: string[] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -316,8 +394,8 @@ function collectTimeZoneNullableParams(): { nullable: string[]; narrow: string[]
     while (j >= 0 && (lines[j].trim() === '' || lines[j].trim().startsWith('//'))) j--;
     const name = lines[j].trim().replace(/:\s*\{$/, '');
     if (name !== 'timeZone') continue;
-    if (isNullable) nullable.push(`${name} (src/index.ts:${i + 1})`);
-    else narrow.push(`${name} (src/index.ts:${i + 1})`);
+    if (isNullable) nullable.push(`${name} (${site(i)})`);
+    else narrow.push(`${name} (${site(i)})`);
   }
   return { nullable, narrow };
 }
@@ -343,23 +421,16 @@ describe('timeZone parameter accepts null (#157)', () => {
   });
 });
 
-// The parameter names each tool declares, keyed by tool name, read off the TOOLS literal.
+// The parameter names each tool declares, keyed by tool name, read off the tool arrays.
 // Property keys sit one indent level inside `properties: {`, and every nested shape (an
 // array's `items`, an object property's own keys) is indented deeper, so the fixed-depth
 // match cannot pick one up. Both declaration forms count: `mailbox: {` and the shared
 // helpers, `position: positionSchemaProperty(),`.
 function collectToolParams(): Map<string, Set<string>> {
-  const lines = readLines('index.ts');
-  const start = lines.findIndex((l) => l.trim() === 'const TOOLS = [');
-  assert.notEqual(start, -1, 'could not find the `const TOOLS = [` literal in src/index.ts');
-  const end = lines.findIndex((l, i) => i > start && l.trim() === '];');
-  assert.notEqual(end, -1, 'could not find the end of the TOOLS literal in src/index.ts');
-
   const params = new Map<string, Set<string>>();
   let current: string | undefined;
   let inProperties = false;
-  for (let i = start + 1; i < end; i++) {
-    const line = lines[i];
+  for (const line of readToolLines()) {
     const name = /^ {8}name: '([a-z][a-z0-9_]*)',$/.exec(line);
     if (name) {
       current = name[1];
@@ -388,16 +459,9 @@ function collectToolParams(): Map<string, Set<string>> {
 // required list on one line (`required: ['emailId', 'mailboxes'],`), so no brace-tracking
 // is needed.
 function collectRequiredParams(): Map<string, Set<string>> {
-  const lines = readLines('index.ts');
-  const start = lines.findIndex((l) => l.trim() === 'const TOOLS = [');
-  assert.notEqual(start, -1, 'could not find the `const TOOLS = [` literal in src/index.ts');
-  const end = lines.findIndex((l, i) => i > start && l.trim() === '];');
-  assert.notEqual(end, -1, 'could not find the end of the TOOLS literal in src/index.ts');
-
   const required = new Map<string, Set<string>>();
   let current: string | undefined;
-  for (let i = start + 1; i < end; i++) {
-    const line = lines[i];
+  for (const line of readToolLines()) {
     const name = /^ {8}name: '([a-z][a-z0-9_]*)',$/.exec(line);
     if (name) {
       current = name[1];
@@ -419,8 +483,8 @@ interface SourceLine {
   text: string;
 }
 
-// The CallTool switch in index.ts, split into one body per `case '<tool>':`. A case runs
-// until the next case label, which is exact here because no case in that switch falls
+// The `case '<tool>':` bodies of src/index*.ts, one per tool. A case runs until the next case
+// label or the end of its file, which is exact here because no case in those switches falls
 // through into another (the label-only ones are single-line delegations to a handler
 // module). Comment lines are dropped, so prose quoting a call is never mistaken for one.
 //
@@ -429,18 +493,20 @@ interface SourceLine {
 // every assertion carries a floor on how many sites it matched.
 function collectCaseLines(): Map<string, SourceLine[]> {
   const bodies = new Map<string, SourceLine[]>();
-  let current: string | undefined;
-  readLines('index.ts').forEach((line, i) => {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('//')) return;
-    const caseLabel = /^case '([a-z][a-z0-9_]*)':/.exec(trimmed);
-    if (caseLabel) {
-      current = caseLabel[1];
-      if (!bodies.has(current)) bodies.set(current, []);
-      return;
-    }
-    if (current) bodies.get(current)!.push({ site: `src/index.ts:${i + 1}`, text: trimmed });
-  });
+  for (const file of INDEX_FILES) {
+    let current: string | undefined;
+    readLines(file).forEach((line, i) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('//')) return;
+      const caseLabel = /^case '([a-z][a-z0-9_]*)':/.exec(trimmed);
+      if (caseLabel) {
+        current = caseLabel[1];
+        if (!bodies.has(current)) bodies.set(current, []);
+        return;
+      }
+      if (current) bodies.get(current)!.push({ site: `src/${file}:${i + 1}`, text: trimmed });
+    });
+  }
   return bodies;
 }
 
@@ -448,12 +514,12 @@ function collectCaseBodies(): Map<string, string[]> {
   return new Map([...collectCaseLines()].map(([tool, lines]) => [tool, lines.map((l) => l.text)]));
 }
 
-// Each exported top-level function in the handler modules other than index.ts, by name: from
+// Each exported top-level function in the handler modules other than INDEX_FILES, by name: from
 // its `export function` line to the first `}` in column 0, comment lines dropped.
 function collectHandlerFunctions(): Map<string, SourceLine[]> {
   const functions = new Map<string, SourceLine[]>();
   for (const file of HANDLER_FILES) {
-    if (file === 'index.ts') continue;
+    if (INDEX_FILES.includes(file)) continue;
     let current: SourceLine[] | undefined;
     readLines(file).forEach((line, i) => {
       const start = /^export (?:async )?function ([A-Za-z_][A-Za-z0-9_]*)\(/.exec(line);
@@ -535,7 +601,7 @@ describe('recovery notes name only parameters the tool has', () => {
     const missing: string[] = [];
     for (const tool of emitters) {
       const declared = params.get(tool);
-      assert.ok(declared, `${tool} appends an exclusion note but is not in the TOOLS literal`);
+      assert.ok(declared, `${tool} appends an exclusion note but is not in the tool arrays`);
       for (const name of noteParams) {
         if (!declared.has(name)) missing.push(`${tool}.${name}`);
       }
@@ -612,9 +678,9 @@ describe('docs/reference/tools.md documents every tool parameter', () => {
   it('mentions each declared parameter in the tool entry that has it', () => {
     const params = collectToolParams();
     const entries = collectReadmeToolEntries();
-    // A floor on both scans, so a restructured tool reference or TOOLS literal fails here
+    // A floor on both scans, so a restructured tool reference or tool array fails here
     // rather than passing vacuously against an empty set on either side.
-    assert.ok(params.size >= 30, `found only ${params.size} tools in the TOOLS literal; the schema scan has probably stopped matching`);
+    assert.ok(params.size >= 30, `found only ${params.size} tools in the tool arrays; the schema scan has probably stopped matching`);
     assert.ok(entries.size >= 30, `found only ${entries.size} docs/reference/tools.md tool entries; the scan has probably stopped matching`);
 
     const missing: string[] = [];
@@ -639,16 +705,12 @@ describe('docs/reference/tools.md documents every tool parameter', () => {
 });
 
 // What a tool's `limit` schema advertises: the `default:` keyword and the "max: N" its
-// description states. Both are read per tool out of the TOOLS literal.
+// description states. Both are read per tool out of the tool arrays.
 function collectLimitSchemas(): Map<string, { fallback?: number; max?: number }> {
-  const lines = readLines('index.ts');
-  const start = lines.findIndex((l) => l.trim() === 'const TOOLS = [');
-  const end = lines.findIndex((l, i) => i > start && l.trim() === '];');
   const schemas = new Map<string, { fallback?: number; max?: number }>();
   let current: string | undefined;
   let inLimit = false;
-  for (let i = start + 1; i < end; i++) {
-    const line = lines[i];
+  for (const line of readToolLines()) {
     const name = /^ {8}name: '([a-z][a-z0-9_]*)',$/.exec(line);
     if (name) {
       current = name[1];
@@ -696,7 +758,7 @@ function collectClamps(): Map<string, { fallback: number; max: number }> {
 // passthrough, so they would stay green through exactly this regression.
 describe('the limit bound is owned by the handlers', () => {
   it('clamps in every handler that calls getEmails or searchEmails', () => {
-    // Every call site, across the files that read tool arguments, not index.ts alone. A site
+    // Every call site, across the files that read tool arguments, not INDEX_FILES alone. A site
     // no case reaches through collectResolvedCaseBodies has no case to clamp in, so it shows
     // up as a failure rather than as a site this scan never looked at.
     const queryCall = /\.(?:getEmails|searchEmails)\(/;
@@ -773,7 +835,7 @@ describe('the limit bound is owned by the handlers', () => {
   }
 });
 
-// Handler wiring in the untestable CallTool switch. archive_email's contract says `notFound`
+// Handler wiring in the untested index-*-calls.ts cases. archive_email's contract says `notFound`
 // means the server did not know the id; the LENIENT coerceStringArray maps every element
 // through String(), so `emailIds: [null]` would reach Email/get as the literal id "null" and
 // come back in that bucket, reporting a message the caller never asked about.
@@ -782,9 +844,9 @@ describe('the limit bound is owned by the handlers', () => {
 // swap the call here for the lenient one and every other test still passes.
 describe('archive_email is wired to the strict string-array coercer', () => {
   it('reads emailIds through coerceStringArrayStrict', () => {
-    const lines = readLines('index.ts');
+    const { lines } = readIndexLines();
     const start = lines.findIndex((l) => l.includes("case 'archive_email':"));
-    assert.ok(start >= 0, "could not find the archive_email case in src/index.ts");
+    assert.ok(start >= 0, "could not find the archive_email case in src/index*.ts");
     // The handler is short; scanning to the next `case '` keeps this from reading a
     // neighbouring tool's coercion and calling it a pass.
     const end = lines.findIndex((l, i) => i > start && /^\s*case '/.test(l));
@@ -810,9 +872,9 @@ describe('archive_email is wired to the strict string-array coercer', () => {
     // the number of distinct ids they passed. A bucket with no entries produces no line, so `counts`
     // has to be in the JSON item; serialising `result.results` alone passes every other
     // test in the repo.
-    const lines = readLines('index.ts');
+    const { lines } = readIndexLines();
     const start = lines.findIndex((l) => l.includes("case 'archive_email':"));
-    assert.ok(start !== -1, "index.ts has no case 'archive_email'");
+    assert.ok(start !== -1, "src/index*.ts has no case 'archive_email'");
     const end = lines.findIndex((l, i) => i > start && /^\s*case '/.test(l));
     const body = lines.slice(start, end > start ? end : start + 60).join('\n');
     assert.match(
@@ -837,7 +899,7 @@ describe('archive_email is wired to the strict string-array coercer', () => {
   });
 });
 
-// No test of a handler notices a site reverting to the lenient coercer, and src/index.ts is
+// No test of a handler notices a site reverting to the lenient coercer, and src/index*.ts is
 // never mutated.
 describe('no source file outside coerce.ts calls the lenient string-array coercer', () => {
   const files = readdirSync(SRC_DIR).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && f !== 'coerce.ts');
@@ -846,7 +908,7 @@ describe('no source file outside coerce.ts calls the lenient string-array coerce
   it('still finds the strict reader at each file\'s known call sites', () => {
     // The floor: a scan that reads the wrong files, or a site deleted outright, would otherwise pass.
     const known: Record<string, number> = {
-      'index.ts': 12, 'approval-preview.ts': 3, 'field-projection.ts': 1, 'email-list-handler.ts': 2,
+      'index-calendar-calls.ts': 1, 'index-email-change-calls.ts': 11, 'approval-preview.ts': 3, 'field-projection.ts': 1, 'email-list-handler.ts': 2,
       'draft-email-handler.ts': 2, 'edit-draft-handler.ts': 2, 'contacts-handler.ts': 1,
     };
     for (const [file, min] of Object.entries(known)) {
@@ -872,7 +934,7 @@ describe('update_calendar_event echoes the resolved event id', () => {
   // caldav-reminders-update.test.ts; this pins that the case hands it the client's result.
   it('reports its result through updateCalendarEventContent', () => {
     const body = collectCaseBodies().get('update_calendar_event');
-    assert.ok(body, 'could not find the update_calendar_event case in src/index.ts');
+    assert.ok(body, 'could not find the update_calendar_event case in src/index*.ts');
     const code = body.join('\n');
     assert.match(code, /const result = await davClient\.updateCalendarEvent\(eventId, fields\);/);
     assert.match(code, /content: updateCalendarEventContent\(result, buildBrokenCollectionNote\(result\.brokenCollections, 'write'\)\)/);
@@ -900,7 +962,7 @@ describe('update_calendar_event echoes the resolved event id', () => {
   // is pinned in caldav-client-delete-occurrence-told.test.ts; this pins that the case hands it the client's result.
   it('and delete_calendar_event reports its result through deleteCalendarEventContent', () => {
     const body = collectCaseBodies().get('delete_calendar_event');
-    assert.ok(body, 'could not find the delete_calendar_event case in src/index.ts');
+    assert.ok(body, 'could not find the delete_calendar_event case in src/index*.ts');
     const code = body.join('\n');
     assert.match(code, /const deleted = await davClient\.deleteCalendarEvent\(eventId, occurrence, notify, \{ series, fromOccurrence \}\);/);
     assert.match(
@@ -916,7 +978,7 @@ describe('the calendar event handlers require eventId by presence, not truthines
   for (const tool of ['get_calendar_event', 'update_calendar_event', 'delete_calendar_event', 'respond_to_calendar_event']) {
     it(tool, () => {
       const body = collectCaseBodies().get(tool);
-      assert.ok(body, `could not find the ${tool} case in src/index.ts`);
+      assert.ok(body, `could not find the ${tool} case in src/index*.ts`);
       const code = body.join('\n');
       assert.match(code, /if \(eventId == null\) \{/, `${tool} must guard eventId with == null`);
     });
@@ -1453,7 +1515,7 @@ describe('label tools take mailboxes, not mailboxIds (#91)', () => {
     const required = collectRequiredParams();
     for (const tool of labelTools) {
       const declared = params.get(tool);
-      assert.ok(declared, `${tool} is missing from the TOOLS literal - the schema scan has drifted`);
+      assert.ok(declared, `${tool} is missing from the tool arrays - the schema scan has drifted`);
       assert.ok(declared.has('mailboxes'), `${tool} no longer declares 'mailboxes' - has the parameter been renamed again?`);
       assert.ok(!declared.has('mailboxIds'), `${tool} still declares the old 'mailboxIds' name alongside (or instead of) 'mailboxes' - #91 renamed it, with no alias`);
       const requiredSet = required.get(tool);
@@ -1468,7 +1530,7 @@ describe('label tools take mailboxes, not mailboxIds (#91)', () => {
     const labelTools = ['add_labels', 'remove_labels', 'bulk_add_labels', 'bulk_remove_labels'];
     for (const tool of labelTools) {
       const body = bodies.get(tool);
-      assert.ok(body, `${tool} has no case body in the CallTool switch - the handler scan has drifted`);
+      assert.ok(body, `${tool} has no case body in src/index*.ts - the handler scan has drifted`);
       assert.ok(
         body.some((l) => l.includes('(args as any).mailboxes')),
         `${tool}'s handler never reads (args as any).mailboxes - the schema may advertise ` +
@@ -1491,14 +1553,14 @@ describe('get_recent_emails is gone (#92)', () => {
     const params = collectToolParams();
     assert.ok(
       !params.has('get_recent_emails'),
-      'get_recent_emails is still declared in the TOOLS literal - #92 deleted this tool with ' +
+      'get_recent_emails is still declared in the tool arrays - #92 deleted this tool with ' +
         'no replacement; list_emails with a small limit covers the same need',
     );
   });
 });
 
 // The handler half of the transparency wiring (#194). built-server.test.ts proves the
-// parameter is ADVERTISED; this proves the CallTool switch reads it and hands it on. A
+// parameter is ADVERTISED; this proves each tool's case reads it and hands it on. A
 // schema with no handler silently ignores a value the caller sent, and the caldav-client
 // tests, which call the client directly, cannot see that.
 describe('the calendar write handlers read transparency and pass it on (#194)', () => {
@@ -1508,7 +1570,7 @@ describe('the calendar write handlers read transparency and pass it on (#194)', 
     const bodies = collectCaseBodies();
     for (const tool of CALENDAR_WRITE_TOOLS) {
       const body = bodies.get(tool);
-      assert.ok(body, `${tool} has no case body in the CallTool switch - the handler scan has drifted`);
+      assert.ok(body, `${tool} has no case body in src/index*.ts - the handler scan has drifted`);
       const destructure = body.find((l) => l.includes('} = args as any;'));
       assert.ok(destructure, `${tool}'s handler no longer destructures args - the handler scan has drifted`);
       assert.ok(
@@ -1531,7 +1593,7 @@ describe('the calendar write handlers read transparency and pass it on (#194)', 
       assert.ok(
         forwarding.length > 0,
         `${tool}'s handler destructures transparency but never passes it on: the value reaches ` +
-          'the switch and stops there',
+          'the case and stops there',
       );
     }
   });
@@ -1591,9 +1653,9 @@ describe('bulk email tools return their success text via a shared formatter (#18
 describe('check_function_availability lists every tool', () => {
   it('names each tool the server declares in one of its functions lists', () => {
     const declared = [...collectToolParams().keys()];
-    assert.ok(declared.length >= 40, `expected the TOOLS literal to yield every tool, got ${declared.length}`);
+    assert.ok(declared.length >= 40, `expected the tool arrays to yield every tool, got ${declared.length}`);
     const body = collectCaseBodies().get('check_function_availability');
-    assert.ok(body, 'could not find the check_function_availability case in src/index.ts');
+    assert.ok(body, 'could not find the check_function_availability case in src/index*.ts');
     const listed = new Set<string>();
     for (const m of body.join('\n').matchAll(/functions:\s*\[([^\]]*)\]/g)) {
       for (const n of m[1].matchAll(/'([a-z_]+)'/g)) listed.add(n[1]);
@@ -1635,9 +1697,9 @@ describe('list_emails and search_emails take the same keyword filters', () => {
 // description)", so every tool declaring them has to carry KEYWORD_MARK_CAVEAT in its own.
 describe('the per-stored-copy caveat is in every tool description that points to it', () => {
   it('appends KEYWORD_MARK_CAVEAT to list_emails and search_emails, and it still says so', () => {
-    const lines = readLines('index.ts');
+    const { lines } = readIndexLines();
     const def = lines.findIndex((l) => l === 'const KEYWORD_MARK_CAVEAT =');
-    assert.notEqual(def, -1, 'could not find `const KEYWORD_MARK_CAVEAT =` in src/index.ts');
+    assert.notEqual(def, -1, 'could not find `const KEYWORD_MARK_CAVEAT =` in src/index*.ts');
     assert.match(
       lines[def + 1],
       /isAnswered\/isForwarded test a mark kept per stored copy/,
@@ -1658,7 +1720,7 @@ describe('the per-stored-copy caveat is in every tool description that points to
       for (let i = nameLine + 1; i < lines.length && !lines[i].includes('inputSchema:'); i++) {
         if (lines[i].trim().startsWith('description:')) { description = lines[i]; break; }
       }
-      assert.ok(description, `could not find the tool description of ${tool} in src/index.ts`);
+      assert.ok(description, `could not find the tool description of ${tool} in src/index*.ts`);
       if (!description.includes('+ KEYWORD_MARK_CAVEAT +')) missing.push(tool);
     }
     assert.deepEqual(missing, [], `these tool descriptions do not carry KEYWORD_MARK_CAVEAT: ${missing.join(', ')}`);
@@ -1677,7 +1739,7 @@ describe('no surface says a signature expansion withholds the body hash', () => 
   ];
   const REFERENCE_DIR = join(SRC_DIR, '..', 'docs', 'reference');
   const SURFACES: [string, string[]][] = [
-    ['tool descriptions', [SCHEMA_FILE]],
+    ['tool descriptions', INDEX_FILES.map((f) => join(SRC_DIR, f))],
     ['README and docs/reference', [
       join(SRC_DIR, '..', 'README.md'),
       ...readdirSync(REFERENCE_DIR).filter((f) => f.endsWith('.md')).map((f) => join(REFERENCE_DIR, f)),
