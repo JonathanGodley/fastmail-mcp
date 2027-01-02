@@ -5,9 +5,11 @@ import {
   formatDuration, parseDuration, plainFields, planReminders, specReminder,
 } from './calendar-reminders.js';
 import type { CalendarReminder, ReminderOffset } from './calendar-reminders.js';
-import { DAY, HOUR, LOGIN, MIN, one, refused, s, wanted } from './testing/calendar-reminders-helpers.js';
+import { LOGIN, MIN, one, refused, s, wanted } from './testing/calendar-reminders-helpers.js';
 
-// An offset of days, and one of seconds.
+const HOUR = 3600, DAY = 86400;
+
+// An offset of days.
 const d = (days: number): ReminderOffset => ({ days, seconds: 0 });
 
 describe('parseDuration', () => {

@@ -7,21 +7,12 @@ import { toolJson } from './coerce.js';
 import { formatCalendarEventList } from './response-formatters.js';
 import { FIXTURE_ETAG, type FetchObjectsParams } from './testing/caldav-client-helpers.js';
 
-// The caller-facing side of TRANSP (#194): a `transparency` parameter on create and
-// update, `'transparency'` in `clearFields`, and the value on the read side.
+// The caller-facing side of TRANSP (#194): the value on the read side. The `transparency` parameter on
+// create and update, and `'transparency'` in `clearFields`, are in caldav-client-transparency.test.ts.
 //
 // TWO VOCABULARIES, ONE BOUNDARY. A caller says `busy`/`free`; the record stores
-// `TRANSP:OPAQUE`/`TRANSP:TRANSPARENT`. So the write assertions (caldav-client-transparency.test.ts)
-// read the iCalendar
-// spelling out of the payload and the parameter and response assertions read the caller
-// spelling — a test asserting `'OPAQUE'` on a response field, or `transparency: 'opaque'` as an
-// accepted argument, would be asserting the boundary had leaked.
-//
-// Precedence is the point of most of this: on create an explicit value overrides the frame's
-// default on either frame, and on update `transparency` and `clearFields` are the ONLY things
-// that write or remove the property — the #195 suite in that file pins what an update
-// does when neither is
-// passed, which is nothing at all.
+// `TRANSP:OPAQUE`/`TRANSP:TRANSPARENT`. So the response assertions read the caller spelling — a test
+// asserting `'OPAQUE'` on a response field would be asserting the boundary had leaked.
 describe('transparency: busy and free as caller values (#194)', () => {
   // A Z time is stored on the configured clock (#257).
   before(() => setDefaultTimezone('UTC'));

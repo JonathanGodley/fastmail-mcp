@@ -1,5 +1,5 @@
-// A calendar home's listing, for the caldav-client-*.test.ts files. Test-only, and in src/testing/ for the
-// reasons given in mock-calls.ts.
+// A calendar home's listing, for the caldav-client-*.test.ts files that need one. Test-only, and in
+// src/testing/ for the reasons given in mock-calls.ts.
 
 import { mock } from 'node:test';
 import { fetchCalendars as tsdavFetchCalendars, propfind as tsdavPropfind } from 'tsdav';

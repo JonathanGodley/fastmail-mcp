@@ -7,7 +7,7 @@ import type { ReminderOffset, ReminderSpec } from '../calendar-reminders.js';
 import { InvalidInputError } from '../coerce.js';
 
 export const LOGIN = 'owner@example.com';
-export const MIN = 60, HOUR = 3600, DAY = 86400;
+export const MIN = 60;
 export const s = (seconds: number): ReminderOffset => ({ days: 0, seconds });
 
 // The class is asserted with the message: a plain Error maps to InternalError, not InvalidParams.

@@ -1,5 +1,5 @@
-// Shared by the caldav-occurrence-delete-*.test.ts files. Test-only, and in src/testing/ for the
-// reasons given in mock-calls.ts.
+// Shared by caldav-occurrence-delete-stored.test.ts and caldav-occurrence-delete-refused.test.ts.
+// Test-only, and in src/testing/ for the reasons given in mock-calls.ts.
 
 import { mock } from 'node:test';
 import assert from 'node:assert/strict';

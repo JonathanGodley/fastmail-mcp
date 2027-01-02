@@ -1,5 +1,5 @@
-// respond_to_calendar_event (#198): every refusal the method raises before it writes. Hosts and
-// addresses are synthetic (`example.com`, `.invalid`).
+// respond_to_calendar_event (#198): the answer it writes, what it refuses, and the address set it reads.
+// Hosts and addresses are synthetic (`example.com`, `.invalid`).
 
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';

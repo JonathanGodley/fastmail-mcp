@@ -16,7 +16,7 @@ after(() => setDefaultTimezone(zoneBefore));
 
 describe('update_calendar_event series: between all-day and timed', () => {
   const MARK = 'SHOW-WITHOUT-TIME;VALUE=BOOLEAN:TRUE';
-  const [DEFAULTS, OWN_FLAG] = ['TRUE', 'FALSE'].map(value => `X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:${value}`);
+  const [DEFAULTS] = ['TRUE', 'FALSE'].map(value => `X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:${value}`);
   const day = (name: string, value: string) => `${name};VALUE=DATE:${value}`;
   const alarm = (trigger: string, uid = 'alarm-1', ...more: string[]) => ['BEGIN:VALARM', `UID:${uid}`, `TRIGGER;RELATED=START:${trigger}`, 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', ...more, 'END:VALARM'];
   const times = (block: string[]) => block.filter(l => /^(DTSTART|DTEND|DURATION|SHOW-WITHOUT-TIME|RECURRENCE-ID|RRULE|EXDATE|TRANSP)/.test(l)).sort();

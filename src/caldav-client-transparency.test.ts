@@ -139,13 +139,14 @@ describe('TRANSP: create writes an all-day event free, update leaves it alone (#
 });
 
 // The caller-facing side of the same property (#194): a `transparency` parameter on create and
-// update, `'transparency'` in `clearFields`, and the value on the read side.
+// update, and `'transparency'` in `clearFields`. The value on the read side is in
+// caldav-client-transparency-read.test.ts.
 //
 // TWO VOCABULARIES, ONE BOUNDARY. A caller says `busy`/`free`; the record stores
 // `TRANSP:OPAQUE`/`TRANSP:TRANSPARENT`. So the write assertions below read the iCalendar
-// spelling out of the payload and the parameter and response assertions read the caller
-// spelling — a test asserting `'OPAQUE'` on a response field, or `transparency: 'opaque'` as an
-// accepted argument, would be asserting the boundary had leaked.
+// spelling out of the payload and the parameter assertions read the caller spelling — a test
+// asserting `transparency: 'opaque'` as an accepted argument would be asserting the boundary had
+// leaked.
 //
 // Precedence is the point of most of this: on create an explicit value overrides the frame's
 // default on either frame, and on update `transparency` and `clearFields` are the ONLY things

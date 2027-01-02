@@ -83,8 +83,8 @@ so anything upstream changed in them is marked "already handled" and **will neve
 be offered again**. A drop there is invisible and permanent — no compile error,
 no failing test, no future conflict.
 
-So every hunk upstream changed in an `--ours` file gets classified into exactly
-one of four buckets:
+So every hunk upstream changed in an `--ours` file, or in a file kept deleted
+whose changes are ported, gets classified into exactly one of four buckets:
 
 1. **Fork differentiator** — keep ours.
 2. **Declined**, with the reason recorded where the next reader will hit it (an
@@ -93,9 +93,10 @@ one of four buckets:
 4. **Unclassified** — the gate. Must be empty before any feature work starts.
 
 Run the diff in the direction that catches loss for that file's policy:
-`git diff <merge-base>..upstream/main -- <file>` for `--ours` files (what upstream
-changed that we could drop), and the mirror `git diff HEAD:<f> upstream/main:<f>`
-for `--theirs` files (what the fork loses).
+`git diff <merge-base>..upstream/main -- <file>` for `--ours` files and files
+kept deleted whose changes are ported (what upstream changed that we could drop),
+and the mirror `git diff HEAD:<f> upstream/main:<f>` for `--theirs` files (what the
+fork loses).
 
 Two things the ledger is not:
 

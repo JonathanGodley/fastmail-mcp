@@ -1,4 +1,4 @@
-// Shared by the caldav-client-*.test.ts files. Test-only, and in src/testing/ for the
+// Shared by most of the caldav-client-*.test.ts files. Test-only, and in src/testing/ for the
 // reasons given in mock-calls.ts.
 
 import { DAVClient } from 'tsdav';

@@ -1,5 +1,5 @@
-// Shared by the vtimezone-*.test.ts files. Test-only, and in src/testing/ for the
-// reasons given in mock-calls.ts.
+// Shared by vtimezone-generate.test.ts and vtimezone-yearly-rule.test.ts. Test-only, and in
+// src/testing/ for the reasons given in mock-calls.ts.
 
 import { unfold } from './vtimezone-text.js';
 

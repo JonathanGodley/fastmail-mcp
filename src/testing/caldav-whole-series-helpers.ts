@@ -1,5 +1,5 @@
-// Shared by the caldav-whole-series-*.test.ts files. Test-only, and in src/testing/ for the
-// reasons given in mock-calls.ts.
+// Shared by the caldav-whole-series-*.test.ts files other than caldav-whole-series-edges.test.ts.
+// Test-only, and in src/testing/ for the reasons given in mock-calls.ts.
 
 import { mock } from 'node:test';
 import assert from 'node:assert/strict';
