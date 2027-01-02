@@ -1219,7 +1219,7 @@ const NON_PAYLOAD_STRINGIFY: Record<string, { count: number; why: string }> = {
   'caldav-comparison.ts': { count: 2, why: 'the last-resort sort key for calendar rows, and comparisonState, the form calendar records and their parts are compared in; neither is emitted' },
   'coerce.ts': { count: 2, why: 'the seams themselves - toolJson and redactedJson' },
   'contact-card.ts': { count: 1, why: 'echoEntry, which quotes a dropped/added entry into a prose sentence' },
-  'jmap-client.ts': { count: 1, why: 'the HTTP request body POSTed to the JMAP endpoint' },
+  'jmap-session.ts': { count: 1, why: 'the HTTP request body POSTed to the JMAP endpoint' },
   'response-formatters.ts': { count: 1, why: 'builds a Map key from a value tuple, never emitted' },
   'snooze.ts': { count: 1, why: 'the HTTP request body POSTed to the JMAP endpoint on the web session' },
   'task-record.ts': { count: 1, why: 'contentOf, the form two versions of a task are compared in, never emitted' },
@@ -1683,7 +1683,8 @@ describe('no surface says a signature expansion withholds the body hash', () => 
       ...readdirSync(REFERENCE_DIR).filter((f) => f.endsWith('.md')).map((f) => join(REFERENCE_DIR, f)),
     ]],
     ['inline-notes.ts', [join(SRC_DIR, 'inline-notes.ts')]],
-    ['jmap-client.ts', [join(SRC_DIR, 'jmap-client.ts')]],
+    ['jmap-client.ts', readdirSync(SRC_DIR)
+      .filter((f) => /^jmap-.*\.ts$/.test(f) && !f.endsWith('.test.ts')).map((f) => join(SRC_DIR, f))],
   ];
   for (const [name, files] of SURFACES) {
     it(name, () => {

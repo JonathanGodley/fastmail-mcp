@@ -15,7 +15,7 @@ is its own section below.
 ## Confinement is always on, never bypassable
 
 Path confinement is lexical plus symlink/realpath-safe and is permanently on. There is
-no disable flag. The write side is `safeWritePath` (`src/jmap-client.ts`): it
+no disable flag. The write side is `safeWritePath` (`src/jmap-file-paths.ts`): it
 lexically pre-checks, realpaths the allowed directory, walks up to the longest existing
 ancestor, verifies that ancestor lives under the canonical allowed root, and refuses to
 overwrite an existing symlink at the target.
@@ -76,7 +76,7 @@ filename" default. That is what keeps a hostile `name` from being a path decisio
 The attachment-send feature reads a local file and emails it out, so it needs a
 read-shaped guard distinct from the write-shaped `safeWritePath` (which `mkdir -p`s the
 allowed root, walks *missing* path segments, and checks the target only for an overwrite
-symlink — none of which is right for a read). `safeReadPath` (`src/jmap-client.ts`) is
+symlink — none of which is right for a read). `safeReadPath` (`src/jmap-file-paths.ts`) is
 handle-based:
 
 - **Hard opt-in gate first.** If `FASTMAIL_ATTACH_DIR` is unset, it throws the

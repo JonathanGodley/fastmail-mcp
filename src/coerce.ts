@@ -5,7 +5,7 @@ import type { BodyEdit } from './body-edits.js';
 
 // Tagged error for filesystem-path access decisions (path confinement and the
 // attachment opt-in gate). Thrown by the path guards and attachment upload in
-// jmap-client.ts, which deliberately stays free of MCP SDK types — the index
+// jmap-file-paths.ts and jmap-attachment-uploads.ts, which deliberately stay free of MCP SDK types — the index
 // boundary maps every PathAccessError to McpError(InvalidParams). instanceof is
 // the discriminator, so the message text carries no routing burden.
 export class PathAccessError extends Error {
@@ -16,7 +16,7 @@ export class PathAccessError extends Error {
 }
 
 // Tagged error for caller-supplied input that is well-formed JSON but semantically
-// invalid (e.g. a `mailbox` that resolves to nothing). Thrown from jmap-client.ts, and
+// invalid (e.g. a `mailbox` that resolves to nothing). Thrown from the jmap-*.ts modules, and
 // mapped at the index boundary to McpError(InvalidParams) like PathAccessError. That
 // boundary redacts every branch with no per-class exemption, so "no unredacted error text
 // reaches tool output" stays a grep; do not add one here. Redaction is not what makes the
@@ -1458,7 +1458,7 @@ export function quoteDisplayName(name: string): string {
 }
 
 // One thing-to-attach spec as it arrives from a tool call (before path confinement,
-// gating and upload/resolution, which happen in jmap-client.ts).
+// gating and upload/resolution, which happen in jmap-attachment-uploads.ts).
 //
 // THREE SOURCES, exactly one per item, each gated separately (see uploadAttachments):
 //

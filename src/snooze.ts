@@ -9,7 +9,8 @@
 
 import { coerceBool, coerceUtcDate, describeUntrusted, InvalidInputError, LENIENT_BOOL_DESC, registerSecret, toolJson } from './coerce.js';
 import { getDefaultTimezone, simplifyEmail, toLocalIso } from './email-formatter.js';
-import { EMAIL_PROPERTIES_COMPACT, attachMailboxInfo, buildMailboxInfoMap } from './jmap-client.js';
+import { EMAIL_PROPERTIES_COMPACT } from './jmap-email-properties.js';
+import { attachMailboxInfo, buildMailboxInfoMap } from './jmap-mailbox-info.js';
 import { projectListEmail } from './field-projection.js';
 import { MEMO_FIELD_DESC, attachMemos } from './memo.js';
 import type { ToolContent } from './mailbox-handler.js';

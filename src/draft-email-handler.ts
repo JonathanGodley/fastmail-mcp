@@ -26,9 +26,10 @@ import {
 } from './inline-images.js';
 import type { CidPart } from './inline-images.js';
 import { CAUSE_SENTENCE, InlineNoteLedger, describePartNames, noteTokenEmpty } from './inline-notes.js';
-import { rejectFromAddress } from './jmap-client.js';
+import type { UploadAttachmentsOptions } from './jmap-attachment-uploads.js';
+import type { AttachmentPart } from './jmap-draft-parts.js';
+import { rejectFromAddress } from './jmap-identities.js';
 import { hashSavedDraft } from './body-hash.js';
-import type { AttachmentPart, UploadAttachmentsOptions } from './jmap-client.js';
 import { matchSubjectPrefix, noteComposeSubjectPrefix } from './subject-prefix.js';
 
 // ---------------------------------------------------------------------------

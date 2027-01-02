@@ -21,7 +21,7 @@
 // measure.ts). The DAV stub ignores a request's filters, timeRange, expand and urlFilter: the
 // expanded objects are the server's answer as data, so the window and expansion go unexercised.
 
-import type { JmapSession } from '../../jmap-client.js';
+import type { JmapSession } from '../../jmap-protocol.js';
 
 export const FIXTURE_ZONE = 'Australia/Sydney';
 // 10:00 on Monday 4 May 2026 in Sydney: the default calendar window is 4 May to 4 June.

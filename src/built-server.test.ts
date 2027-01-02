@@ -38,8 +38,8 @@ import { listTasksTool } from './task-tools.js';
 import type { TaskToolsClient } from './task-tools.js';
 import { listEmailsTool, searchEmailsTool } from './email-list-handler.js';
 import type { EmailListClient } from './email-list-handler.js';
-import type { QueryResult } from './jmap-client.js';
-import { EMAIL_SORT_VALUES } from './jmap-client.js';
+import { EMAIL_SORT_VALUES } from './jmap-email-filters.js';
+import type { QueryResult } from './jmap-protocol.js';
 import { MEMO_FIELD_DESC } from './memo.js';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));

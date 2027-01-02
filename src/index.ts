@@ -9,7 +9,9 @@ import {
   McpError,
 } from '@modelcontextprotocol/sdk/types.js';
 import { FastmailAuth, FastmailConfig } from './auth.js';
-import { EMAIL_SORT_VALUES, JmapClient, QueryResult } from './jmap-client.js';
+import { JmapClient } from './jmap-client.js';
+import { EMAIL_SORT_VALUES } from './jmap-email-filters.js';
+import type { QueryResult } from './jmap-protocol.js';
 import { ContactsCalendarClient } from './contacts-calendar.js';
 import { CalDAVCalendarClient } from './caldav-client.js';
 import { BROKEN_COLLECTION_PHRASE } from './caldav-collections.js';

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { editDraft } from './edit-draft-handler.js';
-import { assertDraftEditValues } from './jmap-client.js';
+import { assertDraftEditValues } from './jmap-draft-edit.js';
 import type { EditDraftClient } from './edit-draft-handler.js';
 import { InvalidInputError, PathAccessError } from './coerce.js';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';

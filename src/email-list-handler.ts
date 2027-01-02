@@ -2,8 +2,9 @@ import { InvalidInputError, coerceBool, coercePosition, coerceStringArrayStrict,
 import { parseEmailFields } from './field-projection.js';
 import { attachMemos, wantsMemo } from './memo.js';
 import { buildExclusionNote, formatEmailQueryResult, formatRawQueryResult } from './response-formatters.js';
-import { EMAIL_SORT_VALUES } from './jmap-client.js';
-import type { EmailSortBy, JmapClient, KeywordFilters } from './jmap-client.js';
+import type { JmapClient } from './jmap-client.js';
+import { EMAIL_SORT_VALUES } from './jmap-email-filters.js';
+import type { EmailSortBy, KeywordFilters } from './jmap-email-filters.js';
 import type { ToolContent } from './contacts-handler.js';
 
 /**

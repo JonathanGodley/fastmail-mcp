@@ -2,8 +2,9 @@ import { describe, it, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { homedir } from 'os';
 import { resolve, join, basename, sep } from 'path';
-import { JmapClient, findBlankBodyPart } from './jmap-client.js';
-import type { JmapRequest } from './jmap-client.js';
+import { JmapClient } from './jmap-client.js';
+import { findBlankBodyPart } from './jmap-draft-parts.js';
+import type { JmapRequest } from './jmap-protocol.js';
 import { composeDraftEmail } from './draft-email-handler.js';
 import { setDefaultTimezone } from './email-formatter.js';
 import { FastmailAuth } from './auth.js';
@@ -114,17 +115,19 @@ describe('draft-lifecycle set errors are classified, not just described', () => 
   });
 
   it('builds no set-error message outside the classifier', async () => {
-    const { readFileSync } = await import('fs');
-    const source = readFileSync(new URL('./jmap-client.ts', import.meta.url), 'utf-8');
+    const { readFileSync, readdirSync } = await import('fs');
+    const modules = readdirSync(new URL('.', import.meta.url))
+      .filter((file) => /^jmap-.*\.ts$/.test(file) && !file.endsWith('.test.ts'));
+    assert.ok(modules.includes('jmap-set-errors.ts'), 'the scan does not reach the module that formats set errors');
 
     // describeSetError formats the reason; throwSingleSetError formats AND classifies it.
     // A throw that reaches for the formatter directly has skipped the classification, so
     // it always surfaces as InternalError regardless of what the server actually said.
-    const unclassified = source
+    const unclassified = modules.flatMap((file) => readFileSync(new URL(`./${file}`, import.meta.url), 'utf-8')
       .split('\n')
       .map((line, i) => ({ line, lineNo: i + 1 }))
       .filter(({ line }) => /throw new Error\(.*describeSetError\(/.test(line))
-      .map(({ line, lineNo }) => `${lineNo}: ${line.trim()}`);
+      .map(({ line, lineNo }) => `${file}:${lineNo}: ${line.trim()}`));
 
     assert.deepEqual(
       unclassified,
@@ -4291,7 +4294,7 @@ describe('an exact-address identity beats a wildcard listed before it', () => {
 //
 // The name the stored draft already carries against the address being written wins over
 // the verified identity's configured name, which is only a fallback for a draft that
-// carries none. See writtenFromName in src/jmap-client.ts.
+// carries none. See writtenFromName in src/jmap-update-draft.ts.
 describe('updateDraft display name resolution', () => {
   let client: JmapClient;
 

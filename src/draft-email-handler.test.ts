@@ -6,7 +6,7 @@ import { InvalidInputError, registerSecret } from './coerce.js';
 import {
   CAUSE_SENTENCE, noteAttachmentsExcluded, noteDroppedQuoteImages, noteTokenEmpty,
 } from './inline-notes.js';
-import { EMAIL_BODY_PROPERTIES } from './jmap-client.js';
+import { EMAIL_BODY_PROPERTIES } from './jmap-email-properties.js';
 import { buildBodyParts, normalizeBodies } from './body-format.js';
 import { noteComposeSubjectPrefix } from './subject-prefix.js';
 import { formatDraftEmailResult } from './response-formatters.js';
@@ -3106,7 +3106,7 @@ describe('draft_email — a swallowing construct out of a fetched original canno
       // The supplied part above cannot answer this — it never passes through the converter.
       //
       // Through `normalizeBodies`, the seam createDraft uses (via shapeBodies in
-      // jmap-client.ts), so the conversion mode is production's: `htmlToText` takes a mode
+      // jmap-draft-parts.ts), so the conversion mode is production's: `htmlToText` takes a mode
       // argument, and calling it directly would let the test pick behaviour the shipping path
       // does not use. Html alone, because given both parts normalizeBodies converts nothing.
       const derived = normalizeBodies({ htmlBody: html });

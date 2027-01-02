@@ -56,7 +56,7 @@ the name configured on the identity that verified the address, and on edit to th
 stored draft already carries against that address, falling back to the signing identity's
 name (the full order, and why those two run in opposite directions, is in
 `docs/email-bodies.md`). A wildcard identity's pattern passed as `from` is refused outright
-(`rejectWildcardFromValue` in `src/jmap-client.ts`, #160) because it is a pattern and not an
+(`rejectWildcardFromValue` in `src/jmap-identities.ts`, #160) because it is a pattern and not an
 address — `matchesIdentity` opens with an equality test and would otherwise accept it against
 the very identity it came from.
 
@@ -110,7 +110,7 @@ most tools, so the helpers are centralised in `src/coerce.ts`:
   answer as though it were the narrow one it asked for. The mailbox scopes follow the same rule:
   `mailbox` on `list_emails`, `search_emails` and `get_mailbox_stats`, and `parent` on
   `list_mailboxes`, read an absent value as every mailbox and refuse a blank one, naming the
-  parameter (`scopingMailboxGiven`, `src/jmap-client.ts`).
+  parameter (`scopingMailboxGiven`, `src/jmap-mailbox-resolve.ts`).
 
   The four recipient fields — `to` / `cc` / `bcc` / `replyTo` on **both** `draft_email` and
   `edit_draft`, fanned out by `coerceRecipients` — are the widest user of it, and the
@@ -703,7 +703,7 @@ point at `clearFields`.
 ## Mailbox resolution is uniform (id / role / name / path, exact)
 
 Every mailbox-taking parameter resolves through one exact matcher (`findMailboxExact` in
-`src/jmap-client.ts`), in this order:
+`src/jmap-mailbox-resolve.ts`), in this order:
 
 1. **exact id**, case-**sensitive** - a JMAP id is an opaque server token, and folding its
    case could make two distinct ids collide;
@@ -750,7 +750,7 @@ descriptions - which one is the folder, which one is the nesting - each carrying
 the only form that separates them. Rendering both as their computed path would hand the
 caller the same string twice and no way to choose.
 
-**One array resolver, shared** (`resolveMailboxIdList` in `src/jmap-client.ts`): the label
+**One array resolver, shared** (`resolveMailboxIdList` in `src/jmap-mailbox-resolve.ts`): the label
 arrays and `search_emails`' `requiredMailboxes`/`excludeMailboxes` all go through it. It
 stays **all-or-nothing** - if any entry fails, nothing happens: no labels are applied, and no
 query runs against a scope the caller only half-named - and it names *every* failing entry in
@@ -833,7 +833,7 @@ messages that were written.
 
 The third is a per-message condition that aborts the whole batch, the opposite of `archive_email`,
 which reports an unreadable filing as that message's `failed` entry and writes the rest. The label
-tools abort only because they have no per-message report (`applyLabelRemoval`, `src/jmap-client.ts`).
+tools abort only because they have no per-message report (`applyLabelRemoval`, `src/jmap-labels.ts`).
 
 There is no refusal, and no backstop, for a removal that empties a message *and* takes Archive
 away with it: that cannot happen once Archive can never be named as a label. For the same reason
@@ -1157,7 +1157,7 @@ is assigned, because the render site is single and the assignment sites are not.
 
 The JMAP set-error reason itself is surfaced (not just the code): every throwing
 `Email/set` failure routes its `SetError` through `describeSetError` in
-`src/jmap-client.ts` so the server's `type`/`description` reaches the caller, and bulk
+`src/jmap-set-errors.ts` so the server's `type`/`description` reaches the caller, and bulk
 mutators additionally report success/fail counts and the caller's failing ids grouped by
 reason. The helper concatenates only server-authored text — we add no message body of our
 own.
@@ -1201,7 +1201,7 @@ success-shaped, and it is open on #120.
 ### The JMAP set-error split
 
 When the server refuses a write, `throwSingleSetError` decides the MCP code from the
-`SetError.type` alone (`CALLER_FIXABLE_SET_ERROR_TYPES` in `src/jmap-client.ts`; the same
+`SetError.type` alone (`CALLER_FIXABLE_SET_ERROR_TYPES` in `src/jmap-set-errors.ts`; the same
 list drives the bulk classifier). The question it answers is not *whose fault is it* but
 *what should the caller do next* — so a type is caller-fixable only when re-forming the
 request is the route to success:
@@ -1270,7 +1270,7 @@ Object.defineProperty(email, '_mailboxNames', { value: names, enumerable: false,
 `JSON.stringify` (every `raw: true` path) omits non-enumerable properties, while
 `simplifyEmail` reads `raw._mailboxNames` directly. This is how the `mailboxes`, `roles`,
 and `unresolvedMailboxIds` fields reach simplified output — mailbox ids are resolved to
-names + stable roles in `src/jmap-client.ts` (`buildMailboxInfoMap` / `attachMailboxInfo`,
+names + stable roles in `src/jmap-mailbox-info.ts` (`buildMailboxInfoMap` / `attachMailboxInfo`,
 which attach `_mailboxNames`, `_mailboxRoles`, and `_unresolvedMailboxIds` non-enumerably)
 and ride along the email object through every read path — with **zero signature changes**
 to `simplifyEmail` / `formatEmailQueryResult`, keeping the formatter pure and testable.
@@ -1603,7 +1603,7 @@ does, and **a value that reaches a message through no helper loses both of them 
 quoted, and whether or not it is quoted at all**. Quoting is about span parity and says nothing
 here. It is the same defect presenting differently: one line of prose becomes
 two, and the second reads as the server's own next sentence. No length is needed and no quote
-is needed. `jmap-client.ts`'s path refusals are the worked example: nothing in this codebase
+is needed. `jmap-file-paths.ts`'s path refusals are the worked example: nothing in this codebase
 rejects a line separator in a path (`rejectWindowsPathEscapes` covers device namespaces, UNC
 roots, drive-relative forms and the ADS colon; `resolve`/`normalize` preserve U+2028), a
 filename carrying one is creatable on both platforms, and `open()` on it returns ENOENT, so

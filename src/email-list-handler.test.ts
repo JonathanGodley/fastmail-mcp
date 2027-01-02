@@ -2,7 +2,7 @@ import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { listEmailsTool, searchEmailsTool } from './email-list-handler.js';
 import type { EmailListClient } from './email-list-handler.js';
-import type { QueryResult } from './jmap-client.js';
+import type { QueryResult } from './jmap-protocol.js';
 import { buildExclusionNote, formatEmailQueryResult, formatRawQueryResult } from './response-formatters.js';
 import { fakeMemoAccess } from './testing/memo-access.js';
 

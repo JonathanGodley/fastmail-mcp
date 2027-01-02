@@ -14,7 +14,7 @@ import { getEmailTool } from '../../email-get-handler.js';
 import { getDefaultTimezone, setDefaultTimezone } from '../../email-formatter.js';
 import { listEmailsTool } from '../../email-list-handler.js';
 import { JmapClient } from '../../jmap-client.js';
-import type { JmapRequest, JmapResponse } from '../../jmap-client.js';
+import type { JmapRequest, JmapResponse } from '../../jmap-protocol.js';
 import { readThread } from '../../thread-handler.js';
 import {
   CALENDARS, EXPANDED_OBJECTS, FIXTURE_NOW, FIXTURE_ZONE, GET_EMAIL_ID, GET_EMAIL_RESPONSES,

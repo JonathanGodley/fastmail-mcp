@@ -6,7 +6,8 @@ import { coerceBool, coerceParticipants, coerceStringArrayStrict, describeUntrus
 import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
-import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
+import { buildMailboxPathMap } from './jmap-mailbox-paths.js';
+import { resolveMailbox } from './jmap-mailbox-resolve.js';
 import { AddressSetUnreadableError } from './caldav-addresses.js';
 import { newSeriesRule, newTimesRefused } from './caldav-new-times.js';
 import { UpdateNotOrganisedError } from './caldav-scheduling.js';

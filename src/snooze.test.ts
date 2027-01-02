@@ -11,7 +11,7 @@ import {
 } from './snooze.js';
 import type { SnoozeTransport } from './snooze.js';
 import { setDefaultTimezone, simplifyEmail } from './email-formatter.js';
-import { EMAIL_PROPERTIES_COMPACT } from './jmap-client.js';
+import { EMAIL_PROPERTIES_COMPACT } from './jmap-email-properties.js';
 import { projectListEmail } from './field-projection.js';
 import { fakeMemoAccess } from './testing/memo-access.js';
 

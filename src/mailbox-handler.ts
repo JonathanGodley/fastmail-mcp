@@ -1,4 +1,5 @@
-import { buildMailboxPathMap, filterMailboxesByParent, filterTopLevelMailboxes } from './jmap-client.js';
+import { buildMailboxPathMap } from './jmap-mailbox-paths.js';
+import { filterMailboxesByParent, filterTopLevelMailboxes } from './jmap-mailboxes.js';
 import { simplifyMailbox, buildUnpathableMailboxNote } from './response-formatters.js';
 import { coerceBool, describeUntrusted, InvalidInputError, toolJson } from './coerce.js';
 

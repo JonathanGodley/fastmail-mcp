@@ -1,4 +1,5 @@
-import { JmapClient, JmapRequest, QueryResult } from './jmap-client.js';
+import { JmapClient } from './jmap-client.js';
+import type { JmapRequest, QueryResult } from './jmap-protocol.js';
 import {
   describeUntrusted,
   InvalidInputError,

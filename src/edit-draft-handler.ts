@@ -4,8 +4,10 @@ import type { AttachmentSpec, RecipientField } from './coerce.js';
 import { assertBodyInputs } from './body-format.js';
 import type { BodyEdit } from './body-edits.js';
 import { rejectMissingBodyHash } from './inline-notes.js';
-import { assertDraftEditValues } from './jmap-client.js';
-import type { AttachmentPart, UpdateDraftResult, UploadAttachmentsOptions } from './jmap-client.js';
+import type { UploadAttachmentsOptions } from './jmap-attachment-uploads.js';
+import { assertDraftEditValues } from './jmap-draft-edit.js';
+import type { UpdateDraftResult } from './jmap-draft-edit.js';
+import type { AttachmentPart } from './jmap-draft-parts.js';
 
 /** The client surface editDraft needs; JmapClient satisfies it structurally. */
 export interface EditDraftClient {

@@ -1,5 +1,6 @@
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import type { SendDraftOutcome, SourceReferences } from './jmap-client.js';
+import type { SendDraftOutcome } from './jmap-send-draft.js';
+import type { SourceReferences } from './jmap-source-references.js';
 
 // The client surface sendDraftAndMaintainKeywords needs; JmapClient satisfies it
 // structurally.

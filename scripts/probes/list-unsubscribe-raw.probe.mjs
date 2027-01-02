@@ -16,7 +16,7 @@
 
 import { getSession, AUTH } from './jmaplib.mjs';
 import { makeChecker } from './probelib.mjs';
-import { EMAIL_PROPERTIES_COMPACT, EMAIL_PROPERTIES_VERBOSE } from '../../dist/jmap-client.js';
+import { EMAIL_PROPERTIES_COMPACT, EMAIL_PROPERTIES_VERBOSE } from '../../dist/jmap-email-properties.js';
 import { listUnsubscribeUrls } from '../../dist/email-formatter.js';
 
 const RAW = 'header:List-Unsubscribe';

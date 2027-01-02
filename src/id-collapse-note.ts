@@ -1,6 +1,6 @@
 /**
  * The one sentence that discloses a duplicate-id collapse (#185), shared by the bulk
- * success texts (response-formatters.ts) and the bulk failure text (jmap-client.ts's
+ * success texts (response-formatters.ts) and the bulk failure text (jmap-set-errors.ts's
  * throwBulkSetError trailingNote) so the two cannot disagree. Imports neither module, so
  * either can import it without a cycle.
  *
