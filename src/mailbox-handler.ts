@@ -53,8 +53,8 @@ export async function listMailboxes(args: any, client: MailboxClient): Promise<T
 }
 
 /**
- * create_mailbox. The empty-name and slash-in-name rejections live in the client method,
- * which runs before any round trip.
+ * create_mailbox. The empty-name and slash-in-name rejections live in jmap-mailboxes.ts's
+ * createMailbox, which runs them before any round trip.
  */
 export async function createMailbox(args: any, client: MailboxClient): Promise<ToolContent> {
   const raw = coerceBool(args?.raw, 'raw') ?? false;
@@ -77,8 +77,8 @@ export async function createMailbox(args: any, client: MailboxClient): Promise<T
 }
 
 /**
- * delete_mailbox. Every refusal lives in the client method. No raw or verbose: the only
- * mailbox returned is the echo, which is always the untransformed JMAP object.
+ * delete_mailbox. Every refusal lives in jmap-mailboxes.ts's deleteMailbox. No raw or
+ * verbose: the only mailbox returned is the echo, which is always the untransformed JMAP object.
  */
 export async function deleteMailbox(args: any, client: MailboxClient): Promise<ToolContent> {
   const { deleted, deletedMailbox, warning } = await client.deleteMailbox(args?.mailbox);

@@ -1666,7 +1666,7 @@ describe('the per-stored-copy caveat is in every tool description that points to
 });
 
 // No surface says a {{signature}} expansion withholds the body hash (#214); one that did would
-// send a caller to a read it does not need. Each file is checked to carry `bodyHash` at all, so
+// send a caller to a read it does not need. Each row is checked to carry `bodyHash` at all, so
 // a wrong path cannot pass empty.
 describe('no surface says a signature expansion withholds the body hash', () => {
   const STALE = [
@@ -1688,6 +1688,9 @@ describe('no surface says a signature expansion withholds the body hash', () => 
   ];
   for (const [name, files] of SURFACES) {
     it(name, () => {
+      if (name === 'jmap-client.ts') {
+        assert.ok(files.includes(join(SRC_DIR, 'jmap-update-draft.ts')), 'the row does not reach the module that edits a draft');
+      }
       const text = files.map((file) => readFileSync(file, 'utf8')).join('\n');
       assert.ok(text.includes('bodyHash'), `${name} does not mention bodyHash, so it was not the file meant`);
       for (const re of STALE) assert.equal(re.test(text), false, `${name} still matches ${re}`);
