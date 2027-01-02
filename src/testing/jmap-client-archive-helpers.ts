@@ -11,7 +11,7 @@ import {
 
 export const SNOOZED_MAILBOX = { id: 'mb-snoozed', name: 'Snoozed', role: 'snoozed' };
 export const SCHEDULED_MAILBOX = { id: 'mb-scheduled', name: 'Scheduled', role: 'scheduled' };
-export const MEMOS_MAILBOX = { id: 'mb-memos', name: 'Notes', role: 'memos' };
+const MEMOS_MAILBOX = { id: 'mb-memos', name: 'Notes', role: 'memos' };
 // A LABEL: role null, which is what every user-created folder looks like.
 export const LABEL_MAILBOX = { id: 'mb-label', name: 'Gmail', role: null };
 
