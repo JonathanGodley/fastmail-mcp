@@ -171,13 +171,35 @@ test('testFiles keeps every src test except the ten excluded ones and the pieces
   assert.equal(EXCLUDED_TESTS.length, 10);
 });
 
+// How many files in src/ each entry excludes. A piece renamed out of its family, or a new file
+// that starts with an entry's name and a hyphen, changes a count; change it here in the same
+// change that splits, merges or adds an excluded file.
+const EXCLUDED_FILE_COUNTS: Record<string, number> = {
+  'src/index-env.test.ts': 1,
+  'src/readme-inventory.test.ts': 1,
+  'src/tool-schema.test.ts': 7,
+  'src/config-surface.test.ts': 1,
+  'src/built-server.test.ts': 7,
+  'src/server-lifecycle.test.ts': 1,
+  'src/payload-sizes.test.ts': 1,
+  'src/vtimezone-every-zone.test.ts': 1,
+  'src/no-rfc-citation.test.ts': 1,
+  'src/test-load.test.ts': 1,
+};
+
 test('every excluded entry matches a test file, so a rename cannot silently re-include it', () => {
-  const files = readdirSync(join(REPO, 'src')).map((n) => `src/${n}`);
-  const real = testFiles(readdirSync(join(REPO, 'src')));
+  const names = readdirSync(join(REPO, 'src'));
+  const files = names.map((n) => `src/${n}`);
+  const real = testFiles(names);
   assert.ok(real.length > 20, `only ${real.length} test files selected`);
   for (const entry of EXCLUDED_TESTS) {
     const matched = files.filter((f) => excludedBy(entry, f));
     assert.ok(matched.length > 0, `${entry} matches no file`);
+    assert.equal(
+      matched.length,
+      EXCLUDED_FILE_COUNTS[entry],
+      `${entry} matches ${matched.length} files in src/, expected ${EXCLUDED_FILE_COUNTS[entry]}: ${matched.join(', ')}`,
+    );
     for (const f of matched) assert.ok(!real.includes(f), f);
   }
 });

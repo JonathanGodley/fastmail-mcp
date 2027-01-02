@@ -43,7 +43,6 @@ describe('every listed tool is answered by the function its group names', () => 
     assert.deepEqual(caseNames(readLines('index.ts')).sort(), SNOOZE_TOOLS.map((t) => t.name).sort());
   });
 
-  // The checks in the tool-schema-*.test.ts files read the tools through TOOL_GROUPS, so one added past it goes unchecked.
   it('joins the groups into TOOLS and adds nothing to them', () => {
     assert.deepEqual(
       readLines('index.ts').filter((l) => l.startsWith('const TOOLS =')),

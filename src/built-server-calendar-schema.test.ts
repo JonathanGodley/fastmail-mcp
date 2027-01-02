@@ -1,13 +1,11 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
-// The reusable JSON-RPC client, rather than a hand-rolled one: it matches responses
-// by JSON-RPC id and settles every failure path, which a fresh client re-bugs.
 import { createClient } from '../scripts/mcp-harness.mjs';
 import { FAKE_API_VALUE, testEnv, assertDistIsCurrent } from './testing/built-server-spawn-helpers.js';
 import { arrayItems } from './testing/built-server-schema-helpers.js';
 
 // ---------------------------------------------------------------------------
-// 1b-bis. The calendar tools advertise `transparency` (#194)
+// The calendar tools advertise `transparency` (#194)
 // ---------------------------------------------------------------------------
 //
 // A parameter the handler threads but the schema never declares is rejected by a validating
@@ -63,7 +61,7 @@ describe('the calendar write tools advertise transparency with its closed value 
 });
 
 // ---------------------------------------------------------------------------
-// 1b-ter. The calendar tools advertise `reminders` and say what breaks silently (#200)
+// The calendar tools advertise `reminders` and say what breaks silently (#200)
 // ---------------------------------------------------------------------------
 //
 // Each pinned sentence is a rule whose breach succeeds: a reminder with no `when` is before the
@@ -138,7 +136,7 @@ describe('the calendar write tools advertise reminders with their silent-failure
 });
 
 // ---------------------------------------------------------------------------
-// 5. update_calendar_event refuses a clearFields it cannot read as a list
+// update_calendar_event refuses a clearFields it cannot read as a list
 // ---------------------------------------------------------------------------
 //
 // The read sits in index-calendar-calls.ts, whose handler makes its own client. The refusal

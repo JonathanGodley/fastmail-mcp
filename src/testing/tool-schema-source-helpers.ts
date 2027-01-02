@@ -41,7 +41,9 @@ export function readIndexLines(): { lines: string[]; site: (i: number) => string
 }
 
 // The groups TOOL_GROUPS in src/index.ts joins into TOOLS, in that order: the function paired with
-// each tool array, and the lines inside the array.
+// each tool array, and the lines inside the array. A check that reads the tools through here misses
+// one added to TOOLS past TOOL_GROUPS, so tool-schema-handler-wiring.test.ts pins that TOOLS adds
+// nothing to the groups.
 export function readToolGroups(): { call: string; lines: string[] }[] {
   const { lines } = readIndexLines();
   const literal = (opening: string): string[] => {

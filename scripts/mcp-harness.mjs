@@ -3,6 +3,9 @@
 // The server speaks newline-delimited JSON over stdio and logs only to stderr, so
 // stdout is pure protocol.
 //
+// Tests use this client rather than a hand-rolled one: it matches responses by
+// JSON-RPC id and settles every failure path, which a fresh client re-bugs.
+//
 // Before use:
 //   1. `npm run build`  (the server runs from dist/index.js, not src/)
 //   2. set FASTMAIL_API_TOKEN in the environment (and FASTMAIL_ATTACH_DIR for

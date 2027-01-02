@@ -19,7 +19,6 @@
 // string work. Redaction hides only the exact values registered where each is read, so a
 // test proves it by passing one in the environment and finding it hidden.
 
-
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -28,15 +27,13 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-// The reusable JSON-RPC client, rather than a hand-rolled one: it matches responses
-// by JSON-RPC id and settles every failure path, which a fresh client re-bugs.
 import { createClient } from '../scripts/mcp-harness.mjs';
 import { REPO_ROOT, SERVER_ENTRY, FAKE_API_VALUE, testEnv, assertDistIsCurrent } from './testing/built-server-spawn-helpers.js';
 
 const require = createRequire(join(REPO_ROOT, 'package.json'));
 
 // ---------------------------------------------------------------------------
-// 1. Error text reaching tool output
+// Error text reaching tool output
 // ---------------------------------------------------------------------------
 
 describe('every error path reaching tool output is redacted', () => {
@@ -231,7 +228,7 @@ describe('the CalDAV credential is registered in the form tsdav sends', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. Credential logging reaching stderr
+// Credential logging reaching stderr
 // ---------------------------------------------------------------------------
 
 describe('tsdav credential logging is suppressed', () => {

@@ -1,13 +1,11 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-// The reusable JSON-RPC client, rather than a hand-rolled one: it matches responses
-// by JSON-RPC id and settles every failure path, which a fresh client re-bugs.
 import { createClient } from '../scripts/mcp-harness.mjs';
 import { SERVER_ENTRY, FAKE_API_VALUE, testEnv, assertDistIsCurrent } from './testing/built-server-spawn-helpers.js';
 
 // ---------------------------------------------------------------------------
-// 4. A tools/call that carries no `arguments` at all
+// A tools/call that carries no `arguments` at all
 // ---------------------------------------------------------------------------
 //
 // MCP makes `arguments` optional, and mcp-harness always sends an object, so this drives the
@@ -59,7 +57,7 @@ describe('a tools/call with no arguments object', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5b. The label and bulk tools refuse an id list they cannot read as strings
+// The label and bulk tools refuse an id list they cannot read as strings
 // ---------------------------------------------------------------------------
 //
 // The reads sit in index-email-change-calls.ts, whose handler makes its own client and is never

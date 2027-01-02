@@ -1,7 +1,5 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
-// The reusable JSON-RPC client, rather than a hand-rolled one: it matches responses
-// by JSON-RPC id and settles every failure path, which a fresh client re-bugs.
 import { createClient } from '../scripts/mcp-harness.mjs';
 import { listContactsTool, searchContactsTool } from './contacts-handler.js';
 import type { ContactsReadClient } from './contacts-handler.js';
@@ -15,7 +13,7 @@ import type { QueryResult } from './jmap-protocol.js';
 import { FAKE_API_VALUE, testEnv, assertDistIsCurrent } from './testing/built-server-spawn-helpers.js';
 
 // ---------------------------------------------------------------------------
-// 7. Every tool that declares `position` offers nextPosition (#212)
+// Every tool that declares `position` offers nextPosition (#212)
 // ---------------------------------------------------------------------------
 //
 // The declaring set is read from tools/list, so a tool that gains `position` with no runner
@@ -88,7 +86,7 @@ describe('every tool that declares position offers nextPosition (#212)', () => {
   let declaring: string[] = [];
   let bootError: unknown;
 
-  // Stored and asserted in the first test, as in the #98 block.
+  // Stored and asserted in the first test, as in the #98 block in built-server-array-schema.test.ts.
   before(async () => {
     assertDistIsCurrent();
     const env = testEnv();

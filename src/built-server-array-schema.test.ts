@@ -1,14 +1,12 @@
 import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
-// The reusable JSON-RPC client, rather than a hand-rolled one: it matches responses
-// by JSON-RPC id and settles every failure path, which a fresh client re-bugs.
 import { createClient } from '../scripts/mcp-harness.mjs';
 import { EMAIL_SORT_VALUES } from './jmap-email-filters.js';
 import { FAKE_API_VALUE, testEnv, assertDistIsCurrent } from './testing/built-server-spawn-helpers.js';
 import { arrayItems } from './testing/built-server-schema-helpers.js';
 
 // ---------------------------------------------------------------------------
-// 1b. The lenient array parameters advertise the string form they accept
+// The lenient array parameters advertise the string form they accept
 // ---------------------------------------------------------------------------
 //
 // This server coerces a stringified array, but a client validates the ADVERTISED schema
@@ -79,7 +77,7 @@ describe('edit_draft advertises the clearFields enum on its array elements', () 
 });
 
 // ---------------------------------------------------------------------------
-// 1b-ter. Array-side schema drift guard (#98)
+// Array-side schema drift guard (#98)
 // ---------------------------------------------------------------------------
 //
 // The array-side counterpart of the `lenient-boolean convention` in src/tool-schema-lenient-input.test.ts:

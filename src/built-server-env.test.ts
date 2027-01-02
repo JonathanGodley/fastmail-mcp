@@ -3,13 +3,11 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-// The reusable JSON-RPC client, rather than a hand-rolled one: it matches responses
-// by JSON-RPC id and settles every failure path, which a fresh client re-bugs.
 import { createClient } from '../scripts/mcp-harness.mjs';
 import { SERVER_ENTRY, FAKE_API_VALUE, freshHome, testEnv, assertDistIsCurrent } from './testing/built-server-spawn-helpers.js';
 
 // ---------------------------------------------------------------------------
-// 1b. The capability flag as the real process parses it
+// The capability flag as the real process parses it
 // ---------------------------------------------------------------------------
 //
 // FASTMAIL_ALLOW_BLOB_ATTACH opens a send capability, so its parse is a security property:
@@ -72,7 +70,7 @@ describe('FASTMAIL_ALLOW_BLOB_ATTACH is parsed strictly', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 1c. FASTMAIL_TIMEZONE refuses to start the real process (#157 amendment)
+// FASTMAIL_TIMEZONE refuses to start the real process (#157 amendment)
 // ---------------------------------------------------------------------------
 //
 // coerce.test.ts covers resolveConfiguredTimezone's throw; this proves runServer() really
@@ -186,7 +184,7 @@ describe('an unusable FASTMAIL_TIMEZONE refuses to start the built server', () =
 });
 
 // ---------------------------------------------------------------------------
-// 6. ~/.fastmail-mcp/.env, read by the real process
+// ~/.fastmail-mcp/.env, read by the real process
 // ---------------------------------------------------------------------------
 //
 // An unusable FASTMAIL_TIMEZONE in the file is the observable: the server refuses to start
