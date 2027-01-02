@@ -762,7 +762,7 @@ Four things about that line are load-bearing, each established by running it:
   `node_modules/tsdav/node_modules/debug`, and the suppression would silently stop
   applying with no other symptom.
 
-`src/built-server.test.ts` holds this down against the real library rather than a mock: it
+`src/built-server-redaction.test.ts` holds this down against the real library rather than a mock: it
 asserts the suppression on the built server, that tsdav resolves the same `debug` copy, and
 that the skip glob covers every namespace the installed build creates, beside a control case
 that keeps the suppression test from going vacuous (its comment says why it keys on the

@@ -595,7 +595,7 @@ export async function composeDraftEmail(
 
   // --- 1. Mode, and the parameters that belong to one mode -----------------
   const mode = readMode(a.mode);
-  // Read off `args?.`, NOT the `a` alias: tool-schema.test.ts's lenient-boolean guard matches
+  // Read off `args?.`, NOT the `a` alias: tool-schema-lenient-input.test.ts's lenient-boolean guard matches
   // `!!args?.asAttachment` but not `!!a.asAttachment`, so the alias would hide a future
   // bare-`!!` read of these flags from the only check that looks for one.
   const asAttachment = coerceBool(args?.asAttachment, 'asAttachment') ?? false;

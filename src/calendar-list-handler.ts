@@ -18,7 +18,7 @@ export interface CalendarListClient {
 }
 
 // `limit` arrives clamped: the clamp stays in the index-calendar-calls.ts case, where
-// tool-schema.test.ts checks it against the advertised cap.
+// tool-schema-list-params.test.ts checks it against the advertised cap.
 export async function listCalendarEventsTool(args: any, limit: number, client: CalendarListClient): Promise<ToolContent> {
   const { calendarId, startDate, endDate } = args ?? {};
   // Rejected before the read, which is every calendar in the window.

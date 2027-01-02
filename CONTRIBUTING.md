@@ -24,7 +24,7 @@ history goes in the commit message and the issue. A rule several parameters of
 one tool share is stated once in that tool, and no tool may need another tool's
 text to be used correctly; a rule several tools need is one shared constant.
 Keep each tool's `description` within 4,096 characters: Claude Code cuts it
-there when it loads tools upfront, and `built-server.test.ts` checks every tool.
+there when it loads tools upfront, and `built-server-tool-surface.test.ts` checks every tool.
 Text a caller sees (a description, an error, a result) never cites an RFC by
 number, names a stored iCalendar property, or uses capitals for emphasis;
 `no-rfc-citation.test.ts` enforces all three.
@@ -128,8 +128,8 @@ npm run typecheck:tests
 npm test
 ```
 
-`npm test` builds first (via `pretest`), because `built-server.test.ts` spawns
-`dist/index.js` and checks in a `before` hook that the build exists and is newer
+`npm test` builds first (via `pretest`), because the `built-server-*.test.ts` files
+spawn `dist/index.js` and check in a `before` hook that the build exists and is newer
 than `src/`. When that hook throws, the runner reports the suite as cancelled
 rather than failed, so a run without a build can look green.
 
@@ -154,7 +154,7 @@ sets another number.
 A run at below normal priority beside sustained normal-priority work (a
 mutation run, a build, tests started with `tsx --test` directly) gets little
 processor, and a test with a deadline can then fail on correct code: the ones
-in `test-run-limit.test.ts` and `built-server.test.ts` are the likeliest. Re-run
+in `test-run-limit.test.ts` and `built-server-*.test.ts` are the likeliest. Re-run
 with `TEST_RUN_PRIORITY=normal` in the environment to tell that from a real
 failure. `test-load.test.ts` is the exception: its inner runs test the lower
 priority, so they keep it. The whole run can also reach the ten-minute limit

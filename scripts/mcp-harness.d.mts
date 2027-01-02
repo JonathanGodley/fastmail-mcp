@@ -10,7 +10,7 @@
 //
 // It is hand-written, so it can drift: keep it in step with the exports of
 // mcp-harness.mjs. The typecheck over the test corpus is what catches drift on the
-// side that matters, since built-server.test.ts is compiled against it.
+// side that matters, since the built-server-*.test.ts files are compiled against it.
 
 /** Options for spawning the built server. */
 export interface HarnessOptions {

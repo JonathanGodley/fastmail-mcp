@@ -341,7 +341,7 @@ describe('snooze tool surface', () => {
     assert.deepEqual(documented, SNOOZE_TOOLS.map(t => t.name));
   });
 
-  // The lenient-boolean guard in src/tool-schema.test.ts scans src/index*.ts as text, so it
+  // The lenient-boolean guard in src/tool-schema-lenient-input.test.ts scans src/index*.ts as text, so it
   // never sees these tools (#54, #244).
   it('declares every coerced boolean parameter as type: [boolean, string] with the lenient wording', () => {
     const coerced: Record<string, string[]> = { list_snoozed_emails: ['raw'] };

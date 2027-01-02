@@ -43,7 +43,7 @@ export const MAILBOX_REF_FORMS =
 // `participants` says it in its own words, deliberately: its sentence carries a worked JSON
 // example of the object shape. Do not replace it with a constant for uniformity.
 //
-// Guarded by the `array-side schema drift guard` in src/built-server.test.ts, which states
+// Guarded by the `array-side schema drift guard` in src/built-server-array-schema.test.ts, which states
 // its own bounds.
 export const LENIENT_LIST_DESC =
   ' Accepts an array, or a single value, comma-separated string or JSON-encoded array as one string.';

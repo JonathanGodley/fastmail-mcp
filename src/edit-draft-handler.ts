@@ -72,7 +72,7 @@ export async function editDraft(
   // false, which stores the body exactly as written rather than rewriting it unasked.
   //
   // READ OFF `args?.` RATHER THAN THE `a` ALIAS, and leave it that way. The lenient-boolean
-  // guard in tool-schema.test.ts matches `!!expandSignature` and `!!args?.expandSignature`
+  // guard in tool-schema-lenient-input.test.ts matches `!!expandSignature` and `!!args?.expandSignature`
   // but not `!!a.expandSignature`, so tidying this back to the alias would put any future
   // bare-`!!` read of it outside the only check that looks for one.
   const expandSignature = coerceBool(args?.expandSignature, 'expandSignature') === true;

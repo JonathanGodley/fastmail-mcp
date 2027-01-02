@@ -81,8 +81,13 @@ export const isMutable = (file) => file.startsWith('src/') && file.endsWith('.ts
 
 export const MUTATE_ALL = ['src/**/*.ts', '!src/index.ts', '!src/index-*.ts', '!src/**/*.test.ts', '!src/testing/**'];
 
+// An entry src/<name>.test.ts also excludes src/<name>-*.test.ts, so a file split into pieces
+// named for it stays excluded whole.
+export const excludedBy = (entry, file) => file === entry
+  || (file.startsWith(`${entry.slice(0, -'.test.ts'.length)}-`) && file.endsWith('.test.ts'));
+
 export const testFiles = (srcNames) => srcNames.filter((n) => n.endsWith('.test.ts'))
-  .map((n) => `src/${n}`).filter((f) => !EXCLUDED_TESTS.includes(f)).sort();
+  .map((n) => `src/${n}`).filter((f) => !EXCLUDED_TESTS.some((e) => excludedBy(e, f))).sort();
 
 /** `git diff -U0` output -> Stryker mutate ranges (`src/x.ts:5-7`) for the mutable files. */
 export function diffToRanges(diff) {

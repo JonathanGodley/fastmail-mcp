@@ -8,13 +8,13 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync,
+  copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  EXCLUDED_TESTS, MUTATE_ALL, TEST_HEAP_MB, diffToRanges, isMutable, parseArgs, partition, pruneIncremental, reportOutputs, testFiles,
+  EXCLUDED_TESTS, MUTATE_ALL, TEST_HEAP_MB, diffToRanges, excludedBy, isMutable, parseArgs, partition, pruneIncremental, reportOutputs, testFiles,
   workerCount,
 } from '../scripts/mutation-test.mjs';
 
@@ -158,18 +158,28 @@ test('MUTATE_ALL excludes the same files isMutable does', () => {
   assert.deepEqual(MUTATE_ALL, ['src/**/*.ts', '!src/index.ts', '!src/index-*.ts', '!src/**/*.test.ts', '!src/testing/**']);
 });
 
-test('testFiles keeps every src test except the ten excluded ones, sorted', () => {
-  const names = ['b.test.ts', 'a.test.ts', 'a.ts', 'index-env.test.ts', 'built-server.test.ts', 'payload-sizes.test.ts', 'testing'];
-  assert.deepEqual(testFiles(names), ['src/a.test.ts', 'src/b.test.ts']);
+test('testFiles keeps every src test except the ten excluded ones and the pieces split from them, sorted', () => {
+  const names = [
+    'b.test.ts', 'a.test.ts', 'a.ts', 'index-env.test.ts', 'built-server.test.ts', 'payload-sizes.test.ts', 'testing',
+    'tool-schema-lenient-input.test.ts', 'built-server-env.test.ts', 'tool-schema-x.ts',
+    'tool-schemas.test.ts', 'built-serverx.test.ts', 'x-tool-schema.test.ts',
+  ];
+  assert.deepEqual(testFiles(names), [
+    'src/a.test.ts', 'src/b.test.ts', 'src/built-serverx.test.ts', 'src/tool-schemas.test.ts', 'src/x-tool-schema.test.ts',
+  ]);
   assert.ok(EXCLUDED_TESTS.includes('src/no-rfc-citation.test.ts'), 'no-rfc-citation.test.ts reads src/ as text');
   assert.equal(EXCLUDED_TESTS.length, 10);
 });
 
-test('every excluded test file exists, so a rename cannot silently re-include it', () => {
-  for (const f of EXCLUDED_TESTS) assert.ok(existsSync(join(REPO, f)), f);
+test('every excluded entry matches a test file, so a rename cannot silently re-include it', () => {
+  const files = readdirSync(join(REPO, 'src')).map((n) => `src/${n}`);
   const real = testFiles(readdirSync(join(REPO, 'src')));
   assert.ok(real.length > 20, `only ${real.length} test files selected`);
-  for (const f of EXCLUDED_TESTS) assert.ok(!real.includes(f), f);
+  for (const entry of EXCLUDED_TESTS) {
+    const matched = files.filter((f) => excludedBy(entry, f));
+    assert.ok(matched.length > 0, `${entry} matches no file`);
+    for (const f of matched) assert.ok(!real.includes(f), f);
+  }
 });
 
 test('diffToRanges turns zero-context hunks into mutate ranges for mutable files only', () => {
