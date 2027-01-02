@@ -1,6 +1,7 @@
-// The mailbox tools' orchestration, exercised through an injected client. The CallTool
-// switch has no harness, so this is what keeps the path column, the parent narrowing, the
-// raw branch and the no-path note covered by `npm test` rather than only by a live run.
+// The mailbox tools' orchestration, exercised through an injected client. The cases in
+// index-mailbox-calls.ts have no harness, so this is what keeps the path column, the
+// parent narrowing, the raw branch and the no-path note covered by `npm test` rather than only by
+// a live run.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';

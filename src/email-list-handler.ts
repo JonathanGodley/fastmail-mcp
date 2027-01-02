@@ -20,8 +20,8 @@ export interface EmailListClient {
 // In both handlers: every flag goes through coerceBool, not !!, because a lenient client's
 // stringified "false" is truthy (#54). `fields` and `position` are validated before the
 // query, so a bad value costs no round trip. `limit` arrives clamped: the clamp stays in the
-// CallTool case, where tool-schema.test.ts checks it against the advertised cap. The
-// exclusion note rides after the JSON on both raw and simplified, so the JSON block stays
+// index-email-list-calls.ts case, where tool-schema.test.ts checks it against the advertised
+// cap. The exclusion note rides after the JSON on both raw and simplified, so the JSON block stays
 // parseable.
 
 // The trim and case-fold are a backstop for a client that skips the schema's enum, and are not

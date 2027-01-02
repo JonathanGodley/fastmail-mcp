@@ -111,9 +111,9 @@ function readIndexLines(): { lines: string[]; site: (i: number) => string } {
   return { lines: all.map((l) => l.text), site: (i) => all[i].site };
 }
 
-// The lines inside the tool arrays, in the order TOOL_GROUPS in src/index.ts joins the arrays
-// into TOOLS.
-function readToolLines(): string[] {
+// The groups TOOL_GROUPS in src/index.ts joins into TOOLS, in that order: the function paired with
+// each tool array, and the lines inside the array.
+function readToolGroups(): { call: string; lines: string[] }[] {
   const { lines } = readIndexLines();
   const literal = (opening: string): string[] => {
     const start = lines.findIndex((l) => l.trim() === opening);
@@ -122,12 +122,63 @@ function readToolLines(): string[] {
     assert.notEqual(end, -1, `could not find the end of the \`${opening}\` literal in src/index*.ts`);
     return lines.slice(start + 1, end);
   };
-  return literal('const TOOL_GROUPS = [').flatMap((entry) => {
-    const group = /^\s*\{ tools: ([A-Z_]+), call: \w+ \},$/.exec(entry);
+  return literal('const TOOL_GROUPS = [').map((entry) => {
+    const group = /^\s*\{ tools: ([A-Z_]+), call: (\w+) \},$/.exec(entry);
     assert.ok(group, `cannot read the tool array named in TOOL_GROUPS at: ${entry.trim()}`);
-    return literal(`export const ${group[1]} = [`);
+    return { call: group[2], lines: literal(`export const ${group[1]} = [`) };
   });
 }
+
+function readToolLines(): string[] {
+  return readToolGroups().flatMap((group) => group.lines);
+}
+
+// Every handler function has the same type, so the compiler accepts any pairing in TOOL_GROUPS; a
+// tool paired with a function that has no case for it is listed, and answers "Unknown tool".
+describe('every listed tool is answered by the function its group names', () => {
+  const caseNames = (lines: string[]) => lines.flatMap((l) => /^\s*case '([^']+)':/.exec(l)?.[1] ?? []);
+
+  it('has a case for each tool in the function paired with its array, and no case for any other tool', () => {
+    const toolsByModule = new Map<string, string[]>();
+    const missing: string[] = [];
+    for (const { call, lines } of readToolGroups()) {
+      const importLine = new RegExp(`^import \\{ ${call} \\} from '\\./([\\w-]+)\\.js';$`);
+      const module = readLines('index.ts').flatMap((l) => importLine.exec(l)?.[1] ?? [])[0];
+      assert.ok(module, `could not find the import of ${call} in src/index.ts`);
+      const file = `${module}.ts`;
+      const source = readLines(file);
+      const start = source.findIndex((l) => l.startsWith(`export async function ${call}(`));
+      assert.notEqual(start, -1, `could not find ${call} in src/${file}`);
+      const cases = caseNames(source.slice(start, source.indexOf('}', start)));
+      const tools = lines.flatMap((l) => /^ {8}name: '([a-z][a-z0-9_]*)',$/.exec(l)?.[1] ?? []);
+      missing.push(...tools.filter((tool) => !cases.includes(tool)).map((tool) => `${tool} (${call})`));
+      toolsByModule.set(file, [...(toolsByModule.get(file) ?? []), ...tools]);
+    }
+    assert.deepEqual(missing, [], 'these tools are listed, but the function their group names has no case for them');
+
+    const callsModules = INDEX_FILES.filter((f) => /-calls\.ts$/.test(f));
+    assert.deepEqual(
+      callsModules.sort(),
+      [...toolsByModule.keys()].sort(),
+      'the index-*-calls.ts modules scanned are not the modules TOOL_GROUPS takes its functions from',
+    );
+    const extra = callsModules.flatMap((file) => caseNames(readLines(file))
+      .filter((tool) => !toolsByModule.get(file)!.includes(tool)).map((tool) => `${tool} (src/${file})`));
+    assert.deepEqual(extra, [], 'these cases are for tools that no group paired with their module lists');
+  });
+
+  it('has a case in index.ts for each snooze tool, and for no other', () => {
+    assert.deepEqual(caseNames(readLines('index.ts')).sort(), SNOOZE_TOOLS.map((t) => t.name).sort());
+  });
+
+  // The checks in this file read the tools through TOOL_GROUPS, so one added past it goes unchecked.
+  it('joins the groups into TOOLS and adds nothing to them', () => {
+    assert.deepEqual(
+      readLines('index.ts').filter((l) => l.startsWith('const TOOLS =')),
+      ['const TOOLS = TOOL_GROUPS.flatMap(group => group.tools);'],
+    );
+  });
+});
 
 // Collect the boolean parameters by scanning every line of src/index*.ts as text (not by
 // parsing the tool arrays), matching the declaration line exactly (leading whitespace,
@@ -784,7 +835,7 @@ describe('the limit bound is owned by the handlers', () => {
   }
 });
 
-// Handler wiring in the untested CallTool cases. archive_email's contract says `notFound`
+// Handler wiring in the untested index-*-calls.ts cases. archive_email's contract says `notFound`
 // means the server did not know the id; the LENIENT coerceStringArray maps every element
 // through String(), so `emailIds: [null]` would reach Email/get as the literal id "null" and
 // come back in that bucket, reporting a message the caller never asked about.
@@ -1479,7 +1530,7 @@ describe('label tools take mailboxes, not mailboxIds (#91)', () => {
     const labelTools = ['add_labels', 'remove_labels', 'bulk_add_labels', 'bulk_remove_labels'];
     for (const tool of labelTools) {
       const body = bodies.get(tool);
-      assert.ok(body, `${tool} has no case body in the CallTool switch - the handler scan has drifted`);
+      assert.ok(body, `${tool} has no case body in src/index*.ts - the handler scan has drifted`);
       assert.ok(
         body.some((l) => l.includes('(args as any).mailboxes')),
         `${tool}'s handler never reads (args as any).mailboxes - the schema may advertise ` +
@@ -1509,7 +1560,7 @@ describe('get_recent_emails is gone (#92)', () => {
 });
 
 // The handler half of the transparency wiring (#194). built-server.test.ts proves the
-// parameter is ADVERTISED; this proves the CallTool switch reads it and hands it on. A
+// parameter is ADVERTISED; this proves each tool's case reads it and hands it on. A
 // schema with no handler silently ignores a value the caller sent, and the caldav-client
 // tests, which call the client directly, cannot see that.
 describe('the calendar write handlers read transparency and pass it on (#194)', () => {
@@ -1519,7 +1570,7 @@ describe('the calendar write handlers read transparency and pass it on (#194)', 
     const bodies = collectCaseBodies();
     for (const tool of CALENDAR_WRITE_TOOLS) {
       const body = bodies.get(tool);
-      assert.ok(body, `${tool} has no case body in the CallTool switch - the handler scan has drifted`);
+      assert.ok(body, `${tool} has no case body in src/index*.ts - the handler scan has drifted`);
       const destructure = body.find((l) => l.includes('} = args as any;'));
       assert.ok(destructure, `${tool}'s handler no longer destructures args - the handler scan has drifted`);
       assert.ok(
@@ -1542,7 +1593,7 @@ describe('the calendar write handlers read transparency and pass it on (#194)', 
       assert.ok(
         forwarding.length > 0,
         `${tool}'s handler destructures transparency but never passes it on: the value reaches ` +
-          'the switch and stops there',
+          'the case and stops there',
       );
     }
   });
