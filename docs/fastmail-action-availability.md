@@ -470,6 +470,16 @@ in the series' zone and ends in Tokyo stopped the switch: the app said it saved,
 one of the two all-day runs an edited occurrence that differed from the series in nothing was no longer
 stored afterwards.
 
+The switch was saved where it put an edited occurrence on the moment of one of the series' own
+(2027-01-02, one run). A series at 13:00 in Sydney from 1 February 2017, with
+`RRULE:FREQ=MONTHLY;BYMONTHDAY=1,3;COUNT=6`, held one edited occurrence, that of 3 February, starting at
+`20170301T130000Z`. Afterwards the series' start and that `RECURRENCE-ID` had no zone, the rule and the
+edited start were unchanged, and `SEQUENCE` was up by one on both blocks. The app's month view showed
+both in March, as before the save: the series' own at 13:00 on the 1st and the edited one at midnight on
+the 2nd. April was not looked at. The calendar server places
+a clock with no zone as UTC, and its expansion gave five: at `20170301T130000Z` the edited one alone.
+`list_calendar_events` listed those five.
+
 The end of the rule:
 
 | Change | `UNTIL` |

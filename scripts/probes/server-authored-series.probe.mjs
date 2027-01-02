@@ -39,6 +39,8 @@
 //           the later clock of a skipped hour (#348).
 //   seed328e Nothing by itself: leaves one more, whose edited occurrence is named by the later clock of a skipped hour
 //           and starts at the same clock in another zone (#348).
+//   seed328f Nothing by itself: leaves one more, a series whose rule is outside the web app's menu, with an edited
+//           occurrence that starts in UTC at the clock a later occurrence of the series has (#328).
 //   seed343 Nothing by itself: leaves two more, each a series in Sydney's zone whose edited occurrence has a
 //           RECURRENCE-ID with no zone (#343).
 //   seed343b Nothing by itself: leaves five more of that shape, one for each change to make in the web app: a delete
@@ -71,7 +73,7 @@
 //   guests i-know-this-sends-mail [calendarName], and the same for guests2, answers and received
 //   reset i-know-this-sends-mail, which needs no calendar: it makes its own and deletes it
 //   utc i-know-this-sends-mail <calendarName>, which has no default, and the same for seed343b
-//   seed328 <calendarName>, which has no default either, and the same for seed328b, seed328c, seed328d, seed328e, seed343 and float328
+//   seed328 <calendarName>, which has no default either, and the same for seed328b, seed328c, seed328d, seed328e, seed328f, seed343 and float328
 //   guests2 i-know-this-sends-mail <calendarName> swap, which exchanges how its two guests are stored
 //   dump <calendarName> <fromISO> <toISO>
 //   read <from> <to> <calendarName>, two dates (YYYY-MM-DD), both included, and a name with no default
@@ -132,7 +134,7 @@ import { createClient } from '../mcp-harness.mjs';
 const SCRIPT = 'python scripts/probes/run-probe.py server-authored-series.probe.mjs';
 const USERNAME = process.env.FASTMAIL_CALDAV_USERNAME;
 const PASSWORD = process.env.FASTMAIL_CALDAV_PASSWORD;
-const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'seed328', 'seed328b', 'seed328c', 'seed328d', 'seed328e', 'seed343', 'seed343b', 'float328', 'invite', 'invite3', 'received', 'dump', 'read', 'retitle', 'cleanup', 'mail'];
+const MODES = ['create', 'tool', 'app', 'raw', 'raw2', 'raw3', 'raw4', 'raw5', 'raw6', 'raw7', 'raw8', 'raw9', 'split', 'delete1', 'guests', 'guests2', 'answers', 'reset', 'utc', 'seed328', 'seed328b', 'seed328c', 'seed328d', 'seed328e', 'seed328f', 'seed343', 'seed343b', 'float328', 'invite', 'invite3', 'received', 'dump', 'read', 'retitle', 'cleanup', 'mail'];
 const MAILING_MODES = ['guests', 'guests2', 'answers', 'reset', 'utc', 'seed343b', 'received', 'retitle'];
 const MAIL_CONFIRMATION = 'i-know-this-sends-mail';
 const RETITLE_SUFFIX = ' (retitle probe)';
@@ -152,7 +154,7 @@ if (!MODES.includes(MODE)) {
   console.error(`      ${SCRIPT} <utc|seed343b> ${MAIL_CONFIRMATION} <calendarName>`);
   console.error(`      ${SCRIPT} retitle ${MAIL_CONFIRMATION} <YYYY-MM-DD> <calendarName> [title]`);
   console.error(`      ${SCRIPT} guests2 ${MAIL_CONFIRMATION} <calendarName> swap`);
-  console.error(`      ${SCRIPT} <seed328|seed328b|seed328c|seed328d|seed328e|seed343|float328> <calendarName>`);
+  console.error(`      ${SCRIPT} <seed328|seed328b|seed328c|seed328d|seed328e|seed328f|seed343|float328> <calendarName>`);
   console.error(`      ${SCRIPT} dump <calendarName> <fromISO> <toISO>`);
   console.error(`      ${SCRIPT} read <from> <to> <calendarName>`);
   console.error(`      ${SCRIPT} mail <sinceISO> [titlePrefix]`);
@@ -195,7 +197,7 @@ if (['utc', 'seed343b'].includes(MODE) && !process.argv[4]) {
   console.error(`      ${SCRIPT} ${MODE} ${MAIL_CONFIRMATION} <calendarName>`);
   process.exit(1);
 }
-if (['seed328', 'seed328b', 'seed328c', 'seed328d', 'seed328e', 'seed343', 'float328'].includes(MODE) && !process.argv[3]) {
+if (['seed328', 'seed328b', 'seed328c', 'seed328d', 'seed328e', 'seed328f', 'seed343', 'float328'].includes(MODE) && !process.argv[3]) {
   console.error(`FAIL  ${MODE} needs the name of a calendar this probe made, since it leaves its records there. Nothing was requested. To run it:`);
   console.error(`      ${SCRIPT} ${MODE} <calendarName>`);
   process.exit(1);
@@ -704,7 +706,7 @@ async function runFixture(client, calendarUrl, fixture, configuredZone) {
 // Neither prints an id, an href or an etag; `dump`, below, prints ids. Every raw write but those of
 // `guests2`, `answers`, `reset` and `utc` goes through `writeRaw`, which refuses a URL outside a minted collection and turns
 // scheduling off. The raw records are the probe's own and, but for the invitations and those of `utc`,
-// `seed328`, `seed328b`, `seed328c`, `seed328d`, `seed328e`, `seed343`, `seed343b` and `float328`, go at the end of the phase, so each other phase can be run again; `tool` and `app` then take the next occurrence that has
+// `seed328`, `seed328b`, `seed328c`, `seed328d`, `seed328e`, `seed328f`, `seed343`, `seed343b` and `float328`, go at the end of the phase, so each other phase can be run again; `tool` and `app` then take the next occurrence that has
 // not been edited.
 
 const measured = (label, value) => console.log(`MEASURED ${label}: ${value}`);
@@ -1360,7 +1362,7 @@ const DEFAULTS_FLAG = 'X-JMAP-USEDEFAULTALERTS;VALUE=BOOLEAN:TRUE';
 
 async function writeRaw(method, url, body, headers = {}) {
   if (!isMinted(new URL('.', url).href)) throw new Error('refusing a write outside a collection this probe minted');
-  if ((SENDS_MAIL || ['raw9', 'seed328', 'seed328b', 'seed328c', 'seed328d', 'seed328e', 'seed343', 'float328'].includes(MODE)) && body !== undefined) guardPeople(body);
+  if ((SENDS_MAIL || ['raw9', 'seed328', 'seed328b', 'seed328c', 'seed328d', 'seed328e', 'seed328f', 'seed343', 'float328'].includes(MODE)) && body !== undefined) guardPeople(body);
   return dav(method, url, {
     body, headers: { ...(body === undefined ? {} : { 'Content-Type': 'text/calendar; charset=utf-8' }), ...headers, 'Scheduling-Enabled': 'F', 'Schedule-Reply': 'F' },
   });
@@ -3538,7 +3540,7 @@ async function runUtc(calendarUrl) {
   }
 }
 
-// --- seed328 to seed328e, seed343 and seed343b: records left for a person to change in the web app, most by a switch to floating time, which cannot make most of them.
+// --- seed328 to seed328f, seed343 and seed343b: records left for a person to change in the web app, most by a switch to floating time, which cannot make most of them.
 
 const UNLISTED_ZONE = 'Probe/Unlisted';
 const fixedZone = (tzid, offset) => definitionOf(tzid, ['DTSTART:19700101T000000', `TZOFFSETFROM:${offset}`, `TZOFFSETTO:${offset}`]);
@@ -3637,6 +3639,15 @@ const SEEDS_328E = [
   ['latertokyo', [...RAW_ZONE_DEFINITION, ...fixedZone('Asia/Tokyo', '+0900')], [
     [inSydney('DTSTART', '20160930T023000'), inSydney('DTEND', '20160930T030000'), 'RRULE:FREQ=DAILY;COUNT=6'],
     [inSydney('RECURRENCE-ID', '20161002T033000'), inTokyo('DTSTART', '20161002T033000'), inTokyo('DTEND', '20161002T043000')],
+  ]],
+].map(toSeed);
+
+const SEEDS_328F = [
+  // The rule gives 13:00 on 1 March. Once the series is on floating time, which the calendar server places as
+  // UTC, the edited occurrence starts at that occurrence's moment.
+  ['offmenukept', RAW_ZONE_DEFINITION, [
+    [...seedHour(inSydney, '20170201', '13'), 'RRULE:FREQ=MONTHLY;BYMONTHDAY=1,3;COUNT=6'],
+    seedEdited(inSydney, '20170203', '13', seedHour(inUtc, '20170301', '13')),
   ]],
 ].map(toSeed);
 
@@ -4325,6 +4336,7 @@ async function runWrites() {
   if (MODE === 'seed328c') return runSeeds(calendarUrl, SEEDS_328C);
   if (MODE === 'seed328d') return runSeeds(calendarUrl, SEEDS_328D);
   if (MODE === 'seed328e') return runSeeds(calendarUrl, SEEDS_328E);
+  if (MODE === 'seed328f') return runSeeds(calendarUrl, SEEDS_328F);
   if (MODE === 'seed343') return runSeeds(calendarUrl, SEEDS_343);
   if (MODE === 'seed343b') return runSeeds343b(calendarUrl);
   if (MODE === 'dump') return runDump(calendarUrl);
