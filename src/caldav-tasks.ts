@@ -21,8 +21,6 @@ export type TasksClient = Pick<CalendarClientMembers,
   'listCalendarHome' | 'serverUrl' | 'discoverTaskLists' | 'getClient' | 'queryTasks' | 'taskAtUrl'
 >;
 
-// ---- Task lists and tasks (#197) ----
-
 /**
  * The task lists, and every collection beside them. Asked for on every call and never kept, nor
  * read from the event tools' list: that lasts until restart, and another client can add a task

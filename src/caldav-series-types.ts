@@ -122,8 +122,6 @@ export interface DroppedParts {
   firstWas?: 'deleted' | 'edited' | 'unknown';
 }
 
-// ---- an occurrence and every later one (#146) ----
-
 /** Where a series that was cut short ends: after so many occurrences, deleted ones counted, or at a time as a read shows it. */
 export type SeriesEnd = { count: number } | { until: string };
 
@@ -168,8 +166,6 @@ export interface ReminderOutcome {
   keptTimed?: number;
   keptOwn?: number;
 }
-
-// ---- the guests of a repeating event (#146) ----
 
 /** What a call on a repeating event asks of its guests, with what the record's people are judged by. */
 export interface SeriesPeopleRequest {

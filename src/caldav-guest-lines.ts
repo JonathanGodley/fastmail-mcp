@@ -4,9 +4,10 @@ import { guestsOn } from './caldav-scheduling.js';
 import { withItsDates } from './caldav-series-length.js';
 import type { SeriesPeopleRequest } from './caldav-series-types.js';
 import type { Participant } from './caldav-types.js';
-import { calendarAddressKey, paramName, paramValue, parseAttendee, quoteParamValue, withParams } from './ical-attendees.js';
+import { calendarAddressKey, paramName, paramValue, parseAttendee, withParams } from './ical-attendees.js';
 import { splitPropertyLine } from './ical-line.js';
 import { asciiLower, mapICalProperties, parseAllICalProperties } from './ical-properties.js';
+import { quoteParamValue } from './ical-text.js';
 
 /**
  * The line of a guest new to an event, as the web app stores one (docs/fastmail-action-availability.md,

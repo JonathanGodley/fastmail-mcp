@@ -13,7 +13,7 @@ import type { RuledSeries } from './caldav-occurrence-series.js';
 import { SeriesWriteError } from './caldav-record-write.js';
 import { organisedBlocks } from './caldav-scheduling.js';
 import { recordAsHeld } from './caldav-series-clock.js';
-import { asNewSeries, cutSeries, datesOnBoth, newEventUid, toldChange, toldOfFirst } from './caldav-series-cut.js';
+import { asNewSeries, cutSeries, datesOnBoth, toldChange, toldOfFirst } from './caldav-series-cut.js';
 import { refuseUnreadableLength, unreadableSide } from './caldav-series-length.js';
 import { mayHaveMailed, seriesDeleteMail, seriesHeaders } from './caldav-series-people.js';
 import { planWholeSeries } from './caldav-series-plan.js';
@@ -22,7 +22,7 @@ import type { AskedOfSeries, FromOccurrence, WholeSeriesRequest } from './caldav
 import { wholeRecord } from './caldav-stored-state.js';
 import type { BrokenCollections } from './caldav-types.js';
 import { ownUid } from './caldav-uid-matches.js';
-import { newRecordAddress } from './caldav-urls.js';
+import { newEventUid, newRecordAddress } from './caldav-urls.js';
 import type { DeleteCalendarEventResult, UpdateCalendarEventResult, UpdateEventFields } from './caldav-write-results.js';
 import { echoCallerText, InvalidInputError, resolveUsableTimezone } from './coerce.js';
 import { getDefaultTimezone } from './email-formatter.js';

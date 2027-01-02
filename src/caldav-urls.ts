@@ -67,6 +67,8 @@ export function newRecordAddress(collectionUrl: string, filename: string, base?:
   return { home, url: new URL(filename, new URL(home, base)).href };
 }
 
+export const newEventUid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}@fastmail-mcp`;
+
 /**
  * The base a relative CalDAV url is resolved against for the confinement test below. NEVER a
  * request target: it puts both sides on one origin, and makes a bare `meeting.ics` resolve

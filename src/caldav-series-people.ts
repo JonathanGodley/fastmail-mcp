@@ -14,8 +14,6 @@ import { foldICalLine } from './ical-fold.js';
 import { splitPropertyLine } from './ical-line.js';
 import { detectLineEnding, hasICalProperty, parseAllICalProperties, removeAllICalProperties, replaceICalProperty } from './ical-properties.js';
 
-// ---- a whole series (#146) ----
-
 /** A write to a series, or one that makes an event into one, as its people gate names it. */
 export type SeriesWrite = 'occurrence' | 'delete-occurrence' | 'series' | 'end-repeat' | 'repeat' | 'delete' | 'update-from' | 'delete-from';
 

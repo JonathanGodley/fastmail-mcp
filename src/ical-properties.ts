@@ -195,7 +195,7 @@ export function removeAllICalProperties(icalData: string, key: string): string {
   return lines.join(lineEnding);
 }
 
-// ---- answering an invitation (#198), the rest of which is in ical-attendees.ts and caldav-respond.ts ----
+// ---- answering an invitation (#198), the rest of which is in ical-attendees.ts, caldav-invitation.ts and caldav-respond.ts ----
 
 /** A VEVENT-level property as stored: its unfolded text, and the span of its physical lines. */
 export interface StoredProperty {

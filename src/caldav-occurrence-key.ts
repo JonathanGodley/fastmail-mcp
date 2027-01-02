@@ -7,8 +7,6 @@ import { findValueBoundary } from './ical-line.js';
 import { parseAllICalProperties } from './ical-properties.js';
 import { storedParamFault } from './ical-zone-params.js';
 
-// ---- one occurrence of a series (#146) ----
-
 /** Which occurrence a value names: a date for an all-day series, else an instant. */
 export type OccurrenceKey = { kind: 'date'; date: string } | { kind: 'instant'; ms: number };
 

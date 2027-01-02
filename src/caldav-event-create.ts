@@ -9,17 +9,16 @@ import { newGuestLine } from './caldav-guest-lines.js';
 import { planNewTimes } from './caldav-new-times.js';
 import { SUPPRESS_SCHEDULING } from './caldav-notify.js';
 import { assertLoginIn, invitedGuests } from './caldav-scheduling.js';
-import { newEventUid } from './caldav-series-cut.js';
 import { normalizeTransparency, transpLine } from './caldav-transparency.js';
 import { resolveDisplayName } from './caldav-types.js';
-import { newRecordAddress } from './caldav-urls.js';
+import { newEventUid, newRecordAddress } from './caldav-urls.js';
 import type { CreateCalendarEventResult, SchedulingOutcome } from './caldav-write-results.js';
 import { coerceReminders, newEventReminders, reminderLines } from './calendar-reminders.js';
 import { coerceBool } from './coerce.js';
-import { quoteParamValue, validateAttendeeEmail, validateOrganizerUsername } from './ical-attendees.js';
+import { validateAttendeeEmail, validateOrganizerUsername } from './ical-attendees.js';
 import { foldICalLine } from './ical-fold.js';
 import { coerceRecurrenceRule } from './ical-recurrence-rule.js';
-import { assertTextType, escapeICalText, requireNonEmptyText } from './ical-text.js';
+import { assertTextType, escapeICalText, quoteParamValue, requireNonEmptyText } from './ical-text.js';
 
 export type EventCreateClient = Pick<CalendarClientMembers,
   'config' | 'getClient' | 'discoverCalendars' | 'schedulingAddresses' | 'serverUrl' | 'sendEventWrite'

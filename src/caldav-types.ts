@@ -241,8 +241,6 @@ export interface CalendarEventCopy {
   url: string;
 }
 
-// ---- write-side time zone result (#157) ----
-//
 // What create/update actually put on the wire for `start`/`end`, computed from the WRITTEN
 // line, never the caller's input, so a stored or defaulted zone is reported truthfully.
 export interface CalendarZoneWriteInfo {

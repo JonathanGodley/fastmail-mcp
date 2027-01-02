@@ -22,8 +22,6 @@ import { refuseFoldedComponentMarkers } from './ical-content-lines.js';
 import { splitPropertyLine } from './ical-line.js';
 import { asciiLower, detectLineEnding, parseAllICalProperties, parseICalValue, replaceICalProperty } from './ical-properties.js';
 
-// ---- a repeating invitation (#146) ----
-
 export const OWN_COPY_OUTCOME: SchedulingOutcome = { notify: false, source: 'default', reason: 'own-copy', role: 'received' };
 
 /** Whether every block of a record names the one organizer, whose keys all its ORGANIZER lines gave are `organizers`; a line outside the blocks can name it as well. */

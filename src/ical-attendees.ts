@@ -4,7 +4,6 @@ import { foldICalLine } from './ical-fold.js';
 import { findValueBoundary, splitPropertyLine } from './ical-line.js';
 import { asciiLower, veventProperties } from './ical-properties.js';
 import type { StoredProperty } from './ical-properties.js';
-import { UNSAFE_ICAL_CHARS } from './ical-text.js';
 
 /**
  * Parse a raw ATTENDEE or ORGANIZER line into a Participant.
@@ -220,19 +219,4 @@ export function validateOrganizerUsername(username: string, use: 'the organizer\
     const detail = e instanceof Error ? e.message : String(e);
     throw new Error(`The configured CalDAV username is not usable as ${use}. ${detail}`);
   }
-}
-
-/**
- * Quote a CN parameter value per RFC 5545 §3.2: DQUOTE quoting, not backslash escaping.
- * RFC 5545 cannot escape a DQUOTE inside one, so it becomes a single quote, as Python
- * icalendar and Outlook do (RFC 6868 caret encoding is poorly adopted).
- */
-export function quoteParamValue(value: string): string {
-  let cleaned = value.replace(/[\r\n]+/g, ' ');
-  cleaned = cleaned.replace(UNSAFE_ICAL_CHARS, '');
-  cleaned = cleaned.replace(/"/g, "'");
-  if (/[,;:]/.test(cleaned) || value.includes('"')) {
-    return `"${cleaned}"`;
-  }
-  return cleaned;
 }

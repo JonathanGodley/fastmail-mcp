@@ -27,7 +27,7 @@ import { classifyWrittenSide } from './caldav-write-text.js';
 import { coerceReminders } from './calendar-reminders.js';
 import { coerceBool, echoCallerText, InvalidInputError, resolveUsableTimezone } from './coerce.js';
 import { getDefaultTimezone } from './email-formatter.js';
-import { calendarAddressKey, paramName, quoteParamValue, validateAttendeeEmail, validateOrganizerUsername } from './ical-attendees.js';
+import { calendarAddressKey, paramName, validateAttendeeEmail, validateOrganizerUsername } from './ical-attendees.js';
 import { calendarObjectTitle, editVEvents, extractVEvent, extractVEventBlocks, insertBeforeEndVEvent, isRecurringSeriesResource, normalizeMasterVEventFirst, walkICalComponents } from './ical-components.js';
 import { icalContentLines } from './ical-content-lines.js';
 import { foldICalLine } from './ical-fold.js';
@@ -35,6 +35,7 @@ import { splitPropertyLine } from './ical-line.js';
 import { icalProperties, parseAllICalProperties, parseICalValue, removeAllICalProperties, replaceICalProperty } from './ical-properties.js';
 import { coerceRecurrenceRule, recurrenceRuleLine } from './ical-recurrence-rule.js';
 import { raisedSequence, withSequence } from './ical-revision.js';
+import { quoteParamValue } from './ical-text.js';
 import { regenerateVTimezones, removeOrphanedVTimezones } from './ical-vtimezone.js';
 
 export type EventUpdateClient = Pick<CalendarClientMembers,

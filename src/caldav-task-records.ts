@@ -12,8 +12,6 @@ import { CALDAV_URL_MATCH_BASE, resolveEventUrlTargets } from './caldav-urls.js'
 import { echoCallerText, InvalidInputError } from './coerce.js';
 import { countBlocks } from './task-record.js';
 
-// ---- Task lists and tasks as the server holds them (#197) ----
-//
 // What a stored task means is decided in task-record.ts. Every message here speaks of tasks: the
 // event tools' own refusals name calendarId, eventId and list_calendar_events.
 

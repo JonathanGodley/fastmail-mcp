@@ -15,7 +15,7 @@ export type CalendarQueryFilters = NonNullable<Parameters<DAVClient['fetchCalend
 
 /**
  * Which hrefs a calendar-object fetch will request. Passed by EVERY `fetchCalendarObjects`
- * call in this file, so that no read reaches a record another read reports as absent (#191).
+ * call under `src/`, so that no read reaches a record another read reports as absent (#191).
  *
  * Replaces tsdav's default `url.includes('.ics')`, which judges KIND by NAME and so cannot reach
  * a `.ICS` or extensionless resource. The VEVENT comp-filter keeps other resources out of a

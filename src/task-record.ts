@@ -14,13 +14,12 @@ import {
   isUsableTimezone, resolveCalendarInstantMs, validateCallerTimezone, validateClearFields, zoneOffsetMsAt,
 } from './coerce.js';
 import { describeDateProperty, skippedClock } from './caldav-date-frames.js';
-import { quoteParamValue } from './ical-attendees.js';
 import { componentMarker } from './ical-content-lines.js';
 import { formatICalDate, formatWallClockIso, icalUtc, isStoredTime, plainClockIn, validateAndFormatICalDate } from './ical-dates.js';
 import { detectLineEnding, icalProperties } from './ical-properties.js';
 import { coerceRecurrenceRule, parseRecurrenceRule, recurrenceRuleLine } from './ical-recurrence-rule.js';
 import { raisedSequence } from './ical-revision.js';
-import { assertTextType, escapeICalText, requireNonEmptyText, unescapeICalText } from './ical-text.js';
+import { assertTextType, escapeICalText, quoteParamValue, requireNonEmptyText, unescapeICalText } from './ical-text.js';
 import { regenerateVTimezones, removeOrphanedVTimezones, stripVTimezoneBlockFor } from './ical-vtimezone.js';
 import type { CalendarRecurrenceRule } from './caldav-types.js';
 import { foldICalLine } from './ical-fold.js';

@@ -2,9 +2,9 @@
 // task-record.ts, and the server is spoken to in caldav-tasks.ts.
 
 import { InvalidInputError, coerceBool, coercePosition, describeUntrusted, resolveUsableTimezone, toolJson } from './coerce.js';
-import { newEventUid } from './caldav-series-cut.js';
 import type { CalDAVCalendarClient } from './caldav-client.js';
 import type { TaskRecord } from './caldav-task-records.js';
+import { newEventUid } from './caldav-urls.js';
 import type { ToolContent } from './contacts-handler.js';
 import { getDefaultTimezone } from './email-formatter.js';
 import { buildBrokenTaskListNote, formatQuerySummary } from './response-formatters.js';

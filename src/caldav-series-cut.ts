@@ -47,8 +47,6 @@ export interface SeriesCut {
   remaining?: number;
 }
 
-export const newEventUid = () => `${Date.now()}-${Math.random().toString(36).slice(2)}@fastmail-mcp`;
-
 export const NOT_STEPPED = 'its repeat rule is not one create_calendar_event could make, so this server cannot work out where to cut the series';
 
 /** An RRULE line whose end is `end`, a part such as `COUNT=3`, in place of the one it has. */

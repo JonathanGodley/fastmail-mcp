@@ -15,9 +15,10 @@ import { resolveDisplayName } from './caldav-types.js';
 import type { UpdateEventFields } from './caldav-write-results.js';
 import { resolveUsableTimezone } from './coerce.js';
 import { getDefaultTimezone } from './email-formatter.js';
-import { quoteParamValue, validateAttendeeEmail, validateOrganizerUsername } from './ical-attendees.js';
+import { validateAttendeeEmail, validateOrganizerUsername } from './ical-attendees.js';
 import { calendarObjectTitle, extractVEventBlocks, hasRecurrenceId } from './ical-components.js';
 import { parseICalValue } from './ical-properties.js';
+import { quoteParamValue } from './ical-text.js';
 
 export type SeriesGatesClient = Pick<CalendarClientMembers,
   'cutGate' | 'wholeSeriesGate' | 'seriesPeopleGate' | 'schedulingAddresses' | 'datesReading' | 'config'

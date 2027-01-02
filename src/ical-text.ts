@@ -46,6 +46,21 @@ export function escapeICalText(value: string): string {
     .replace(/\n/g, '\\n');
 }
 
+/**
+ * Quote a CN parameter value per RFC 5545 §3.2: DQUOTE quoting, not backslash escaping.
+ * RFC 5545 cannot escape a DQUOTE inside one, so it becomes a single quote, as Python
+ * icalendar and Outlook do (RFC 6868 caret encoding is poorly adopted).
+ */
+export function quoteParamValue(value: string): string {
+  let cleaned = value.replace(/[\r\n]+/g, ' ');
+  cleaned = cleaned.replace(UNSAFE_ICAL_CHARS, '');
+  cleaned = cleaned.replace(/"/g, "'");
+  if (/[,;:]/.test(cleaned) || value.includes('"')) {
+    return `"${cleaned}"`;
+  }
+  return cleaned;
+}
+
 /** Refuse a present, non-string text field by its type; escapeICalText throws a TypeError on one. */
 export function assertTextType(name: string, value: unknown): void {
   if (value != null && typeof value !== 'string') {
