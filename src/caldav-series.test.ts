@@ -3,7 +3,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { InvalidInputError, resolveCalendarInstantMs } from './coerce.js';
-import { regenerateVTimezones, seriesEndMs } from './caldav-client.js';
+import { seriesEndMs } from './caldav-series-end.js';
+import { regenerateVTimezones } from './ical-vtimezone.js';
 import { SeriesTooLongError } from './recurrence-step.js';
 import { MAX_VTIMEZONE_SPAN_DAYS } from './vtimezone.js';
 import { changesWritten, firstWrong } from './testing/vtimezone-text.js';

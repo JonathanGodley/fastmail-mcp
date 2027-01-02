@@ -286,7 +286,7 @@ const WINDOWS = {
   },
 };
 
-// Whole content lines only, as src/caldav-client.ts does: U+2028/U+2029/bare CR are inert
+// Whole content lines only, as src/ical-content-lines.ts does: U+2028/U+2029/bare CR are inert
 // characters inside a value, not line breaks. Deliberately does NOT unfold (RFC 5545 §3.1): a
 // continuation starts with whitespace, so the property NAME survives on the first physical line,
 // and every check here asks only which property a line begins with.

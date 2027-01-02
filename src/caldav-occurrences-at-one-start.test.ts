@@ -3,7 +3,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { updateCalendarEventContent } from './caldav-client.js';
+import { updateCalendarEventContent } from './caldav-write-text.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property, stamp } from './testing/caldav-expansion.js';

@@ -1,5 +1,5 @@
 // Generates a VTIMEZONE component (RFC 5545 §3.6.5) for an IANA zone, from Node's own ICU
-// timezone data, so `caldav-client.ts` can attach one to every `TZID` it writes (#166). This
+// timezone data, so `ical-vtimezone.ts` can attach one to every `TZID` it writes (#166). This
 // server has no timezone database of its own; the offsets below all come from `Intl` through
 // `zoneOffsetMsAt`.
 //

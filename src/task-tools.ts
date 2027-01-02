@@ -1,9 +1,10 @@
 // The handlers of the seven task tools (#197). What a stored task means is decided in
-// task-record.ts, and the server is spoken to in caldav-client.ts.
+// task-record.ts, and the server is spoken to in caldav-tasks.ts.
 
 import { InvalidInputError, coerceBool, coercePosition, describeUntrusted, resolveUsableTimezone, toolJson } from './coerce.js';
-import { newEventUid } from './caldav-client.js';
-import type { CalDAVCalendarClient, TaskRecord } from './caldav-client.js';
+import type { CalDAVCalendarClient } from './caldav-client.js';
+import type { TaskRecord } from './caldav-task-records.js';
+import { newEventUid } from './caldav-urls.js';
 import type { ToolContent } from './contacts-handler.js';
 import { getDefaultTimezone } from './email-formatter.js';
 import { buildBrokenTaskListNote, formatQuerySummary } from './response-formatters.js';

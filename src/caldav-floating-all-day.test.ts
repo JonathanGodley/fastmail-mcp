@@ -5,8 +5,9 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCalendarObjects, type DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, updateCalendarEventContent } from './caldav-client.js';
-import type { UpdateEventFields } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { updateCalendarEventContent } from './caldav-write-text.js';
+import type { UpdateEventFields } from './caldav-write-results.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand } from './testing/caldav-expansion.js';
 import { makeFakeCalDAVServer } from './testing/caldav-fake-server.js';

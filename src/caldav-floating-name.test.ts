@@ -2,7 +2,9 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { CalDAVCalendarClient, updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { type UpdateEventFields } from './caldav-write-results.js';
+import { updateCalendarEventContent } from './caldav-write-text.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
 import { dataProp, etagProp, makeFakeCalDAVServer, makeFakeServerDAVClient, multistatus, resp } from './testing/caldav-fake-server.js';

@@ -3,7 +3,8 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { CALENDAR_MAX_OCCURRENCES_PER_SERIES, type UpdateEventFields } from './caldav-client.js';
+import { CALENDAR_MAX_OCCURRENCES_PER_SERIES } from './caldav-window.js';
+import { type UpdateEventFields } from './caldav-write-results.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
 import { multistatus } from './testing/caldav-fake-server.js';

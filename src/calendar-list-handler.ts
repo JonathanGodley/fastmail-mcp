@@ -1,6 +1,6 @@
 import { coercePosition } from './coerce.js';
 import { formatCalendarEventList } from './response-formatters.js';
-import type { CalendarEventQueryResult } from './caldav-client.js';
+import type { CalendarEventQueryResult } from './caldav-types.js';
 import type { ToolContent } from './contacts-handler.js';
 
 /**

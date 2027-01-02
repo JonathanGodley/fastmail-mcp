@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { MAX_RECURRENCE_STEPS, byDayAfterMove, endsBeforeStart, lastOccurrence, menuRuleProblem, occurrencePosition, occurrencesAt } from './recurrence-step.js';
 import type { SeriesStart } from './recurrence-step.js';
-import type { CalendarRecurrenceRule } from './caldav-client.js';
+import type { CalendarRecurrenceRule } from './caldav-types.js';
 
 const SYDNEY = 'Australia/Sydney';
 const last = (rule: CalendarRecurrenceRule, at: SeriesStart) => {

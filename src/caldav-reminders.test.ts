@@ -4,7 +4,9 @@
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, applyReminders, updateCalendarEventContent } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { applyReminders } from './caldav-event-reminders.js';
+import { updateCalendarEventContent } from './caldav-write-text.js';
 import { ReminderRemovalError, coerceReminders } from './calendar-reminders.js';
 import { InvalidInputError } from './coerce.js';
 import { makeMockDAVClient } from './testing/caldav-mock.js';

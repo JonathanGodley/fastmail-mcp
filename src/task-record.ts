@@ -13,13 +13,15 @@ import {
   InvalidInputError, ZONE_ECHO_LIMIT, canonicalZoneName, coerceStringArrayStrict, describeUntrusted, describeUntrustedAt, echoCallerText,
   isUsableTimezone, resolveCalendarInstantMs, validateCallerTimezone, validateClearFields, zoneOffsetMsAt,
 } from './coerce.js';
-import {
-  assertTextType, coerceRecurrenceRule, componentMarker, describeDateProperty, detectLineEnding, escapeICalText, formatICalDate,
-  formatWallClockIso, icalProperties, icalUtc, isStoredTime, parseRecurrenceRule, plainClockIn, quoteParamValue, raisedSequence,
-  recurrenceRuleLine, regenerateVTimezones, removeOrphanedVTimezones, requireNonEmptyText, skippedClock, stripVTimezoneBlockFor,
-  unescapeICalText, validateAndFormatICalDate,
-} from './caldav-client.js';
-import type { CalendarRecurrenceRule } from './caldav-client.js';
+import { describeDateProperty, skippedClock } from './caldav-date-frames.js';
+import { componentMarker } from './ical-content-lines.js';
+import { formatICalDate, formatWallClockIso, icalUtc, isStoredTime, plainClockIn, validateAndFormatICalDate } from './ical-dates.js';
+import { detectLineEnding, icalProperties } from './ical-properties.js';
+import { coerceRecurrenceRule, parseRecurrenceRule, recurrenceRuleLine } from './ical-recurrence-rule.js';
+import { raisedSequence } from './ical-revision.js';
+import { assertTextType, escapeICalText, quoteParamValue, requireNonEmptyText, unescapeICalText } from './ical-text.js';
+import { regenerateVTimezones, removeOrphanedVTimezones, stripVTimezoneBlockFor } from './ical-vtimezone.js';
+import type { CalendarRecurrenceRule } from './caldav-types.js';
 import { foldICalLine } from './ical-fold.js';
 import { MAX_ICAL_FIELD_BYTES } from './ical-limits.js';
 import { findValueBoundary } from './ical-line.js';

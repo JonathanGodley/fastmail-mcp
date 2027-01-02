@@ -4,7 +4,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { SeriesWriteError } from './caldav-client.js';
+import type { SeriesWriteError } from './caldav-record-write.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, without } from './testing/caldav-expansion.js';
 import { etagProp, multistatus, resp } from './testing/caldav-fake-server.js';

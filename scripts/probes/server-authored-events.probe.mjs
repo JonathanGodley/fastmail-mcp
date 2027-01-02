@@ -269,7 +269,7 @@ async function runCreate() {
 
   // --- the collection: ALWAYS mint a fresh one (see the header) ------------------------
   // A foreign same-named collection means STOP even when a minted one exists:
-  // src/caldav-client.ts resolves a `calendarId` name to whichever collection discovery
+  // src/caldav-calendar-target.ts resolves a `calendarId` name to whichever collection discovery
   // lists first, which can be the operator's real calendar.
   const sameName = (await listCollections(homeUrl)).filter(c => c.name === CAL_NAME);
   const earlier = sameName.filter(c => isMinted(c.url));

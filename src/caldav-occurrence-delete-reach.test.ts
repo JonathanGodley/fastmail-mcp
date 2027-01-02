@@ -6,7 +6,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { CALENDAR_MAX_OCCURRENCES_PER_SERIES } from './caldav-client.js';
+import { CALENDAR_MAX_OCCURRENCES_PER_SERIES } from './caldav-window.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { property, stamp } from './testing/caldav-expansion.js';
 import { etagProp, multistatus, resp } from './testing/caldav-fake-server.js';

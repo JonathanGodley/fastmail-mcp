@@ -198,7 +198,7 @@ most tools, so the helpers are centralised in `src/coerce.ts`:
   shared by `update_calendar_event`, `edit_draft` and `update_contact`.
 
 The calendar write path carries the same exception for the same reason.
-`validateAndFormatICalDate` (`src/caldav-client.ts`) is the single validator for
+`validateAndFormatICalDate` (`src/ical-dates.ts`) is the single validator for
 `start`/`end`: it matches the accepted ISO shapes explicitly so nothing reaches
 `new Date()`'s fallback parser, and probes the calendar date so `2026-02-31` cannot roll
 into March. `formatDateTimeProperty` calls it and only chooses the property form
@@ -233,7 +233,7 @@ keeps every match rather than stopping at the first. What the four tools then do
 two-copy result differs by tool, and the split is the whole convention:
 
 - **`update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` refuse.** `ambiguousEventIdError`
-  (`src/caldav-client.ts`) names each copy by its calendar and its own resource `url`, and
+  (`src/caldav-event-errors.ts`) names each copy by its calendar and its own resource `url`, and
   nothing is written. This is the narrowing-argument rule in its sharpest form: acting on
   whichever copy discovery reached first would be a write to a record the caller did not
   choose, reported as a success, with nothing said about the copy left alone — and on the
@@ -379,7 +379,7 @@ a stranger who also mints a record whose UID is the event's url closes that rout
 
 A calendar's display name is not unique per account either — a shared calendar is named by
 whoever owns it, and nothing stops a second one carrying a name an existing calendar already
-has. `resolveCalendarTarget` (`src/caldav-client.ts`) is the one function
+has. `resolveCalendarTarget` (`src/caldav-calendar-target.ts`) is the one function
 `getCalendarEvents` and `createCalendarEvent` both resolve through, and it returns **exactly
 one** calendar or raises: zero matches keeps the shared `calendarNotFoundError`, more than one
 raises `ambiguousCalendarNameError`, which names each match with its url.
@@ -1039,8 +1039,8 @@ The classification is **tool-family-agnostic.** Because the calendar tools share
 `requireNonEmpty` / `validateClearFields` helpers from `src/coerce.ts`, their input
 rejects (`create_calendar_event` / `update_calendar_event`) are `InvalidParams` too — the
 classification is a property of the shared helpers, not of email specifically. The
-calendar rejects raised in `src/caldav-client.ts` itself follow the same rule and throw
-`InvalidInputError` directly: the start/end frame and ordering checks below, the date
+calendar rejects raised in `src/caldav-*.ts` and `src/ical-*.ts` themselves follow the same
+rule and throw `InvalidInputError` directly: the start/end frame and ordering checks below, the date
 format and control-character rejects, the participant-address rejects, a `calendarId` or
 `eventId` that resolves to nothing, and the repeating-event refusal that
 `update_calendar_event` / `delete_calendar_event` / `respond_to_calendar_event` raise (see below). The refusal those three raise
@@ -1080,7 +1080,7 @@ confirmed:`. Nothing is undone there, since what is stored may not be this call'
 
 **Nothing is undone once a write may have mailed guests** (#146). A series write goes with the
 server's scheduling on only where the series has guests and `notify` is on (`SeriesMail` in
-`caldav-client.ts`, one decision per call that every request reads). Putting the record back, or
+`caldav-write-results.ts`, one decision per call that every request reads). Putting the record back, or
 taking the new series of a split away, would be a second write, and mail the guests a second time.
 So the result says what is stored and that another try can mail them again, and what can be known
 beforehand is checked before such a write instead. A request the server refused, with a read that
@@ -2005,7 +2005,7 @@ four **frames**, and the frame — not the digits — decides what the value mea
 | zoned | `DTSTART;TZID=Europe/Rome:20260320T093000` | one instant, resolved through a named zone |
 
 Two properties are comparable to each other only inside one frame. That is the whole
-reason `validateDateConsistency` in `src/caldav-client.ts` checks frame agreement *before*
+reason `validateDateConsistency` in `src/caldav-date-frames.ts` checks frame agreement *before*
 ordering: a floating `DTSTART` beside a UTC `DTEND` has no single duration to order, and
 writing the pair produces an event that is zero-length in UTC, backwards in UTC+10, and a
 different length for every attendee. The ordering rule itself is RFC 5545 §3.8.2.2 —
@@ -2725,10 +2725,10 @@ may list its occurrences instead of stating a rule), so a forged `RRULE:` or `RD
 inside a folded line — which is why that detector reads whole content lines and takes no `/m`
 shortcut.
 
-**The rule, then.** `src/caldav-client.ts` splits a payload with `icalContentLines` — CRLF and
-LF only — and matches WHOLE lines for `BEGIN:VEVENT` / `END:VEVENT` / `KEY[;:]`. U+2028,
-U+2029 and a bare CR are thereby inert characters inside a value, which is what the RFC says
-they are. Every structural question goes through one of three helpers (`extractVEventBlocks`,
+**The rule, then.** The calendar modules split a payload with `icalContentLines`
+(`src/ical-content-lines.ts`) — CRLF and LF only — and match WHOLE lines for
+`BEGIN:VEVENT` / `END:VEVENT` / `KEY[;:]`. U+2028, U+2029 and a bare CR are thereby inert
+characters inside a value, which is what the RFC says they are. Every structural question goes through one of three helpers (`extractVEventBlocks`,
 `hasICalProperty`, `structuralLine`), so a new caller cannot reintroduce the `/m` form by
 copying an old line. **Do not "simplify" any of it back to a regex over the blob.**
 

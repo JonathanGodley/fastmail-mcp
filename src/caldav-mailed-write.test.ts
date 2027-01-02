@@ -3,7 +3,8 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { SeriesWriteError, type CalDAVCalendarClient } from './caldav-client.js';
+import { type CalDAVCalendarClient } from './caldav-client.js';
+import { SeriesWriteError } from './caldav-record-write.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { CAL_URL, EVENT_URL, SYDNEY, UID, LOGIN, inserted, lands, makeSeriesServer, record, type OnWrite, type SeriesServerOptions } from './testing/caldav-series-server.js';
 import { ANN, ORGANIZER, SERIES, SINGLE, THURSDAYS } from './testing/series-calls.js';

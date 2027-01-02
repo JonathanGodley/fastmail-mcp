@@ -1,5 +1,5 @@
-// Content-line folding (RFC 5545 §3.1), shared by `caldav-client.ts` and `vtimezone.ts` (#166).
-// Not in `caldav-client.ts`, which imports `vtimezone.ts`: that would be an import cycle.
+// Content-line folding (RFC 5545 §3.1), shared by the calendar modules and `vtimezone.ts` (#166).
+// Not in one that imports `vtimezone.ts`: that would be an import cycle.
 
 /**
  * Fold an iCalendar content line at 75 octets per RFC 5545 §3.1.

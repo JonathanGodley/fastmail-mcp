@@ -166,7 +166,7 @@ describe('generateVTimezone', () => {
 
   it('folds a long TZID line at 75 octets, per RFC 5545 §3.1 (shared foldICalLine, #166)', () => {
     // No real IANA zone name is remotely this long; the fold itself is `ical-fold.ts`'s own
-    // unit-tested responsibility (shared with caldav-client.ts), so this only needs to prove the
+    // unit-tested responsibility (shared with ical-vtimezone.ts), so this only needs to prove the
     // generator actually wires its output through it, with a continuation line to show for it.
     // `zoneOffsetMsAt` throws on a name ICU cannot resolve, so the fake name is aliased to UTC
     // for the length of the call.

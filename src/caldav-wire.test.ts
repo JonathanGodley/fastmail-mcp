@@ -3,10 +3,12 @@
 // returns; these tests cover what tsdav makes of the bytes a server sends.
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CalDAVCalendarClient, SeriesWriteError, readCalendarObjects } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { readCalendarObjects } from './caldav-dav-answers.js';
+import { SeriesWriteError } from './caldav-record-write.js';
 import { approvalPreview } from './approval-preview.js';
 import { toolJson } from './coerce.js';
 import type { PreviewSources } from './approval-preview.js';
@@ -743,9 +745,11 @@ describe('an empty getetag is a missing entity tag (#274)', () => {
 });
 
 describe('every calendar-object read passes the checked fetch (#239)', () => {
-  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'caldav-client.ts'), 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, block => block.replace(/[^\n]/g, ' '))
-    .split('\n').map(line => line.replace(/(^|[^:])\/\/.*$/, '$1')).join('\n');
+  const dir = dirname(fileURLToPath(import.meta.url));
+  const source = readdirSync(dir).filter(file => /^(caldav|ical)-.*\.ts$/.test(file) && !file.endsWith('.test.ts'))
+    .map(file => readFileSync(join(dir, file), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, block => block.replace(/[^\n]/g, ' '))
+      .split('\n').map(line => line.replace(/(^|[^:])\/\/.*$/, '$1')).join('\n')).join('\n');
 
   /** Each call's argument list, from its open parenthesis to the one that closes it. */
   const calls = [...source.matchAll(/\b(fetchCalendarObjects|calendarMultiGet)\s*\(/g)].map((match) => {

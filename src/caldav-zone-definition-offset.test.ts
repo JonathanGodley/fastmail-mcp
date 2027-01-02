@@ -2,7 +2,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { definitionOffsetMs } from './caldav-client.js';
+import { definitionOffsetMs } from './caldav-zone-offset.js';
 
 const HOUR = 3_600_000;
 

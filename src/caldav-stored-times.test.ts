@@ -4,8 +4,10 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, parseCalendarObject, updateCalendarEventContent } from './caldav-client.js';
-import type { UpdateEventFields } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { parseCalendarObject } from './caldav-event-parse.js';
+import { updateCalendarEventContent } from './caldav-write-text.js';
+import type { UpdateEventFields } from './caldav-write-results.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand } from './testing/caldav-expansion.js';

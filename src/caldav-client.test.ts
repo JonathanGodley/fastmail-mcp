@@ -1,60 +1,32 @@
 import { after, before, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { unwrapDisplayName } from './caldav-calendar-target.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { findBrokenCalendarHomeCollections } from './caldav-collections.js';
+import { sortEventsByStart } from './caldav-comparison.js';
+import { buildEtcGmtZoneNote, presentCalendarEvent, buildMalformedStructureNote } from './caldav-event-display.js';
+import { parseCalendarObject, parseCalendarObjects } from './caldav-event-parse.js';
 import {
-  AMBIGUOUS_COPY_LIST_CAP,
-  extractVEvent,
-  resolveDisplayName,
-  parseICalValue,
-  findValueBoundary,
-  extractTzidParam,
-  formatDateTimeProperty,
-  parseAllICalProperties,
-  hasICalProperty,
-  parseAttendee,
-  parseICalDuration,
-  formatICalDate,
-  parseCalendarObject,
-  parseCalendarObjects,
-  eventIntersectsWindow,
-  escapeICalText,
-  unescapeICalText,
-  validateAndFormatICalDate,
-  parseICalDateAsUTC,
-  normalizeMasterVEventFirst,
-  toICalUTC,
-  detectLineEnding,
-  replaceICalProperty,
-  removeAllICalProperties,
-  removeOrphanedVTimezones,
-  regenerateVTimezones,
-  removeExceptionVEvents,
-  insertBeforeEndVEvent,
-  isRecurringSeriesResource,
-  validateAttendeeEmail,
-  quoteParamValue,
-  sortEventsByStart,
-  CalDAVCalendarClient,
-  describeCreateCalendarEventResult,
-  describeUpdateCalendarEventResult,
-  buildEtcGmtZoneNote,
-  presentCalendarEvent,
-  buildMalformedStructureNote,
-  unwrapDisplayName,
-  BROKEN_COLLECTION_PATH_ECHO_LIMIT,
-  CALENDAR_URL_ECHO_LIMIT,
-  CALENDAR_NAME_LIST_CAP,
-  AMBIGUOUS_COPY_URL_ECHO_LIMIT,
-  LOGIN_FAILURE_ECHO_LIMIT,
-  DAV_REJECTION_ECHO_LIMIT,
-  CALENDAR_UID_ECHO_LIMIT,
-  unshownReason,
-  CALENDAR_MAX_OCCURRENCES_PER_SERIES,
+  AMBIGUOUS_COPY_LIST_CAP, BROKEN_COLLECTION_PATH_ECHO_LIMIT, CALENDAR_URL_ECHO_LIMIT, CALENDAR_NAME_LIST_CAP,
+  AMBIGUOUS_COPY_URL_ECHO_LIMIT, LOGIN_FAILURE_ECHO_LIMIT, DAV_REJECTION_ECHO_LIMIT, CALENDAR_UID_ECHO_LIMIT, unshownReason,
   WRITTEN_ZONE_ECHO_LIMIT,
-  deleteCalendarEventContent,
-  isBrokenCalendarHomeEntry,
-  findBrokenCalendarHomeCollections,
-} from './caldav-client.js';
-import type { CalendarEvent, DeleteCalendarEventResult, ParsedCalendarEvent } from './caldav-client.js';
+} from './caldav-limits.js';
+import { resolveDisplayName } from './caldav-types.js';
+import { isBrokenCalendarHomeEntry } from './caldav-urls.js';
+import { eventIntersectsWindow, parseICalDateAsUTC, CALENDAR_MAX_OCCURRENCES_PER_SERIES } from './caldav-window.js';
+import { describeCreateCalendarEventResult, describeUpdateCalendarEventResult, deleteCalendarEventContent } from './caldav-write-text.js';
+import { parseAttendee, validateAttendeeEmail } from './ical-attendees.js';
+import { extractVEvent, normalizeMasterVEventFirst, removeExceptionVEvents, insertBeforeEndVEvent, isRecurringSeriesResource } from './ical-components.js';
+import { formatICalDate, validateAndFormatICalDate, toICalUTC } from './ical-dates.js';
+import { parseICalDuration } from './ical-duration.js';
+import { findValueBoundary } from './ical-line.js';
+import { parseICalValue, parseAllICalProperties, hasICalProperty, detectLineEnding, replaceICalProperty, removeAllICalProperties } from './ical-properties.js';
+import { escapeICalText, quoteParamValue, unescapeICalText } from './ical-text.js';
+import { removeOrphanedVTimezones, regenerateVTimezones } from './ical-vtimezone.js';
+import { formatDateTimeProperty } from './ical-write-dates.js';
+import { extractTzidParam } from './ical-zone-params.js';
+import type { CalendarEvent, ParsedCalendarEvent } from './caldav-types.js';
+import type { DeleteCalendarEventResult } from './caldav-write-results.js';
 // The assertion on the login refusal compares against this helper's OWN output rather than a
 // hand-written expectation, so the test cannot drift from the bound the helper enforces.
 import { describeUntrustedAt, registerSecret } from './coerce.js';
@@ -488,7 +460,7 @@ describe('parseCalendarObject', () => {
 });
 
 // The emit matrix for `timeZone`/`endTimeZone` (#139) — see the field comments on
-// `CalendarEvent` in src/caldav-client.ts and the "Calendar times: a name, never an offset"
+// `CalendarEvent` in src/caldav-types.ts and the "Calendar times: a name, never an offset"
 // section of docs/conventions.md for the rule these tests hold to. `configuredZone` is passed
 // directly rather than through `setDefaultTimezone`, so these are deterministic regardless of
 // the test host's own zone.

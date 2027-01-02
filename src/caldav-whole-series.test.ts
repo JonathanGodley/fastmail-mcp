@@ -4,8 +4,11 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCalendarObjects, type DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, SeriesWriteError, deleteCalendarEventContent, describeMoveEffects, seriesWriteErrorResult, updateCalendarEventContent } from './caldav-client.js';
-import type { CalendarRecurrenceRule, UpdateCalendarEventResult, UpdateEventFields } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { SeriesWriteError, seriesWriteErrorResult } from './caldav-record-write.js';
+import { deleteCalendarEventContent, describeMoveEffects, updateCalendarEventContent } from './caldav-write-text.js';
+import type { CalendarRecurrenceRule } from './caldav-types.js';
+import type { UpdateCalendarEventResult, UpdateEventFields } from './caldav-write-results.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { dataProp, etagProp, makeFakeCalDAVServer, multistatus, resp, type FakeOverride } from './testing/caldav-fake-server.js';

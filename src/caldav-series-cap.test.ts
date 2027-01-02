@@ -1,12 +1,13 @@
 // The per-series occurrence cap (#142), apart from caldav-client.test.ts because of its cost.
 // Each case parses a payload of 5,000 or more occurrences, which under Stryker's instrumentation
 // took about three quarters of that file's run. Stryker's tap runner runs a whole test file per
-// mutant, so here they run only for the fifth or so of caldav-client.ts they reach.
+// mutant, so here they run only for the fifth or so of the calendar code they reach.
 
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, CALENDAR_MAX_OCCURRENCES_PER_SERIES } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { CALENDAR_MAX_OCCURRENCES_PER_SERIES } from './caldav-window.js';
 import { InvalidInputError } from './coerce.js';
 import { setDefaultTimezone } from './email-formatter.js';
 import { makeMockDAVClient } from './testing/caldav-mock.js';

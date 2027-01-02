@@ -2,7 +2,7 @@ import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { listCalendarEventsTool } from './calendar-list-handler.js';
 import type { CalendarListClient } from './calendar-list-handler.js';
-import type { CalendarEventQueryResult } from './caldav-client.js';
+import type { CalendarEventQueryResult } from './caldav-types.js';
 import { buildBrokenCollectionNote } from './response-formatters.js';
 
 function stubClient(result: CalendarEventQueryResult) {

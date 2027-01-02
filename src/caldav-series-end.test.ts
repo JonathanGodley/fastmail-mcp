@@ -3,7 +3,9 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { coerceRecurrenceRule, recurrenceRuleLine, regenerateVTimezones, removeOrphanedVTimezones, seriesEndMs } from './caldav-client.js';
+import { seriesEndMs } from './caldav-series-end.js';
+import { coerceRecurrenceRule, recurrenceRuleLine } from './ical-recurrence-rule.js';
+import { regenerateVTimezones, removeOrphanedVTimezones } from './ical-vtimezone.js';
 import { InvalidInputError } from './coerce.js';
 import { MAX_VTIMEZONE_SPAN_DAYS } from './vtimezone.js';
 

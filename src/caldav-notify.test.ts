@@ -5,17 +5,11 @@
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import {
-  CalDAVCalendarClient,
-  deleteCalendarEventContent,
-  describeCreateCalendarEventResult,
-  describeUpdateCalendarEventResult,
-  describeScheduling,
-  eventSchedulingFacts,
-  defaultNotify,
-  parseAttendee,
-  UpdateNotOrganisedError,
-} from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { describeScheduling, defaultNotify } from './caldav-notify.js';
+import { eventSchedulingFacts, UpdateNotOrganisedError } from './caldav-scheduling.js';
+import { deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-write-text.js';
+import { parseAttendee } from './ical-attendees.js';
 import { callArguments } from './testing/mock-calls.js';
 import { makeMockDAVClient, scheduleAddressStubs } from './testing/caldav-mock.js';
 import { setDefaultTimezone } from './email-formatter.js';

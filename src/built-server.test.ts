@@ -504,13 +504,13 @@ const ARRAY_PARAM_COERCERS: Record<string, string> = {
   'update_contact.clearFields': 'contacts-handler.ts coerceStringArrayStrict',
   'create_calendar_event.participants': 'index.ts coerceParticipants',
   'update_calendar_event.participants': 'index.ts coerceParticipants',
-  'create_calendar_event.reminders': 'caldav-client.ts createCalendarEvent() -> coerceReminders',
-  'create_calendar_event.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
-  'update_calendar_event.reminders': 'caldav-client.ts updateCalendarEvent() -> coerceReminders',
-  'update_calendar_event.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
+  'create_calendar_event.reminders': 'caldav-event-create.ts createCalendarEvent() -> coerceReminders',
+  'create_calendar_event.recurrenceRule.byDay': 'ical-recurrence-rule.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
+  'update_calendar_event.reminders': 'caldav-event-update.ts updateCalendarEvent() -> coerceReminders',
+  'update_calendar_event.recurrenceRule.byDay': 'ical-recurrence-rule.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
   'update_calendar_event.clearFields': 'index.ts coerceStringArrayStrict',
-  'create_task.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
-  'update_task.recurrenceRule.byDay': 'caldav-client.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
+  'create_task.recurrenceRule.byDay': 'ical-recurrence-rule.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
+  'update_task.recurrenceRule.byDay': 'ical-recurrence-rule.ts coerceRecurrenceRule() -> coerceStringArrayStrict',
   'update_task.clearFields': 'task-record.ts coerceStringArrayStrict',
   'archive_email.emailIds': 'index.ts coerceStringArrayStrict',
   'add_labels.mailboxes': 'index.ts coerceStringArrayStrict',
@@ -765,7 +765,7 @@ describe('the calendar write tools advertise transparency with its closed value 
       assert.ok(declared, `${name} does not advertise transparency, so a validating client cannot send it`);
       assert.equal(declared.type, 'string', name);
       // The caller vocabulary, and nothing else. `OPAQUE`/`TRANSPARENT` are the iCalendar
-      // spellings and stay inside caldav-client.ts; finding either here would mean the storage
+      // spellings and stay inside caldav-transparency.ts; finding either here would mean the storage
       // format had reached the tool surface.
       assert.deepEqual(declared.enum, ['busy', 'free'], name);
     }
