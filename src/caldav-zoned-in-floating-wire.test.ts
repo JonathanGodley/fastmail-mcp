@@ -1,5 +1,6 @@
 // An occurrence in a time zone in a series on floating time, read and written through the calendar
-// library's own reads (#343, #346). The answers Fastmail was measured to give are in caldav-wire.test.ts.
+// library's own reads (#343, #346). The answers Fastmail was measured to give are in
+// caldav-wire-listing.test.ts.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';

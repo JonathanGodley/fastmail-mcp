@@ -698,7 +698,7 @@ On the CalDAV side the option is set once, on the `DAVClient` constructor
 (`fetchOptions: { redirect: 'error' }` in `src/caldav-connection.ts`), rather than per call.
 tsdav merges its client-level `fetchOptions` into the init of every underlying fetch, so
 one setting covers every method — including the ones this code never calls explicitly but
-tsdav issues during its own login and discovery handshake. `src/caldav-client.test.ts`
+tsdav issues during its own login and discovery handshake. `src/caldav-client-login.test.ts`
 asserts both halves, because either alone can pass while the protection is gone: that the
 client the production path builds carries the option, and that the option still reaches
 `fetch` when a real tsdav method runs.

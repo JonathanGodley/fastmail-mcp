@@ -1,5 +1,5 @@
 // Every zone the runtime knows, held for a century against its own offsets (#146). Apart from
-// vtimezone.test.ts because of its cost, which keeps it out of mutation runs.
+// vtimezone-yearly-rule.test.ts because of its cost, which keeps it out of mutation runs.
 
 import { it } from 'node:test';
 import assert from 'node:assert/strict';

@@ -68,7 +68,7 @@ re-run the gate, and integrate from there.
 | `src/jmap-client.ts` | `--ours` + port | Simplification, path confinement, the fork's own query helpers |
 | `src/coerce.ts` | `--ours` + splice | Fork-dominant; upstream's credential shape patterns are declined, since the fork redacts exact registered values only (#246) |
 | `src/caldav-client.ts` | `--ours` + port | The fork's file holds only the class; the code an upstream change would touch is in the `src/caldav-*.ts` and `src/ical-*.ts` modules |
-| `src/caldav-client.test.ts` | `--ours` + port | Upstream's file imports helpers from `caldav-client.js`, which exports only the class here, so it cannot compile |
+| `src/caldav-client.test.ts` | keep deleted + port | The fork's tests are in the `src/caldav-client-*.test.ts` files; upstream's file imports helpers from `caldav-client.js`, which exports only the class here, so it cannot compile |
 | `src/contacts-calendar.ts` | `--theirs` + surgery | Upstream is ahead here; the fork's `coerce.js` import, error-class discipline, account-routing and `properties` deletions are restored after |
 | `src/url-validation.ts` | `--theirs` + delete | Upstream already carries the fork's regional-host fix; `validateHttpsUrl` dies with the WebDAV client |
 | `README.md`, `manifest.json` | `--ours` | Rewritten per-phase, never hunk-merged; an upstream change to README reference text is ported into `docs/reference/` by hand |
@@ -135,8 +135,9 @@ the problem each time. This list is the sync's real cost, so keep it honest.
   `Error` (→ InternalError, "server bug"). There is a test pinning the error class
   specifically because upstream's tests assert by message regex and pass under
   either class.
-- **`src/caldav-client.test.ts`: port each test upstream added or changed**, importing
-  what it uses from the module that defines it here.
+- **`src/caldav-client.test.ts`: port each test upstream added or changed** into
+  the `src/caldav-client-*.test.ts` file for its topic, importing what it uses from the
+  module that defines it here.
 - **WebDAV paths stay deleted.** `src/webdav-files-client.ts` and its test were
   removed on security grounds (#90). Future syncs will raise modify/delete
   conflicts on both; the resolution is keep-deleted. Two things travel with that

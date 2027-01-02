@@ -1656,7 +1656,7 @@ distinguishes the two, and a guard over every `'${…}'` would need a per-site s
 stale while reading as a completed audit. So this half is a trace, done at the value you are
 adding, and what makes it stick is a pin per message rather than a scan. Each newly-echoed
 refusal has one, next to the harness that reaches it — `jmap-client-echo.test.ts` for the
-client's own, `url-validation.test.ts` for the rejected hostname, `caldav-client.test.ts` for
+client's own, `url-validation.test.ts` for the rejected hostname, `caldav-client-refusal-values.test.ts` for
 the dates, addresses and event titles its refusals quote back — and each drives the real
 message with a value built to close the span or forge a line, then asserts it could not.
 
@@ -2755,7 +2755,7 @@ function around it already looks converted.
 
 **Test with the code points explicitly.** The fold tests do NOT cover this: a `/m`-anchored
 parser and a line-based one both handle a folded terminator correctly, so nothing in the
-folding tests would notice a regression back to `/m`. `src/caldav-client.test.ts` carries a
+folding tests would notice a regression back to `/m`. `src/caldav-client-parse-event.test.ts` carries a
 suite that writes U+2028/U+2029 as `\uXXXX` escapes for exactly that reason — a literal one is
 invisible in an editor and indistinguishable from a space in review.
 

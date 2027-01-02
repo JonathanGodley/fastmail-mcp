@@ -1,6 +1,6 @@
 // Changing, declining and answering a part of a repeating invitation (#146): what a plan holds,
 // what a result names, and what a write that went wrong is told as. The ordinary cases are in
-// caldav-received-series.test.ts.
+// the caldav-received-series-*.test.ts files.
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';

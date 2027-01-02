@@ -30,7 +30,7 @@ export const USAGE = 'Usage: node scripts/mutation-test.mjs (<commit> | --base <
 // the last build instead of the mutant. payload-sizes is excluded for cost instead: it never
 // compares sizes, so it kills only a mutant that throws, yet with per-test coverage it would run
 // for every mutant on the five read paths it measures. vtimezone-every-zone is excluded for cost
-// too: it takes many seconds, and vtimezone.test.ts holds the same code on named zones. A test
+// too: it takes many seconds, and vtimezone-yearly-rule.test.ts holds the same code on named zones. A test
 // file that reads src/ as text and still passes on instrumented text stays in: its other tests
 // kill mutants. test-load is excluded for cost as well: it imports nothing from src/, so it
 // kills no mutant, and its runs wait on the clock.

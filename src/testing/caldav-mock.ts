@@ -21,7 +21,7 @@ import { propfind as tsdavPropfind } from 'tsdav';
 // The stored master a mocked server hands back for a resource the expanded listing could not
 // decide about (#155): a VEVENT with no RRULE, no RDATE and no RECURRENCE-ID, which is what a
 // genuine one-off event's stored form looks like. Supplied by makeMockDAVClient below and by
-// caldav-client.test.ts's makeHomeListingDAVClient because every listing row gets this
+// caldav-client-home-listing.ts's makeHomeListingDAVClient because every listing row gets this
 // question asked of it, so a fixture that omits it describes a server that does not exist. A
 // test that is ABOUT the follow-up read passes its own `calendarMultiGet` and overrides this.
 const STORED_NON_RECURRING = [

@@ -1,5 +1,5 @@
-// The task tool handlers over a stub client (#197). The stored record is task-record.test.ts's, and
-// the client's own calls are in caldav-tasks.test.ts and caldav-wire.test.ts.
+// The task tool handlers over a stub client (#197). The stored record is the task-record-*.test.ts
+// files', and the client's own calls are in caldav-tasks.test.ts and caldav-wire-tasks.test.ts.
 
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';

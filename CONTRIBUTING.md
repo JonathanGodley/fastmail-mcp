@@ -170,11 +170,11 @@ model is `composeDraftEmail(args, client, attachDir)` in
 with no credentials or network.
 
 A test of what the CalDAV library (tsdav) makes of a server's bytes on an event
-read (a calendar-query or multiget REPORT) goes in `src/caldav-wire.test.ts`,
-which drives the real library through `makeFakeServerDAVClient` in
-`src/testing/caldav-fake-server.ts`. A test of what the calendar client makes of
+read (a calendar-query or multiget REPORT) goes in one of the
+`src/caldav-wire-*.test.ts` files, which drive the real library through
+`makeFakeServerDAVClient` in `src/testing/caldav-fake-server.ts`. A test of what the calendar client makes of
 the library's output stubs it through `makeMockDAVClient`, as
-`src/caldav-client.test.ts` and `src/caldav-series-cap.test.ts` do. Writes are
+the `src/caldav-client-*.test.ts` files and `src/caldav-series-cap.test.ts` do. Writes are
 stubbed in both styles.
 
 A live run against a real account is a one-off check of externally observable
