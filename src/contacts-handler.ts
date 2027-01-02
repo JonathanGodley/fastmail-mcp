@@ -15,7 +15,7 @@ import {
 } from './coerce.js';
 import { formatContactQueryResult, formatRawQueryResult, simplifyContact } from './response-formatters.js';
 import type { DeleteContactResult, UpdateContactPatch, UpdateContactResult } from './contacts-calendar.js';
-import type { QueryResult } from './jmap-client.js';
+import type { QueryResult } from './jmap-protocol.js';
 
 /**
  * The slice of the contacts client the three write tools need, so each handler can be

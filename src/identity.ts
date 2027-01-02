@@ -2,8 +2,8 @@ import { isBlank } from './body-format.js';
 
 // Which identity a message sends as, and what sign-off that identity carries (#33).
 //
-// Shared by JmapClient (which writes `from`) and the compose handlers (which hand the
-// signature to the pure body builders), because a signature picked under a different rule
+// Shared by createDraft and updateDraft (which write `from`) and the compose handlers (which
+// hand the signature to the pure body builders), because a signature picked under a different rule
 // than the one that picks `from` would sign a message with someone else's sign-off.
 
 // One "@" between two halves that are each printable and non-space: no control (\p{Cc}) or
@@ -33,7 +33,7 @@ export function matchesIdentity(identityEmail: string, address: string): boolean
 
 /**
  * The identity a compose call will send as: the one matching an explicit `from`, else the
- * account's default. JmapClient.createDraft picks through the same two helpers below, and
+ * account's default. createDraft picks through the same two helpers below, and
  * that is the rule that actually decides the `from` header.
  *
  * Returns undefined when `from` names nothing verified. Deliberately NOT an error here:

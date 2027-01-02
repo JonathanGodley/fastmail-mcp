@@ -3,7 +3,9 @@ import { projectListEmail } from './field-projection.js';
 import { describeUntrusted, describeUntrustedAt, echoCallerText, parseAddress, quoteDisplayName, toolJson } from './coerce.js';
 import type { RecipientField, RelativeDateResolution } from './coerce.js';
 import { nonDefaultContactKind, simplifyEntryMap } from './contact-card.js';
-import type { ArchiveEmailResult, ArchiveResult, QueryResult, SavedBodySizes } from './jmap-client.js';
+import type { ArchiveEmailResult, ArchiveResult } from './jmap-archive-rules.js';
+import type { SavedBodySizes } from './jmap-draft-edit.js';
+import type { QueryResult } from './jmap-protocol.js';
 import type { EditDraftResult } from './edit-draft-handler.js';
 import { summariseBrokenCollections } from './caldav-collections.js';
 import { buildEtcGmtZoneNote, buildMalformedStructureNote, buildUnreadableEventNote } from './caldav-event-display.js';
@@ -181,7 +183,7 @@ export function formatBodyHash(result: { bodyHash?: string; bodyHashWithheld?: s
 export function formatEditDraftResult(result: EditDraftResult): string {
   // Server/exception text on a RETURNED result, which the CallTool catch never redacts, so it
   // is neutralised here (#134): at the one render site, so a new assignment site in
-  // jmap-client.ts is covered without anyone remembering.
+  // jmap-update-draft.ts is covered without anyone remembering.
   const disposal = result.destroyedOldDraftId
     ? ''
     : result.vanishedOldDraftId
@@ -483,7 +485,7 @@ export function buildUnpathableMailboxNote(ids: string[]): string | null {
 
 // ---------- archive ----------
 
-// Not shared with jmap-client.ts's MAILBOX_LIST_CAP, which caps a different thing.
+// Not shared with jmap-mailbox-errors.ts's MAILBOX_LIST_CAP, which caps a different thing.
 const ARCHIVE_NAME_CAP = 10;
 const ARCHIVE_ID_CAP = 10;
 // Server descriptions often quote the id back, so without a bound "one bullet per distinct

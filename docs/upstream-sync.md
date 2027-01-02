@@ -65,11 +65,11 @@ re-run the gate, and integrate from there.
 | File | Policy | Why |
 |---|---|---|
 | `src/index.ts` | `--ours` + port | Tool surface is fork-shaped (draft-first, consolidated search); upstream's security edits ported in |
-| `src/jmap-client.ts` | `--ours` + port | Simplification, path confinement, the fork's own query helpers |
+| `src/jmap-client.ts` | `--ours` + port | The fork's file holds only the class; the code an upstream change would touch (simplification, path confinement, the fork's own query helpers) is in the `src/jmap-*.ts` modules |
 | `src/coerce.ts` | `--ours` + splice | Fork-dominant; upstream's credential shape patterns are declined, since the fork redacts exact registered values only (#246) |
 | `src/caldav-client.ts` | `--ours` + port | The fork's file holds only the class; the code an upstream change would touch is in the `src/caldav-*.ts` and `src/ical-*.ts` modules |
 | `src/caldav-client.test.ts` | keep deleted + port | The fork's tests are in the `src/caldav-client-*.test.ts` files; upstream's file imports helpers from `caldav-client.js`, which exports only the class here, so it cannot compile |
-| `src/contacts-calendar.ts` | `--theirs` + surgery | Upstream is ahead here; the fork's `coerce.js` import, error-class discipline, account-routing and `properties` deletions are restored after |
+| `src/contacts-calendar.ts` | `--theirs` + surgery | Upstream is ahead here; the fork's `coerce.js` import, its import of `JmapRequest` and `QueryResult` from `jmap-protocol.js`, error-class discipline, account-routing and `properties` deletions are restored after |
 | `src/url-validation.ts` | `--theirs` + delete | Upstream already carries the fork's regional-host fix; `validateHttpsUrl` dies with the WebDAV client |
 | `README.md`, `manifest.json` | `--ours` | Rewritten per-phase, never hunk-merged; an upstream change to README reference text is ported into `docs/reference/` by hand |
 | `package.json`, `package-lock.json` | `--ours` | Not a union — adopt upstream's real changes by hand, in their owning phase |

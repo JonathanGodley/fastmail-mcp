@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ARCHIVE_REFUSING_ROLES } from './jmap-client.js';
+import { ARCHIVE_REFUSING_ROLES } from './jmap-archive-rules.js';
 import { BROKEN_COLLECTION_PHRASE } from './caldav-collections.js';
 import { AMBIGUOUS_COPY_LIST_CAP } from './caldav-limits.js';
 import { coerceRecipients, parseAddress, quoteDisplayName, registerSecret } from './coerce.js';
@@ -2190,7 +2190,7 @@ describe('formatArchiveResult', () => {
 
   it('reads the unknown-outcome condition off the field, not off the wording of the description', () => {
     // Two directions, both of which a prose match gets wrong. A result carrying the marker
-    // hedges however its description is worded, so rewording the sentence in jmap-client.ts
+    // hedges however its description is worded, so rewording the sentence in jmap-archive.ts
     // cannot silently delete the hedge; and a SERVER-supplied set-error description that
     // happens to contain the sentence does NOT hedge, so an ordinary refusal is never
     // re-labelled as an unconfirmed write.

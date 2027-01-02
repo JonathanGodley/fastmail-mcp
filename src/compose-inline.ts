@@ -12,7 +12,7 @@ import {
   InlineNoteLedger, noteEmbedMissingAfterSave, noteEmbedUnconfirmed,
   rejectCidCollisionInCall, rejectDanglingCidRef, rejectNoteCidRef, rejectReservedCidRef,
 } from './inline-notes.js';
-import type { AttachmentPart } from './jmap-client.js';
+import type { AttachmentPart } from './jmap-draft-parts.js';
 
 /**
  * Which refusal wording a dangling reference gets. `note` (a reply or forward) has to say

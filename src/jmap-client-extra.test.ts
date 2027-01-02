@@ -1,7 +1,16 @@
 import { describe, it, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { JmapClient, EMAIL_PROPERTIES_COMPACT, EMAIL_PROPERTIES_VERBOSE, EMAIL_BODY_PROPERTIES, EMAIL_SORT_VALUES, buildMailboxInfoMap, attachMailboxInfo, findMailboxExact, resolveMailbox, buildMailboxPathMap, filterMailboxesByParent, filterTopLevelMailboxes, computeExclusion, readSourceReferences, fillUrlTemplate, decideArchiveBranch } from './jmap-client.js';
-import type { JmapRequest } from './jmap-client.js';
+import { decideArchiveBranch } from './jmap-archive-rules.js';
+import { JmapClient } from './jmap-client.js';
+import { EMAIL_SORT_VALUES, computeExclusion } from './jmap-email-filters.js';
+import { EMAIL_PROPERTIES_COMPACT, EMAIL_PROPERTIES_VERBOSE, EMAIL_BODY_PROPERTIES } from './jmap-email-properties.js';
+import { buildMailboxInfoMap, attachMailboxInfo } from './jmap-mailbox-info.js';
+import { buildMailboxPathMap } from './jmap-mailbox-paths.js';
+import { findMailboxExact, resolveMailbox } from './jmap-mailbox-resolve.js';
+import { filterMailboxesByParent, filterTopLevelMailboxes } from './jmap-mailboxes.js';
+import type { JmapRequest } from './jmap-protocol.js';
+import { fillUrlTemplate } from './jmap-session.js';
+import { readSourceReferences } from './jmap-source-references.js';
 import { callArguments } from './testing/mock-calls.js';
 import { InvalidInputError, registerSecret } from './coerce.js';
 import { validateFastmailUrl } from './url-validation.js';
@@ -6290,9 +6299,9 @@ describe('session and API request discipline', () => {
 // the unlink frees the name, so a default-flag rewrite would re-open exactly the symlink
 // window the exclusive first write closed. Only the flag actually passed to the second
 // write proves that, and it is invisible from the filesystem afterwards — so this loads a
-// private second copy of the client module with 'fs/promises' redirected to a recording
-// wrapper, and reads the flags off the recorded calls. The redirect is keyed on the
-// importing module's URL, so nothing else in the process sees it.
+// private second copy of the client and the jmap-*.ts modules it imports, with 'fs/promises'
+// redirected to a recording wrapper, and reads the flags off the recorded calls. The redirect
+// is keyed on the importing module's URL, so nothing else in the process sees it.
 const FS_RECORDER = 'data:text/javascript,' + encodeURIComponent(`
 export * from 'node:fs/promises';
 import { writeFile as realWriteFile } from 'node:fs/promises';
@@ -6323,7 +6332,12 @@ describe('downloadAttachmentToFile write flags', () => {
         ) {
           return { url: FS_RECORDER, shortCircuit: true };
         }
-        return nextResolve(specifier, context);
+        const resolved = nextResolve(specifier, context);
+        // The write itself is in a module the client imports, so the mark is carried to those.
+        if (specifier.startsWith('./jmap-') && String(context.parentURL).includes('fs-recorder=1')) {
+          return { ...resolved, url: `${resolved.url}?fs-recorder=1` };
+        }
+        return resolved;
       },
     });
 

@@ -92,7 +92,7 @@ hides Archive even when viewed from inside a label.
 That `snoozed` row is the ONLY refusing role measured from inside a label view. Whether a label
 view also hides Archive for a message that is in Sent, Drafts, Scheduled, Spam or Trash is
 unmeasured, and is not to be inferred from the `snoozed` row (see "Extending this file").
-`src/jmap-client.ts` cites this table as the evidence that its refusal set is exactly the set
+`src/jmap-archive-rules.ts` cites this table as the evidence that its refusal set is exactly the set
 that was measured.
 
 **Role mailboxes are not uniformly exclusive.** Messages filed in both `snoozed` and `sent` were

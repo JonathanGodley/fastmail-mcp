@@ -131,8 +131,8 @@ visible to a human who opens the draft or to the recipient.
 **Where the gate sits, and why.** It runs on the CALLER's own body, at two seams, and at
 both of them it runs *before* this server's own blocks are put into that body:
 `composeDraftEmail` (`src/draft-email-handler.ts`, which is all three of `draft_email`'s
-modes) and the top of `updateDraft` (`src/jmap-client.ts`, edit_draft's only caller — which
-is why the guard sits in the client method there, alongside the rest of the edit-body
+modes) and the top of `updateDraft` (`src/jmap-update-draft.ts`, edit_draft's only caller — which
+is why the guard sits in the function there, alongside the rest of the edit-body
 rules).
 
 `editDraft` (`src/edit-draft-handler.ts`) runs the same check ahead of its attachment
@@ -146,7 +146,7 @@ an attachments-item defect, and edit_draft agrees with it on identical input.
 Two constraints pin that placement, and both are about the same moment — the point where a
 `{{quote}}` or `{{forward}}` token is replaced by the block built from the original:
 
-- **An expanded body masks the defect.** `jmap-client.ts`'s existing no-readable-body reject
+- **An expanded body masks the defect.** `jmap-draft-parts.ts`'s existing no-readable-body reject
   (`normalized.htmlOnly && !htmlHasVisibleContent`) would catch a bare CDATA-wrapped body,
   but a reply escapes it: the quoted original supplies the visible content the gate looks
   for, so `htmlOnly` is never set and the malformed new message rides through with its text
@@ -171,7 +171,7 @@ own tools have already passed the gate on write.
 
 Because the text part is an auto-managed fallback of the HTML, `edit_draft`'s
 cross-format coupling is asymmetric, not symmetric. The guards live in `updateDraft`
-in `src/jmap-client.ts` (the textBody-alone-while-html and clearFields:['textBody']-
+in `src/jmap-update-draft.ts` (the textBody-alone-while-html and clearFields:['textBody']-
 while-html rejects, plus the no-body-result reject):
 
 - Edit `htmlBody` alone: the text fallback is regenerated from the new HTML. No throw.
@@ -678,7 +678,7 @@ and `htmlBody` lists. For example, a text-only draft lists its `text/plain` part
 `htmlBody` too, with `type: "text/plain"`. RFC 8621 §4.1.4 keys `bodyValues` by
 `partId`; the `textBody` / `htmlBody` arrays are independent lists of body-part objects.
 
-So `bodyValueForType` (`src/jmap-client.ts`) selects the value from the part in that list
+So `bodyValueForType` (`src/jmap-draft-parts.ts`) selects the value from the part in that list
 whose declared `type` **equals** the one being asked for, then keys into `bodyValues` by
 that part's `partId`. A naive "look up by list position / partId key" is insufficient:
 because the single part aliases into both lists, it would read the text value into the

@@ -2,7 +2,7 @@ import { describe, it, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { ContactsCalendarClient } from './contacts-calendar.js';
 import { formatContactQueryResult } from './response-formatters.js';
-import type { JmapRequest } from './jmap-client.js';
+import type { JmapRequest } from './jmap-protocol.js';
 import { FastmailAuth } from './auth.js';
 import { callArguments, findCallArguments, type RecordedCalls } from './testing/mock-calls.js';
 

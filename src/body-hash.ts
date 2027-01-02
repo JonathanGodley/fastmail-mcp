@@ -58,7 +58,7 @@ export function isTextBodyType(type: unknown): type is DraftTextType {
  * taken as the caller holds it, classified or verbatim.
  *
  * SCOPE: THIS ANSWERS WHAT A READ DISPLAYS, AND ONLY THAT. The edit side does NOT widen to
- * match: `bodyValueForType` in jmap-client.ts matches the declared type exactly (#179).
+ * match: `bodyValueForType` in jmap-draft-parts.ts matches the declared type exactly (#179).
  */
 export function draftTextBodyType(type: unknown, listType: DraftTextType): DraftTextType | undefined {
   if (type === undefined || type === null || type === '') return listType;
@@ -94,7 +94,7 @@ export function draftInterleavedTextType(email: any): string | undefined {
       const type = classifyPartType(part.type);
       // A typeless part is not counted, the one place this module does not fall back to the
       // list. The shape cannot arise (RFC 8621 §4.1.4 makes `type` mandatory, Cyrus fills a
-      // missing one in, and every `bodyProperties` request in jmap-client.ts asks for it), and
+      // missing one in, and every `bodyProperties` request in the jmap-*.ts modules asks for it), and
       // widening would pair a lone typeless part with the typed one beside it and refuse an
       // edit for no visible reason (compare #179).
       if (!type) continue;

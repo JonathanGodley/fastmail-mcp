@@ -48,7 +48,7 @@ const MAX_NAMED_PARTS = 3;
  *    parts can genuinely both be called "image001.png", and merging them would report one
  *    part lost where five were. A part with no filename at all is why `total` is a separate
  *    argument — it is counted and cannot be named.
- *  - TOKEN-SPELLING CALLERS — the unexpanded-spelling note in jmap-client.ts's edit path,
+ *  - TOKEN-SPELLING CALLERS — the unexpanded-spelling note in jmap-update-draft.ts,
  *    and `buildReceipt` in draft-email-handler.ts. A member is a DISTINCT SPELLING, and
  *    `total` counts EVERY distinct spelling, the ones past the display cap included. The same
  *    typo written into two supplied bodies is ONE member here, not two, because it is one

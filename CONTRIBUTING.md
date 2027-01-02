@@ -48,11 +48,11 @@ part the server derived, and warnings when something did not go as asked.
 
 ### JMAP properties
 
-All email list and search methods in `src/jmap-client.ts` request the same set
+All email list and search methods in `src/jmap-email-search.ts` request the same set
 of `Email/get` properties. `getEmails()` and `searchEmails()` both run through
 the shared `runFilteredQuery` helper, which sets `EMAIL_PROPERTIES_COMPACT`
 once, so they stay in sync by construction. `getThread()` (full mode) and
-`getEmailById()` request extra body properties and must stay a superset of the
+`getEmailById()`, in `src/jmap-email-read.ts`, request extra body properties and must stay a superset of the
 list set, so that `raw: true` returns a complete JMAP response. If you add a
 property to one, add it to all.
 

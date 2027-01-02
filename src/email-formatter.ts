@@ -470,7 +470,7 @@ export function simplifyEmail(raw: any, options?: SimplifyOptions): SimplifiedEm
   addFlag(result, 'isReply', !!(raw.inReplyTo?.length));
   addIf(result, 'forwardedMessageId', raw['header:X-Forwarded-Message-Id:asMessageIds']);
   // asText header values can carry folding whitespace; trim, and treat blank as absent
-  // (mirrors readSourceReferences in jmap-client.ts).
+  // (mirrors readSourceReferences in jmap-source-references.ts).
   const rawSourceId = raw['header:X-Fastmail-MCP-Source-Id:asText'];
   addIf(result, 'sourceEmailId', typeof rawSourceId === 'string' && rawSourceId.trim() !== '' ? rawSourceId.trim() : undefined);
   for (const [kw, flag] of Object.entries(KEYWORD_FLAGS)) {
