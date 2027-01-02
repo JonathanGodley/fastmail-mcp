@@ -1,14 +1,14 @@
 // The approval prompt for update_calendar_event plans the write from its own copy of the
 // handler's argument mapping (updateEventFields in approval-preview.ts). If the two differ, a
 // person approves a different write from the one that runs. The copy is observed through a fake
-// calendar; the handler in index.ts cannot be called from a test, so it is read as text, as is
-// the tool's inputSchema, which decides the parameters checked. Not seen: a handler that reassigns
+// calendar; the handler in index-calendar-calls.ts makes its own client, so it is read as text, as
+// is the tool's inputSchema in index-calendar-tools.ts, which decides the parameters checked. Not seen: a handler that reassigns
 // `args.title` before reading it, and a preview that drops an empty value (`title || undefined`)
 // or makes one field depend on another.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { approvalPreview } from './approval-preview.js';
@@ -16,12 +16,14 @@ import type { PreviewSources } from './approval-preview.js';
 import * as coerce from './coerce.js';
 
 const TOOL = 'update_calendar_event';
-const INDEX_LINES = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'index.ts'), 'utf8').split(/\r?\n/);
+const SRC_DIR = dirname(fileURLToPath(import.meta.url));
+const INDEX_LINES = readdirSync(SRC_DIR).filter(f => /^index(-[\w-]+)?\.ts$/.test(f))
+  .flatMap(f => readFileSync(join(SRC_DIR, f), 'utf8').split(/\r?\n/));
 
 /** The parameters the tool's inputSchema declares, without eventId, which names the event and is not a field. */
 function schemaFields(): string[] {
   const start = INDEX_LINES.findIndex(l => l.trim() === `name: '${TOOL}',`);
-  assert.ok(start >= 0, `found no ${TOOL} entry in the tool list in src/index.ts`);
+  assert.ok(start >= 0, `found no ${TOOL} entry in the tool lists in src/index*.ts`);
   const open = INDEX_LINES.findIndex((l, i) => i > start && l.trim() === 'properties: {');
   const indentOf = (line: string) => line.search(/\S/);
   const close = INDEX_LINES.findIndex((l, i) => i > open && l.trim() !== '' && indentOf(l) <= indentOf(INDEX_LINES[open]));
@@ -50,7 +52,7 @@ function schemaFields(): string[] {
 /** Each field the handler passes to updateCalendarEvent, with the function it is read through, or null for one passed on as it came. */
 function handlerFields(): Map<string, string | null> {
   const start = INDEX_LINES.findIndex(l => l.trim().startsWith(`case '${TOOL}':`));
-  assert.ok(start >= 0, `found no ${TOOL} case in src/index.ts`);
+  assert.ok(start >= 0, `found no ${TOOL} case in src/index*.ts`);
   const end = INDEX_LINES.findIndex((l, i) => i > start && /^\s*case '/.test(l));
   const code = INDEX_LINES.slice(start, end).filter(l => !l.trimStart().startsWith('//')).join('\n')
     .replace(/\/\*[\s\S]*?\*\//g, '');

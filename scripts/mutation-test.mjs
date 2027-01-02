@@ -74,12 +74,12 @@ function parseForm(argv) {
   return { error: argv.length === 0 ? 'A commit, --base <ref> or --all is required.' : `Unexpected arguments: ${argv.join(' ')}` };
 }
 
-// src/index.ts is never mutated: tests that run under Stryker read it as text and fail on an
-// instrumented copy, which would stop the run at its initial test run.
-export const isMutable = (file) => file.startsWith('src/') && file.endsWith('.ts') && file !== 'src/index.ts'
+// src/index.ts and src/index-*.ts are never mutated: tests that run under Stryker read them as
+// text and fail on an instrumented copy, which would stop the run at its initial test run.
+export const isMutable = (file) => file.startsWith('src/') && file.endsWith('.ts') && !/^src\/index(-[^/]*)?\.ts$/.test(file)
   && !file.endsWith('.test.ts') && !file.startsWith('src/testing/');
 
-export const MUTATE_ALL = ['src/**/*.ts', '!src/index.ts', '!src/**/*.test.ts', '!src/testing/**'];
+export const MUTATE_ALL = ['src/**/*.ts', '!src/index.ts', '!src/index-*.ts', '!src/**/*.test.ts', '!src/testing/**'];
 
 export const testFiles = (srcNames) => srcNames.filter((n) => n.endsWith('.test.ts'))
   .map((n) => `src/${n}`).filter((f) => !EXCLUDED_TESTS.includes(f)).sort();

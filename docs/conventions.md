@@ -435,7 +435,7 @@ leniency exists only for clients that skip validation. Both halves are required,
 live next to each other:
 
 - **Schema**: `type: ['boolean', 'string']`, with the description wrapped in
-  `lenientBool()` (`src/index.ts`), which appends the note that `"true"`/`"false"` in any
+  `lenientBool()` (`src/index-shared-descriptions.ts`), which appends the note that `"true"`/`"false"` in any
   case and `1`/`0` are accepted. The prose earns its place on top of the widened type:
   `["boolean","string"]` says a string is accepted but not *which* strings, and `coerceBool`
   refuses every other value, naming the parameter, rather than reading it as the default.
@@ -451,7 +451,7 @@ handler file.
 The same reasoning applies to the array coercions, and every list parameter declares
 its lenient shape: `type: ['array', 'string']` with `items` kept (JSON Schema applies
 `items` to array instances only, so the union is well-formed). The accepted string forms
-are NOT one set, which is why `src/index.ts` carries two description constants rather than
+are NOT one set, which is why `src/index-shared-descriptions.ts` carries two description constants rather than
 one: `coerceStringArray` takes a single bare value, a comma-separated list or a
 JSON-encoded array, while the OBJECT-item lists behind `coerceAttachments`, `coerceBodyEdits`
 and the contact entry coercers read a whole-value string **only** as a JSON-encoded array and reject
@@ -2091,7 +2091,7 @@ carry it. `recurrenceId` follows the same rule, read in the frame of its own `RE
 it the value `occurrence` reads back: a plain time there is read on the configured clock, the
 series' own frame serving only to write the `EXDATE` or `RECURRENCE-ID` and to refuse an
 occurrence that frame cannot name. The read descriptions share one constant for this
-(`CALENDAR_READ_TIMES` in `src/index.ts`), which states that an event in the configured zone
+(`CALENDAR_READ_TIMES` in `src/index-calendar-tools.ts`), which states that an event in the configured zone
 carries nothing more. The row is rebuilt without the parse metadata, because
 `formatCalendarEventList` and `calendarEventBody` serialise the event object whole.
 

@@ -147,15 +147,15 @@ test('the test-process heap cap leaves four runners room on a 16 GB CI runner', 
   assert.ok(TEST_HEAP_MB * 4 <= 8 * 1024, String(TEST_HEAP_MB));
 });
 
-test('isMutable keeps src/*.ts and drops index.ts, tests, testing/ and non-src files', () => {
-  for (const f of ['src/coerce.ts', 'src/api/x.ts']) assert.ok(isMutable(f), f);
-  for (const f of ['src/index.ts', 'src/coerce.test.ts', 'src/testing/mock.ts', 'scripts/a.ts', 'src/a.js', 'README.md']) {
+test('isMutable keeps src/*.ts and drops index.ts, index-*.ts, tests, testing/ and non-src files', () => {
+  for (const f of ['src/coerce.ts', 'src/api/x.ts', 'src/indexes.ts']) assert.ok(isMutable(f), f);
+  for (const f of ['src/index.ts', 'src/index-env.ts', 'src/index-calendar-tools.ts', 'src/coerce.test.ts', 'src/testing/mock.ts', 'scripts/a.ts', 'src/a.js', 'README.md']) {
     assert.ok(!isMutable(f), f);
   }
 });
 
 test('MUTATE_ALL excludes the same files isMutable does', () => {
-  assert.deepEqual(MUTATE_ALL, ['src/**/*.ts', '!src/index.ts', '!src/**/*.test.ts', '!src/testing/**']);
+  assert.deepEqual(MUTATE_ALL, ['src/**/*.ts', '!src/index.ts', '!src/index-*.ts', '!src/**/*.test.ts', '!src/testing/**']);
 });
 
 test('testFiles keeps every src test except the ten excluded ones, sorted', () => {
@@ -193,6 +193,8 @@ test('diffToRanges turns zero-context hunks into mutate ranges for mutable files
     '@@ -1,2 +0,0 @@',
     'diff --git a/src/index.ts b/src/index.ts',
     '+++ b/src/index.ts',
+    '@@ -1 +1 @@',
+    '+++ b/src/index-env.ts',
     '@@ -1 +1 @@',
     '+++ b/src/a.test.ts',
     '@@ -1 +1,4 @@',

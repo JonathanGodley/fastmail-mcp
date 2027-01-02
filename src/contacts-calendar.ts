@@ -211,8 +211,8 @@ export class ContactsCalendarClient extends JmapClient {
   }
 
   // There are deliberately no JMAP calendar methods in this class: the calendar tools run
-  // over CalDAV (CalDAVCalendarClient in caldav-client.ts), the only calendar path index.ts
-  // routes to.
+  // over CalDAV (CalDAVCalendarClient in caldav-client.ts), the only calendar path
+  // index-calendar-calls.ts routes to.
 
   // ---------- contacts write (JMAP ContactCard/set, RFC 9610) ----------
   //

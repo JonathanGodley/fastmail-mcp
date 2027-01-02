@@ -237,7 +237,7 @@ const reminderFields = (plan: WritePlan): Record<string, string | undefined> => 
 type UpdateEventFields = Parameters<CalDAVCalendarClient['updateCalendarEvent']>[1];
 
 /**
- * update_calendar_event's arguments as its handler in index.ts passes them to the client. Kept in
+ * update_calendar_event's arguments as its handler in index-calendar-calls.ts passes them to the client. Kept in
  * step by hand, which update-event-mapping.test.ts checks: tool-schema.test.ts reads that
  * handler's own destructure as text.
  */

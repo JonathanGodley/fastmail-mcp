@@ -42,12 +42,12 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
-const SCHEMA_FILE = join(SRC_DIR, 'index.ts');
+const INDEX_FILES = readdirSync(SRC_DIR).filter((f) => /^index(-[\w-]+)?\.ts$/.test(f)).map((f) => join(SRC_DIR, f));
 const TOOLS_REFERENCE_FILE = join(SRC_DIR, '..', 'docs', 'reference', 'tools.md');
 const README_FILE = join(SRC_DIR, '..', 'README.md');
 
@@ -57,21 +57,28 @@ function readLines(file: string): string[] {
   return readFileSync(file, 'utf8').split('\n').map((l) => l.replace(/\r$/, ''));
 }
 
-// The tool names the server ships, read off the TOOLS array literal in src/index.ts.
-// Scoped to that literal so the server's own `name: 'fastmail-mcp'` and the sample tool
-// names in the dry-run handler further down the file cannot leak in. A tool parameter
-// called `name` would be written `name: {`, so the string-valued form is unambiguous.
+// The tool names the server ships, read off the array literals that TOOL_GROUPS in
+// src/index.ts joins into TOOLS. Scoped to those literals so the server's own
+// `name: 'fastmail-mcp'` cannot leak in. A tool parameter called `name` would be written
+// `name: {`, so the string-valued form is unambiguous.
 function collectShippedToolNames(): string[] {
-  const lines = readLines(SCHEMA_FILE);
-  const start = lines.findIndex((l) => l.trim() === 'const TOOLS = [');
-  assert.notEqual(start, -1, 'could not find the `const TOOLS = [` literal in src/index.ts');
-  const end = lines.findIndex((l, i) => i > start && l.trim() === '];');
-  assert.notEqual(end, -1, 'could not find the end of the TOOLS literal in src/index.ts');
+  const lines = INDEX_FILES.flatMap(readLines);
+  const literal = (opening: string): string[] => {
+    const start = lines.findIndex((l) => l.trim() === opening);
+    assert.notEqual(start, -1, `could not find the \`${opening}\` literal in src/index*.ts`);
+    const end = lines.findIndex((l, i) => i > start && l.trim() === '];');
+    assert.notEqual(end, -1, `could not find the end of the \`${opening}\` literal in src/index*.ts`);
+    return lines.slice(start + 1, end);
+  };
 
   const names: string[] = [];
-  for (let i = start + 1; i < end; i++) {
-    const match = /^\s*name: '([a-z][a-z0-9_]*)',$/.exec(lines[i]);
-    if (match) names.push(match[1]);
+  for (const entry of literal('const TOOL_GROUPS = [')) {
+    const group = /^\s*\{ tools: ([A-Z_]+), call: \w+ \},$/.exec(entry);
+    assert.ok(group, `cannot read the tool array named in TOOL_GROUPS at: ${entry.trim()}`);
+    for (const line of literal(`export const ${group[1]} = [`)) {
+      const match = /^\s*name: '([a-z][a-z0-9_]*)',$/.exec(line);
+      if (match) names.push(match[1]);
+    }
   }
   return names;
 }
@@ -83,14 +90,14 @@ function collectShippedToolNames(): string[] {
 const AVAILABILITY_EXEMPT_TOOLS = new Set(['check_function_availability', 'test_bulk_operations']);
 
 // The `functions: [...]` arrays of the availability report, one entry per capability
-// group, read out of the `const availability = {` literal in src/index.ts. Kept as groups
-// rather than flattened so a name listed under two groups is detectable.
+// group, read out of the `const availability = {` literal in src/index-account-calls.ts. Kept
+// as groups rather than flattened so a name listed under two groups is detectable.
 function collectAvailabilityGroups(): string[][] {
-  const lines = readLines(SCHEMA_FILE);
+  const lines = INDEX_FILES.flatMap(readLines);
   const start = lines.findIndex((l) => l.trim() === 'const availability = {');
-  assert.notEqual(start, -1, 'could not find the `const availability = {` literal in src/index.ts');
+  assert.notEqual(start, -1, 'could not find the `const availability = {` literal in src/index*.ts');
   const end = lines.findIndex((l, i) => i > start && l.trim() === '};');
-  assert.notEqual(end, -1, 'could not find the end of the availability literal in src/index.ts');
+  assert.notEqual(end, -1, 'could not find the end of the availability literal in src/index*.ts');
 
   const groups: string[][] = [];
   for (const array of lines.slice(start, end).join('\n').matchAll(/functions:\s*\[([^\]]*)\]/g)) {
@@ -132,7 +139,7 @@ describe('docs/reference/tools.md tool inventory', () => {
     // vacuously against an equally empty documented set.
     assert.ok(
       shipped.length >= 30,
-      `found only ${shipped.length} tools in the TOOLS literal; the source scan has ` +
+      `found only ${shipped.length} tools in the tool arrays; the source scan has ` +
         `probably stopped matching`,
     );
 

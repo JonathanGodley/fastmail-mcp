@@ -192,8 +192,8 @@ describe('answering a repeating invitation', () => {
   });
 
   it('the tool takes the part named and hands it to the client', () => {
-    const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
-    const handler = source.slice(source.indexOf("case 'respond_to_calendar_event'"), source.indexOf("case 'set_email_memo'"));
+    const source = readFileSync(new URL('./index-calendar-calls.ts', import.meta.url), 'utf8');
+    const handler = source.slice(source.indexOf("case 'respond_to_calendar_event'"));
     assert.match(handler, /const \{ eventId, response, occurrence, series \} = args/);
     assert.match(handler, /respondToCalendarEvent\(eventId, response, \{ occurrence, series \}\)/);
   });
