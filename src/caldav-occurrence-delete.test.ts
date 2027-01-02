@@ -4,7 +4,9 @@
 import { after, before, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCalendarObjects, type DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, SeriesWriteError, deleteCalendarEventContent } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { SeriesWriteError } from './caldav-record-write.js';
+import { deleteCalendarEventContent } from './caldav-write-text.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property, valueOf } from './testing/caldav-expansion.js';

@@ -4,8 +4,12 @@
 import { describe, it, mock, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DAVClient } from 'tsdav';
-import { CalDAVCalendarClient, describeCreateCalendarEventResult, newSeriesRule, recurrenceRuleLine, seriesEndMs } from './caldav-client.js';
-import type { CalendarRecurrenceRule } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { newSeriesRule } from './caldav-new-times.js';
+import { seriesEndMs } from './caldav-series-end.js';
+import { describeCreateCalendarEventResult } from './caldav-write-text.js';
+import { recurrenceRuleLine } from './ical-recurrence-rule.js';
+import type { CalendarRecurrenceRule } from './caldav-types.js';
 import { InvalidInputError } from './coerce.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { SeriesTooLongError } from './recurrence-step.js';

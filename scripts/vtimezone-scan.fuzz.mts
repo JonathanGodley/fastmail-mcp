@@ -1,7 +1,7 @@
 // What this settles
 // -----------------
 // #166: the VTIMEZONE block scan behind `removeOrphanedVTimezones` and `regenerateVTimezones`
-// (src/caldav-client.ts) decides which line ranges of a stored calendar resource are a VTIMEZONE
+// (src/ical-vtimezone.ts) decides which line ranges of a stored calendar resource are a VTIMEZONE
 // and may be deleted. A scan that mis-identifies a block boundary deletes lines that belong to
 // the event itself. The unit tests pin the malformed shapes someone thought of; this sweeps the
 // ones nobody did.
@@ -21,7 +21,7 @@
 //
 // Run: npx tsx scripts/vtimezone-scan.fuzz.mts [iterations]   (default 200000)
 
-import { removeOrphanedVTimezones, regenerateVTimezones } from '../src/caldav-client.js';
+import { removeOrphanedVTimezones, regenerateVTimezones } from '../src/ical-vtimezone.js';
 
 const DEFAULT_ITERATIONS = 200000;
 const arg = process.argv[2];

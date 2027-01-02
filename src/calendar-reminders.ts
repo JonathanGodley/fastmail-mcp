@@ -1,5 +1,5 @@
 // Reminders on a calendar event (#200): the `reminders` parameter, what a stored VALARM
-// reads as, and which stored alarms a write keeps, adds and removes. Pure: `caldav-client.ts`
+// reads as, and which stored alarms a write keeps, adds and removes. Pure: `caldav-event-reminders.ts`
 // owns the text surgery. What Fastmail does with each shape is measured in
 // docs/fastmail-action-availability.md.
 

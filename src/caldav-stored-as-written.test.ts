@@ -4,8 +4,8 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { InvalidInputError } from './coerce.js';
-import { SeriesWriteError } from './caldav-client.js';
-import type { UpdateEventFields } from './caldav-client.js';
+import { SeriesWriteError } from './caldav-record-write.js';
+import type { UpdateEventFields } from './caldav-write-results.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { etagProp, multistatus, resp } from './testing/caldav-fake-server.js';
 import { EVENT_URL, SYDNEY, UID, at, inserted, makeSeriesServer, record, vevent, type SeriesServerOptions } from './testing/caldav-series-server.js';

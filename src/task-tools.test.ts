@@ -3,8 +3,9 @@
 
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { CalDAVCalendarClient, SeriesWriteError, seriesWriteErrorResult } from './caldav-client.js';
-import type { TaskList, TaskRecord } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { SeriesWriteError, seriesWriteErrorResult } from './caldav-record-write.js';
+import type { TaskList, TaskRecord } from './caldav-task-records.js';
 import { InvalidInputError, resolveUsableTimezone } from './coerce.js';
 import type { ToolContent } from './contacts-handler.js';
 import { getDefaultTimezone } from './email-formatter.js';

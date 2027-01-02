@@ -22,7 +22,7 @@
 // the rewrite) and every other block under the task's own letter. A refused timed task is sent once more
 // without its VTIMEZONE, as a MEASURED line: the refusal still fails.
 //
-// The VTIMEZONE comes from src/vtimezone.ts and the RRULE line from src/caldav-client.ts, loaded from
+// The VTIMEZONE comes from src/vtimezone.ts and the RRULE line from src/ical-recurrence-rule.ts, loaded from
 // source through tsx, so no build is needed.
 //
 // SAFETY. MKCALENDAR goes through tsdav with this server's Basic credential and `redirect: 'error'`,
@@ -182,7 +182,7 @@ async function buildCases() {
   const load = file => tsImport(`../../src/${file}`, import.meta.url);
   const { generateVTimezone, findTransitions, MAX_VTIMEZONE_SPAN_DAYS } = await load('vtimezone.ts');
   const { resolveCalendarInstantMs, zoneOffsetMsAt } = await load('coerce.ts');
-  const { recurrenceRuleLine } = await load('caldav-client.ts');
+  const { recurrenceRuleLine } = await load('ical-recurrence-rule.ts');
 
   const instant = clock => resolveCalendarInstantMs(clock, ZONE);
   // The spans regenerateVTimezones gives an event: to the last occurrence, to the UNTIL, or for a rule

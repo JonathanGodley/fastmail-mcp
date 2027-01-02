@@ -67,8 +67,8 @@ re-run the gate, and integrate from there.
 | `src/index.ts` | `--ours` + port | Tool surface is fork-shaped (draft-first, consolidated search); upstream's security edits ported in |
 | `src/jmap-client.ts` | `--ours` + port | Simplification, path confinement, the fork's own query helpers |
 | `src/coerce.ts` | `--ours` + splice | Fork-dominant; upstream's credential shape patterns are declined, since the fork redacts exact registered values only (#246) |
-| `src/caldav-client.ts` | `--theirs` + surgery | Upstream is ahead here; the fork's `coerce.js` import and error-class discipline are restored after |
-| `src/contacts-calendar.ts` | `--theirs` + surgery | Same, plus the fork's account-routing and `properties` deletions restored |
+| `src/caldav-client.ts` | ported by hand | The fork has split it into the `src/caldav-*.ts` and `src/ical-*.ts` modules, so an upstream version has no file to land on |
+| `src/contacts-calendar.ts` | `--theirs` + surgery | Upstream is ahead here; the fork's `coerce.js` import, error-class discipline, account-routing and `properties` deletions are restored after |
 | `src/url-validation.ts` | `--theirs` + delete | Upstream already carries the fork's regional-host fix; `validateHttpsUrl` dies with the WebDAV client |
 | `README.md`, `manifest.json` | `--ours` | Rewritten per-phase, never hunk-merged; an upstream change to README reference text is ported into `docs/reference/` by hand |
 | `package.json`, `package-lock.json` | `--ours` | Not a union — adopt upstream's real changes by hand, in their owning phase |
@@ -128,8 +128,8 @@ the problem each time. This list is the sync's real cost, so keep it honest.
   rewrites, so a `--theirs` resolution silently reverts a data-loss fix — the merge
   helpers live in the fork-only `src/contact-card.ts`, which survives untouched and
   will be left with no callers if this is missed.
-- **`src/caldav-client.ts`: restore the `coerce.js` import** and delete
-  upstream's local `requireNonEmpty` / `validateClearFields`, including the
+- **`src/caldav-client.ts`: port by hand with the `coerce.js` versions** of
+  `requireNonEmpty` / `validateClearFields`, never upstream's local ones, and drop the
   arriving test file's import bindings of those names. The fork's versions throw
   `InvalidInputError` (→ InvalidParams); upstream's throw plain `Error`
   (→ InternalError, "server bug"). There is a test pinning the error class

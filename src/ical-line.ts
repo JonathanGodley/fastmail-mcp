@@ -1,6 +1,5 @@
-// Reading one unfolded iCalendar content line, shared by `caldav-client.ts` and
-// `calendar-reminders.ts`. Not in `caldav-client.ts`, which imports `calendar-reminders.ts`: that
-// would be an import cycle.
+// Reading one unfolded iCalendar content line, shared by the calendar modules and
+// `calendar-reminders.ts`. Not in one that imports `calendar-reminders.ts`: that would be an import cycle.
 
 /**
  * The first colon outside quotes: the parameter/value boundary. A quoted parameter value can

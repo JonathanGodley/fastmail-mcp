@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { buildTask, countBlocks, editTask, namesPeople, orderTasks, readTask, taskIdOf, tickTask } from './task-record.js';
 import type { NewTask, TaskChanges, TaskClock, TaskRow, TaskTick } from './task-record.js';
 import { isUsableTimezone, validateCallerTimezone } from './coerce.js';
-import { recurrenceRuleLine } from './caldav-client.js';
+import { recurrenceRuleLine } from './ical-recurrence-rule.js';
 import { assertICalTextLimits } from './ical-limits.js';
 import { generateVTimezone } from './vtimezone.js';
 

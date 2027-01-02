@@ -3,8 +3,9 @@
 
 import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { CalDAVCalendarClient, SeriesWriteError } from './caldav-client.js';
-import type { TaskList, TaskRecord } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { SeriesWriteError } from './caldav-record-write.js';
+import type { TaskList, TaskRecord } from './caldav-task-records.js';
 import { InvalidInputError } from './coerce.js';
 import { buildBrokenTaskListNote } from './response-formatters.js';
 import { makeFakeCalDAVServer, makeFakeServerDAVClient, multistatus, resp } from './testing/caldav-fake-server.js';

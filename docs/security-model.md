@@ -649,7 +649,7 @@ records), and the CalDAV client carries HTTP Basic — the app password — on *
 makes. The CalDAV library sends each one to whatever address it is given.
 
 So a url-shaped `eventId` is **resolved by matching, never by fetching what the caller typed**
-(`resolveEventUrlTargets`, `src/caldav-client.ts`, [#137](https://github.com/JonathanGodley/fastmail-mcp/issues/137)):
+(`resolveEventUrlTargets`, `src/caldav-urls.ts`, [#137](https://github.com/JonathanGodley/fastmail-mcp/issues/137)):
 
 1. the string is parsed as a URL, and compared against the calendar collections **discovery
    already found** — the same set the read tools search;
@@ -695,7 +695,7 @@ attachment download, all carrying the bearer token) and the CalDAV requests (all
 HTTP Basic).
 
 On the CalDAV side the option is set once, on the `DAVClient` constructor
-(`fetchOptions: { redirect: 'error' }` in `src/caldav-client.ts`), rather than per call.
+(`fetchOptions: { redirect: 'error' }` in `src/caldav-connection.ts`), rather than per call.
 tsdav merges its client-level `fetchOptions` into the init of every underlying fetch, so
 one setting covers every method — including the ones this code never calls explicitly but
 tsdav issues during its own login and discovery handshake. `src/caldav-client.test.ts`
@@ -742,9 +742,9 @@ Four things about that line are load-bearing, each established by running it:
   environment once, during its own module initialisation, and every logger created after
   that is enabled or not from the snapshot. Under ESM the whole import graph is evaluated
   before any importing module's body runs, so the chain `index.ts` -> `caldav-client.ts`
-  -> `tsdav` -> `debug` has already initialised, and tsdav's loggers already exist, by the
-  time the first statement in `index.ts` executes. There is no point early enough to win
-  that race by editing the environment. `enable()` works because each logger's `enabled`
+  -> `caldav-connection.ts` -> `tsdav` -> `debug` has already initialised,
+  and tsdav's loggers already exist, by the time the first statement in `index.ts` executes.
+  There is no point early enough to win that race by editing the environment. `enable()` works because each logger's `enabled`
   getter recomputes from `createDebug.namespaces`, which `enable()` rewrites in place, so
   it applies to loggers that were created before the call.
 - **The skip is `-tsdav*`, with no colon.** `-tsdav:*` matches only colon-prefixed

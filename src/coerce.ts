@@ -612,7 +612,7 @@ const DATE_ECHO_LIMIT = 60;
 // Every control character (C1 included, so NEL), the line and paragraph separators, and the
 // bidi overrides and isolates. Not the other format characters: ZWJ, ZWNJ, LRM and RLM occur in
 // real names and can neither break a line nor reorder text, and a value offered back as input
-// must survive whole. Not shared with caldav-client's UNSAFE_ICAL_CHARS, which strips on write,
+// must survive whole. Not shared with ical-text's UNSAFE_ICAL_CHARS, which strips on write,
 // leaves HTAB, CR and LF to each writer and also removes lone surrogates.
 const ECHO_UNSAFE_CHARS = /[\p{Cc}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069]/gu;
 
@@ -1689,7 +1689,7 @@ const PARTICIPANT_ITEM_SHAPE = '{ email, name? }';
 //
 // A BARE STRING element is read as the address, unlike coerceAttachments: the address is a
 // participant's only required key, as for `to`/`cc`/`bcc`. The address is NOT vetted here;
-// validateAttendeeEmail (src/caldav-client.ts) owns those rules.
+// validateAttendeeEmail (src/ical-attendees.ts) owns those rules.
 //
 // Objects are built fresh from the validated keys, so a key added to ParticipantSpec later
 // has to be handled here explicitly.

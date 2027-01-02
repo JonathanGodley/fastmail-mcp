@@ -7,8 +7,10 @@ import {
   PREVIEWED_TOOLS, approvalPreview, assertPreviewMatches, splitPreview,
 } from './approval-preview.js';
 import type { PreviewSources } from './approval-preview.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError } from './caldav-client.js';
-import type { GuestFate, SchedulingFacts, WritePlan } from './caldav-client.js';
+import { AddressSetUnreadableError } from './caldav-addresses.js';
+import { UpdateNotOrganisedError } from './caldav-scheduling.js';
+import type { SchedulingFacts } from './caldav-types.js';
+import type { GuestFate, WritePlan } from './caldav-write-results.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { ReminderRemovalError } from './calendar-reminders.js';
 import type { MemoAccess } from './memo.js';

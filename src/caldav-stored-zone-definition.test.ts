@@ -3,7 +3,7 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { definitionOffsetMs } from './caldav-client.js';
+import { definitionOffsetMs } from './caldav-zone-offset.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { expand } from './testing/caldav-expansion.js';
 import { EVENT_URL, LOGIN, SYDNEY, UID, inserted, makeSeriesServer, record, type SeriesServerOptions } from './testing/caldav-series-server.js';

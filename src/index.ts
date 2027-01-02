@@ -11,7 +11,15 @@ import {
 import { FastmailAuth, FastmailConfig } from './auth.js';
 import { EMAIL_SORT_VALUES, JmapClient, QueryResult } from './jmap-client.js';
 import { ContactsCalendarClient } from './contacts-calendar.js';
-import { BROKEN_COLLECTION_PHRASE, CALENDAR_MAX_OCCURRENCES_PER_SERIES, CALENDAR_UID_ECHO_LIMIT, CalDAVCalendarClient, SeriesWriteError, TRANSPARENCY_VALUES, coerceRecurrenceRule, seriesWriteErrorResult, updateCalendarEventContent, buildEtcGmtZoneNote, buildMalformedStructureNote, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-client.js';
+import { CalDAVCalendarClient } from './caldav-client.js';
+import { BROKEN_COLLECTION_PHRASE } from './caldav-collections.js';
+import { buildEtcGmtZoneNote, buildMalformedStructureNote } from './caldav-event-display.js';
+import { CALENDAR_UID_ECHO_LIMIT } from './caldav-limits.js';
+import { SeriesWriteError, seriesWriteErrorResult } from './caldav-record-write.js';
+import { TRANSPARENCY_VALUES } from './caldav-transparency.js';
+import { CALENDAR_MAX_OCCURRENCES_PER_SERIES } from './caldav-window.js';
+import { updateCalendarEventContent, deleteCalendarEventContent, describeCreateCalendarEventResult, describeUpdateCalendarEventResult } from './caldav-write-text.js';
+import { coerceRecurrenceRule } from './ical-recurrence-rule.js';
 import { setDefaultTimezone } from './email-formatter.js';
 import { buildBrokenCollectionNote, buildAmbiguousEventNote, buildUnusableCopiesNote, calendarEventBody, excludedCountPhrase, UNCONFIRMED_COUNT_PHRASE, NOT_EXCLUDED_PHRASE, buildAttachmentListContent, simplifyIdentity, formatDraftEmailResult, formatEditDraftResult, formatSendDraftResult, formatArchiveResult, formatLabelRemoval, formatBulkEmailResult, formatSavedAttachment } from './response-formatters.js';
 import { coerceStringArrayStrict, coerceBool, LENIENT_BOOL_DESC, describeUntrusted, describeUntrustedAt, etcGmtOffsetNote, clampLimit, redactSecrets, redactedJson, toolJson, registerSecret, assertKnownParams, coerceParticipants, PathAccessError, InvalidInputError, resolveUsableTimezone, resolveConfiguredTimezone } from './coerce.js';
@@ -51,7 +59,7 @@ const MAX_ICAL_TOTAL_KB = MAX_ICAL_TOTAL_BYTES / 1024;
 //     still log.
 //   * Deleting process.env.DEBUG here does NOT work: the `debug` package snapshots the
 //     environment once at its own module init, and under ESM the whole import chain
-//     (caldav-client -> tsdav -> debug) evaluates before this module's body runs. This
+//     (caldav-connection -> tsdav -> debug) evaluates before this module's body runs. This
 //     call works instead because each logger's `enabled` getter recomputes from
 //     createDebug.namespaces, which enable() rewrites.
 //   * Composing with the operator's own DEBUG preserves their logging for every other
@@ -342,7 +350,7 @@ function participantsSchemaProperty(leadIn: string, omitted: string) {
   };
 }
 
-// The repeat rule as create and update take it (#146); `coerceRecurrenceRule` in caldav-client.ts.
+// The repeat rule as create and update take it (#146); `coerceRecurrenceRule` in ical-recurrence-rule.ts.
 function recurrenceRuleSchemaProperty(use: string, rules: string) {
   return {
     type: ['object', 'string'],
@@ -493,27 +501,27 @@ const RELATIVE_DATE_PARAM_DESC =
   'is the same as none. Months and years step the calendar, clamped to the month\'s last day. A trailing "Note:" ' +
   'line gives the instant each relative bound resolved to.';
 
-// How both calendar reads show a series' repeat (#257, #167); `parseRecurrenceRule` in caldav-client.ts.
+// How both calendar reads show a series' repeat (#257, #167); `parseRecurrenceRule` in ical-recurrence-rule.ts.
 const CALENDAR_RECURRENCE_RULE =
   '`recurrenceRule` is the repeat rule as an object of the parts it states, named in full (`byDay` such as "1st monday" or "last friday"; `byMonth` is numbered under a non-gregorian `rscale`), with `until` shown like `start` and `interval` 1 and `firstDayOfWeek` monday left out; a rule this server cannot read whole is in `unparsedRecurrenceRule` as stored. ' +
   '`recurrenceDates` joins the extra occurrence dates, each on its own line\'s clock (the configured one, a floating clock or an unresolved zone\'s) with nothing saying which: proof that other dates exist, not a timetable. ' +
   'A series that only lists its dates (`recurrenceDates`, no rule) is matched by a list_calendar_events window over its own start alone, so a window that misses that start returns nothing for it, unmarked.';
 
-// How both calendar reads show a time (#257); `presentCalendarEvent` in caldav-client.ts.
+// How both calendar reads show a time (#257); `presentCalendarEvent` in caldav-event-display.ts.
 const CALENDAR_READ_TIMES =
   `Times are on the ${CONFIGURED_TIMEZONE} clock: \`start\`/\`end\` is a plain local time, or a date when all-day, whatever zone the event is stored in. Only a time in the second pass of an hour repeated when daylight saving ends carries an offset; a year outside 0001-9999 is UTC with Z; a series master stored in UTC keeps its UTC times with Z. An event stored in that zone, in UTC or as all-day carries nothing more. A side stored in another named zone adds \`native\` ({ timeZone, start, end, endTimeZone }: that side on its own clock). \`floating: true\` means \`start\` has no zone and is shown as written, as is \`end\` unless zoned; \`endFloating: true\` means only \`end\` is. \`recurrenceId\` follows the same rule and is what \`occurrence\` takes.`;
 
 const TASK_TIMES_DESC =
   `Every time shown is on the task's own \`timeZone\` clock, as stored and with no offset, unlike the calendar tools, which show the configured zone's (${CONFIGURED_TIMEZONE}); a \`due\` that is a date alone has no zone, and \`completedAt\` is in UTC. `;
 
-// How a call names one occurrence (#146); `resolveOccurrence` in caldav-client.ts.
+// How a call names one occurrence (#146); `resolveOccurrence` in caldav-occurrence-resolve.ts.
 const CALENDAR_OCCURRENCE_DESC =
   `pass that occurrence's \`recurrenceId\` from list_calendar_events, or for the first occurrence, whose row has none, the row's \`start\`. Spellings: a date (YYYY-MM-DD) for an all-day series and only for one, a Z or offset instant, or a time with no Z/offset read on the ${CONFIGURED_TIMEZONE} clock, as list_calendar_events shows it; for a floating series, its own clock as the row shows it, never Z or an offset. One that is not an occurrence of the series, a deleted one included, is refused. null reads as omitted.`;
 
 // What a write to a repeating event does with values it already has (#146).
 const CALENDAR_NO_CHANGE_DESC = ' Where it already has every value passed, nothing is written and the response says so.';
 
-// How a write says which part of a repeating event it is for (#146); `writeScope` in caldav-client.ts.
+// How a write says which part of a repeating event it is for (#146); `writeScope` in caldav-write-scope.ts.
 const CALENDAR_SCOPE_DESC =
   'On a repeating event a call names exactly one part: `occurrence` for one occurrence, `fromOccurrence` for one and every later one, or `series: true` for all. None or more than one is refused, and so is any on an event that does not repeat.';
 

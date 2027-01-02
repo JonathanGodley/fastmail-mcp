@@ -118,7 +118,7 @@ const FIRSTX_BODY = series(FIRSTX_UID, 'probe-146 weekly series, first occurrenc
 
 // The occurrence instants (UTC) the tool's window is centred on.
 const AT = { jun07: '2027-06-07T00:00:00Z', jun14: '2027-06-14T00:00:00Z', jun28: '2027-06-28T00:00:00Z' };
-const HALF_WINDOW_MS = 14 * 60 * 60 * 1000; // MAX_UTC_OFFSET_MS in src/caldav-client.ts
+const HALF_WINDOW_MS = 14 * 60 * 60 * 1000; // MAX_UTC_OFFSET_MS in src/caldav-window.ts
 const davInstant = ms => `${new Date(ms).toISOString().slice(0, 19).replace(/[-:]/g, '')}Z`;
 
 // The same expand calendar-query the tool sends, over the tool's window; reports the shape of

@@ -7,8 +7,20 @@ import { htmlToText } from './body-format.js';
 import { simplifyEmail } from './email-formatter.js';
 import { simplifyContact } from './response-formatters.js';
 import { buildMailboxPathMap, resolveMailbox } from './jmap-client.js';
-import { AddressSetUnreadableError, UpdateNotOrganisedError, describeDropped, describeBothOn, describeDefaults, describeEnds, describeEndsFreed, describeEventLeft, describeKeeps, describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, describeKind, describeLeft, describeWhatIsLeft, newSeriesRule, newTimesRefused, ruleInWords, zoneInWords } from './caldav-client.js';
-import type { CalDAVCalendarClient, CalendarEvent, CalendarObjectLookup, CalendarRecurrenceRule, GuestFate, GuestPlan, SchedulingFacts, SchedulingReason, SkippedStart, TaskRecord, WritePlan } from './caldav-client.js';
+import { AddressSetUnreadableError } from './caldav-addresses.js';
+import { newSeriesRule, newTimesRefused } from './caldav-new-times.js';
+import { UpdateNotOrganisedError } from './caldav-scheduling.js';
+import {
+  describeDropped, describeBothOn, describeDefaults, describeEnds, describeEndsFreed, describeEventLeft, describeKeeps,
+  describeMoveEffects, describeNoChange, describeOwnLengths, describeSharedStarts, describeStarts, describeKind, describeLeft,
+  describeWhatIsLeft, zoneInWords,
+} from './caldav-write-text.js';
+import { ruleInWords } from './ical-recurrence-rule.js';
+import type { CalDAVCalendarClient } from './caldav-client.js';
+import type { CalendarObjectLookup } from './caldav-dav-answers.js';
+import type { TaskRecord } from './caldav-task-records.js';
+import type { CalendarEvent, CalendarRecurrenceRule, SchedulingFacts } from './caldav-types.js';
+import type { GuestFate, GuestPlan, SchedulingReason, SkippedStart, WritePlan } from './caldav-write-results.js';
 import { countBlocks, namesPeople, readTask } from './task-record.js';
 import type { TaskRow } from './task-record.js';
 import { coerceReminders, describeReminder, newEventReminders, ReminderRemovalError, specReminder } from './calendar-reminders.js';

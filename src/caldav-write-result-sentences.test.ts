@@ -2,7 +2,8 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { deleteCalendarEventContent, describeKeeps, updateCalendarEventContent, type DeleteCalendarEventResult, type UpdateCalendarEventResult } from './caldav-client.js';
+import { type DeleteCalendarEventResult, type UpdateCalendarEventResult } from './caldav-write-results.js';
+import { deleteCalendarEventContent, describeKeeps, updateCalendarEventContent } from './caldav-write-text.js';
 
 const eventId = 'series-1@example.com';
 const url = 'https://caldav.example.invalid/series-1.ics';

@@ -4,7 +4,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { approvalPreview, assertPreviewMatches } from './approval-preview.js';
 import type { PreviewSources } from './approval-preview.js';
-import type { CalendarEvent, SchedulingFacts, SchedulingReason, WritePlan } from './caldav-client.js';
+import type { CalendarEvent, SchedulingFacts } from './caldav-types.js';
+import type { SchedulingReason, WritePlan } from './caldav-write-results.js';
 
 const ORGANIZER = { name: 'Boss', email: 'boss@example.com' };
 const EVENT = { id: 'e1', url: 'u', title: 'Review', start: '2027-01-12T12:00', end: '2027-01-12T13:00', organizer: ORGANIZER } as CalendarEvent;

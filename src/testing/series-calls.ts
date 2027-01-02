@@ -2,7 +2,7 @@
 // back, with the requests each makes. Test-only, and in src/testing/ for the reasons given in
 // mock-calls.ts.
 
-import type { UpdateEventFields } from '../caldav-client.js';
+import type { UpdateEventFields } from '../caldav-write-results.js';
 import {
   CAL_URL, EVENT_URL, LOGIN, UID, at, inserted, lands, makeSeriesServer, record, vevent,
   type SentWrite, type SeriesServerOptions,

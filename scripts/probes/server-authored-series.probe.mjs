@@ -292,7 +292,7 @@ const PROPFIND = props =>
   `<d:prop>${props.map(p => `<${p}/>`).join('')}</d:prop></d:propfind>`;
 
 /** Every event in the collection as stored, or, given a window, expanded over it: the request
- *  src/caldav-client.ts sends through its CalDAV library. */
+ *  src/caldav-dav-answers.ts sends through its CalDAV library. */
 function calendarQuery(window) {
   const range = window && `start="${utcStamp(window.startMs)}" end="${utcStamp(window.endMs)}"`;
   return `<?xml version="1.0" encoding="utf-8"?>\n` +
@@ -1707,7 +1707,7 @@ async function measureOwnDefinition(context, raw) {
   const own = definitionsOf((await raw.read(made)).text);
   const { start, end } = FRAMES[0];
   // What this server's create path generates for a series with no end: from its start as far as the
-  // generator reaches (regenerateVTimezones in src/caldav-client.ts).
+  // generator reaches (regenerateVTimezones in src/ical-vtimezone.ts).
   const { generateVTimezone, MAX_VTIMEZONE_SPAN_DAYS, MAX_SPAN_END_MS } = await import('../../dist/vtimezone.js');
   const from = wallMs(keyOf(start));
   const generated = unfold(generateVTimezone(RAW_ZONE, from, Math.min(from + MAX_VTIMEZONE_SPAN_DAYS * DAY, MAX_SPAN_END_MS - 1000), '\r\n', true)).split('\n');

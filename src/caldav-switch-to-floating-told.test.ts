@@ -4,7 +4,8 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { approvalPreview, type PreviewSources } from './approval-preview.js';
-import { updateCalendarEventContent, type UpdateEventFields } from './caldav-client.js';
+import { type UpdateEventFields } from './caldav-write-results.js';
+import { updateCalendarEventContent } from './caldav-write-text.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, expand, property } from './testing/caldav-expansion.js';
 import { EVENT_URL, LOGIN, SYDNEY, UID, at, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';

@@ -3,7 +3,8 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { newSeriesRule, newTimesRefused, type UpdateEventFields } from './caldav-client.js';
+import { newSeriesRule, newTimesRefused } from './caldav-new-times.js';
+import { type UpdateEventFields } from './caldav-write-results.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { CAL_URL, SYDNEY, UID, makeSeriesServer, record, vevent } from './testing/caldav-series-server.js';
 import { SERIES, THURSDAYS } from './testing/series-calls.js';

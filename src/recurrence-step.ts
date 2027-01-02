@@ -8,7 +8,7 @@
 
 import { InvalidInputError, isUsableTimezone, resolveCalendarInstantMs, utcMsFromComponents, zoneOffsetMsAt } from './coerce.js';
 import { MAX_VTIMEZONE_SPAN_DAYS } from './vtimezone.js';
-import type { CalendarRecurrenceRule } from './caldav-client.js';
+import type { CalendarRecurrenceRule } from './caldav-types.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

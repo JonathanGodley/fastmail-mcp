@@ -2,7 +2,9 @@
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { updateCalendarEventContent, type CalendarRecurrenceRule, type UpdateEventFields } from './caldav-client.js';
+import { type CalendarRecurrenceRule } from './caldav-types.js';
+import { type UpdateEventFields } from './caldav-write-results.js';
+import { updateCalendarEventContent } from './caldav-write-text.js';
 import { getDefaultTimezone, setDefaultTimezone } from './email-formatter.js';
 import { eventBlocks, property } from './testing/caldav-expansion.js';
 import { lastOccurrence } from './recurrence-step.js';
