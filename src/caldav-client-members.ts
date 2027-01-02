@@ -1,5 +1,4 @@
-// The members of `CalDAVCalendarClient` that the area modules use. Each module picks its own few
-// from here, so that none of them imports the class.
+// Each area module picks what it uses of the client from here, so that none of them imports the class.
 
 import type { DAVCalendar, DAVCalendarObject, DAVClient } from 'tsdav';
 import type { CapturedDavAnswer, DiscoveredCalendars } from './caldav-collections.js';

@@ -1,5 +1,5 @@
-// The calendar client. Each method runs the function of the same name in an area module, which is
-// given the client and reaches the other methods through it, so that a stub on the client takes effect.
+// The functions these methods run call the other methods through the client, never each other, so
+// that a stub on it takes effect.
 
 import type { DAVCalendar, DAVCalendarObject, DAVClient } from 'tsdav';
 import { ownAddressTest, schedulingAddresses } from './caldav-addresses.js';
